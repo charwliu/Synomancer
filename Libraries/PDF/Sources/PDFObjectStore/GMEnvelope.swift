@@ -2,9 +2,11 @@ import Foundation
 internal import OpenSSL
 import Security
 
-/// GB/T 35275 EnvelopedData, issuer-and-serial SM2 recipients and SM4-GCM.
+/// GB/T 35275 containers with issuer-and-serial SM2 recipients.
 package enum GMEnvelope {
-    private static let prefix: [UInt8] = [42, 129, 28, 207, 85, 6, 1, 4, 2]
+    package enum Cipher { case sm4GCM, sm4CBC }
+    private static let cbc: [UInt8] = [42, 129, 28, 207, 85, 1, 104, 2]
+    static let prefix: [UInt8] = [42, 129, 28, 207, 85, 6, 1, 4, 2]
     private static let gcm: [UInt8] = [42, 129, 28, 207, 85, 1, 104, 8]
     private static let tagSize = Data([2, 1, 16])
 
@@ -54,7 +56,33 @@ package enum GMEnvelope {
         return nonce + out + Data(tag)
     }
 
-    package static func seal(_ data: Data, for certificates: [SecCertificate]) throws -> Data {
+    // CBC is opt-in for standalone containers. The PDF security handler and
+    // the default envelope entry point accept authenticated GCM only.
+    private static func cryptCBC(_ data: Data, key: Data, iv: Data, decrypt: Bool) throws -> Data {
+        guard key.count == 16, iv.count == 16, data.count <= (512 << 20) + (decrypt ? 16 : 0),
+              !decrypt || (!data.isEmpty && data.count.isMultiple(of: 16)),
+              let ctx = EVP_CIPHER_CTX_new() else { throw PDFObjectError.invalid }
+        defer { EVP_CIPHER_CTX_free(ctx) }
+        guard EVP_CipherInit_ex(ctx, EVP_sm4_cbc(), nil, Array(key), Array(iv), decrypt ? 0 : 1) == 1
+        else { throw PDFObjectError.unsupported }
+        var output = Data(count: data.count + 16)
+        var written: Int32 = 0, tail: Int32 = 0
+        try output.withUnsafeMutableBytes { buffer in
+            let dst = buffer.bindMemory(to: UInt8.self).baseAddress!
+            let status = data.withUnsafeBytes {
+                EVP_CipherUpdate(ctx, dst, &written, $0.bindMemory(to: UInt8.self).baseAddress, Int32($0.count))
+            }
+            guard status == 1, written >= 0, written <= data.count,
+                  EVP_CipherFinal_ex(ctx, dst.advanced(by: Int(written)), &tail) == 1
+            else { throw PDFObjectError.protectedDocument }
+        }
+        output.count = Int(written + tail)
+        guard !decrypt || output.count <= 512 << 20 else { throw PDFObjectError.limit }
+        return output
+    }
+
+    package static func seal(_ data: Data, for certificates: [SecCertificate],
+                             cipher: Cipher = .sm4GCM, signer: PDFSM2Key? = nil) throws -> Data {
         guard (1...128).contains(certificates.count) else { throw PDFObjectError.limit }
         let secret = try PDFProtection.random(16)
         var ids = Set<Data>()
@@ -70,22 +98,29 @@ package enum GMEnvelope {
         }
         let sorted = entries.sorted { $0.lexicographicallyPrecedes($1) }
         let recipients = DER.field(49, sorted.reduce(into: Data()) { $0.append($1) })
-        let sealed = try crypt(data, key: secret, decrypt: false)
-        let params = DER.seq(DER.octets(sealed.prefix(12)) + tagSize)
-        let algorithm = DER.seq(DER.oid(gcm) + params)
-        let content = DER.seq(DER.oid(prefix + [1]) + algorithm + DER.field(128, sealed.dropFirst(12)))
-        let body = DER.seq(SignedMAC.version + recipients + content)
-        return DER.seq(DER.oid(prefix + [3]) + DER.field(160, body))
+        let algorithm: Data, payload: Data
+        switch cipher {
+        case .sm4GCM:
+            let sealed = try crypt(data, key: secret, decrypt: false)
+            let params = DER.seq(DER.octets(sealed.prefix(12)) + tagSize)
+            algorithm = DER.seq(DER.oid(gcm) + params)
+            payload = sealed.dropFirst(12)
+        case .sm4CBC:
+            let iv = try PDFProtection.random(16)
+            algorithm = DER.seq(DER.oid(cbc) + DER.octets(iv))
+            payload = try cryptCBC(data, key: secret, iv: iv, decrypt: false)
+        }
+        let content = DER.seq(DER.oid(prefix + [1]) + algorithm + DER.field(128, payload))
+        if let signer {
+            let tail = try signature(data, signer: signer, attributes: false)
+            return wrap(recipients + digests + content + tail, as: .combined)
+        }
+        return wrap(recipients + content, as: .enveloped)
     }
 
-    package static func open(_ data: Data, with credential: PDFRecipient) throws -> Data? {
-        guard data.count <= (515 << 20) else { throw PDFObjectError.limit }
-        var der = DER(bytes: data)
-        var info = try der.sequence()
-        try info.expect(6, prefix + [3])
-        var explicit = try info.sequence(160)
-        var body = try explicit.sequence()
-        try body.expect(2, [1])
+    package static func open(_ data: Data, with credential: PDFRecipient, cipher: Cipher = .sm4GCM,
+                             certificate: SecCertificate? = nil) throws -> Data? {
+        var body = try unwrap(data, as: certificate == nil ? .enveloped : .combined)
         var entries = try body.sequence(49)
         guard entries.bytes.count <= 2 << 20 else { throw PDFObjectError.limit }
         var ids = Set<Data>()
@@ -102,18 +137,35 @@ package enum GMEnvelope {
                 secret = try key.decrypt(wrapped, algorithm: algorithm)
             }
         }
+        guard !ids.isEmpty else { throw PDFObjectError.invalid }
+        if certificate != nil { try checkDigests(&body) }
         var content = try body.sequence()
         try content.expect(6, prefix + [1])
         var algorithm = try content.sequence()
-        try algorithm.expect(6, gcm)
-        var params = try algorithm.sequence()
-        let nonce = try params.take(4)
-        try params.expect(2, [16])
         let payload = try content.take(128)
-        guard !ids.isEmpty, nonce.count == 12, payload.count >= 16,
-              [der, info, explicit, body, content, algorithm, params].allSatisfy({ $0.bytes.isEmpty })
-        else { throw PDFObjectError.invalid }
-        guard let secret else { return nil }
-        return try crypt(nonce + payload, key: secret, decrypt: true)
+        guard content.bytes.isEmpty, certificate != nil || body.bytes.isEmpty else { throw PDFObjectError.invalid }
+        let plain: Data
+        switch cipher {
+        case .sm4GCM:
+            try algorithm.expect(6, gcm)
+            var params = try algorithm.sequence()
+            let nonce = try params.take(4)
+            try params.expect(2, [16])
+            guard nonce.count == 12, payload.count >= 16, params.bytes.isEmpty, algorithm.bytes.isEmpty
+            else { throw PDFObjectError.invalid }
+            guard let secret else { return nil }
+            plain = try crypt(nonce + payload, key: secret, decrypt: true)
+        case .sm4CBC:
+            try algorithm.expect(6, cbc)
+            let iv = try algorithm.take(4)
+            guard iv.count == 16, algorithm.bytes.isEmpty, !payload.isEmpty, payload.count.isMultiple(of: 16)
+            else { throw PDFObjectError.invalid }
+            guard let secret else { return nil }
+            plain = try cryptCBC(payload, key: secret, iv: iv, decrypt: true)
+        }
+        if let certificate {
+            try checkSignature(&body, data: plain, pinned: certificate, allowAttributes: false)
+        }
+        return plain
     }
 }

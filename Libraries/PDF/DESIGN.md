@@ -932,9 +932,22 @@ func saveReview(_ document: PDFDocument, identity: SecIdentity, to url: URL) -> 
 - `PDFSM2Signer.verify(_:certificate:)` 对单个签名核验调用方指定的证书、签名属性和完整文件覆盖范围。加密文件还需解锁以核验 PDF MAC。证书链、吊销和用途由调用方确认。普通文件须显式验签。
 - `.sm4EncryptionOption: true` 与 `.recipientsOption` 同用，创建私有处理器 `/Synomancer.SM4`，子过滤器为 `/Synomancer.GM1`。仅允许 SM2 证书、一个文档级过滤器及强制 PDF MAC。第三方阅读器需要单独支持此格式。密码加密继续使用原有处理器。
 - 每个收件人的国密信封包含 20 字节种子和 4 字节大端权限，权限位 13 清零。种子和有序信封字节拼接后取 SHA-256，前 16 字节作为 SM4 密钥，完整摘要用于已有的 PDF MAC 密钥派生。字符串和流使用 `/Synomancer.SM4GCM`，依次存放随机 12 字节 nonce、密文、16 字节认证标签。先验证文档 MAC，再验证每个对象的标签。普通保存、追加收件人和替换名单均保留 SM4。替换名单会更换种子。
-- [独立数字信封](Sources/PDFObjectStore/GMEnvelope.swift) 使用 `PDFGMEnvelope.seal(_:for:)` 和 `open(_:with:)` 处理原始字节，适合封装已有签名的文件。支持 GB/T 35275 EnvelopedData 的 DER 子集，版本 1、签发者与序列号、SM2 密钥传输、SM4-GCM，最多 128 个收件人、2 MiB 收件人信息、512 MiB 明文。解封恢复原文件，编辑后须显式重新封装。信封自身不认证发送方，需要时先签名并在解封后验签。
-- 样书回归对每本书执行 SM4 导出、解锁、签名、封装、解封及批注重开。独立脚本用 OpenSSL 验证普通和加密 PDF 的 SM2 签名，并用 Python cryptography 与 ASN.1 编解码交叉验证信封和 PDF 批注密文。
 
+#### GB/T 35275 独立容器
+
+[PDFGMEnvelope](Sources/PDFCore/WriteOptions.swift) 是 PDFCore 的 Swift 扩展。先通过 `PDFDocument.dataRepresentation(options:)` 获得最终 PDF 字节，再封装。验签或解封返回的字节可以直接交给 `PDFDocument(data:)`。编辑保存后需要显式重新签名、封装。容器签名覆盖原文件，不创建 PDF 签名域，也不改变原文件的权限。
+
+| 容器 | 写入 | 读取 |
+| --- | --- | --- |
+| SignedData | `sign(_:using:detached:)` | `verify(_:certificate:detachedContent:)` |
+| EnvelopedData | `seal(_:for:cipher:)` | `open(_:with:cipher:)` |
+| SignedAndEnvelopedData | `signAndSeal(_:using:for:cipher:)` | `openAndVerify(_:with:certificate:cipher:)` |
+
+- [签名容器](Sources/PDFObjectStore/GMSignedData.swift) 支持版本 1，单一 SM2 签名者，SM3 摘要和签发者加序列号标识。生成 SignedData 时签署内容类型及消息摘要属性，读取时也接受直接签名。默认内嵌原文，只有分离签名允许传入外部原文。验签必须指定预期证书，证书信任和吊销检查由调用者负责。
+- [数字信封](Sources/PDFObjectStore/GMEnvelope.swift) 采用 SM2 密钥传输，支持 1 至 128 个收件人、2 MiB 收件人信息、512 MiB 原文。保留原有两参数接口，默认 SM4-GCM，使用 12 字节 nonce 与 16 字节认证标签。收发双方都须显式选择 `.sm4CBC` 才能使用 CBC，采用随机 16 字节 IV 和 PKCS#7 填充。普通 CBC 信封不验证完整性，建议优先选择 GCM 或签名联合容器。PDF 文档处理器仍只接受 GCM。
+- 联合容器使用独立的 SignedAndEnvelopedData 结构，直接签署明文。解密后必须验证签名才能返回内容。普通解封入口拒绝联合容器。签名不覆盖外层收件人名单。当前 DER 子集不支持多签名者、CRL、未签名属性和 BER 不定长编码。
+- 样书回归对每本书执行 SM4 导出、解锁、签名、封装、解封及批注重开，比较两种联合容器还原后的原始字节。独立脚本用 OpenSSL 验证 PDF 内嵌签名，用 Python cryptography 和 ASN.1 解密 CBC、GCM 信封与 PDF 批注。
+- 可选的 [Go 互操作测试](../../Tests/GMInterop.go) 使用 [gmsm v0.45.7](https://pkg.go.dev/github.com/emmansun/gmsm@v0.45.7/pkcs7) 双向验证内嵌签名、分离签名及两种加密模式。在临时 Go 模块中固定该版本，编译该单文件，将可执行文件的绝对路径传给 `PDF_GM_INTEROP`，与下文的 `PDF_RECIPIENT_PYTHON` 一同运行。没有设置该变量时只运行 Swift 与 Python 测试。Go 不参与产品构建。
 
 收件人选项沿用 PDFKit 的 `write(to:withOptions:)` 和 `dataRepresentation(options:)`。选项名及多身份解锁是 PDFCore 扩展。它们只影响导出副本。
 

@@ -37,18 +37,60 @@ public struct PDFSM2Signer {
     }
 }
 
-/// Standalone DER EnvelopedData. Preserves the exact enclosed bytes, including
+/// Standalone GB/T 35275 DER containers. Preserves the exact enclosed bytes, including
 /// existing signatures. Does not interpret PDF permissions or edit the document.
 public enum PDFGMEnvelope {
+    public enum Cipher: Sendable {
+        case sm4GCM
+        /// CBC without a signature does not authenticate the plaintext.
+        case sm4CBC
+
+        fileprivate var method: GMEnvelope.Cipher { self == .sm4GCM ? .sm4GCM : .sm4CBC }
+    }
+
     public static func seal(_ data: Data, for certificates: [SecCertificate]) throws -> Data {
-        try GMEnvelope.seal(data, for: certificates)
+        try seal(data, for: certificates, cipher: .sm4GCM)
+    }
+
+    public static func seal(_ data: Data, for certificates: [SecCertificate], cipher: Cipher) throws -> Data {
+        try GMEnvelope.seal(data, for: certificates, cipher: cipher.method)
     }
 
     public static func open(_ data: Data, with identity: PDFRecipientIdentity) throws -> Data {
-        guard let content = try GMEnvelope.open(data, with: identity.credential) else {
-            throw PDFUnsupported("GM envelope recipient")
+        try open(data, with: identity, cipher: .sm4GCM)
+    }
+
+    public static func open(_ data: Data, with identity: PDFRecipientIdentity, cipher: Cipher) throws -> Data {
+        try read(data, with: identity, cipher: cipher, certificate: nil)
+    }
+
+    public static func sign(_ data: Data, using signer: PDFSM2Signer, detached: Bool = false) throws -> Data {
+        try GMEnvelope.sign(data, using: signer.key, detached: detached)
+    }
+
+    /// Supply the exact original bytes only for detached SignedData.
+    public static func verify(_ data: Data, certificate: SecCertificate, detachedContent: Data? = nil) throws -> Data {
+        try GMEnvelope.verify(data, certificate: certificate, detachedContent: detachedContent)
+    }
+
+    public static func signAndSeal(_ data: Data, using signer: PDFSM2Signer, for certificates: [SecCertificate],
+                                   cipher: Cipher = .sm4GCM) throws -> Data {
+        try GMEnvelope.seal(data, for: certificates, cipher: cipher.method, signer: signer.key)
+    }
+
+    /// Returns content only after checking the expected signer certificate.
+    public static func openAndVerify(_ data: Data, with identity: PDFRecipientIdentity, certificate: SecCertificate,
+                                     cipher: Cipher = .sm4GCM) throws -> Data {
+        try read(data, with: identity, cipher: cipher, certificate: certificate)
+    }
+
+    private static func read(_ data: Data, with identity: PDFRecipientIdentity, cipher: Cipher,
+                             certificate: SecCertificate?) throws -> Data {
+        if let content = try? GMEnvelope.open(data, with: identity.credential, cipher: cipher.method,
+                                              certificate: certificate) {
+            return content
         }
-        return content
+        throw PDFUnsupported("GM envelope authentication")
     }
 }
 

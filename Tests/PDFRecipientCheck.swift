@@ -17,6 +17,89 @@ import Security
         return CGPDFStreamCopyData(stream!, &format) as Data?
     }
 
+    static func checkContainers(_ bytes: Data, directory: URL, signer: PDFSM2Signer, certificate: SecCertificate,
+                                recipient: SecCertificate, receiver: PDFRecipientIdentity, sender: PDFRecipientIdentity) throws {
+        typealias GM = PDFGMEnvelope
+        let crossCheck = ProcessInfo.processInfo.environment["PDF_GM_INTEROP"]?.isEmpty == false
+        func read(_ name: String) throws -> Data {
+            try Data(contentsOf: directory.appendingPathComponent("go-" + name + ".der"))
+        }
+        func save(_ data: Data, _ name: String) throws {
+            try data.write(to: directory.appendingPathComponent("swift-" + name + ".der"))
+        }
+        func modified(_ data: Data) -> Data {
+            var copy = data
+            copy[copy.count - 1] ^= 1
+            return copy
+        }
+        for detached in [true, false] {
+            let name = detached ? "detached" : "signed"
+            let external = detached ? bytes : nil
+            let signed = try GM.sign(bytes, using: signer, detached: detached)
+            try save(signed, name)
+            if !detached {
+                var altered = signed
+                altered[altered.range(of: bytes)!.lowerBound] ^= 1
+                precondition((try? GM.verify(altered, certificate: certificate)) == nil)
+            }
+            let value = try GM.verify(signed, certificate: certificate, detachedContent: external)
+            precondition(value == bytes)
+            precondition((try? GM.verify(signed, certificate: recipient, detachedContent: external)) == nil)
+            precondition((try? GM.verify(modified(signed), certificate: certificate, detachedContent: external)) == nil)
+            precondition((try? GM.verify(signed, certificate: certificate, detachedContent: modified(bytes))) == nil)
+            precondition((try? GM.verify(signed, certificate: certificate, detachedContent: detached ? nil : bytes)) == nil)
+            if crossCheck {
+                let imported = try GM.verify(read(name), certificate: certificate, detachedContent: external)
+                precondition(imported == bytes)
+            }
+        }
+        if crossCheck {
+            let direct = try GM.verify(read("direct"), certificate: certificate)
+            precondition(direct == bytes)
+        }
+        for cipher in [GM.Cipher.sm4CBC, .sm4GCM] {
+            let name = cipher == .sm4CBC ? "cbc" : "gcm"
+            let mismatch: GM.Cipher = cipher == .sm4CBC ? .sm4GCM : .sm4CBC
+            let envelope = try GM.seal(bytes, for: [recipient, certificate], cipher: cipher)
+            try save(envelope, name)
+            let opened = try GM.open(envelope, with: receiver, cipher: cipher)
+            precondition(opened == bytes)
+            precondition((try? GM.open(envelope, with: receiver, cipher: mismatch)) == nil)
+            if cipher == .sm4CBC { precondition((try? GM.open(envelope, with: receiver)) == nil) }
+            let value = try GM.signAndSeal(bytes, using: signer, for: [recipient], cipher: cipher)
+            try save(value, "combined-" + name)
+            let plain = try GM.openAndVerify(value, with: receiver, certificate: certificate, cipher: cipher)
+            precondition(plain == bytes)
+            precondition((try? GM.open(value, with: receiver, cipher: cipher)) == nil)
+            precondition((try? GM.openAndVerify(value, with: sender, certificate: certificate, cipher: cipher)) == nil)
+            precondition((try? GM.openAndVerify(value, with: receiver, certificate: recipient, cipher: cipher)) == nil)
+            // Both profiles put the IV and a short DER header between the
+            // algorithm OID and the payload. Flip a byte well inside the ciphertext.
+            let oid = Data([6, 8, 42, 129, 28, 207, 85, 1, 104, cipher == .sm4CBC ? 2 : 8])
+            var altered = value
+            precondition(bytes.count > 128)
+            altered[altered.range(of: oid)!.upperBound + 64] ^= 1
+            for bad in [altered, modified(value), value + Data([0]), envelope, Data(value.dropLast())] {
+                precondition((try? GM.openAndVerify(bad, with: receiver, certificate: certificate, cipher: cipher)) == nil)
+            }
+            if crossCheck {
+                let first = try GM.open(read(name), with: receiver, cipher: cipher)
+                let second = try GM.openAndVerify(read("combined-" + name), with: receiver,
+                                                  certificate: certificate, cipher: cipher)
+                precondition(first == bytes && second == bytes)
+            }
+            for size in [0, 1, 15, 16, 17, 32] {
+                let input = Data(repeating: 42, count: size)
+                let multi = try GM.signAndSeal(input, using: signer, for: [certificate, recipient], cipher: cipher)
+                for key in [receiver, sender] {
+                    let output = try GM.openAndVerify(multi, with: key, certificate: certificate, cipher: cipher)
+                    precondition(output == input)
+                }
+            }
+        }
+        print("Verified GM SignedData, SignedAndEnvelopedData, SM4-CBC and SM4-GCM")
+    }
+
     @MainActor static func main() throws {
         let dir = URL(fileURLWithPath: CommandLine.arguments[1])
         func read(_ name: String) throws -> Data { try Data(contentsOf: dir.appendingPathComponent(name)) }
@@ -84,6 +167,8 @@ import Security
         precondition(!PDFSM2Signer.verify(detached + Data([10]), certificate: cert))
         precondition(PDFDocument(data: detached)?.pageCount == source.pageCount)
         try detached.write(to: dir.appendingPathComponent("sm2.pdf"))
+        try checkContainers(original, directory: dir, signer: signer, certificate: cert,
+                            recipient: second, receiver: other, sender: identity)
         let external = try PDFGMEnvelope.open(read("external-gm.der"), with: identity)
         precondition(external == original)
         let empty = try PDFGMEnvelope.seal(Data(), for: [cert])
@@ -301,6 +386,15 @@ import Security
                 precondition(reopenedGM.unlock(withRecipientIdentities: [identity]) && reopenedGM.pageCount == doc.pageCount)
                 let signedBook = reopenedGM.dataRepresentation(options: [sign: signer])!
                 precondition(PDFSM2Signer.verify(signedBook, certificate: cert))
+                let signedContainer = try PDFGMEnvelope.sign(signedBook, using: signer)
+                let verified = try PDFGMEnvelope.verify(signedContainer, certificate: cert)
+                precondition(verified == signedBook)
+                for mode in [PDFGMEnvelope.Cipher.sm4CBC, .sm4GCM] {
+                    let combined = try PDFGMEnvelope.signAndSeal(verified, using: signer, for: [second], cipher: mode)
+                    let restored = try PDFGMEnvelope.openAndVerify(combined, with: other, certificate: cert, cipher: mode)
+                    precondition(restored == signedBook)
+                }
+                print("Verified signed and combined GM containers", name, doc.pageCount)
                 let wrapped = try PDFGMEnvelope.seal(signedBook, for: [cert])
                 let unwrapped = try PDFGMEnvelope.open(wrapped, with: identity)
                 let book = PDFDocument(data: unwrapped)!

@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from asn1crypto import cms, core, x509 as asn1
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import hashes, padding as symmetric_padding, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from pyhanko.pdf_utils import crypt, embed, generic, reader, writer
 from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
@@ -36,8 +36,13 @@ def extended_certificates(directory):
         run("genpkey", "-algorithm", algorithm, "-out", label + ".pem")
         run("pkcs8", "-topk8", "-nocrypt", "-in", label + ".pem", "-outform", "DER", "-out", label + ".der")
         run("pkey", "-in", label + ".pem", "-pubout", "-out", label + ".pub")
-        cert = run("x509", "-new", "-force_pubkey", label + ".pub", "-CA", "a.cer", "-CAkey", "a.der",
-                   "-subj", "/CN=PDF " + algorithm, "-outform", "DER")
+        if label == "t":
+            # gmsm selects the SM2 key transport OID from the certificate signature.
+            cert = run("req", "-new", "-x509", "-sm3", "-key", "t.pem", "-subj", "/CN=GM recipient",
+                       "-outform", "DER")
+        else:
+            cert = run("x509", "-new", "-force_pubkey", label + ".pub", "-CA", "a.cer", "-CAkey", "a.der",
+                       "-subj", "/CN=PDF " + algorithm, "-outform", "DER")
         (directory / (label + ".cer")).write_bytes(cert)
         yield asn1.Certificate.load(cert)
 
@@ -271,7 +276,7 @@ def gm_fixture(directory, data):
     }}).dump()
 
 
-def verify_gm(directory):
+def verify_gm(directory, original):
     for name in ("sm2.pdf", "sm2-sm4.pdf"):
         data = (directory / name).read_bytes()
         match = re.search(rb"/ByteRange \[0 (\d+) (\d+) (\d+) *\] /Contents (<[0-9A-F]+>)", data)
@@ -293,7 +298,7 @@ def verify_gm(directory):
         cipher = Cipher(algorithms.SM4(key), modes.GCM(data[:12], data[-16:])).decryptor()
         return cipher.update(data[12:-16]) + cipher.finalize()
 
-    def unwrap(data):
+    def unwrap(data, *, cbc=False):
         info = GMContent.load(data, strict=True)
         assert info["content_type"].dotted == "1.2.156.10197.6.1.4.2.3"
         envelope = info["content"]
@@ -304,11 +309,20 @@ def verify_gm(directory):
         content = envelope["encrypted_content_info"]
         assert content["content_type"].dotted == "1.2.156.10197.6.1.4.2.1"
         algorithm = content["content_encryption_algorithm"]
+        if cbc:
+            assert algorithm["algorithm"].dotted == "1.2.156.10197.1.104.2"
+            iv = core.OctetString.load(algorithm["parameters"].dump()).native
+            decoder = Cipher(algorithms.SM4(key), modes.CBC(iv)).decryptor()
+            unpad = symmetric_padding.PKCS7(128).unpadder()
+            padded = decoder.update(content["encrypted_content"].native) + decoder.finalize()
+            return unpad.update(padded) + unpad.finalize()
         assert algorithm["algorithm"].dotted == "1.2.156.10197.1.104.8"
         params = core.Sequence.load(algorithm["parameters"].dump())
         assert params[1].native == 16
         return decrypt(key, params[0].native + content["encrypted_content"].native)
 
+    assert unwrap((directory / "swift-cbc.der").read_bytes(), cbc=True) == original
+    assert unwrap((directory / "swift-gcm.der").read_bytes()) == original
     assert unwrap((directory / "gm.der").read_bytes()) == (directory / "sm2.pdf").read_bytes()
     raw = (directory / "sm4.pdf").read_bytes()
     assert b"/Synomancer.SM4GCM" in raw
@@ -363,8 +377,13 @@ def main():
         field = f"/Size {size}".encode()
         assert wrapper.count(field) == 1 and len(str(size)) == len(str(size + 1))
         (directory / "damaged.pdf").write_bytes(wrapper.replace(field, f"/Size {size + 1}".encode()))
+        interop = os.getenv("PDF_GM_INTEROP")
+        if interop:
+            subprocess.run([Path(interop).resolve(), "generate", source.resolve()], cwd=directory, check=True)
         subprocess.run([client, directory, source, *inputs, "damaged"], check=True)
-        verify_gm(directory)
+        if interop:
+            subprocess.run([Path(interop).resolve(), "verify", source.resolve()], cwd=directory, check=True)
+        verify_gm(directory, source.read_bytes())
         for label in ("a", "b"):
             credential = SimpleEnvelopeKeyDecrypter.load(directory / f"{label}.der", directory / f"{label}.cer")
             assert credential
