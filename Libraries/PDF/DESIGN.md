@@ -50,7 +50,24 @@
 
 旧 [导航视图](../../Applications/Synomancer/Reader/ReaderPDFNavigation.swift) 继承系统 `PDFView`，旧 [批注适配器](../../Applications/Synomancer/Reader/ReaderPDFKitAnnotations.swift) 定义了九个 `PDFAnnotation` 子类。PDFViewer 和 PDFCore 已分别开放顶层原生 `PDFView` 与 `PDFAnnotation` 的继承及绘制重写。另有 [PDFTaggedSelection](../../Tests/PDFKitAdapters/PDFTaggedSelection.swift)、[PDFViewportRestoring 和 PDFPageBuffer](../../Tests/PDFKitAdapters/PDFPageBuffer.swift) 属于项目内部对照代码。迁移应分别处理这些依赖，避免把测试适配器引回宿主。
 
-13 份文件均已移除系统 PDFKit 导入。打印复用 ReaderPDFPrinting 的协议实现。文档级回归覆盖跨页链接随插入、重排及删除的变化，以及表单会话只读限制。编译清单与二进制依赖检查无法证明所有入口的交互行为，还需单独验证窗口、书库快照和保存重开。
+13 份文件均已移除系统 PDFKit 导入。打印复用 ReaderPDFPrinting 的协议实现。核对正式构建时，分别检查 macOS 与 iPad 的 SwiftFileList、主程序及嵌套可执行文件。书库测试目标仍包含对照适配器，不能用它的链接结果代替正式应用审计。
+
+#### 迁移验证记录
+
+下表按文件列出已验证的行为和范围。用例名对应 [ReaderLibraryTests](../../Tests/ReaderLibraryTests.swift) 的 `--pdf-` 参数。macOS 的独立验证另由 `python3 Scripts/build.py pdf` 执行，覆盖三本样书共 352 页。iPad 只编译。
+
+| 文件（省略 ReaderPDF 前缀） | 验证依据与范围 |
+| --- | --- |
+| PageContent、Editing | `editing-gaps`、`group`、`grid-library` 和 `insertion` 核对重叠链接、分组撤销、涂黑、插页与目录目标。重排允许保留命名引用，核对解析后的页和视图参数。 |
+| WordSelection、KitSelection | `label-selection`、`list-copy`、`citation-books` 与 `recognition` 核对重印去重、跨栏引用、中英文识别范围与换行。 |
+| Speech | `narration` 和 `independent-narration` 核对朗读分段、图页跳过、扫描页与文字选区。 |
+| KitAnnotations | `annotation-snapshots`、`original-drawings`、`native-import` 和 `annotation-extras` 核对签名、旧墨迹、图章、引线、重名批注和审阅链。越过边框的旧墨迹由输入文件提供，保留新建墨迹的边界校验。 |
+| TextLayer | `body-text`、`outline`、`save` 和 `calculated-form` 核对正文编辑、交叉引用流样书的目录增量保存、书库冲突和表单重开。 |
+| Replay、Navigation | 两个平台对 Replay 原文件执行 Swift 6 类型检查。macOS 的 `opening`、`confirmed-navigation`、`search-document`、`vertical-paging` 和 `zoom-viewport` 验证窗口定位、取消、跨页搜索、连续翻页与缩放锚点。 |
+| PanZoom、TrackpadSlide | `zoom-viewport` 覆盖主视图接收浮窗目标的路径。`previews` 检查四种旋转、偏移裁切、Retina 像素和托管批注前景。实体触控板手势与浮窗拖动仍需界面验收。 |
+| IPadContentEditor、View | 以正式编译清单和入口检查为准。独立 Metal 窗口覆盖四种显示模式、双视图与密集批注缩放。宿主菜单、另存为面板和 Pencil 交互不在该窗口测试范围内。 |
+
+本次分批运行的 36 个书库 PDF 测试入口均通过。其中 `print` 单独复测。测试用 qpdf 给已保存的副本设置密码与打印权限，再核对 150 和 300 DPI 的受限打印、禁止打印、旋转裁切和墨迹可见性。三本样书逐页核对打印尺寸并比较原件字节。PDFCore 仍拒绝写出带密码或权限选项的新文件。
 
 ### 自定义批注的原生扩展方案
 
