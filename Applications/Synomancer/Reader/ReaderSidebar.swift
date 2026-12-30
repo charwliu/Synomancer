@@ -189,9 +189,22 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     #endif
 
     private var width: CGFloat { size.width }
+    #if os(iOS)
+    @State private var portraitViewport: Bool?
+    #endif
+
+    private var docksAIBelowReader: Bool {
+        #if os(iOS)
+        section == .ai && UIDevice.current.userInterfaceIdiom == .pad
+            && (portraitViewport ?? (size.height > size.width))
+        #else
+        false
+        #endif
+    }
+
     private var usesLandscapeAIWidth: Bool {
         #if os(iOS)
-        section == .ai && UIDevice.current.userInterfaceIdiom == .pad && size.width > size.height
+        section == .ai && UIDevice.current.userInterfaceIdiom == .pad && !docksAIBelowReader
         #else
         false
         #endif
@@ -352,6 +365,14 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.layoutDirection, .leftToRight)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+        #if os(iOS)
+        // Measure orientation without the keyboard, but divide the space above it.
+        .background {
+            Color.clear
+                .onGeometryChange(for: Bool.self) { $0.size.height > $0.size.width } action: { portraitViewport = $0 }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+        }
+        #endif
         #if os(macOS)
         .preference(key: ReaderPDFSplitToolbar.self, value: publishesSplitToolbar && usesSharedPDFToolbar
                     && placesDocumentToolbarAboveColumns && isVisible
@@ -447,7 +468,13 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     #endif
 
     private var readerAndPanels: some View {
-        HStack(spacing: 0) {
+        #if os(iOS)
+        // Keep the reader and conversation alive when rotating the iPad.
+        let layout = docksAIBelowReader ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        #else
+        let layout = HStackLayout(spacing: 0)
+        #endif
+        return layout {
             readerColumn
                 .environment(\.layoutDirection, layoutDirection)
                 .accessibilityHidden((showsPublicationNavigator && !usesPublicationPopovers) || showsPublicationSearch)
@@ -855,10 +882,14 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     private func regularPanelColumn(_ current: ReaderSidebarSection, leading: Bool) -> some View {
         // Center the grip on the panel edge so the divider and both hit-test halves share one boundary.
         let column = HStack(spacing: -resizeHandleOverlap) {
-            if !leading { resizeHandle(leading: false) }
+            if !leading && !docksAIBelowReader { resizeHandle(leading: false) }
             panelView(current, close: { section = nil },
-                      showsSections: showsPanelSections(current))
-                .frame(width: sidebarWidth)
+                      showsSections: showsPanelSections(current), compact: docksAIBelowReader ? false : nil)
+                .frame(width: docksAIBelowReader ? nil : sidebarWidth,
+                       height: docksAIBelowReader ? size.height / 3 : nil)
+                .overlay(alignment: .top) {
+                    if docksAIBelowReader { Divider() }
+                }
             if leading { resizeHandle(leading: true) }
         }
         if current == .ai, publicationTitle != nil, usesFullReader {
