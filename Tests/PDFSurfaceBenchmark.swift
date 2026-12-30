@@ -4,6 +4,8 @@
 // Pass trace for GPU and presentation timestamps. Add pages for per-page
 // spread and zoom timings. Use serial for the spread control or baseline
 // to retain the normal scroll margin when shrinking a spread.
+// Add pan to move 16 points immediately after zoom, previous to redraw
+// the whole window on a miss. Compare font changes with separate builds.
 import Foundation
 import MetalKit
 @_spi(PDFRendering) import PDFCore
@@ -135,6 +137,56 @@ func prepare() throws -> Data {
         draws += 1
     }
 }
+// Check the seam with real CID ink as well as the solid-color geometry tests.
+// Run after the last timed step so readback never enters the latency sample.
+@MainActor func verifyPan(_ data: Data) async throws {
+    let doc = try PDFMetalDocument(data: data)
+    let size = CGSize(width: 656, height: 256)
+    func page(_ n: Int, _ y: Int, _ side: Int) -> ScreenPage {
+        let x = n == 1 ? 320 - side : 336
+        let frame = CGRect(x: x, y: -y, width: side, height: side)
+        let visible = CGRect(origin: .zero, size: size).intersection(frame)
+            .offsetBy(dx: -frame.minX, dy: -frame.minY)
+        return ScreenPage(number: n, box: .mediaBox, rotation: 0, frame: frame, visible: visible)
+    }
+    let first = ScreenPage(number: 1, box: .mediaBox, rotation: 0,
+                           frame: CGRect(x: -880, y: -400, width: 1536, height: 1536),
+                           visible: CGRect(x: 880, y: 400, width: 656, height: 256))
+    let old = try await ScreenFrame.render([first], size: size, document: doc, previous: nil)
+    let frame = try await ScreenFrame.render([page(1, 200, 768), page(2, 200, 768)],
+                                             size: size, document: doc, previous: old)
+    let pages = [page(1, 248, 768), page(2, 248, 768)]
+    let pan = try await ScreenFrame.render(pages, size: size, document: doc, previous: frame)
+    let reference = try await ScreenFrame.render(pages, size: size, document: doc, previous: nil, serial: true)
+    guard pan.windows[1]?.tiles.count == 2, reference.windows.count == 2,
+          pan.windows[1]?.tiles.first?.texture === frame.windows[1]?.tiles.first?.texture,
+          let device = MTLCreateSystemDefaultDevice() else { exit(17) }
+    let engine = try ScreenCompositor(device: device)
+    let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
+                                                              width: 656, height: 256, mipmapped: false)
+    descriptor.storageMode = .shared
+    descriptor.usage = [.renderTarget, .shaderWrite]
+    func pixels(_ f: ScreenFrame) async throws -> [UInt32] {
+        guard let texture = device.makeTexture(descriptor: descriptor) else { exit(18) }
+        let command = try engine.encode(f, into: texture)
+        await withCheckedContinuation { continuation in
+            command.addCompletedHandler { _ in continuation.resume() }
+            command.commit()
+        }
+        guard command.status == .completed else { exit(19) }
+        var output = [UInt32](repeating: 0, count: 656 * 256)
+        output.withUnsafeMutableBytes {
+            texture.getBytes($0.baseAddress!, bytesPerRow: 656 * 4, from: MTLRegionMake2D(0, 0, 656, 256), mipmapLevel: 0)
+        }
+        return output
+    }
+    let actual = try await pixels(pan)
+    let expected = try await pixels(reference)
+    let bad = actual.indices.filter { actual[$0] != expected[$0] }.count
+    print("CIDPAN", bad)
+    guard bad == 0 else { exit(20) }
+}
+
 @MainActor func runView(_ view: QAView) async throws {
     let tracing = CommandLine.arguments.contains("trace")
     #if os(macOS)
@@ -245,6 +297,26 @@ func prepare() throws -> Data {
     try await step("zoom") { view.scaleFactor = 0.4 }
     view.metalSurface?.pageProbe = nil
     view.metalSurface?.trimZoomOverscan = true
+    if CommandLine.arguments.contains("pan") {
+        view.metalSurface?.extendZoomWindow = !CommandLine.arguments.contains("previous")
+        #if os(macOS)
+            guard let scroll = view.documentView?.enclosingScrollView else { exit(16) }
+            let initial = scroll.contentView.bounds.origin
+            func pan(_ y: CGFloat) {
+                scroll.contentView.scroll(to: CGPoint(x: initial.x, y: initial.y + y))
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }
+        #else
+            guard let scroll = view.documentView?.superview as? UIScrollView else { exit(16) }
+            let initial = scroll.contentOffset
+            func pan(_ y: CGFloat) {
+                scroll.setContentOffset(CGPoint(x: initial.x, y: initial.y + y), animated: false)
+            }
+        #endif
+        try await step("pan") { pan(16) }
+        try await step("return") { pan(0) }
+        view.metalSurface?.extendZoomWindow = true
+    }
     try await step("burst") { for i in 1...15 { view.scaleFactor = 0.35 + CGFloat(i) * 0.02 } }
     do {
         let prior = view.metalSurface!.submitted
@@ -268,6 +340,7 @@ func prepare() throws -> Data {
         view.pageDisplayBackend = .bitmap
         guard view.draws == 0, !view.metalSurface!.isHidden else { exit(7) }
     }
+    if CommandLine.arguments.contains("pan") { try await verifyPan(bytes) }
     print("POOL", (view.metalSurface?.layer as? CAMetalLayer)?.maximumDrawableCount ?? 0)
     print("PASS", footprint())
 }

@@ -40,6 +40,7 @@ final class PageFont {
     let metrics: FontMetrics
     private(set) var readingFace: ReadingFace
     var outlineBytes = 0
+    fileprivate static let windowBoundCost = 96
     fileprivate(set) var windowExtentRejects = 0
     // Same resolved CID and darkening bit as the outline cache. Bound both
     // caches together so a page of distinct glyphs cannot grow either forever.
@@ -540,7 +541,12 @@ final class PageFont {
 
     func store(_ key: Int, _ glyph: GlyphID, _ outline: [PathElement2D]) {
         let cost = outline.capacity * MemoryLayout<PathElement2D>.stride + 64
-        if outlineBytes + cost <= 1 << 20, outlines[key] == nil {
+        // A fitted page can fill the cache with paths before the first zoom.
+        // Leave room for cheap rejection of offscreen CIDs at later scales.
+        // The reservation shrinks as bounds enter the same 1 MiB budget.
+        let reserve = simple || subfonts != nil || type3 != nil ? 0
+            : max(0, 4096 - windowBounds.count) * Self.windowBoundCost
+        if outlineBytes + cost <= (1 << 20) - reserve, outlines[key] == nil {
             outlineBytes += cost
             outlines[key] = (glyph, outline)
         }
@@ -719,8 +725,8 @@ final class WindowCID {
     private func remember(_ box: CGRect, for key: Int) {
         let font = batch.font
         if font.windowBounds[key] == nil {
-            guard font.outlineBytes + 96 <= 1 << 20 else { return }
-            font.outlineBytes += 96
+            guard font.outlineBytes + PageFont.windowBoundCost <= 1 << 20 else { return }
+            font.outlineBytes += PageFont.windowBoundCost
         }
         font.windowBounds[key] = box
     }

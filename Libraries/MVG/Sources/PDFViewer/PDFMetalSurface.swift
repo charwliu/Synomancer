@@ -46,6 +46,15 @@ struct ScreenFrame: Sendable {
         }
     }
 
+    // preview() has already filtered revisions, boxes and rotations.
+    func coversSpread(_ requested: [ScreenPage]) -> Bool {
+        guard isPreview, pages.count > 1, pages == requested, windows.count == pages.count else { return false }
+        return pages.allSatisfy { page in
+            guard let window = windows[page.number] else { return false }
+            return window.pageSize == page.frame.size && window.coverage.contains(page.visible)
+        }
+    }
+
     /// Keep only the intersection between the old raster and the new view.
     /// In particular, never reuse another page's texture as a zoom preview.
     func preview(_ pages: [ScreenPage], size: CGSize) -> Self {
@@ -90,7 +99,8 @@ struct ScreenFrame: Sendable {
 
     static func render(_ pages: [ScreenPage], size: CGSize, document: PDFMetalDocument,
                        previous: ScreenFrame?, limit: Int = 96 << 20, serial: Bool = false,
-                       trimOverscan: Bool = true, probe: PageProbe? = nil) async throws -> Self {
+                       trimOverscan: Bool = true, extendTrimmed: Bool = true,
+                       probe: PageProbe? = nil) async throws -> Self {
         var windows = [Int: Window]()
         var bytes = 0
         #if os(macOS)
@@ -163,7 +173,8 @@ struct ScreenFrame: Sendable {
                     let start = probe == nil ? 0 : CACurrentMediaTime()
                     let result = try await renderer.screenViewport(page: page.number, box: page.box,
                         rotation: page.rotation, pixels: pixels, visible: visible,
-                        previous: previous?.windows[page.number], mode: page.mode, tileLimit: edge) {
+                        previous: previous?.windows[page.number], mode: page.mode, tileLimit: edge,
+                        extendTrimmed: extendTrimmed) {
                         probe?(page.number, .prepared, start, CACurrentMediaTime())
                     }
                     probe?(page.number, .completed, start, CACurrentMediaTime())
@@ -369,6 +380,7 @@ final class PDFMetalSurface: MTKView {
     var pageProbe: ScreenFrame.PageProbe?
     var serialSpreads = false
     var trimZoomOverscan = true
+    var extendZoomWindow = true
     private var requestedAt = 0.0
     private var readyAt = 0.0
 
@@ -455,6 +467,16 @@ final class PDFMetalSurface: MTKView {
         pending = cached?.preview(pages, size: size)
         let zoom = attached && pending?.isZoomPreview == true
         active = Set(pages.map(\.number))
+        // No second drawable is needed when every visible pixel is already
+        // available at the requested resolution. Present this frame once.
+        if extendZoomWindow, spread, var frame = pending, frame.coversSpread(pages) {
+            frame.isPreview = false
+            cached = frame
+            pending = frame
+            if observe != nil { readyAt = CACurrentMediaTime() }
+            requestDisplay()
+            return
+        }
         // Across disjoint spreads, submit a transparent preview instead of
         // detaching the layer. The paper below stays visible, and no old
         // page is sampled at a new position.
@@ -468,6 +490,7 @@ final class PDFMetalSurface: MTKView {
         let token = generation
         let old = cached
         let trim = trimZoomOverscan
+        let extend = extendZoomWindow
         let serial = serialSpreads
         let probe = pageProbe
         if setup == nil {
@@ -488,7 +511,8 @@ final class PDFMetalSurface: MTKView {
                 guard !Task.isCancelled, self?.generation == token else { return }
                 self?.compositor = output
                 let result = try await ScreenFrame.render(pages, size: size, document: doc, previous: old,
-                                                         serial: serial, trimOverscan: trim, probe: probe)
+                                                         serial: serial, trimOverscan: trim,
+                                                         extendTrimmed: extend, probe: probe)
                 guard let self, self.generation == token, !Task.isCancelled else { return }
                 if self.observe != nil { self.readyAt = CACurrentMediaTime() }
                 if result.windows.count != pages.count { self.requested = [] }
@@ -564,8 +588,13 @@ final class PDFMetalSurface: MTKView {
         pending = nil
         // Leave room for the displayed drawable. A two-buffer layer may
         // otherwise block the main thread in currentDrawable.
-        let zoom = frame.isZoomPreview && drawable.layer.maximumDrawableCount >= 3
-        let id = submissions.begin(zoomPreview: zoom ? token : nil)
+        // When panning the same spread, a reused window or a narrow strip
+        // can be ready well before the preview reaches the display.
+        let pan = extendZoomWindow && frame.isPreview && frame.pages.count > 1 &&
+            frame.pages.count == requested.count && frame.pages.count == frame.windows.count &&
+            frame.pages.allSatisfy { frame.windows[$0.number]?.pageSize == $0.frame.size }
+        let overlap = (frame.isZoomPreview || pan) && drawable.layer.maximumDrawableCount >= 3
+        let id = submissions.begin(zoomPreview: overlap ? token : nil)
         let observer = observe
         if let observer {
             let request = requestedAt, ready = readyAt, commit = CACurrentMediaTime()

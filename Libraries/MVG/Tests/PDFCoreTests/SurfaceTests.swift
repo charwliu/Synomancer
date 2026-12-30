@@ -204,8 +204,38 @@ final class SurfaceTests: XCTestCase {
         let outside = try await ScreenFrame.render(pages(209), size: size, document: doc, previous: pan)
         let tile = try XCTUnwrap(window.tiles.first)
         XCTAssertTrue(pan.windows[1]?.tiles.first?.texture === tile.texture)
-        XCTAssertFalse(outside.windows[1]?.tiles.first?.texture === tile.texture)
-        for (candidate, offset) in [(frame, 200), (normal, 200), (pan, 208), (outside, 209)] {
+        XCTAssertTrue(frame.preview(pages(208), size: size).coversSpread(pages(208)))
+        XCTAssertFalse(frame.preview(pages(209), size: size).coversSpread(pages(209)))
+        XCTAssertTrue(outside.preview(pages(200), size: size).coversSpread(pages(200)))
+        let extended = try XCTUnwrap(outside.windows[1])
+        XCTAssertEqual(extended.tiles.count, 2)
+        XCTAssertTrue(extended.tiles.first?.texture === tile.texture)
+        XCTAssertEqual(extended.tiles.last?.region.height, 64)
+        let further = try await ScreenFrame.render(pages(272), size: size, document: doc, previous: outside)
+        XCTAssertTrue(further.windows[1]?.tiles.last?.texture === extended.tiles.last?.texture)
+        let beyond = try await ScreenFrame.render(pages(273), size: size, document: doc, previous: further)
+        XCTAssertFalse(beyond.windows[1]?.tiles.first?.texture === tile.texture)
+        let up = try await ScreenFrame.render(pages(160), size: size, document: doc, previous: frame)
+        XCTAssertTrue(up.windows[1]?.tiles.first?.texture === tile.texture)
+        XCTAssertEqual(up.windows[1]?.tiles.count, 2)
+        // Moving left exposes one vertical strip. A diagonal miss needs
+        // two edges, so it must replace the window without leaving a hole.
+        for y in [200, 160] {
+            let left = ScreenPage(number: 1, box: .mediaBox, rotation: 0,
+                                  frame: CGRect(x: -416, y: -y, width: 768, height: 640),
+                                  visible: CGRect(x: 416, y: y, width: 320, height: 256))
+            let shifted = try await ScreenFrame.render([left], size: CGSize(width: 320, height: 256),
+                                                       document: doc, previous: frame)
+            XCTAssertEqual(shifted.windows[1]?.tiles.count, y == 200 ? 2 : 1)
+            XCTAssertEqual(shifted.windows[1]?.tiles.first?.texture === tile.texture, y == 200)
+            let image = try await pixels(shifted)
+            for i in image.indices {
+                let blue = i % 320 < 288 && i / 320 + y >= 240
+                guard image[i] == (blue ? 0xff0000ff : 0xffffffff) else { return XCTFail("Pan mismatch at pixel \(i)") }
+            }
+        }
+        for (candidate, offset) in [(frame, 200), (normal, 200), (pan, 208), (outside, 209),
+                                    (further, 272), (beyond, 273), (up, 160)] {
             let result = try await pixels(candidate)
             for i in result.indices {
                 let x = i % 656, y = i / 656 + offset

@@ -14,6 +14,7 @@ extension PDFMetalDocument {
         fileprivate var mode: AnnotationMode = .screen
         public let coverage: CGRect
         package var pageSize: CGSize { pixels }
+        fileprivate var trimmed = false
         public let tiles: [PDFReplayTile]
 
         // Use the same intersections for the screen blit and CPU readback tests.
@@ -80,7 +81,8 @@ extension PDFMetalDocument {
             let tile = try await self.submit(work)
             MVGFrameTrace.current?.viewportReady()
             return Viewport(owner: self, page: page, box: box, rotation: rotation,
-                            pixels: pixels, coverage: area, tiles: [tile])
+                            pixels: pixels, coverage: area,
+                            trimmed: area != Self.viewportCoverage(pixels: pixels, visible: visible), tiles: [tile])
         }
     }
 
@@ -93,9 +95,26 @@ extension PDFMetalDocument {
                                  visible: visible, previous: previous, mode: .screen)
     }
 
+    private nonisolated static func panStrip(_ old: CGRect, visible: CGRect, limit: CGRect) -> CGRect? {
+        guard old.intersects(visible), !old.contains(visible) else { return nil }
+        let needed = old.union(visible)
+        guard needed.width - old.width <= 64, needed.height - old.height <= 64 else { return nil }
+        let strip: CGRect
+        if needed.width == old.width {
+            let y = visible.minY < old.minY ? old.minY - 64 : old.maxY
+            strip = CGRect(x: old.minX, y: y, width: old.width, height: 64)
+        } else if needed.height == old.height {
+            let x = visible.minX < old.minX ? old.minX - 64 : old.maxX
+            strip = CGRect(x: x, y: old.minY, width: 64, height: old.height)
+        } else { return nil }
+        let clipped = strip.intersection(limit)
+        return old.union(clipped).contains(visible) ? clipped : nil
+    }
+
     package func screenViewport(page: Int, box: CGPDFBox, rotation: Int32, pixels: CGSize,
                                 visible: CGRect, previous: Viewport?, mode: AnnotationMode,
-                                tileLimit: Int? = nil, prepared: (@Sendable () -> Void)? = nil) async throws -> Viewport {
+                                tileLimit: Int? = nil, extendTrimmed: Bool = true,
+                                prepared: (@Sendable () -> Void)? = nil) async throws -> Viewport {
         try Task.checkCancellation()
         let bounds = CGRect(origin: .zero, size: pixels)
         guard pixels.width > 0, pixels.height > 0, max(pixels.width, pixels.height) < 1e7,
@@ -111,6 +130,19 @@ extension PDFMetalDocument {
         if tileLimit == nil, let previous, previous.mode == mode, previous.owner === self, previous.page == page, previous.box == box,
            previous.rotation == rotation, previous.pixels == pixels {
             if previous.coverage.contains(grid ? area : visible) { return previous }
+            // Extend a tight zoom window once. Keep a single non-overlapping
+            // strip; a diagonal move or another miss returns to normal coverage.
+            if extendTrimmed, previous.trimmed, !grid, area.contains(previous.coverage),
+               let strip = Self.panStrip(previous.coverage, visible: visible, limit: area) {
+                let work = try await preparePage(page: page, box: box, rotation: rotation,
+                                                 pixels: pixels, region: strip, annotations: mode,
+                                                 displayZoom: nil, coverage: strip)
+                prepared?()
+                let tile = try await submit(work)
+                MVGFrameTrace.current?.viewportReady()
+                return Viewport(owner: self, page: page, box: box, rotation: rotation, pixels: pixels,
+                                mode: mode, coverage: previous.coverage.union(strip), tiles: previous.tiles + [tile])
+            }
             for tile in previous.tiles {
                 retained[tile.region.y * Int(pixels.width) + tile.region.x] = tile
             }
