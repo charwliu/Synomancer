@@ -167,6 +167,7 @@ final class SceneBuilder {
     /// @brief 当前文档的 CSS 级联求值器。
     let cascade: CSSCascade
     private let hasSheets: Bool
+    private let hasStackRules: Bool
     private let rootStyle: CSSComputedStyle
     private let rootIsEmpty: Bool
     /// @brief 根场景视口矩形。
@@ -273,8 +274,9 @@ final class SceneBuilder {
     init(document: SVGDocument, cascade: CSSCascade, viewport: Size2D, inherited: CSSComputedStyle?,
          rootStyle: CSSComputedStyle, rootIsEmpty: Bool,
          text: (any SVGTextProvider)?, resources: [String: SVGResource], hasSheets: Bool,
-         conditions: SVGConditions) {
+         hasStackRules: Bool, conditions: SVGConditions) {
         self.hasSheets = hasSheets
+        self.hasStackRules = hasStackRules
         self.rootStyle = rootStyle
         self.rootIsEmpty = rootIsEmpty
         self.conditions = conditions
@@ -298,7 +300,7 @@ final class SceneBuilder {
     }
 
     /**
-     * @brief 显式迭代遍历栈帧，每个活跃祖先仅保留单个游标，与兄弟节点数量无关。
+     * @brief 显式迭代遍历栈帧，默认游标共享文档切片，层级逆序时保留重排后的索引。
      */
     private struct Frame {
         // Cache belongs to one parent instance, not its source node. A second
@@ -446,6 +448,36 @@ final class SceneBuilder {
                                              maxImageBytes: min(document.limits.decodedPixels, Int.max / 4) * 4)
         return SVGScene(viewport: viewport, stream: output.commands, nearestImages: nearestImages, resourceTable: resources,
                         regions: output.regions, labels: output.labels, surfaceLimit: document.limits.surfaceBytes, table: table)
+    }
+
+    // Tentative SVG stacking is local to a container. Sort before visiting so
+    // backdrop reads and reverse hit testing see the same order as painting.
+    private func childrenInPaintOrder(_ children: [Int], parent: CSSComputedStyle) throws -> ArraySlice<Int> {
+        guard children.count > 1, !output.clipping else { return children[...] }
+        // Each child will be charged by visit. Bound the prepass by that same budget.
+        guard children.count <= gradients.remaining else { throw SVGError.limitExceeded }
+        let tree = Tree(nodes: document.nodes)
+        var levels = [Int: Int]()
+        var previous = Int.min
+        var needsSort = false
+        for id in children {
+            let child = document.nodes[id]
+            guard Self.renderableElements.contains(child.name) else { continue }
+            var level = 0
+            if hasStackRules || child.attributes["style"] != nil || child.attributes["z-index"] != nil {
+                guard conditions.matches(child) else { continue }
+                let style = try cascade.svgStyle(for: id, in: tree, inheriting: parent)
+                if let token = style["z-index"]?.tokens {
+                    level = Int(token.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+                }
+            }
+            if level != 0 { levels[id] = level }
+            if level < previous { needsSort = true }
+            previous = level
+        }
+        guard needsSort else { return children[...] }
+        // Swift's stable sort preserves document order for auto and equal levels.
+        return children.sorted { levels[$0, default: 0] < levels[$1, default: 0] }[...]
     }
 
     /**
@@ -613,7 +645,7 @@ final class SceneBuilder {
         let child = SceneBuilder(document: owner.document, cascade: owner.cascade, viewport: owner.viewport.size,
                                  inherited: owner.gradients.inherited, rootStyle: owner.rootStyle,
                                  rootIsEmpty: owner.rootIsEmpty, text: text, resources: supplied,
-                                 hasSheets: owner.hasSheets, conditions: conditions)
+                                 hasSheets: owner.hasSheets, hasStackRules: owner.hasStackRules, conditions: conditions)
         child.ancestors = owner.ancestors
         child.expansionDepth = owner.expansionDepth
         child.importedPatterns = owner.importedPatterns
@@ -1011,7 +1043,7 @@ final class SceneBuilder {
         var scope = root, instances = chain
         switch node.name {
         case "svg", "symbol", "g", "a", "marker", "pattern", "mask", "clipPath":
-            children = node.children[...]
+            children = try childrenInPaintOrder(node.children, parent: style)
         case "switch":
             // Select before evaluating display or visibility on the child.
             for child in node.children {

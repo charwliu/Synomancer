@@ -341,3 +341,15 @@ extension CascadeTests {
         }
     }
 }
+
+extension CascadeTests {
+    func testSVGStackLevelCascade() throws {
+        let sheet = try cascade("section { z-index: 8 } p { z-index: -2; z-index: 4px }", profile: .svg)
+        let parent = try sheet.style(for: 1, in: Tree())
+        for (inline, level) in [("", "-2"), ("z-index: +5", "+5"), ("z-index: 1.5", "-2"),
+                                ("z-index: auto", "auto"), ("z-index: inherit", "8")] {
+            let style = try sheet.style(for: 3, in: Tree(inline: inline), inheriting: parent)
+            XCTAssertEqual(style["z-index"]?.tokens, level, inline)
+        }
+    }
+}

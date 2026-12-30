@@ -234,6 +234,13 @@ public struct SVGDocument: Sendable {
         let active = styles.filter { media.matches($0.media) }.map(\.sheet)
         let resolved = try resolvedSheets(sheets + active, resources: resources)
         let cascade = try CSSCascade(sheets: resolved, profile: .svg, viewport: size)
+        // Avoid a second selector pass for documents without stacking rules.
+        var hasStackRules = false
+        for sheet in resolved where !hasStackRules {
+            sheet.visitRules(viewport: size) { _, declarations, _ in
+                if declarations.contains(where: { $0.name == "z-index" }) { hasStackRules = true }
+            }
+        }
         let rootStyle = try cascade.svgStyle(for: 0, in: Tree(nodes: nodes), inheriting: inherited)
         var fontLengths: ShapeFontLengths?
         func rootLength(_ key: String, basis: Double) throws -> (used: Double?, intrinsic: Double?) {
@@ -265,6 +272,7 @@ public struct SVGDocument: Sendable {
         }
         return SceneBuilder(document: self, cascade: cascade, viewport: layoutSize, inherited: inherited,
                             rootStyle: rootStyle, rootIsEmpty: rootIsEmpty,
-                            text: text, resources: resources, hasSheets: !resolved.isEmpty, conditions: conditions)
+                            text: text, resources: resources, hasSheets: !resolved.isEmpty,
+                            hasStackRules: hasStackRules, conditions: conditions)
     }
 }

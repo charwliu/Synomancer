@@ -126,7 +126,7 @@ struct Tree: CSSElementTree {
 
     /// @brief 可参与 CSS 层叠的 SVG 表现属性名称集合。
     private static let properties: Set<String> = [
-        "display", "visibility", "pointer-events", "color", "opacity", "fill", "fill-opacity", "fill-rule",
+        "display", "visibility", "pointer-events", "z-index", "color", "opacity", "fill", "fill-opacity", "fill-rule",
         "stroke", "stroke-width", "stroke-opacity", "stroke-linejoin", "stroke-linecap", "stroke-miterlimit",
         "stroke-dasharray", "stroke-dashoffset", "vector-effect", "transform", "transform-origin", "transform-box", "font-size", "font-family",
         "white-space", "writing-mode", "font", "font-weight", "font-style", "font-stretch", "font-variation-settings",

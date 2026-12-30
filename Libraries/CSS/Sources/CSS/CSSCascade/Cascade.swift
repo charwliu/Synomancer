@@ -398,6 +398,9 @@ private enum Properties {
 
     static func invalidSVGValue(_ name: String, _ value: String) -> Bool {
         switch name {
+        case "z-index":
+            let token = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !CSSSyntax.wide(token) && token.lowercased() != "auto" && Int(token) == nil
         case "d":
             let token = value.trimmingCharacters(in: .whitespacesAndNewlines)
             if CSSSyntax.wide(token) || token.lowercased() == "none" { return false }

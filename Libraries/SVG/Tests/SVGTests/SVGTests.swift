@@ -1052,3 +1052,47 @@ extension SVGTests {
         }
     }
 }
+
+extension SVGTests {
+    func testSiblingStackLevelsAndHits() throws {
+        let drawing = try document("""
+        <svg width="64" height="32" style="--top: 3">
+          <style>
+            #top { z-index: var(--top) !important }
+            #low { z-index: -2; z-index: 1.5 }
+            rect:nth-of-type(3) { fill: blue }
+          </style>
+          <rect id="top" width="12" height="16" fill="red" style="z-index:-4"/>
+          <rect id="first" width="24" height="16" fill="lime"/>
+          <rect id="last" width="32" height="16" style="z-index:auto"/>
+          <rect id="low" width="48" height="16" fill="yellow"/>
+        </svg>
+        """).scene()
+        let colors = paths(drawing).compactMap { item -> SIMD4<Double>? in
+            if case .color(let color) = item.paint.fill { return color.channels }
+            return nil
+        }
+        XCTAssertEqual(colors, [.init(1, 1, 0, 1), .init(0, 1, 0, 1), .init(0, 0, 1, 1), .init(1, 0, 0, 1)])
+        for (x, id) in [(6, "top"), (18, "last"), (40, "low")] {
+            XCTAssertEqual(drawing.hitTest(.init(x: Double(x), y: 8))?.instance.node, id)
+        }
+    }
+
+    func testStackLevelsStayLocalToUseAndSwitch() throws {
+        let drawing = try document("""
+        <svg width="48" height="24">
+          <defs><g id="pair">
+            <rect id="inner" width="32" height="20" z-index="9"/>
+            <rect id="back" width="32" height="20"/>
+          </g></defs>
+          <switch z-index="1">
+            <rect id="chosen" width="12" height="20" z-index="2"/>
+            <rect id="ignored" width="32" height="20" z-index="-2"/>
+          </switch>
+          <use href="#pair"/>
+        </svg>
+        """).scene()
+        XCTAssertEqual(drawing.hitTest(.init(x: 6, y: 6))?.instance.node, "chosen")
+        XCTAssertEqual(drawing.hitTest(.init(x: 20, y: 6))?.instance.node, "inner")
+    }
+}

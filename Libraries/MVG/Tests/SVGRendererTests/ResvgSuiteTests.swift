@@ -5107,3 +5107,34 @@ extension ResvgSuiteTests {
         }
     }
 }
+
+extension ResvgSuiteTests {
+    func testSiblingStackLevelPixels() async throws {
+        let xml = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="48" height="32">
+          <g style="z-index:1" opacity=".6">
+            <rect x="4" y="4" width="24" height="16" fill="red"/>
+            <rect x="12" y="4" width="16" height="16" fill="red"/>
+          </g>
+          <rect x="16" y="12" width="24" height="16" fill="blue"/>
+          <rect x="8" y="8" width="24" height="16" fill="lime" style="z-index:-1"/>
+        </svg>
+        """
+        let scene = try SVGDocument(data: Data(xml.utf8), source: "levels.svg", limits: SVGLimits()).scene()
+        var stage = "record"
+        let pixels = try await metalPixels(scene, width: 48, height: 32, renderer: MVGRenderer(), stage: &stage)
+        var expected = [UInt8]()
+        for y in 0..<32 {
+            for x in 0..<48 {
+                let top = (4..<28).contains(x) && (4..<20).contains(y)
+                let middle = (16..<40).contains(x) && (12..<28).contains(y)
+                let bottom = (8..<32).contains(x) && (8..<24).contains(y)
+                let red: UInt8 = top ? 153 : 0
+                let rest = 255 - red
+                expected.append(contentsOf: [red, bottom && !middle ? rest : 0,
+                                             middle ? rest : 0, middle || bottom ? 255 : red])
+            }
+        }
+        XCTAssertTrue(pixels.elementsEqual(expected))
+    }
+}
