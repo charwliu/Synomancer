@@ -649,6 +649,31 @@ extension PageImageSourceTests {
                 }
             }
         }
+        // Cross the page-local reservation boundary with 129 distinct
+        // stamps, then reuse the first one at the same fractional phase.
+        // Compare the last pair against separately positioned single CIDs.
+        let initialCID = String(decoding: codes.prefix(4), as: UTF8.self)
+        let lastCID = String(decoding: codes[512..<516], as: UTF8.self)
+        let prefixRows = [0, 256].map { start in
+            "1 0 0 1 0 \(998 - start / 8) Tm <\(String(decoding: codes[start..<start + 256], as: UTF8.self))> Tj"
+        }.joined(separator: "\n")
+        let run = "BT /F 28 Tf 4 Tc\n\(prefixRows)\n1 0 0 1 0 934 Tm <\(lastCID)\(initialCID)> Tj ET"
+        let control = "BT /F 28 Tf 1 0 0 1 0 934 Tm <\(lastCID)> Tj 1 0 0 1 32 934 Tm <\(initialCID)> Tj ET"
+        let trace = MVGFrameTrace()
+        let packed = try PDFMetalDocument(data: document(nil, override: run))
+        let sheet = try await MVGFrameTrace.$current.withValue(trace) {
+            try await packed.render(page: 1, pixels: size)
+        }
+        XCTAssertEqual(trace.computedGlyphs, 129)
+        let pair = try PDFMetalDocument(data: document(nil, override: control))
+        let crop = CGRect(x: 0, y: 64, width: 64, height: 32)
+        let reference = try await pair.render(page: 1, pixels: size, region: crop)
+        var row = [UInt32](repeating: 0, count: 64 * 32)
+        var isolated = row
+        sheet.texture.getBytes(&row, bytesPerRow: 256, from: MTLRegionMake2D(0, 64, 64, 32), mipmapLevel: 0)
+        reference.texture.getBytes(&isolated, bytesPerRow: 256, from: MTLRegionMake2D(0, 0, 64, 32), mipmapLevel: 0)
+        XCTAssertTrue(isolated.contains { $0 != 0xffffffff })
+        XCTAssertNil(row.indices.first { row[$0] != isolated[$0] })
         // A clipped run with partially overlapping glyphs exercises the R8
         // source-over order. The full 2048 px canvas uses instanced drawing.
         let code = String(decoding: codes.prefix(4), as: UTF8.self)

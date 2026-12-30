@@ -212,6 +212,13 @@ final class AtlasBuilder {
             if x + w > Self.side { y += row; x = 0; row = 0 }
             guard y + h <= Self.side else { return false }
             index = stamps.count
+            // Reserve only temporary packing tables after 128 distinct outlines.
+            // The retained stamp array must still grow with actual usage.
+            if job != nil && index == 128 {
+                let target = min(1024, Self.side * Self.side / max(1, w * h))
+                slots.reserveCapacity(target)
+                jobs.reserveCapacity(target)
+            }
             slots[key] = index
             stamps.append(stamp)
             if let job { jobs.append(job) }
