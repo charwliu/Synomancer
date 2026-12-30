@@ -64,19 +64,38 @@ struct ScreenFrame: Sendable {
             && old.box == page.box && old.rotation == page.rotation
     }
 
+    static func canOverlap(_ pages: [ScreenPage], previous: ScreenFrame?, limit: Int,
+                           compact: Bool) -> Bool {
+        guard limit >= 96 << 20, (2...12).contains(pages.count) else { return false }
+        // On iPad limit overlap to the first transition from a single page.
+        // Keep zoom, scrolling and larger spreads on the existing reuse path.
+        if compact {
+            guard previous?.pages.count == 1,
+                  pages.reduce(CGFloat.zero, { $0 + $1.frame.width * $1.frame.height }) <= 2_097_152
+            else { return false }
+        }
+        return pages.allSatisfy {
+            $0.revision == nil && $0.mode == .screen && $0.frame.width * $0.frame.height <= 1_048_576 &&
+                previous?.windows[$0.number]?.pageSize != $0.frame.size
+        }
+    }
+
+    enum PageStage: String, Sendable { case prepared, completed }
+    typealias PageProbe = @Sendable (Int, PageStage, Double, Double) -> Void
+
     static func render(_ pages: [ScreenPage], size: CGSize, document: PDFMetalDocument,
-                       previous: ScreenFrame?, limit: Int = 96 << 20) async throws -> Self {
+                       previous: ScreenFrame?, limit: Int = 96 << 20, serial: Bool = false,
+                       probe: PageProbe? = nil) async throws -> Self {
         var windows = [Int: Window]()
         var bytes = 0
         #if os(macOS)
-        // Cold spreads only. Leave tile reuse, zoom grids and near-budget
-        // admission on the serial path. One preparation at a time preserves
-        // the document cache generation, even when GPU work overlaps.
-        // At most 48 MiB of nominal BGRA output. Charge actual allocations below.
-        if limit >= 96 << 20, pages.count > 1, pages.count <= 12, pages.allSatisfy({
-            $0.revision == nil && $0.mode == .screen && $0.frame.width * $0.frame.height <= 1_048_576 &&
-                previous?.windows[$0.number]?.pageSize != $0.frame.size
-        }) {
+        let compact = false
+        #else
+        let compact = true
+        #endif
+        // One preparation at a time preserves document cache generation.
+        // At most two outstanding submissions. Charge actual allocations below.
+        if !serial && canOverlap(pages, previous: previous, limit: limit, compact: compact) {
             try await withThrowingTaskGroup(of: (Int, Window?).self) { group in
                 var pending = 0
                 for page in pages {
@@ -86,10 +105,16 @@ struct ScreenFrame: Sendable {
                         pending -= 1
                     }
                     do {
+                        let start = probe == nil ? 0 : CACurrentMediaTime()
                         let draw = try await document.prepareSmallViewport(
                             page: page.number, box: page.box, rotation: page.rotation,
                             pixels: page.frame.size, visible: page.visible)
-                        group.addTask { (page.number, try? await draw()) }
+                        probe?(page.number, .prepared, start, CACurrentMediaTime())
+                        group.addTask {
+                            let result = try? await draw()
+                            if result != nil { probe?(page.number, .completed, start, CACurrentMediaTime()) }
+                            return (page.number, result)
+                        }
                         pending += 1
                     } catch {
                         try Task.checkCancellation()
@@ -107,7 +132,6 @@ struct ScreenFrame: Sendable {
                 else { windows.removeValue(forKey: page.number) }
             }
         }
-        #endif
         for page in pages where windows[page.number] == nil {
             try Task.checkCancellation()
             let renderer: PDFMetalDocument
@@ -130,9 +154,13 @@ struct ScreenFrame: Sendable {
                 let area = edge == nil ? PDFMetalDocument.viewportCoverage(pixels: pixels, visible: visible) : visible
                 guard area.width * area.height * 4 <= CGFloat(limit - bytes) else { continue }
                 do {
+                    let start = probe == nil ? 0 : CACurrentMediaTime()
                     let result = try await renderer.screenViewport(page: page.number, box: page.box,
                         rotation: page.rotation, pixels: pixels, visible: visible,
-                        previous: previous?.windows[page.number], mode: page.mode, tileLimit: edge)
+                        previous: previous?.windows[page.number], mode: page.mode, tileLimit: edge) {
+                        probe?(page.number, .prepared, start, CACurrentMediaTime())
+                    }
+                    probe?(page.number, .completed, start, CACurrentMediaTime())
                     let cost = result.tiles.reduce(0) { $0 + $1.texture.allocatedSize }
                     guard cost <= limit - bytes else { continue }
                     bytes += cost
@@ -332,6 +360,8 @@ final class PDFMetalSurface: MTKView {
         case display(id: Int, presented: Double, callback: Double, main: Double)
     }
     var observe: (@Sendable (Sample) -> Void)?
+    var pageProbe: ScreenFrame.PageProbe?
+    var serialSpreads = false
     private var requestedAt = 0.0
     private var readyAt = 0.0
 
@@ -430,6 +460,8 @@ final class PDFMetalSurface: MTKView {
         }
         let token = generation
         let old = cached
+        let serial = serialSpreads
+        let probe = pageProbe
         if setup == nil {
             let pipeline = compositor
             setup = Task.detached(priority: .userInitiated) {
@@ -447,7 +479,8 @@ final class PDFMetalSurface: MTKView {
                 let (doc, output) = try await setup.value
                 guard !Task.isCancelled, self?.generation == token else { return }
                 self?.compositor = output
-                let result = try await ScreenFrame.render(pages, size: size, document: doc, previous: old)
+                let result = try await ScreenFrame.render(pages, size: size, document: doc, previous: old,
+                                                         serial: serial, probe: probe)
                 guard let self, self.generation == token, !Task.isCancelled else { return }
                 if self.observe != nil { self.readyAt = CACurrentMediaTime() }
                 if result.windows.count != pages.count { self.requested = [] }

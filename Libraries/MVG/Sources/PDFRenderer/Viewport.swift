@@ -53,7 +53,6 @@ extension PDFMetalDocument {
                       height: ceil(visible.maxY / dy) * dy - top).intersection(page)
     }
 
-    #if os(macOS)
     // Prepare serially on the document actor, then let the next page start
     // while this single tile is submitted. The caller bounds outstanding work.
     package func prepareSmallViewport(page: Int, box: CGPDFBox, rotation: Int32, pixels: CGSize,
@@ -75,7 +74,6 @@ extension PDFMetalDocument {
                             pixels: pixels, coverage: area, tiles: [tile])
         }
     }
-    #endif
 
     /// Keep only the current window of tiles. A pan borrows matching output
     /// textures from the last complete frame, never from another revision.
@@ -88,7 +86,7 @@ extension PDFMetalDocument {
 
     package func screenViewport(page: Int, box: CGPDFBox, rotation: Int32, pixels: CGSize,
                                 visible: CGRect, previous: Viewport?, mode: AnnotationMode,
-                                tileLimit: Int? = nil) async throws -> Viewport {
+                                tileLimit: Int? = nil, prepared: (@Sendable () -> Void)? = nil) async throws -> Viewport {
         try Task.checkCancellation()
         let bounds = CGRect(origin: .zero, size: pixels)
         guard pixels.width > 0, pixels.height > 0, max(pixels.width, pixels.height) < 1e7,
@@ -135,6 +133,7 @@ extension PDFMetalDocument {
                 let work = try await preparePage(page: page, box: box, rotation: rotation,
                                                  pixels: pixels, region: region,
                                                  annotations: mode, displayZoom: nil, coverage: tileLimit == nil ? area : region)
+                if pending.count == 1 { prepared?() }
                 group.addTask { try await self.submit(work) }
                 inFlight += 1
             }

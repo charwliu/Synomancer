@@ -179,6 +179,54 @@ final class SurfaceTests: XCTestCase {
         }
     }
 
+    @MainActor func testCompactSpreadFromSinglePage() async throws {
+        let document = try PDFMetalDocument(data: fixture(content, second: "0 1 0 rg 0 0 96 80 re f"))
+        let size = CGSize(width: 104, height: 48)
+        func page(_ number: Int, x: Int, scale: Int) -> ScreenPage {
+            let frame = CGRect(x: x, y: 4, width: 48 * scale, height: 40 * scale)
+            return ScreenPage(number: number, box: .mediaBox, rotation: 0, frame: frame,
+                              visible: CGRect(origin: .zero, size: frame.size))
+        }
+        let single = try await ScreenFrame.render([page(1, x: 4, scale: 2)], size: size,
+                                                   document: document, previous: nil)
+        let pages = [page(1, x: 0, scale: 1), page(2, x: 56, scale: 1)]
+        func eligible(_ items: [ScreenPage], _ previous: ScreenFrame?) -> Bool {
+            ScreenFrame.canOverlap(items, previous: previous, limit: 96 << 20, compact: true)
+        }
+        XCTAssertTrue(eligible(pages, single))
+        // Six 1024 pt pages at 0.24 zoom on a 2x display.
+        let spread = (1...6).map { n in
+            let frame = CGRect(x: 0, y: 0, width: 492, height: 492)
+            return ScreenPage(number: n, box: .mediaBox, rotation: 0, frame: frame, visible: frame)
+        }
+        XCTAssertTrue(eligible(spread, single))
+        XCTAssertFalse(eligible(spread + spread, single))
+        XCTAssertFalse(eligible(pages, nil))
+        XCTAssertFalse(eligible([pages[0], page(2, x: 56, scale: 24)], single))
+        XCTAssertFalse(eligible([page(1, x: 4, scale: 2), pages[1]], single))
+        var hidden = pages
+        hidden[1].mode = .omitted
+        XCTAssertFalse(eligible(hidden, single))
+        for serial in [false, true] {
+            let frame = try await ScreenFrame.render(pages, size: size, document: document,
+                                                     previous: single, serial: serial)
+            XCTAssertFalse(eligible(pages, frame))
+            let actual = try await pixels(frame)
+            for i in actual.indices {
+                let x = i % 104, y = i / 104
+                var expected: UInt32 = 0
+                if (4..<44).contains(y) {
+                    if x < 48 { expected = 0xffffffff }
+                    if x >= 56 { expected = 0xff00ff00 }
+                    if (4..<44).contains(x), (19..<39).contains(y) {
+                        expected = x < 24 ? 0xffff0000 : 0xff0000ff
+                    }
+                }
+                guard actual[i] == expected else { return XCTFail("Spread mismatch at \(x), \(y)") }
+            }
+        }
+    }
+
     @MainActor func testBudgetTilesAndReducedResolution() async throws {
         let document = try PDFMetalDocument(data: fixture(content))
         let page = ScreenPage(number: 1, box: .mediaBox, rotation: 0,

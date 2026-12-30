@@ -1,7 +1,8 @@
 // Standalone Release host. Build PDFViewer with ENABLE_TESTABILITY=YES.
 // Generate pdf-cid-window with Tests/create-pdf-cid-window-fixture.py.
 // Run from .build on Mac or bundle that directory in the iPad test app.
-// Pass trace to collect GPU and presentation timestamps.
+// Pass trace for GPU and presentation timestamps. Add pages for per-page
+// spread timings. Use serial to disable overlap for an in-binary control.
 import Foundation
 import MetalKit
 @_spi(PDFRendering) import PDFCore
@@ -219,10 +220,18 @@ func prepare() throws -> Data {
         }
     }
     for i in [1, 2, 3, 2, 1] { try await step("page") { view.go(to: doc.page(at: i)!) } }
+    view.metalSurface?.serialSpreads = CommandLine.arguments.contains("serial")
+    if CommandLine.arguments.contains("pages") {
+        view.metalSurface?.pageProbe = { number, stage, start, time in
+            print("TILE", number, stage.rawValue, start, time)
+        }
+    }
     try await step("double") {
         view.displayMode = .twoUpContinuous
         view.scaleFactor = 0.24
     }
+    view.metalSurface?.pageProbe = nil
+    view.metalSurface?.serialSpreads = false
     try await step("scroll") { view.go(to: doc.page(at: 8)!) }
     try await step("reverse") { view.go(to: doc.page(at: 2)!) }
     for z in [0.5, 1.25, 3.5, 0.4] { try await step("zoom") { view.scaleFactor = z } }
