@@ -88,7 +88,11 @@ final class ResidentGlyphSheet {
         } else {
             d.usage = .shaderRead
         }
-        let size = device.heapTextureSizeAndAlign(descriptor: d).size
+        // Standalone textures can round up to a VM page beyond the heap
+        // estimate. Reserve the rounded bound before allocating, then
+        // return any unused padding once Metal reports the actual size.
+        let heap = device.heapTextureSizeAndAlign(descriptor: d).size
+        guard let size = try? pageAlignedAllocation(heap) else { return nil }
         let metadataBytes = page.pageLocal ? 4096 + page.stamps.count * 32 : 4096 * 64
         guard size <= pool.budget.gpuBytes / 8,
               let metadata = try? pool.retainCPU(metadataBytes), pool.pinStorage(size) else { return nil }
@@ -99,7 +103,9 @@ final class ResidentGlyphSheet {
         self.metadata = metadata
         self.texture = texture
         self.pool = pool
-        self.charge = size
+        let retained = texture.allocatedSize > 0 ? texture.allocatedSize : size
+        if retained < size { pool.releasePinned(size - retained) }
+        self.charge = retained
         self.color = page.color
     }
 

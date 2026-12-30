@@ -204,6 +204,39 @@ final class HarfBuzzTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try pageAlignedAllocation(Int.max))
     }
 
+    func testPageLocalAtlasChargesStandaloneTailTexture() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        // Last sheet of the sheared CID page, a viewport, and a tiny glyph.
+        for (width, height) in [(1018, 249), (1017, 96), (31, 8)] {
+            let box = Rect2D(x: 0, y: 0, width: Double(width), height: Double(height))
+            let stamp = Stamp(box: box, pixels: [], color: false)
+            let page = AtlasPage(id: UUID(), generation: 1, width: width, height: height,
+                                 stamps: [stamp], indices: [], instances: [], bounds: box,
+                                 color: false, pageLocal: true)
+            let descriptor = Surface(width: width, height: height, coverageOnly: true).descriptor
+            descriptor.storageMode = .private
+            descriptor.usage = [.shaderRead, .shaderWrite]
+            let limit = try pageAlignedAllocation(device.heapTextureSizeAndAlign(descriptor: descriptor).size)
+            let pool = try ResourcePool(MVGBudget(cpuBytes: 1 << 20, gpuBytes: limit * 8, inFlight: 1))
+            do {
+                let sheet = try XCTUnwrap(ResidentGlyphSheet(device: device, pool: pool, page: page))
+                let binding = try XCTUnwrap(sheet.bind(page, writable: true))
+                let actual = binding.texture.allocatedSize
+                XCTAssertEqual(pool.usage.pinned, actual > 0 ? actual : limit)
+                XCTAssertEqual(binding.jobs, [0])
+                XCTAssertNil(sheet.bind(page, writable: false))
+                sheet.publish()
+                let reused = try XCTUnwrap(sheet.bind(page, writable: false))
+                XCTAssertTrue(reused.texture === binding.texture)
+                XCTAssertTrue(reused.jobs.isEmpty)
+            }
+            XCTAssertEqual(pool.usage.pinned, 0)
+            let small = try ResourcePool(MVGBudget(cpuBytes: 1 << 20, gpuBytes: limit * 8 - 1, inFlight: 1))
+            XCTAssertNil(ResidentGlyphSheet(device: device, pool: small, page: page))
+            XCTAssertEqual(small.usage.pinned, 0)
+        }
+    }
+
     func testResidentAtlasIncrementalComputeAndTrim() async throws {
         let renderer = try MVGRenderer()
         func draw(_ word: String) async throws -> (Int, [UInt8]) {

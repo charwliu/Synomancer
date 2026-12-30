@@ -570,6 +570,25 @@ extension PageImageSourceTests {
             // both sides of every atlas boundary and the paper margins.
             var whole = [UInt32](repeating: 0, count: 2048 * 1024)
             full.texture.getBytes(&whole, bytesPerRow: 8192, from: MTLRegionMake2D(0, 0, 2048, 1024), mipmapLevel: 0)
+            // The final sheared sheet used to fall back to transient storage
+            // on iPad, recomputing 224 glyphs on every identical submission.
+            for _ in 0..<3 {
+                let repeatTrace = MVGFrameTrace()
+                let start = CACurrentMediaTime()
+                let repeated = try await MVGFrameTrace.$current.withValue(repeatTrace) {
+                    try await fullDoc.render(page: 1, pixels: size)
+                }
+                repeatTrace.mark(.wait)
+                XCTAssertEqual(repeatTrace.computedGlyphs, 0)
+                #if !DEBUG
+                let ms = (CACurrentMediaTime() - start) * 1000
+                let repeatUsage = await fullDoc.usage()
+                print("CID repeat shear=\(shear) ms=\(ms) gpu_ms=\(repeatTrace.milliseconds[.gpu] ?? -1) peak=\(repeatUsage.peakGPUBytes)")
+                #endif
+                var pixels = [UInt32](repeating: 0, count: whole.count)
+                repeated.texture.getBytes(&pixels, bytesPerRow: 8192, from: MTLRegionMake2D(0, 0, 2048, 1024), mipmapLevel: 0)
+                XCTAssertNil(pixels.indices.first { pixels[$0] != whole[$0] })
+            }
             if !shear {
                 XCTAssertNil(whole.indices.first { whole[$0] != firstPage[$0] })
                 firstPage.removeAll(keepingCapacity: false)
