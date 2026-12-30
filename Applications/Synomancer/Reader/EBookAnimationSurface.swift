@@ -1,5 +1,6 @@
 import SwiftUI
 import MetalKit
+@_spi(Reader) import MVGPresentation
 @_spi(Reader) import EBookRenderer
 @_spi(Reader) import EBookLayout
 @_spi(Reader) import EBookMVGRenderer
@@ -266,55 +267,70 @@ struct EBookTextureSlice: View {
     let visible: CGRect
     let failed: @MainActor @Sendable () -> Void
 
-    final class Surface: MTKView {
+    final class Surface: MVGMetalHost {
         static let queue = MTLCreateSystemDefaultDevice()?.makeCommandQueue()
         weak var base: EBookMetalFrame?
         var rect = CGRect.null
         var last = [UUID]()
         var pending: EBookDrawable?
-        var submission: UInt64 = 0
+        var scheduler = MVGFrameScheduler()
+        var deferred = false
         var retryCount = 0
 
         #if os(iOS)
-        override func didMoveToWindow() { super.didMoveToWindow(); invalidatePage() }
+        override func didMoveToWindow() { super.didMoveToWindow(); remount() }
         override func layoutSubviews() { super.layoutSubviews(); displayPage() }
-        override func draw(_ rect: CGRect) { pending?.present(on: self) }
         #else
-        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); invalidatePage() }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); remount() }
         override func layout() { super.layout(); displayPage() }
-        override func draw(_ dirtyRect: NSRect) { pending?.present(on: self) }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
         #endif
 
-        func invalidatePage() {
+        override func draw(_ rect: CGRect) { pending?.present(on: self) }
+
+        private func remount() {
+            scheduler.detach()
             rect = .null
+            retryCount = 0
+            deferred = false
             displayPage()
         }
 
         func displayPage() {
             guard window != nil, !bounds.isEmpty, let pending else { return }
+            // Coalesce before resizing the layer or acquiring another drawable.
+            guard scheduler.allows(generation: 0, preview: false, drawableCount: 2) else {
+                deferred = true
+                return
+            }
+            deferred = false
             if drawableSize != pending.visible.size { drawableSize = pending.visible.size }
             draw()
         }
+
+        func complete(_ id: Int, time: Double?) {
+            let outcome = scheduler.retire(id, presentedTime: time)
+            guard outcome != .duplicate, window != nil, !bounds.isEmpty, let pending else { return }
+            if deferred && !pending.matches(self, patches: pending.visiblePatches) {
+                retryCount = 0
+                rect = .null
+                displayPage()
+                return
+            }
+            deferred = false
+            if outcome == .retry {
+                // A new layer can lose several successive presentations.
+                rect = .null
+                guard time != nil, retryCount < 3 else { pending.failed(); return }
+                retryCount += 1
+                displayPage()
+            } else {
+                retryCount = 0
+            }
+        }
     }
 
-    func makeSurface() -> Surface {
-        let view = Surface(frame: .zero, device: Surface.queue?.device)
-        view.isPaused = true
-        view.enableSetNeedsDisplay = false
-        view.autoResizeDrawable = false
-        view.colorPixelFormat = .bgra8Unorm
-        view.framebufferOnly = false
-        #if os(iOS)
-        view.isUserInteractionEnabled = false
-        view.isOpaque = false
-        #endif
-        if let layer = view.layer as? CAMetalLayer {
-            layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
-            layer.maximumDrawableCount = 2
-            layer.isOpaque = false
-        }
-        return view
+    static func makeSurface() -> Surface {
+        Surface(device: Surface.queue?.device, delivery: .blit)
     }
 
     func update(_ view: Surface) {
@@ -322,13 +338,22 @@ struct EBookTextureSlice: View {
         view.displayPage()
     }
 
-    private func present(on view: Surface) {
-        let changes = patches.filter {
+    private var visiblePatches: [EBookMetalPatch] {
+        patches.filter {
             visible.intersects(CGRect(x: ($0.origin.x * scale).rounded(), y: ($0.origin.y * scale).rounded(),
                                       width: CGFloat($0.frame.width), height: CGFloat($0.frame.height)))
         }
-        guard view.base !== frame || view.rect != visible ||
-                !view.last.elementsEqual(changes.lazy.map(\.publication)) else { return }
+    }
+
+    private func matches(_ view: Surface, patches: [EBookMetalPatch]) -> Bool {
+        view.base === frame && view.rect == visible &&
+            view.last.elementsEqual(patches.lazy.map(\.publication))
+    }
+
+    private func present(on view: Surface) {
+        guard !view.scheduler.busy else { return }
+        let changes = visiblePatches
+        guard !matches(view, patches: changes) else { return }
         guard let base = frame.texture, let queue = Surface.queue, base.device === queue.device,
               let command = queue.makeCommandBuffer(), let drawable = view.currentDrawable,
               drawable.texture.width == Int(visible.width), drawable.texture.height == Int(visible.height),
@@ -353,32 +378,25 @@ struct EBookTextureSlice: View {
             }
         }
         blit.endEncoding()
-        command.addCompletedHandler { [failed] result in
-            if result.status == .error { Task { @MainActor in failed() } }
-        }
-        view.submission &+= 1
-        #if !targetEnvironment(simulator)
-        if view.rect.isNull {
-            // A newly attached layer may miss the first compositor transaction.
-            // Retry only while this is still the newest submission.
-            let token = view.submission, attempt = view.retryCount
-            drawable.addPresentedHandler { [weak view] drawable in
-                guard drawable.presentedTime == 0 else { return }
-                Task { @MainActor in
-                    guard let view, view.submission == token, view.pending?.frame === frame,
-                          view.window != nil, !view.bounds.isEmpty else { return }
-                    // A newly attached layer can discard more than one drawable.
-                    // Bound recovery to this submission chain, then use the existing fallback.
-                    guard attempt < 3 else { failed(); return }
-                    view.retryCount = attempt + 1
-                    defer { view.retryCount = 0 }
-                    view.invalidatePage()
-                }
+        let id = view.scheduler.begin(previewGeneration: nil)
+        #if targetEnvironment(simulator)
+        // Simulator drawables need not report presentation. Drain the slot on
+        // GPU completion without treating it as a display timestamp.
+        command.addCompletedHandler { [weak view] buffer in
+            let error = buffer.status == .error
+            Task { @MainActor in
+                guard let view, view.scheduler.retire(id, presentedTime: nil) == .retry else { return }
+                if error { view.pending?.failed() }
+                else if view.deferred { view.displayPage() }
             }
         }
-        #endif
         command.present(drawable)
         command.commit()
+        #else
+        MVGFrameScheduler.submit(command, drawable: drawable) { [weak view] time, _ in
+            view?.complete(id, time: time)
+        }
+        #endif
         view.base = frame
         view.rect = visible
         view.last = changes.map(\.publication)
@@ -387,12 +405,12 @@ struct EBookTextureSlice: View {
 
 #if os(iOS)
 extension EBookDrawable: UIViewRepresentable {
-    func makeUIView(context: Context) -> Surface { makeSurface() }
+    func makeUIView(context: Context) -> Surface { Self.makeSurface() }
     func updateUIView(_ view: Surface, context: Context) { update(view) }
 }
 #else
 extension EBookDrawable: NSViewRepresentable {
-    func makeNSView(context: Context) -> Surface { makeSurface() }
+    func makeNSView(context: Context) -> Surface { Self.makeSurface() }
     func updateNSView(_ view: Surface, context: Context) { update(view) }
 }
 #endif

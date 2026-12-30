@@ -1,8 +1,8 @@
-"""Summarize three cold launches per device/book. Keep readbacks out of timing."""
+"""Summarize cold launches per device/book. Keep readbacks out of timing."""
 from pathlib import Path
 from statistics import median
+import argparse
 import math
-import sys
 
 
 def read(path, check=False):
@@ -30,6 +30,11 @@ def read(path, check=False):
             raise ValueError(f"{path}: invalid timing")
     if check and one("BGRA")[1:] != ["PASS", "5242880"]:
         raise ValueError(f"{path}: missing pixel comparison")
+    for mode in ("burst", "remount"):
+        if path.name.endswith("-" + mode):
+            outcome = one(mode.upper())
+            if outcome[1] != "PASS" or int(outcome[2]) < 2:
+                raise ValueError(f"{path}: no replacement submission")
     skips = [int(row[1]) for row in lines if row[0] == "SKIPPED"]
     if len(skips) != int(one("PASS")[2]):
         raise ValueError(f"{path}: unmatched presentation callbacks")
@@ -62,16 +67,17 @@ def read(path, check=False):
     }
 
 
-def report(folder):
+def report(folder, count=3, extended=False):
     for platform in ("mac", "pad"):
-        recovery = folder / f"{platform}-recover"
-        if recovery.exists():
-            read(recovery, check=True)
-            print(platform, "recovery BGRA PASS")
+        for mode in ("recover", "burst", "remount"):
+            sample = folder / f"{platform}-{mode}"
+            if extended or sample.exists():
+                read(sample, check=True)
+                print(platform, mode, "BGRA PASS")
         for book in ("en", "zh"):
             prefix = f"{platform}-{book}"
             read(folder / f"{prefix}-check", check=True)
-            runs = [read(folder / f"{prefix}-{i}") for i in range(1, 4)]
+            runs = [read(folder / f"{prefix}-{i}") for i in range(1, count + 1)]
             print(prefix, "BGRA PASS")
             for key in runs[0]:
                 values = [run[key] for run in runs]
@@ -84,4 +90,11 @@ def report(folder):
 
 
 if __name__ == "__main__":
-    report(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--count", type=int, default=3)
+    parser.add_argument("--extended", action="store_true", help="require recover, burst and remount probes")
+    args = parser.parse_args()
+    if args.count < 1:
+        parser.error("--count must be positive")
+    report(args.folder, args.count, args.extended)

@@ -30,10 +30,12 @@ import MetalKit
     public final override func hitTest(_ point: NSPoint) -> NSView? { nil }
     #endif
 
-    public init(device: any MTLDevice) {
+    public enum Delivery { case composite, blit }
+
+    public init(device: (any MTLDevice)?, delivery: Delivery = .composite) {
         super.init(frame: .zero, device: device)
         isPaused = true
-        enableSetNeedsDisplay = true
+        enableSetNeedsDisplay = delivery == .composite
         autoResizeDrawable = false
         colorPixelFormat = .bgra8Unorm
         #if os(macOS)
@@ -41,12 +43,17 @@ import MetalKit
         (layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         layer?.isOpaque = false
         #else
-        framebufferOnly = true
+        framebufferOnly = delivery == .composite
         isOpaque = false
         backgroundColor = .clear
         isUserInteractionEnabled = false
         #endif
-        isHidden = true
+        if delivery == .blit, let metal = layer as? CAMetalLayer {
+            metal.maximumDrawableCount = 2
+            metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+            metal.isOpaque = false
+        }
+        isHidden = delivery == .composite
     }
 
     public required init(coder: NSCoder) { fatalError("Programmatic page surface") }

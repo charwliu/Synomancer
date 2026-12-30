@@ -16,6 +16,13 @@ python3 "$root/Tests/prepare-epub-presentation.py" "$out/Probe.swift"
     xcodebuild -scheme EBookMVGRenderer -configuration Release -derivedDataPath "$derived" \
         -destination "$destination" CODE_SIGNING_ALLOWED=NO ENABLE_TESTABILITY=YES build
 )
+presentation="$root/.build/DerivedData/PresentationHost-$1"
+(
+    cd "$root/Libraries/MVG"
+    xcodebuild -scheme MVGPresentation -configuration Release -derivedDataPath "$presentation" \
+        -destination "$destination" CODE_SIGNING_ALLOWED=NO ENABLE_TESTABILITY=YES build
+)
+host="$presentation/Build/Products/Release$extra"
 products="$derived/Build/Products/Release$extra"
 maps="$derived/Build/Intermediates.noindex/GeneratedModuleMaps$extra"
 flags=()
@@ -24,8 +31,8 @@ for module in CImageCodec CHarfBuzz CTextBoundary; do
 done
 xcrun --sdk "$sdk" swiftc -swift-version 6 -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" \
     -O -whole-module-optimization -target "$target" -package-name ebook -parse-as-library \
-    -I "$products" -F "$products" "${flags[@]}" "$out/Probe.swift" "$products"/*.o \
+    -I "$products" -I "$host" -F "$products" "${flags[@]}" "$out/Probe.swift" "$products"/*.o "$host/MVGPresentation.o" \
     -lc++ -licucore -lz -framework CoreText -o "$out/EPUB"
-for bundle in "$products"/*.bundle; do
+for bundle in "$products"/*.bundle "$host/MVG_MVGPresentation.bundle"; do
     ditto "$bundle" "$out/${bundle:t}"
 done

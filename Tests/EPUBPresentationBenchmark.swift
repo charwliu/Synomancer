@@ -1,5 +1,6 @@
 // Release host for the existing EPUB presenter. See prepare-epub-presentation.py.
 import MetalKit
+@_spi(Reader) import MVGPresentation
 @_spi(Reader) import EBookRenderer
 @_spi(Reader) import EBookMVGRenderer
 @testable @_spi(Reader) import EBookLayout
@@ -72,7 +73,9 @@ private struct EBookMetalPatch {
 
 @MainActor private func runView(_ view: QAView) async throws {
     let chinese = CommandLine.arguments.contains("zh")
-    let check = CommandLine.arguments.contains("check") || Probe.forceRecovery
+    let burst = CommandLine.arguments.contains("burst")
+    let remount = CommandLine.arguments.contains("remount")
+    let check = CommandLine.arguments.contains("check") || Probe.forceRecovery || burst || remount
     let name = chinese ? "Chinese" : "FlowMoney"
     let url = Bundle.main.bundleURL.appendingPathComponent(name + ".epub")
     let path = chinese ? "OEBPS/Text/part0011.xhtml" : "e9781982185169/xhtml/ch07.xhtml"
@@ -89,8 +92,10 @@ private struct EBookMetalPatch {
     print("LAYOUT", name, indices.count, (CACurrentMediaTime() - started) * 1000, footprint(), resident())
     let window = EBookMetalWindow()
     // Compare presentations on an attached surface, separately from cold window activation.
-    let surface = EBookDrawable.Surface(frame: view.bounds, device: EBookDrawable.Surface.queue?.device)
-    EBookDrawable.configure(surface)
+    let surface = EBookDrawable.makeSurface()
+    surface.frame = view.bounds
+    precondition(!surface.isHidden && !surface.framebufferOnly && surface.isPaused)
+    precondition((surface.layer as? CAMetalLayer)?.maximumDrawableCount == 2)
     view.addSubview(surface)
     surface.drawableSize = CGSize(width: 1280, height: 1024)
     #if os(iOS)
@@ -134,8 +139,34 @@ private struct EBookMetalPatch {
         let display = EBookDrawable(frame: frame, patches: patches, scale: 2,
                                     visible: CGRect(x: 0, y: 0, width: frame.width, height: frame.height),
                                     failed: { print("FAIL drawable"); exit(2) })
+        if remount {
+            display.update(surface)
+            precondition(surface.scheduler.busy)
+            surface.removeFromSuperview()
+            precondition(!surface.scheduler.busy)
+            surface.pending = nil
+            view.addSubview(surface)
+        }
+        if burst {
+            // Keep an unpatched frame in flight. Intermediate updates must
+            // neither acquire a drawable nor replace the last requested patch.
+            let plain = EBookDrawable(frame: frame, patches: [], scale: 2, visible: display.visible,
+                                      failed: display.failed)
+            plain.update(surface)
+            display.update(surface)
+            plain.update(surface)
+            precondition(surface.scheduler.submitted == 1 && surface.scheduler.busy)
+        }
         let shown = try await Probe.present(display, on: surface)
-        if Probe.forceRecovery { precondition(surface.submission >= 3) }
+        if burst {
+            precondition(surface.scheduler.submitted >= 2)
+            print("BURST PASS", surface.scheduler.submitted)
+        }
+        if remount {
+            precondition(surface.scheduler.submitted >= 2)
+            print("REMOUNT PASS", surface.scheduler.submitted)
+        }
+        if Probe.forceRecovery { precondition(surface.scheduler.submitted >= 3) }
         guard shown >= raster else { throw CocoaError(.fileReadCorruptFile) }
         print("FRAME", i, (captured-start)*1000, (raster-captured)*1000,
               (shown-raster)*1000, (shown-start)*1000, window.pageHits, footprint(), resident())

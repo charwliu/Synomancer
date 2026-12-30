@@ -80,6 +80,21 @@ final class MetalCompositorTests: XCTestCase {
         }
     }
 
+    @MainActor func testBlitHost() throws {
+        let host = MVGMetalHost(device: try XCTUnwrap(MTLCreateSystemDefaultDevice()), delivery: .blit)
+        let layer = try XCTUnwrap(host.layer as? CAMetalLayer)
+        XCTAssertFalse(host.isHidden || host.enableSetNeedsDisplay || host.autoResizeDrawable)
+        XCTAssertTrue(host.isPaused)
+        XCTAssertFalse(host.framebufferOnly || layer.isOpaque)
+        XCTAssertEqual(layer.maximumDrawableCount, 2)
+        XCTAssertEqual(layer.colorspace?.name, CGColorSpace.sRGB)
+        #if os(macOS)
+        XCTAssertNil(host.hitTest(.zero))
+        #else
+        XCTAssertFalse(host.isUserInteractionEnabled)
+        #endif
+    }
+
     @MainActor func testTransparentHost() throws {
         let host = MVGMetalHost(device: try XCTUnwrap(MTLCreateSystemDefaultDevice()))
         XCTAssertTrue(host.isHidden && host.isPaused && host.enableSetNeedsDisplay)

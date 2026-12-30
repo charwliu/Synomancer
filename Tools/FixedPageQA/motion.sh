@@ -119,9 +119,14 @@ sed -i '' '/^ *presentation = UUID()/a\
             Burst.commit(presentation, section: layout.chapter.spineIndex, page: pageIndex)
 ' Applications/Synomancer/Reader/EBookSession.swift
 # Only the QA app samples the drawable. Read one column after all blits.
-sed -i '' '/^        blit.endEncoding()/i\
-        MotionColumn.record(view.submission == 0, retry, view.base, frame, visible, leaf, changes, scale)\
-        MotionColumn.capture(frame, changes.isEmpty ? nil : MotionCounters.publication, layer, drawable, blit)
+sed -i '' '/^@MainActor private struct EBookDrawable {/a\
+    let leaf: CGRect
+s/func drawable(_ band: Band)/func drawable(_ band: Band, leaf: CGRect)/
+s/drawable(band)/drawable(band, leaf: visible)/g
+s/EBookDrawable(frame: frame,/EBookDrawable(leaf: leaf, frame: frame,/
+/^        blit.endEncoding()/i\
+        MotionColumn.record(view.scheduler.submitted == 0, view.retryCount > 0, view.base, frame, visible, leaf, changes, scale)\
+        MotionColumn.capture(frame, changes.isEmpty ? nil : MotionCounters.publication, drawable.layer, drawable, blit)
 /^        let deadline: ContinuousClock.Instant$/a\
         let decodeMS: Double\
         let drawMS: Double

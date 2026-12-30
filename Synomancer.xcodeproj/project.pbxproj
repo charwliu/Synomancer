@@ -59,8 +59,10 @@
 		D2FBEAC033ABC00000000006 /* PDFCore in Frameworks */ = {isa = PBXBuildFile; productRef = D2FBEAC033ABC00000000007 /* PDFCore */; };
 		D2FBEAC033ABC00000000000 /* PDFRenderer in Frameworks */ = {isa = PBXBuildFile; productRef = D2FBEAC033ABC00000000003 /* PDFRenderer */; };
 		D2FBEAC033ABC0000000000A /* PDFViewer in Frameworks */ = {isa = PBXBuildFile; productRef = D2FBEAC033ABC0000000000D /* PDFViewer */; };
+		B9A4C3F0255500000000000A /* MVGPresentation in Frameworks */ = {isa = PBXBuildFile; productRef = B9A4C3F0255500000000000D /* MVGPresentation */; };
 		D2FBEAC033ABC00000000001 /* PDFRenderer in Frameworks */ = {isa = PBXBuildFile; productRef = D2FBEAC033ABC00000000002 /* PDFRenderer */; };
 		D2FBEAC033ABC0000000000B /* PDFViewer in Frameworks */ = {isa = PBXBuildFile; productRef = D2FBEAC033ABC0000000000C /* PDFViewer */; };
+		B9A4C3F0255500000000000B /* MVGPresentation in Frameworks */ = {isa = PBXBuildFile; productRef = B9A4C3F0255500000000000C /* MVGPresentation */; };
 		F44100000000000000000001 /* CryptoExtras in Frameworks */ = {isa = PBXBuildFile; productRef = F44100000000000000000002 /* CryptoExtras */; };
 /* End PBXBuildFile section */
 
@@ -255,6 +257,7 @@
 				B4D780EB9500000000000005 /* EBookMVGRenderer in Frameworks */,
 				D2FBEAC033ABC00000000001 /* PDFRenderer in Frameworks */,
 				D2FBEAC033ABC0000000000B /* PDFViewer in Frameworks */,
+				B9A4C3F0255500000000000B /* MVGPresentation in Frameworks */,
 				B4D780AD9400000000000005 /* EBookSystemRenderer in Frameworks */,
 				B4D780AD9300000000000003 /* BookCompression in Frameworks */,
 				A40000000000000000000004 /* HuggingFace in Frameworks */,
@@ -284,6 +287,7 @@
 				ADEB00000000000000000020 /* EBookMVGRenderer in Frameworks */,
 				D2FBEAC033ABC00000000000 /* PDFRenderer in Frameworks */,
 				D2FBEAC033ABC0000000000A /* PDFViewer in Frameworks */,
+				B9A4C3F0255500000000000A /* MVGPresentation in Frameworks */,
 				ADAD0000000000000000001E /* EBookSystemRenderer in Frameworks */,
 				ADAD0000000000000000001A /* BookCompression in Frameworks */,
 				ADAD00000000000000000018 /* HuggingFace in Frameworks */,
@@ -490,6 +494,7 @@
 				B4D780EB9500000000000004 /* EBookMVGRenderer */,
 				D2FBEAC033ABC00000000002 /* PDFRenderer */,
 				D2FBEAC033ABC0000000000C /* PDFViewer */,
+				B9A4C3F0255500000000000C /* MVGPresentation */,
 				B4D780AD9400000000000004 /* EBookSystemRenderer */,
 				B4D780AD9300000000000002 /* BookCompression */,
 				A40000000000000000000003 /* HuggingFace */,
@@ -552,6 +557,7 @@
 				ADEB0000000000000000001F /* EBookMVGRenderer */,
 				D2FBEAC033ABC00000000003 /* PDFRenderer */,
 				D2FBEAC033ABC0000000000D /* PDFViewer */,
+				B9A4C3F0255500000000000D /* MVGPresentation */,
 				ADAD0000000000000000001D /* EBookSystemRenderer */,
 				ADAD00000000000000000019 /* BookCompression */,
 				ADAD00000000000000000017 /* HuggingFace */,
@@ -1370,6 +1376,11 @@
 			package = A1000000000000000000000D /* XCLocalSwiftPackageReference "Libraries/MVG" */;
 			productName = PDFViewer;
 		};
+		B9A4C3F0255500000000000C /* MVGPresentation */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1000000000000000000000D /* XCLocalSwiftPackageReference "Libraries/MVG" */;
+			productName = MVGPresentation;
+		};
 		D2FBEAC033ABC00000000003 /* PDFRenderer */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A1000000000000000000000D /* XCLocalSwiftPackageReference "Libraries/MVG" */;
@@ -1379,6 +1390,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A1000000000000000000000D /* XCLocalSwiftPackageReference "Libraries/MVG" */;
 			productName = PDFViewer;
+		};
+		B9A4C3F0255500000000000D /* MVGPresentation */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1000000000000000000000D /* XCLocalSwiftPackageReference "Libraries/MVG" */;
+			productName = MVGPresentation;
 		};
 		F44100000000000000000002 /* CryptoExtras */ = {
 			isa = XCSwiftPackageProductDependency;

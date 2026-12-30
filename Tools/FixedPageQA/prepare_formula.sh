@@ -17,7 +17,7 @@ sed -i '' '/func configure(_ next: EBookPageView) {/a\
 sed -i '' '/private func updateFocus(at position: CGPoint, edgePosition: CGPoint) {/a\
         FormulaProbe.callbacks += 1
 ' EBookReadingSurface.swift
-sed -i '' '/^        command.present(drawable)/i\
-        drawable.addPresentedHandler { _ in Task { @MainActor in FormulaProbe.presented += 1 } }
+sed -i '' '/^        let id = view.scheduler.begin(/i\
+        drawable.addPresentedHandler { item in guard item.presentedTime > 0 else { return }; Task { @MainActor in FormulaProbe.presented += 1 } }
 ' EBookAnimationSurface.swift
 cat ../../../Tools/FixedPageQA/PBRTNavigation.swift >> EBookSession.swift

@@ -13,6 +13,15 @@ import QuartzCore
 
     public init() {}
 
+    /// Detach without recycling submission IDs. A late callback from the old
+    /// window must not release the new window's first drawable.
+    public mutating func detach() {
+        outstanding.removeAll(keepingCapacity: true)
+        previewGeneration = nil
+        recovery = nil
+        lastCommit = nil
+    }
+
     /// A final may follow its preview. A continuous stream may also replace
     /// its latest frame, but never overtake an older unresolved ticket alone.
     public func allows(generation: Int, preview: Bool, drawableCount: Int,

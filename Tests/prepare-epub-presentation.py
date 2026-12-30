@@ -9,16 +9,12 @@ fixture = fixture.replace('let language: String? = "en"', "let language: String?
 source = (root / "Applications/Synomancer/Reader/EBookAnimationSurface.swift").read_text()
 drawable = source[source.index("@MainActor private struct EBookDrawable"):source.index("extension EBookDrawable: UIViewRepresentable")]
 drawable = drawable[:drawable.rindex("#if os(iOS)")]
-start = drawable.index("    func makeSurface()")
-body = drawable.index("        view.isPaused", start)
-end = drawable.index("        return view", body)
-drawable = drawable[:start] + "    static func configure(_ view: Surface) {\n" + drawable[body:end] + drawable[end + len("        return view"):]
-if drawable.count("command.present(drawable)") != 1:
-    raise ValueError("review EBookDrawable submission probe")
-if drawable.count("guard drawable.presentedTime == 0") != 1:
-    raise ValueError("review EBookDrawable recovery probe")
-drawable = drawable.replace("guard drawable.presentedTime == 0", "guard Probe.missed(drawable.presentedTime, attempt)")
-drawable = drawable.replace("command.present(drawable)", "Probe.observe(command, drawable, view.retryCount)\n        command.present(drawable)")
+submit = "MVGFrameScheduler.submit(command, drawable: drawable)"
+completion = "view?.complete(id, time: time)"
+if drawable.count(submit) != 1 or drawable.count(completion) != 1:
+    raise ValueError("review EBookDrawable submission and recovery probes")
+drawable = drawable.replace(submit, "let attempt = view.retryCount\n        Probe.observe(command, drawable, attempt)\n        " + submit)
+drawable = drawable.replace(completion, "view?.complete(id, time: time.map { Probe.missed($0, attempt) ? 0 : $0 })")
 host = (root / "Tests/PDFSurfaceBenchmark.swift").read_text()
 memory = host[host.index("func footprint()"):host.index("\n}", host.index("func footprint()")) + 2]
 memory += "\n" + memory.replace("func footprint()", "func resident()").replace("ledger_phys_footprint_peak", "phys_footprint")

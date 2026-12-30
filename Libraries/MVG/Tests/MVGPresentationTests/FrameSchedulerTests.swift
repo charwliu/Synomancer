@@ -2,6 +2,19 @@ import XCTest
 @_spi(Reader) import MVGPresentation
 
 final class FrameSchedulerTests: XCTestCase {
+    func testDetachKeepsLateCallbacksOutOfTheNewWindow() {
+        var scheduler = MVGFrameScheduler()
+        let old = scheduler.begin(previewGeneration: 1)
+        scheduler.detach()
+        XCTAssertTrue(scheduler.allows(generation: 2, preview: false, drawableCount: 2))
+        let current = scheduler.begin(previewGeneration: nil)
+        XCTAssertNotEqual(current, old)
+        XCTAssertEqual(scheduler.retire(old, presentedTime: 0), .duplicate)
+        XCTAssertEqual(scheduler.retire(old, presentedTime: nil), .duplicate)
+        XCTAssertTrue(scheduler.busy)
+        XCTAssertEqual(scheduler.retire(current, presentedTime: 2), .displayed(2))
+    }
+
     func testDrawableCapacityAndSameGenerationFinal() {
         var queue = MVGFrameScheduler()
         XCTAssertFalse(queue.allows(generation: 1, preview: true, drawableCount: 1))
