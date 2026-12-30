@@ -206,6 +206,57 @@ final class SurfaceTests: XCTestCase {
         }
     }
 
+    func testResumeProtectsOnlyFirstMotionFrame() {
+        var queue = ScreenSubmissions()
+        let first = queue.begin(zoomPreview: nil, time: 1)
+        XCTAssertTrue(queue.finish(first))
+        let resumed = queue.begin(zoomPreview: 2, time: 1.5, continuous: true)
+        XCTAssertFalse(queue.allows(generation: 2, preview: false))
+        XCTAssertFalse(queue.allows(generation: 3, preview: true, stream: true))
+        XCTAssertFalse(queue.finish(first))
+        XCTAssertFalse(queue.allows(generation: 3, preview: true, stream: true))
+        XCTAssertTrue(queue.finish(resumed))
+        let next = queue.begin(zoomPreview: nil, time: 1.53, continuous: true)
+        XCTAssertTrue(queue.allows(generation: 4, preview: true, stream: true))
+        XCTAssertTrue(queue.finish(next))
+    }
+
+    @MainActor func testFittedScrollCoverageAndPixels() async throws {
+        let doc = try PDFMetalDocument(data: fixture(content))
+        let size = CGSize(width: 768, height: 160)
+        func page(_ y: Int) -> ScreenPage {
+            ScreenPage(number: 1, box: .mediaBox, rotation: 0,
+                       frame: CGRect(x: 0, y: -y, width: 768, height: 640),
+                       visible: CGRect(x: 0, y: y, width: 768, height: 160))
+        }
+        let top = page(0)
+        XCTAssertEqual(ScreenFrame.scrollRegion(top, previous: nil, remaining: 768 * 640 * 4 - 1), top.visible)
+        let large = ScreenPage(number: 1, box: .mediaBox, rotation: 0,
+                               frame: CGRect(x: 0, y: 0, width: 768, height: 4096), visible: top.visible)
+        XCTAssertEqual(ScreenFrame.scrollRegion(large, previous: nil, remaining: 96 << 20), large.visible)
+        let frame = try await ScreenFrame.render([top], size: size, document: doc,
+                                                 previous: nil, scrolling: true)
+        let target = ScreenPage(number: 2, box: .mediaBox, rotation: 0,
+                                frame: page(224).frame, visible: page(224).visible)
+        XCTAssertTrue(frame.canReplaceColumn(with: [target], size: size))
+        XCTAssertTrue(frame.preview([target], size: size).pages.isEmpty)
+        XCTAssertFalse(frame.canReplaceColumn(with: [page(224)], size: size))
+        let shifted = ScreenPage(number: 2, box: .mediaBox, rotation: 0,
+                                 frame: target.frame.offsetBy(dx: 8, dy: 0), visible: target.visible)
+        XCTAssertFalse(frame.canReplaceColumn(with: [shifted], size: size))
+        for y in [480, 224, 0] {
+            let preview = frame.preview([page(y)], size: size)
+            XCTAssertTrue(preview.coversViewport([page(y)]))
+            let image = try await pixels(preview)
+            for i in image.indices {
+                let x = i % 768, row = y + i / 768
+                let colored = (64..<704).contains(x) && (240..<560).contains(row)
+                let expected: UInt32 = colored ? (x < 384 ? 0xffff0000 : 0xff0000ff) : 0xffffffff
+                guard image[i] == expected else { return XCTFail("Scroll mismatch at \(x), \(row)") }
+            }
+        }
+    }
+
     func testOnlyMatchingFinalCanFollowZoomPreview() {
         for finalFirst in [true, false] {
             var queue = ScreenSubmissions()

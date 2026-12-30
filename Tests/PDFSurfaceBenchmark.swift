@@ -300,8 +300,23 @@ func prepare() throws -> Data {
             print("INK", id, ink, opaque)
         }
     }
+    if CommandLine.arguments.contains("motionTrace") {
+        surface.motionProbe = { stage, generation, stamp in
+            print("MOTION", stage, generation, stamp)
+        }
+        surface.pageProbe = { number, stage, start, end in
+            print("TILE", number, stage.rawValue, start, end)
+        }
+    }
     let motion = BookMotion()
     for name in ["scroll", "inertia", "zoom"] {
+        if name == "zoom", !CommandLine.arguments.contains("legacyZoom") {
+            // Do not benchmark the blank chapter break at the end of the pan.
+            // Return to the body of the starting page before the timed section.
+            print("REPOSITION")
+            move(160)
+            try await Task.sleep(for: .milliseconds(500))
+        }
         let before = surface.presented
         print("BEGIN", name, CACurrentMediaTime(), surface.submitted)
         await motion.play(view, name) { t in
@@ -315,6 +330,8 @@ func prepare() throws -> Data {
         try await Task.sleep(for: .milliseconds(500))
         print("END", name, CACurrentMediaTime(), surface.submitted, surface.presented - before, footprint(), view.draws)
     }
+    surface.motionProbe = nil
+    surface.pageProbe = nil
     surface.frameProbe = nil
     surface.observe = nil
     guard view.draws == 0 else { exit(35) }

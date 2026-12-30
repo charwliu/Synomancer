@@ -37,13 +37,52 @@ def check_blank_frames(rows, ids, prefix):
         raise ValueError(f"Missing region {ids - seen}, unexpected blank {unexpected}")
 
 
+def trace_summary(path, name, events):
+    stages = events("MOTION")
+    if not stages:
+        return
+    starts, latest = {}, {}
+    prepared, waiting, dispatch = [], [], []
+    encodes = [float(row[3]) for row in stages if row[1] == "encode"]
+    for _, event, token, stamp in stages:
+        t = float(stamp)
+        if event == "prepare":
+            starts[token] = t
+        elif event == "defer":
+            latest[token] = t
+        elif event == "ready" and token in starts:
+            prepared.append(t - starts[token])
+            if token in latest:
+                waiting.append(t - latest[token])
+            # Next actual composition, possibly for a newer viewport.
+            next_encode = next((e for e in encodes if e >= t), None)
+            if next_encode is not None:
+                dispatch.append(next_encode - t)
+    tile_cpu = [float(row[4]) - float(row[3]) for row in events("TILE") if row[2] == "prepared"]
+
+    def ms(samples):
+        return round(statistics.median(samples) * 1000, 3) if samples else "-"
+
+    print(path.name, name, f"passes={len(prepared)}/{len(starts)}",
+          f"pass_ms={ms(prepared)}", f"tile_cpu_ms={ms(tile_cpu)}",
+          f"deferred_passes={len(waiting)}", f"latest_to_ready_ms={ms(waiting)}",
+          f"ready_to_next_encode_ms={ms(dispatch)}", file=sys.stderr)
+
+
 def report(path, prefix):
     log = path.read_text()
     phases = log.split("BEGIN ")[1:]
     if len(phases) != 3 or "\nPASS " not in log:
         raise ValueError(f"{path}: incomplete run")
     for phase in phases:
-        header, *lines = phase.splitlines()
+        timed, separator, jump = phase.partition("\nREPOSITION")
+        if separator:
+            callbacks = [line.split() for line in jump.splitlines() if line.startswith("SHOW ")]
+            if not any(float(row[2]) > 0 for row in callbacks):
+                raise ValueError(f"{path}: no body page presented before zoom")
+            skipped_jump = sum(float(row[2]) == 0 for row in callbacks)
+            print(path.name, f"jump_skipped={skipped_jump}/{len(callbacks)}", file=sys.stderr)
+        header, *lines = timed.splitlines()
         name, _, before = header.split()
         rows = [line.split() for line in lines if line.strip()]
 
@@ -57,6 +96,7 @@ def report(path, prefix):
                 raise ValueError(f"{path}: duplicate {tag} callback in {name}")
             return result
 
+        trace_summary(path, name, events)
         ticks = events("TICK")
         start = float(ticks[0][4])
         stop = float(events("STOP")[0][2])
@@ -77,6 +117,11 @@ def report(path, prefix):
         empty = sum(float(frames[i][3]) == 0 for i in shown)
         blank = {i for i in shown if int(ink[i][2]) == 0} if ink else set()
         white = len(blank) if ink else "-"
+        if name == "zoom" and ink and "REPOSITION" in log:
+            ratios = [int(ink[i][2]) / max(1, int(ink[i][3])) for i in shown]
+            if not ratios or min(ratios) < 0.01:
+                raise ValueError(f"{path}: zoom needs a content-rich page, min ink {min(ratios, default=0)}")
+            print(path.name, "minimum_zoom_ink", f"{min(ratios):.2%}", file=sys.stderr)
         if prefix:
             if not ink:
                 raise ValueError("Reference checks require readback")

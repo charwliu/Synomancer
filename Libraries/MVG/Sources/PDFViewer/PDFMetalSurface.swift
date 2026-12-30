@@ -101,6 +101,20 @@ struct ScreenFrame: Sendable {
             && old.box == page.box && old.rotation == page.rotation
     }
 
+    // A jump from a page break back into a full-height column need not
+    // detach the layer. Keep its last drawable unchanged until replacement.
+    func canReplaceColumn(with next: [ScreenPage], size: CGSize) -> Bool {
+        guard self.size == size, !isPreview, !pages.isEmpty, next.count == 1,
+              let target = next.first, target.visible.height == size.height,
+              target.revision == nil else { return false }
+        return pages.allSatisfy { old in
+            old.number != target.number && windows[old.number] != nil &&
+                old.frame.minX == target.frame.minX && old.frame.size == target.frame.size &&
+                old.box == target.box && old.rotation == target.rotation &&
+                old.mode == target.mode && old.revision == nil
+        }
+    }
+
     static func canOverlap(_ pages: [ScreenPage], previous: ScreenFrame?, limit: Int,
                            compact: Bool) -> Bool {
         guard limit >= 96 << 20, (2...12).contains(pages.count) else { return false }
@@ -117,6 +131,20 @@ struct ScreenFrame: Sendable {
         }
     }
 
+    // A fitted page can cross the viewport in a few refreshes. On a vertical
+    // miss, finish the small page once instead of rerasterizing overlapping
+    // 256-pixel margins. Keep the original visible rect for composition.
+    static func scrollRegion(_ page: ScreenPage, previous: ScreenFrame?, remaining: Int) -> CGRect {
+        let bounds = CGRect(origin: .zero, size: page.frame.size)
+        let area = bounds.width * bounds.height
+        guard area <= 2_097_152, area * 4 <= CGFloat(remaining),
+              page.visible.width == bounds.width, page.revision == nil,
+              previous?.windows[page.number]?.coverage.contains(page.visible) != true else {
+            return page.visible
+        }
+        return bounds
+    }
+
     static func isLargeReduction(_ page: ScreenPage, previous: ScreenFrame?) -> Bool {
         guard let old = previous?.windows[page.number]?.pageSize else { return false }
         return old.width >= 2 * page.frame.width && old.height >= 2 * page.frame.height
@@ -128,7 +156,7 @@ struct ScreenFrame: Sendable {
     static func render(_ pages: [ScreenPage], size: CGSize, document: PDFMetalDocument,
                        previous: ScreenFrame?, limit: Int = 96 << 20, serial: Bool = false,
                        trimOverscan: Bool = true, extendTrimmed: Bool = true,
-                       probe: PageProbe? = nil) async throws -> Self {
+                       scrolling: Bool = false, probe: PageProbe? = nil) async throws -> Self {
         var windows = [Int: Window]()
         var bytes = 0
         #if os(macOS)
@@ -192,7 +220,9 @@ struct ScreenFrame: Sendable {
                 try Task.checkCancellation()
                 let pixels = CGSize(width: max(1, (page.frame.width * scale).rounded()),
                                     height: max(1, (page.frame.height * scale).rounded()))
-                let visible = page.visible.applying(CGAffineTransform(
+                let region = scrolling && pages.count <= 2 && edge == nil
+                    ? scrollRegion(page, previous: previous, remaining: limit - bytes) : page.visible
+                let visible = region.applying(CGAffineTransform(
                     scaleX: pixels.width / page.frame.width, y: pixels.height / page.frame.height))
                     .integral.intersection(CGRect(origin: .zero, size: pixels))
                 let area = edge == nil ? PDFMetalDocument.viewportCoverage(pixels: pixels, visible: visible) : visible
@@ -353,17 +383,27 @@ final class ScreenCompositor: Sendable {
 struct ScreenSubmissions {
     private var outstanding = Set<Int>()
     private var zoomGeneration: Int?
+    private var lastCommit: Double?
+    private var resuming: Int?
     private(set) var submitted = 0
     var busy: Bool { !outstanding.isEmpty }
 
     func allows(generation: Int, preview: Bool, stream: Bool = false) -> Bool {
-        guard outstanding.count < 2 else { return false }
+        guard outstanding.count < 2, resuming == nil else { return false }
         return !busy || (!preview && zoomGeneration == generation) ||
             (stream && outstanding.count == 1 && outstanding.contains(submitted))
     }
 
-    mutating func begin(zoomPreview: Int?) -> Int {
+    mutating func begin(zoomPreview: Int?, time: Double? = nil, continuous: Bool = false) -> Int {
         submitted += 1
+        // A compositor waking from idle can skip the first drawable if the
+        // next replaces it too soon. Release on presentation or command error.
+        if let time {
+            if continuous, outstanding.isEmpty, let lastCommit, time - lastCommit > 0.25 {
+                resuming = submitted
+            }
+            lastCommit = time
+        }
         outstanding.insert(submitted)
         zoomGeneration = zoomPreview
         return submitted
@@ -371,6 +411,7 @@ struct ScreenSubmissions {
 
     // A delayed zero-time preview callback must not requeue stale pixels.
     mutating func finish(_ id: Int) -> Bool {
+        if resuming == id { resuming = nil }
         guard outstanding.remove(id) != nil, id == submitted else { return false }
         zoomGeneration = nil
         return true
@@ -409,6 +450,8 @@ final class PDFMetalSurface: MTKView {
     var observe: (@Sendable (Sample) -> Void)?
     // Optional QA readback is encoded after composition and before presentation.
     var frameProbe: ((Int, ScreenFrame, [ScreenPage], any MTLTexture, any MTLCommandBuffer) -> Void)?
+    // QA only. IDs associate coalesced requests with the pass producing the tiles.
+    var motionProbe: ((String, Int, Double) -> Void)?
     var pageProbe: ScreenFrame.PageProbe?
     var serialSpreads = false
     var trimZoomOverscan = true
@@ -483,12 +526,16 @@ final class PDFMetalSurface: MTKView {
         deferredViewport = nil
         guard pages != requested || drawableSize != size else { return }
         let pan = drawableSize == size && ScreenFrame.continuesPan(from: requested, to: pages)
+        let vertical = pan && pages.contains { next in
+            requested.contains { $0.number == next.number && $0.frame.minY != next.frame.minY }
+        }
         let preview = cached?.preview(pages, size: size)
         let scaling = drawableSize == size && preview?.isZoomPreview == true
         let incomplete = scaling && preview?.coversPreview(pages) != true
         // Keep one interpreter pass alive when every display tick asks for
         // another nearby window. Only the newest viewport may consume it.
         if (pan || incomplete), work != nil, cached != nil {
+            motionProbe?("defer", generation, CACurrentMediaTime())
             deferredViewport = pages
             return
         }
@@ -504,7 +551,8 @@ final class PDFMetalSurface: MTKView {
         // drawable even after the GPU finishes the composition.
         let attached = visible && !isHidden && !submissions.busy && refreshLink == nil && presented > 0
         let spread = attached && pages.count > 1 && cached?.size == size
-        let replace = attached && cached?.canReplaceInPlace(with: pages, size: size) == true
+        let column = attached && cached?.canReplaceColumn(with: pages, size: size) == true
+        let replace = column || (attached && cached?.canReplaceInPlace(with: pages, size: size) == true)
         generation &+= 1
         work?.cancel()
         work = nil
@@ -539,6 +587,7 @@ final class PDFMetalSurface: MTKView {
             if !replace { isHidden = true }
         }
         let token = generation
+        motionProbe?("prepare", token, CACurrentMediaTime())
         let old = cached
         let trim = trimZoomOverscan
         let extend = extendZoomWindow
@@ -564,8 +613,9 @@ final class PDFMetalSurface: MTKView {
                 self?.compositor = output
                 let result = try await ScreenFrame.render(pages, size: size, document: doc, previous: old,
                                                          serial: serial, trimOverscan: trim,
-                                                         extendTrimmed: extend, probe: probe)
+                                                         extendTrimmed: extend, scrolling: vertical, probe: probe)
                 guard let self, self.generation == token, !Task.isCancelled else { return }
+                self.motionProbe?("ready", token, CACurrentMediaTime())
                 if let latest = self.deferredViewport {
                     self.work = nil
                     if result.windows.count == pages.count { self.cached = result }
@@ -653,7 +703,13 @@ final class PDFMetalSurface: MTKView {
             frame.pages.count == requested.count && frame.pages.count == frame.windows.count &&
             frame.pages.allSatisfy { frame.windows[$0.number]?.pageSize == $0.frame.size }
         let overlap = (frame.isZoomPreview || pan) && drawable.layer.maximumDrawableCount >= 3
+        #if os(macOS)
+        let id = submissions.begin(zoomPreview: overlap ? token : nil,
+                                   time: CACurrentMediaTime(), continuous: continuing)
+        #else
         let id = submissions.begin(zoomPreview: overlap ? token : nil)
+        #endif
+        motionProbe?("encode", token, CACurrentMediaTime())
         frameProbe?(id, frame, requested, drawable.texture, buffer)
         let observer = observe
         if let observer {
