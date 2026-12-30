@@ -137,6 +137,31 @@ extension RenderingTests {
         }
     }
 
+    func testRadialFocusSurvivesLargeLocalOrigin() throws {
+        // Half a Float ULP at 65536 disappears when added to the center.
+        let f = 1.0 / 4096
+        var gradient = Gradient([.init(0, .black), .init(1, .white)])
+        gradient.focalOffset = SIMD2(f, 0)
+        let renderer = try VectorRenderer()
+        for center: Float in [16, 65536] {
+            var scene = Scene()
+            scene.fill(.rect(center - 16, 0, 32, 32),
+                       with: .radial(gradient, center: Point(center, 16), radius: 16),
+                       transform: .translation(16 - center, 0))
+            let texture = try renderer.render(scene, width: 32, height: 32)
+            for y in 0..<32 {
+                for x in 0..<32 {
+                    let u = (Double(x) - 15.5) / 16 - f
+                    let v = (Double(y) - 15.5) / 16
+                    let a = 1 - f * f
+                    let t = (sqrt(u * u + a * v * v) + f * u) / a
+                    let gray = UInt32((min(1, t) * 255).rounded())
+                    XCTAssertEqual(pixel(texture, x, y), 0xff00_0000 | gray * 0x010101, "center=\(center) (\(x),\(y))")
+                }
+            }
+        }
+    }
+
     func testRadialAndLinearPaletteReuseInBothOrders() throws {
         let gradient = Gradient([.init(0, .black), .init(1, .white)])
         let radial = Paint.radial(gradient, center: Point(0, 0), radius: 64)

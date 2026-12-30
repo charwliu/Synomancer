@@ -421,11 +421,13 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             float a = tangent ? 0.0f : dot(rad.delta, rad.delta) - dr * dr;
             for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
                 float2 center = xy + float2(config.grid_x, config.grid_y) + float2(float(i) + 0.5f, 0.5f);
-                float2 p = fma(rad.matrx.xy, center.x, fma(rad.matrx.zw, center.y, rad.xlat));
+                bool concentric = all(rad.delta == 0.0f);
+                float2 local = concentric ? center : center - rad.xlat;
+                float2 p = fma(rad.matrx.xy, local.x, fma(rad.matrx.zw, local.y, concentric ? rad.xlat : rad.delta));
                 // |p - t * delta|^2 = (r + t * dr)^2. Take the last
                 // nonnegative-radius solution in the original paint direction.
                 float t;
-                if (all(rad.delta == 0.0f)) {
+                if (concentric) {
                     t = (precise::length(p) - r) / dr;
                 } else {
                     float b = dot(p, rad.delta) + r * dr;

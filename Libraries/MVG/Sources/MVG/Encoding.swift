@@ -447,9 +447,10 @@ struct Encoding {
         case .radial(let g, let c, let r):
             guard c.valid, r.isFinite, r > 1 / 4096.0 else { throw VectorError.invalidPaint }
             draws.append(668)
-            let focus = c + Point(g.focalOffset) * r
+            let offset = Point(g.focalOffset)
+            let focus = c + offset * r
             let inner = Float(g.innerRatio) * r
-            guard focus.valid, inner.isFinite, inner >= 0, focus != c || inner != r else {
+            guard offset.valid, focus.valid, inner.isFinite, inner >= 0, offset != .zero || inner != r else {
                 throw VectorError.invalidPaint
             }
             // Classify point tangency before Float center subtraction. Rounding
@@ -458,7 +459,7 @@ struct Encoding {
             let tangent = g.innerRatio == 0 &&
                 abs(hypot(g.focalOffset.x, g.focalOffset.y) - 1) <= 8 * Double.ulpOfOne
             let encodedInner = tangent ? -r : inner
-            data += [try ramp(g)] + focus.words + c.words + [encodedInner.bitPattern, r.bitPattern]
+            data += [try ramp(g)] + offset.words + c.words + [encodedInner.bitPattern, r.bitPattern]
         case .sweep(let g, let c, let a, let b):
             guard c.valid, a.isFinite, b.isFinite, a != b else { throw VectorError.invalidPaint }
             draws.append(596)

@@ -160,7 +160,7 @@ kernel void draw_leaf(uint3 local_id [[thread_position_in_threadgroup]],
             case DRAWTAG_FILL_RAD_GRADIENT:
             {
                 info[di] = draw_flags;
-                float2 p0 = as_type<float2>(uint2(scene[dd + 1u], scene[dd + 2u]));
+                float2 offset = as_type<float2>(uint2(scene[dd + 1u], scene[dd + 2u]));
                 float2 p1 = as_type<float2>(uint2(scene[dd + 3u], scene[dd + 4u]));
                 float r0 = as_type<float>(scene[dd + 5u]);
                 float r1 = as_type<float>(scene[dd + 6u]);
@@ -168,10 +168,12 @@ kernel void draw_leaf(uint3 local_id [[thread_position_in_threadgroup]],
                 // Rebasing after normalization changes radial roots near stops.
                 transform.translate += float2(config.grid_x, config.grid_y);
                 Transform inv = transform_inverse(transform);
-                // Work relative to the first center in units of the final radius.
+                // For eccentric gradients subtract the device center before
+                // normalization. Keep the focal displacement in radius units.
                 float4 m = inv.matrx / r1;
-                float2 shift = (inv.translate - p0) / r1;
-                float2 delta = (p1 - p0) / r1;
+                float2 delta = -offset;
+                float2 shift = all(offset == 0.0f) ? (inv.translate - p1) / r1
+                                                   : transform_apply(transform, p1);
                 for (uint k = 0; k < 4; ++k) info[di + 1u + k] = as_type<uint>(m[k]);
                 info[di + 5u] = as_type<uint>(shift.x);
                 info[di + 6u] = as_type<uint>(shift.y);

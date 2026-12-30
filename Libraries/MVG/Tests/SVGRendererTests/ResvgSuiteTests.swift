@@ -2415,6 +2415,8 @@ extension ResvgSuiteTests {
                 let scale = min(1, 0.75 / distance)
                 let dx = fx * scale, dy = fy * scale
                 let a = 0.75 * 0.75 - dx * dx - dy * dy
+                // Scan the rightmost column (near-tangent and tangent) and every projected focus.
+                let lines = (col == 3 || distance >= 0.75) ? Array(1..<59) : [14, 29, 44]
                 for column in 2..<98 {
                     let x = Int(origins[col]) + column
                     let u = Double(x) + 0.5 - origins[col]
@@ -2422,7 +2424,7 @@ extension ResvgSuiteTests {
                     // Avoid the half-unit black stroke on each stripe.
                     if min(local, abs(local - 10), 15 - local) < 1 { continue }
                     let (red, green, bgBlue) = local < 10 ? stripes[Int(u / 15)] : (255, 255, 0)
-                    for line in [14, 29, 44] {
+                    for line in lines {
                         let y = 45 + 65 * row + line
                         let px = u / 100 - 0.1 - dx
                         let py = (Double(line) + 0.5) / 60 - 0.1 - dy
@@ -2442,7 +2444,7 @@ extension ResvgSuiteTests {
                 }
             }
         }
-        XCTAssertEqual(checked, 3744)
+        XCTAssertEqual(checked, 24204)
     }
 
     private func checkW3CGeometry(_ name: String, _ rgba: [UInt8]) {

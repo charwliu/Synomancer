@@ -177,10 +177,10 @@
   },
   "pservers-grad-13-b.svg": {
     "category": "reference",
-    "review": "十六组焦点的 3744 个内部采样点通过双精度 RGBA 对照，局部重放一致。全图仍与官方 PNG 有差异。",
+    "review": "十六组焦点共 24204 个采样点通过双精度 RGBA 对照，含三组圆周焦点与两组近圆周焦点的全部条纹内部行。局部重放一致，全图仍与官方 PNG 有差异。",
     "verdict": "pending",
     "reviewedRGBA": [
-      "48616c7792360ba29a1e27ceb335106b2a94611e2584c92189c9a090c14bc610"
+      "895292c69d4751607f1de2d9ccacfd3b34963b9b7871e783f6067e5cd7307dae"
     ]
   },
   "pservers-grad-17-b.svg": {
