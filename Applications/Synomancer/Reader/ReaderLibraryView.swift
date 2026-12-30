@@ -48,15 +48,38 @@ struct ReaderPDFEditorsPreference: PreferenceKey {
 @MainActor
 enum ReaderPDFQuit {
     static var windows: [UUID: [ReaderPDFEditorHandle]] = [:]
+    static let positionWriters = NSHashTable<ReaderReadingPositionWriter>.weakObjects()
     private static var pending = false
     private static var outstanding: [ReaderPDFEditorHandle] {
         windows.values.flatMap { $0 }.filter { !$0.canClose(false) }
     }
 
+    private static func pendingPositions() -> [ReaderReadingPositionWriter] {
+        let writers = positionWriters.allObjects
+        for writer in writers { writer.captureVisibleReadingPositions() }
+        return writers.filter { $0.hasPendingWrites }
+    }
+
+    private static func finishQuit(_ app: NSApplication, discarding: [ReaderPDFEditorHandle] = [])
+        -> NSApplication.TerminateReply {
+        let writers = pendingPositions()
+        guard !writers.isEmpty else { return .terminateNow }
+        pending = true
+        Task { @MainActor in
+            for writer in writers { await writer.flush() }
+            pending = false
+            // A new edit while draining positions was not covered by the prompt.
+            app.reply(toApplicationShouldTerminate: outstanding.allSatisfy {
+                discarding.contains($0) && $0.canQuitWithoutSaving()
+            })
+        }
+        return .terminateLater
+    }
+
     static func request(_ app: NSApplication) -> NSApplication.TerminateReply {
         guard !pending else { return .terminateCancel }
         let editors = outstanding
-        guard !editors.isEmpty else { return .terminateNow }
+        guard !editors.isEmpty else { return finishQuit(app) }
         pending = true
         let alert = NSAlert()
         guard editors.allSatisfy({ $0.canQuitWithoutSaving() }) else {
@@ -84,7 +107,7 @@ enum ReaderPDFQuit {
             guard remaining.allSatisfy({ editors.contains($0) && $0.canQuitWithoutSaving() }) else {
                 return .terminateCancel
             }
-            return .terminateNow
+            return finishQuit(app, discarding: remaining)
         case .alertFirstButtonReturn where canSave:
             break
         default:
@@ -104,6 +127,9 @@ enum ReaderPDFQuit {
             for _ in 0..<20 {
                 guard success, !outstanding.isEmpty else { break }
                 try? await Task.sleep(for: .milliseconds(25))
+            }
+            if success && outstanding.isEmpty {
+                for writer in pendingPositions() { await writer.flush() }
             }
             pending = false
             app.reply(toApplicationShouldTerminate: success && outstanding.isEmpty)
@@ -783,6 +809,7 @@ struct ReaderLibraryView: View {
             #if os(macOS)
             .modifier(EBookMediaWindow())
             .background(pdfWindowProtection.frame(width: 0, height: 0))
+            .onAppear { ReaderPDFQuit.positionWriters.add(positionWriter) }
             .onChange(of: pdfEditors, initial: true) { _, editors in
                 ReaderPDFQuit.windows[pdfWindowID] = editors.isEmpty ? nil : editors
             }
@@ -3499,6 +3526,11 @@ struct ReaderLibraryView: View {
         defer { if incomingReading?.id == request.id { incomingReading = nil } }
         guard request.account == cloud.libraryRevision else { return }
         do {
+            #if os(macOS)
+            positionWriter.captureVisibleReadingPositions()
+            await positionWriter.flush()
+            guard !Task.isCancelled, incomingReading?.id == request.id, request.account == cloud.libraryRevision else { return }
+            #endif
             let payload = request.payload
             let catalogMatch = snapshot.books.contains(where: payload.matches)
             if !catalogMatch || (ReaderLANController.shared.enabled && !snapshot.localBooks.contains(payload.generation.bookID)) {

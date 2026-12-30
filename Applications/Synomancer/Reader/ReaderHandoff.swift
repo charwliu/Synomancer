@@ -78,6 +78,45 @@ struct ReaderHandoff: Codable, Equatable, Sendable {
 }
 
 #if os(macOS)
+// Updating the advertised location is frequent. Only an actual continuation
+// should flush the reading window's pending library notifications.
+@MainActor
+final class ReaderOutgoingActivity: NSObject, NSUserActivityDelegate {
+    private var activity: NSUserActivity?
+    private weak var writer: ReaderReadingPositionWriter?
+
+    func update(_ payload: ReaderHandoff?, writer: ReaderReadingPositionWriter) {
+        guard let payload else { stop(); return }
+        self.writer = writer
+        if let activity {
+            payload.publish(to: activity)
+            activity.needsSave = true
+        } else {
+            let activity = NSUserActivity(activityType: ReaderHandoff.activityType)
+            self.activity = activity
+            activity.delegate = self
+            payload.publish(to: activity)
+            activity.becomeCurrent()
+        }
+    }
+
+    func stop() {
+        activity?.invalidate()
+        activity = nil
+        writer = nil
+    }
+
+    nonisolated func userActivityWasContinued(_ userActivity: NSUserActivity) {
+        let id = ObjectIdentifier(userActivity)
+        Task { @MainActor [weak self] in
+            guard let activity = self?.activity, ObjectIdentifier(activity) == id,
+                  let writer = self?.writer else { return }
+            writer.captureVisibleReadingPositions()
+            await writer.flush()
+        }
+    }
+}
+
 /// The Dock can deliver an activity before SwiftUI creates a window. Consume it
 /// once from the app scene, even if the library window has been closed.
 @MainActor

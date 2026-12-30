@@ -96,6 +96,7 @@ struct ReaderBookView: View {
         var publication: Task<Void, Never>?
     }
     @State private var livePosition = LivePosition()
+    @State private var outgoingActivity = ReaderOutgoingActivity()
     @State private var publishedPosition: ReaderLocation?
     private var lastPosition: ReaderLocation? {
         get {
@@ -208,9 +209,20 @@ struct ReaderBookView: View {
             }
         }
         .environment(\.readerBookToolbar, bookToolbar)
+        #if os(macOS)
+        .onChange(of: outgoingReading, initial: true) {
+            outgoingActivity.update(outgoingReading, writer: positionWriter)
+        }
+        .onDisappear {
+            outgoingActivity.stop()
+            let key = positionKey
+            Task { await positionWriter.flush(bookID: key) }
+        }
+        #else
         .userActivity(ReaderHandoff.activityType, element: outgoingReading) { payload, activity in
             payload.publish(to: activity)
         }
+        #endif
         .onChange(of: isActive ? handoffInbox?.pending?.id : nil, initial: true) {
             guard let book, file != nil, loadedRevision == cloud.libraryRevision,
                   let location = takeHandoff(for: book, edition: edition) else { return }
@@ -614,18 +626,17 @@ struct ReaderBookView: View {
                     positionBasis = .init(current: saved)
                 }
                 #if os(macOS)
-                // Keep both reconciled positions. A successful page turn does not
-                // change the catalog, bookmarks, highlights, or linked file state.
-                if direct == nil, book.format == .epub || book.format == .pdf,
-                   let current = try? await library.positionBook(book.generation) {
+                guard direct == nil, let current = try await library.positionBook(book.generation),
+                      expected == cloud.libraryRevision else { return }
+                let update = ReaderPositionUpdate(account: expected, book: current)
+                positionWriter.deferLibraryUpdate(bookID: bookID, location: location) { [cloud] in
                     guard expected == cloud.libraryRevision else { return }
-                    NotificationCenter.default.post(name: ReaderPositionUpdate.notification,
-                        object: ReaderPositionUpdate(account: expected, book: current))
+                    NotificationCenter.default.post(name: ReaderPositionUpdate.notification, object: update)
                     cloud.requestSync()
-                    return
                 }
-                #endif
+                #else
                 notify()
+                #endif
             } catch is CancellationError {
             } catch {
                 if expected == cloud.libraryRevision { self.error = error.localizedDescription }

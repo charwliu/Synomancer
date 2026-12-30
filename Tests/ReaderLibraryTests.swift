@@ -550,6 +550,12 @@ struct ReaderLibraryTests {
             try await checkNarrationPageFollowing(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--reading-position-writer" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkReadingPositionWriter(root: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-zoom-viewport" {
             checkPDFSidebarPlacement()
             try await checkPDFSaveAsViewport()
@@ -6499,7 +6505,45 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkDeferredShelfProgress() async throws {
+        let writer = ReaderReadingPositionWriter(publicationDelay: .milliseconds(500))
+        var published = [Int]()
+        var saved = false
+        let first = ReaderLocation(pageIndex: 1)
+        writer.schedule(bookID: "pdf", location: first) {
+            saved = true
+            writer.deferLibraryUpdate(bookID: "pdf", location: first) { published.append(1) }
+        }
+        for _ in 0..<50 where !saved { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(saved && published.isEmpty && writer.hasPendingWrites)
+        try await Task.sleep(for: .milliseconds(300))
+        let second = ReaderLocation(pageIndex: 2)
+        writer.deferLibraryUpdate(bookID: "pdf", location: second) { published.append(2) }
+        try await Task.sleep(for: .milliseconds(300))
+        precondition(published.isEmpty, "A previous page published after a page turn")
+        writer.deferLibraryUpdate(bookID: "pdf", location: .init(pageIndex: 2, progression: 0.5)) { published.append(3) }
+        try await Task.sleep(for: .milliseconds(350))
+        precondition(published == [3] && !writer.hasPendingWrites)
+        writer.deferLibraryUpdate(bookID: "epub", location: .init(resource: "a")) { published.append(4) }
+        writer.deferLibraryUpdate(bookID: "pdf", location: first) { published.append(5) }
+        writer.schedule(bookID: "epub", location: .init(resource: "b")) {
+            writer.deferLibraryUpdate(bookID: "epub", location: .init(resource: "b")) { published.append(6) }
+        }
+        await writer.flush(bookID: "epub")
+        precondition(published == [3, 6] && writer.hasPendingWrites)
+        await writer.flush()
+        await writer.flush()
+        precondition(published == [3, 6, 5] && !writer.hasPendingWrites)
+        writer.deferLibraryUpdate(bookID: "pdf", location: second) { published.append(7) }
+        writer.cancelPending()
+        try await Task.sleep(for: .milliseconds(550))
+        precondition(published == [3, 6, 5] && !writer.hasPendingWrites)
+        print("Local saves precede shelf publication, page dwell coalesces scrolling, flush and account cancellation verified")
+    }
+
+    @MainActor
     private static func checkReadingPositionWriter(root: URL) async throws {
+        try await checkDeferredShelfProgress()
         let writer = ReaderReadingPositionWriter()
         let revisions = ReaderPDFRevisionWrites()
         precondition(revisions.begin("one") && revisions.contains("one"))
