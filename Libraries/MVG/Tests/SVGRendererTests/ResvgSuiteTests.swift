@@ -2813,6 +2813,28 @@ extension ResvgSuiteTests {
             print("W3C blend band=\(band) peak=\(peak)")
             XCTAssertLessThanOrEqual(peak.max() ?? 255, 1)
         }
+        // The background PNG is one row stretched vertically. Use the
+        // unobscured row as a control to isolate compositing from decoding.
+        // The two grouped multiply stripes share a flood across the gap.
+        var overlayPeak = [0, 0, 0, 0]
+        for y in 30..<294 {
+            let (band, row) = (y - 30).quotientAndRemainder(dividingBy: 39)
+            let color = row < 30 ? bands[band] : (band == 2 ? SIMD4(0, 1, 0, 0.5) : .zero)
+            for x in 90..<450 {
+                let base = 4 * (18 * 480 + x)
+                let target = 4 * (y * 480 + x)
+                for c in 0..<4 {
+                    let v = color[c]
+                    let encoded = v == 0 ? 0 : 1.055 * pow(v, 1 / 2.4) - 0.055
+                    let front = (c == 3 ? 1 : encoded) * color.w * 255
+                    let back = Double(pixels[base + c]) * (1 - color.w)
+                    let error = abs(Int(pixels[target + c]) - Int((front + back).rounded()))
+                    overlayPeak[c] = max(overlayPeak[c], error)
+                }
+            }
+        }
+        print("W3C blend source-over peak=\(overlayPeak)")
+        XCTAssertLessThanOrEqual(overlayPeak.max()!, 1)
     }
 
     private func checkPNGIcons(_ name: String, _ rgba: [UInt8]) {

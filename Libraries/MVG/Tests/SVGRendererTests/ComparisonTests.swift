@@ -9477,6 +9477,42 @@ extension ComparisonTests {
         }
     }
 
+    func testLinearNormalFloodPrecision() async throws {
+        for frontIsFlood in [false, true] {
+            for (front, back) in [(0.999, 1.0), (0.5, 0.5), (0.25, 0.999)] {
+                let inputs = frontIsFlood ? #"in="green" in2="SourceGraphic""# : #"in="SourceGraphic" in2="green""#
+                let drawing = try scene("""
+                <svg width="64" height="24">
+                  <filter id="f" x="0" y="0" width="1" height="1" color-interpolation-filters="linearRGB">
+                    <feFlood flood-color="lime" flood-opacity="\(frontIsFlood ? front : back)" result="green"/>
+                    <feBlend \(inputs) mode="normal"/>
+                  </filter>
+                  <rect width="64" height="24" fill="blue" fill-opacity="\(frontIsFlood ? back : front)" filter="url(#f)"/>
+                </svg>
+                """)
+                let label = "linear-normal-\(frontIsFlood)-\(front)-\(back)"
+                let pixels = try await compare(drawing, label: label,
+                                               replayRegions: [try PixelRegion(x: 7, y: 3, width: 49, height: 19)])
+                // Source-over in linear light, then encode straight RGB and premultiply.
+                let visible = (1 - front) * back
+                let alpha = front + visible
+                func channel(_ light: Double) -> Int {
+                    let v = light / alpha
+                    let encoded = v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055
+                    return Int((255 * alpha * encoded).rounded())
+                }
+                let expected = [0, channel(frontIsFlood ? front : visible),
+                                channel(frontIsFlood ? visible : front), Int((255 * alpha).rounded())]
+                var peak = [0, 0, 0, 0]
+                for i in pixels.indices {
+                    let c = i % 4
+                    peak[c] = max(peak[c], abs(Int(pixels[i]) - expected[c]))
+                }
+                XCTAssertEqual(peak, [0, 0, 0, 0], label)
+            }
+        }
+    }
+
     func testLinearBlendInputPrecision() async throws {
         for (source, flood) in [(1.0, 0.999), (0.999, 1.0), (0.5, 0.5)] {
             let drawing = try scene("""

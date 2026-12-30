@@ -415,10 +415,10 @@ extension RasterPlan {
                 if straightInputs.contains(index) { straightInputs.insert(source) }
             }
             switch layer.filters[index] {
-            case .blend(let saved, let mode, let linear, let savedIsFront):
-                // Linear blending can expose tiny uncovered fractions as dark
+            case .blend(let saved, _, let linear, let savedIsFront):
+                // Even normal source-over can expose tiny uncovered fractions as dark
                 // sRGB colors. Rounding either input alpha to 1 erases them.
-                let needsColor = linear && mode != .normal &&
+                let needsColor = linear &&
                     (floodInputs.contains(saved) || floodInputs.contains(index - 1))
                 guard needsColor || savedIsFront || preciseInputs.contains(index) else { continue }
                 if needsColor {
