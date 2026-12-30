@@ -739,7 +739,15 @@ private final class PDFScroller: UIScrollView {
         // Task inherits the display options. Each option change resets the
         // document renderer so an old scene cannot satisfy a new sampling mode.
         func submit() {
-            metalSurface?.update(document: reference, base: base, pages: pages, size: size)
+            metalSurface?.update(document: reference, base: base, pages: pages, size: size) { number in
+                guard self.layoutMode == .singlePageContinuous, !self.horizontal,
+                      let frame = self.frames[number - 1], !frame.intersects(self.viewport),
+                      let page = document.page(at: number - 1), page.screenBase?.document === base.document else {
+                    return nil
+                }
+                return ScreenPage(page: page, number: number, box: self.displayBox,
+                                  frame: frame, viewport: frame, density: density)
+            }
         }
         PDFPageDrawing.$imageQuality.withValue(interpolationQuality.sampling) {
             #if os(macOS)

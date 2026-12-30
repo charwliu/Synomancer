@@ -145,6 +145,37 @@ struct ScreenFrame: Sendable {
         return bounds
     }
 
+    // Only speculate inside the last half viewport of a fitted column.
+    static func neighbor(from old: [ScreenPage], to next: [ScreenPage]) -> Int? {
+        guard next.count == 1, let page = next.first, page.revision == nil,
+              page.visible.width == page.frame.width,
+              let prior = old.first(where: { $0.number == page.number }),
+              prior.frame.size == page.frame.size, prior.frame.minX == page.frame.minX else { return nil }
+        let delta = prior.frame.minY - page.frame.minY
+        let distance = delta > 0 ? page.frame.height - page.visible.maxY : page.visible.minY
+        guard delta != 0, distance <= min(512, page.visible.height / 2) else { return nil }
+        return page.number + (delta > 0 ? 1 : -1)
+    }
+
+    // Keep at most one extra fitted BGRA page. Account for row and heap
+    // alignment separately from the logical pixel count.
+    static let neighborLimit = 8 << 20
+    static let neighborAllocationLimit = 9 << 20
+
+    func addingNeighbor(_ other: Self, for next: [ScreenPage]) -> Self? {
+        guard let candidate = other.pages.first, other.pages.count == 1,
+              let window = other.windows[candidate.number],
+              let page = next.first(where: { $0.number == candidate.number }),
+              candidate.frame.size == page.frame.size, candidate.revision == nil,
+              page.revision == nil, candidate.mode == page.mode, candidate.box == page.box,
+              candidate.rotation == page.rotation, window.pageSize == page.frame.size,
+              window.coverage.contains(page.visible) else { return nil }
+        var combined = windows
+        combined[page.number] = window
+        let result = Self(size: size, pages: pages + [page], windows: combined).preview(next, size: size)
+        return result.coversViewport(next) ? result : nil
+    }
+
     static func isLargeReduction(_ page: ScreenPage, previous: ScreenFrame?) -> Bool {
         guard let old = previous?.windows[page.number]?.pageSize else { return false }
         return old.width >= 2 * page.frame.width && old.height >= 2 * page.frame.height
@@ -463,6 +494,42 @@ final class PDFMetalSurface: MTKView {
     private var setup: Task<(PDFMetalDocument, ScreenCompositor), Error>?
     private var compositor: ScreenCompositor?
     private var source: CGPDFDocument?
+    private var neighborWork: Task<Void, Never>?
+    private var neighborFrame: ScreenFrame?
+    private var neighborNumber: Int?
+
+    private func dropNeighbor() {
+        neighborWork?.cancel()
+        neighborWork = nil
+        neighborFrame = nil
+        neighborNumber = nil
+    }
+
+    private func prepareNeighbor(_ number: Int, size: CGSize, lookup: (Int) -> ScreenPage?) {
+        guard number > 0, number != neighborNumber, let setup else { return }
+        dropNeighbor()
+        guard let page = lookup(number), page.revision == nil,
+              page.frame.width <= size.width,
+              page.frame.width * page.frame.height * 4 <= CGFloat(ScreenFrame.neighborLimit),
+              page.visible == CGRect(origin: .zero, size: page.frame.size) else { return }
+        // Deferred viewport replay has no page lookup. Leave the slot free
+        // so the next live scroll sample can start the same request.
+        neighborNumber = number
+        motionProbe?("prefetch", number, CACurrentMediaTime())
+        neighborWork = Task { [weak self] in
+            guard let (doc, _) = try? await setup.value, !Task.isCancelled,
+                  let window = try? await doc.screenViewport(page: number, box: page.box,
+                      rotation: page.rotation, pixels: page.frame.size, visible: page.visible,
+                      previous: nil, mode: page.mode), !Task.isCancelled,
+                  let self, self.neighborNumber == number else { return }
+            let cost = window.tiles.reduce(0) { $0 + $1.texture.allocatedSize }
+            self.motionProbe?("bytes", number, Double(cost))
+            guard cost <= ScreenFrame.neighborAllocationLimit else { return }
+            self.neighborFrame = ScreenFrame(size: size, pages: [page], windows: [number: window])
+            self.motionProbe?("prefetched", number, CACurrentMediaTime())
+        }
+    }
+
     private var work: Task<Void, Never>?
     private var cached: ScreenFrame?
     private var pending: ScreenFrame?
@@ -507,6 +574,7 @@ final class PDFMetalSurface: MTKView {
         generation &+= 1
         refreshLink?.invalidate()
         refreshLink = nil
+        dropNeighbor()
         setup?.cancel()
         setup = nil
         work?.cancel()
@@ -521,7 +589,8 @@ final class PDFMetalSurface: MTKView {
         active = []
     }
 
-    func update(document: CGPDFDocument, base: PDFPage.ScreenRevision, pages: [ScreenPage], size: CGSize) {
+    func update(document: CGPDFDocument, base: PDFPage.ScreenRevision, pages: [ScreenPage], size: CGSize,
+                lookup: (Int) -> ScreenPage? = { _ in nil }) {
         if source !== document { reset(); source = document }
         deferredViewport = nil
         guard pages != requested || drawableSize != size else { return }
@@ -529,7 +598,15 @@ final class PDFMetalSurface: MTKView {
         let vertical = pan && pages.contains { next in
             requested.contains { $0.number == next.number && $0.frame.minY != next.frame.minY }
         }
-        let preview = cached?.preview(pages, size: size)
+        let neighbor = vertical ? ScreenFrame.neighbor(from: requested, to: pages) : nil
+        var preview = cached?.preview(pages, size: size)
+        if let number = neighborNumber, number != neighbor {
+            if vertical, let neighborFrame, let hit = cached?.addingNeighbor(neighborFrame, for: pages) {
+                preview = hit
+                motionProbe?("hit", number, CACurrentMediaTime())
+            }
+            dropNeighbor()
+        }
         let scaling = drawableSize == size && preview?.isZoomPreview == true
         let incomplete = scaling && preview?.coversPreview(pages) != true
         // Keep one interpreter pass alive when every display tick asks for
@@ -568,6 +645,14 @@ final class PDFMetalSurface: MTKView {
         // available at the requested resolution. Present this frame once.
         if extendZoomWindow, var frame = pending,
            (spread && frame.coversSpread(pages)) || (pan && frame.coversViewport(pages)) {
+            if let neighbor, let current = pages.first, let window = frame.windows[current.number],
+               window.coverage.contains(CGRect(origin: .zero, size: current.frame.size)) {
+                // Drop the trailing page before allocating another page.
+                if frame.windows.count > 1 {
+                    frame = ScreenFrame(size: size, pages: pages, windows: [current.number: window])
+                }
+                prepareNeighbor(neighbor, size: size, lookup: lookup)
+            }
             frame.isPreview = false
             cached = frame
             pending = frame

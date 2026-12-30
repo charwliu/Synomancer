@@ -257,6 +257,39 @@ final class SurfaceTests: XCTestCase {
         }
     }
 
+    @MainActor func testScrollNeighborDirectionAndSeam() async throws {
+        let doc = try PDFMetalDocument(data: fixture(content))
+        let pageSize = CGSize(width: 768, height: 640)
+        let size = CGSize(width: 768, height: 320)
+        func page(_ number: Int, _ y: CGFloat) -> ScreenPage {
+            let frame = CGRect(origin: CGPoint(x: 0, y: y), size: pageSize)
+            return ScreenPage(number: number, box: .mediaBox, rotation: 0, frame: frame,
+                              visible: frame.intersection(CGRect(origin: .zero, size: size)).offsetBy(dx: 0, dy: -y))
+        }
+        XCTAssertEqual(ScreenFrame.neighbor(from: [page(2, -180)], to: [page(2, -190)]), 3)
+        XCTAssertEqual(ScreenFrame.neighbor(from: [page(2, -40)], to: [page(2, -25)]), 1)
+        XCTAssertNil(ScreenFrame.neighbor(from: [page(2, -40)], to: [page(2, -50)]))
+        XCTAssertNil(ScreenFrame.neighbor(from: [page(2, -40)], to: [page(2, -40)]))
+        let full = ScreenPage(number: 1, box: .mediaBox, rotation: 0,
+                              frame: CGRect(origin: .zero, size: pageSize),
+                              visible: CGRect(origin: .zero, size: pageSize))
+        let prepared = try await ScreenFrame.render([full], size: pageSize, document: doc, previous: nil)
+        let empty = ScreenFrame(size: size, pages: [], windows: [:])
+        let entering = page(1, 32)
+        XCTAssertNil(empty.addingNeighbor(prepared, for: [page(2, 32)]))
+        let rotated = ScreenPage(number: 1, box: .mediaBox, rotation: 180,
+                                 frame: entering.frame, visible: entering.visible)
+        XCTAssertNil(empty.addingNeighbor(prepared, for: [rotated]))
+        let hit = try XCTUnwrap(empty.addingNeighbor(prepared, for: [entering]))
+        let image = try await pixels(hit)
+        for i in image.indices {
+            let x = i % 768, y = i / 768
+            let ink = y >= 272 && (64..<704).contains(x)
+            let expected: UInt32 = y < 32 ? 0 : ink ? (x < 384 ? 0xffff0000 : 0xff0000ff) : 0xffffffff
+            guard image[i] == expected else { return XCTFail("Incorrect neighbor pixel at \(x), \(y)") }
+        }
+    }
+
     func testOnlyMatchingFinalCanFollowZoomPreview() {
         for finalFirst in [true, false] {
             var queue = ScreenSubmissions()

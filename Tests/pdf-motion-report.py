@@ -37,16 +37,41 @@ def check_blank_frames(rows, ids, prefix):
         raise ValueError(f"Missing region {ids - seen}, unexpected blank {unexpected}")
 
 
-def trace_summary(path, name, events):
+def trace_summary(path, name, events, verify=False):
     stages = events("MOTION")
     if not stages:
-        return
+        return []
+    # Prefetch events use a page number. Regular passes use a viewport generation.
     starts, latest = {}, {}
+    ahead, ready = {}, {}
+    costs, preparation, lead, hits = [], [], [], []
+    measured = set()
     prepared, waiting, dispatch = [], [], []
     encodes = [float(row[3]) for row in stages if row[1] == "encode"]
     for _, event, token, stamp in stages:
         t = float(stamp)
-        if event == "prepare":
+        if event == "prefetch":
+            ahead[token] = t
+            ready.pop(token, None)
+            measured.discard(token)
+        elif event == "bytes":
+            if verify and (token not in ahead or not 0 < t <= 9 * 2**20):
+                raise ValueError(f"{path}: unexpected prefetch cost {t} on page {token}")
+            measured.add(token)
+            costs.append(int(t))
+        elif event == "prefetched" and token in ahead:
+            if verify and (token not in measured or t < ahead[token]):
+                raise ValueError(f"{path}: invalid preparation on page {token}")
+            ready[token] = t
+            preparation.append(t - ahead.pop(token))
+        elif event == "hit" and token in ready:
+            if verify and t < ready[token]:
+                raise ValueError(f"{path}: reversed prefetch time on page {token}")
+            lead.append(t - ready.pop(token))
+            hits.append(int(token))
+        elif verify and event in ("prefetched", "hit"):
+            raise ValueError(f"{path}: unexpected {event} on page {token}")
+        elif event == "prepare":
             starts[token] = t
         elif event == "defer":
             latest[token] = t
@@ -63,17 +88,23 @@ def trace_summary(path, name, events):
     def ms(samples):
         return round(statistics.median(samples) * 1000, 3) if samples else "-"
 
+    if ahead or preparation:
+        print(path.name, name, f"prefetch_ready={len(preparation)}", f"hits={len(lead)}",
+              f"prefetch_ms={ms(preparation)}", f"lead_ms={ms(lead)}",
+              f"max_prefetch_bytes={max(costs, default=0)}", file=sys.stderr)
     print(path.name, name, f"passes={len(prepared)}/{len(starts)}",
           f"pass_ms={ms(prepared)}", f"tile_cpu_ms={ms(tile_cpu)}",
           f"deferred_passes={len(waiting)}", f"latest_to_ready_ms={ms(waiting)}",
           f"ready_to_next_encode_ms={ms(dispatch)}", file=sys.stderr)
+    return hits
 
 
-def report(path, prefix):
+def report(path, prefix, expected_hits=None):
     log = path.read_text()
     phases = log.split("BEGIN ")[1:]
     if len(phases) != 3 or "\nPASS " not in log:
         raise ValueError(f"{path}: incomplete run")
+    hits = []
     for phase in phases:
         timed, separator, jump = phase.partition("\nREPOSITION")
         if separator:
@@ -96,7 +127,7 @@ def report(path, prefix):
                 raise ValueError(f"{path}: duplicate {tag} callback in {name}")
             return result
 
-        trace_summary(path, name, events)
+        hits.extend(trace_summary(path, name, events, verify=expected_hits is not None))
         ticks = events("TICK")
         start = float(ticks[0][4])
         stop = float(events("STOP")[0][2])
@@ -140,12 +171,17 @@ def report(path, prefix):
               f"skipped={len(frames)-len(shown)}", f"partial={partial}",
               f"empty={empty}", f"no_ink={white}", f"peak_MiB={int(end[5])/2**20:.2f}")
 
+    if expected_hits is not None and hits != expected_hits:
+        raise ValueError(f"{path}: expected prefetch hits {expected_hits}, got {hits}")
+
 
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", help="Prefix of pdftoppm -gray -scale-to 1200 outputs (NNN pages)")
+    parser.add_argument("--expect-prefetch", type=lambda s: [int(x) for x in s.split(",")],
+                        help="Ordered page numbers in a motionTrace run, e.g. 26,27,28,29")
     parser.add_argument("logs", type=Path, nargs="+")
     args = parser.parse_args()
     for path in args.logs:
-        report(path, args.reference)
+        report(path, args.reference, args.expect_prefetch)
