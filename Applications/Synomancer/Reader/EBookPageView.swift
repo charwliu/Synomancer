@@ -102,7 +102,7 @@ struct EBookPageView: View {
     var spaceTurnsRight: Bool?
     var onPagePainted: (() -> Void)?
     var onShowContextActions: ((_ isSelected: Bool, _ highlightIDs: [String], _ windowPoint: CGPoint,
-                                _ lookup: (() -> Void)?) -> Bool)?
+                                _ windowLine: CGRect?, _ lookup: (() -> Void)?) -> Bool)?
     var onDictionaryLookup: (() -> Void)?
     var onSelectLookupWord: ((Range<Int>) -> Void)?
     #endif
@@ -755,7 +755,7 @@ private struct EBookPlatformPage: NSViewRepresentable {
             let point = convert(event.locationInWindow, from: nil)
             guard let page else { return super.menu(for: event) }
             guard let character = page.sourceCharacter(at: point) else {
-                _ = page.onShowContextActions?(false, [], event.locationInWindow, nil)
+                _ = page.onShowContextActions?(false, [], event.locationInWindow, nil, nil)
                 return super.menu(for: event)
             }
             let offset = character.lowerBound
@@ -769,15 +769,22 @@ private struct EBookPlatformPage: NSViewRepresentable {
                         .substring(with: NSRange(range))) == word.text) {
                     lookup = { [weak self] in self?.showWordDefinition(word) }
                 }
-                if page.onShowContextActions?(selected, ids, event.locationInWindow, lookup) == true { return nil }
+                let original = page.uncroppedPoint(point)
+                let boxes = page.table == nil ? page.layout.selectionRects(for: character, onPage: page.index)
+                    : page.layout.tableSelectionRects(for: character, onPage: page.index)
+                let line = (boxes.first { $0.contains(original.bookPoint) } ?? boxes.first).map {
+                    convert($0.platformRect.offsetBy(dx: point.x - original.x, dy: point.y - original.y), to: nil)
+                }
+                if page.onShowContextActions?(selected, ids, event.locationInWindow, line, lookup) == true { return nil }
             } else if let word = page.dictionaryWord(at: point, character: character),
                       let select = page.onSelectLookupWord, let showActions = page.onShowContextActions {
                 select(word.range)
-                if showActions(true, [], event.locationInWindow, { [weak self] in self?.showWordDefinition(word) }) {
+                if showActions(true, [], event.locationInWindow, convert(word.rect, to: nil),
+                               { [weak self] in self?.showWordDefinition(word) }) {
                     return nil
                 }
             } else {
-                _ = page.onShowContextActions?(false, [], event.locationInWindow, nil)
+                _ = page.onShowContextActions?(false, [], event.locationInWindow, nil, nil)
             }
             let menu = NSMenu()
             if let read = page.onReadFromHere { addAction(String(appLocalized: "Read from Here"), to: menu) { read(offset) } }
@@ -1049,6 +1056,26 @@ private struct EBookPlatformPage: UIViewRepresentable {
 #endif
 
 #if os(macOS)
+/// Coordinates are local to the presenting viewport. Keep the arrow aligned
+/// with the click, using only the clicked line for vertical clearance.
+struct ReaderSelectionAnchor {
+    let rect: CGRect
+    let prefersAbove: Bool
+
+    init?(click: CGPoint, line: CGRect?, viewport: CGRect, flipped: Bool) {
+        guard viewport.contains(click) else { return nil }
+        let clipped = line?.intersection(viewport) ?? .null
+        let hit = clipped.isEmpty ? CGRect(x: click.x, y: click.y - 1, width: 2, height: 2) : clipped
+        rect = CGRect(x: click.x - 1, y: hit.minY - 4, width: 2, height: hit.height + 8)
+        let low = rect.minY - viewport.minY
+        let high = viewport.maxY - rect.maxY
+        let above = flipped ? low : high
+        let below = flipped ? high : low
+        // Allow for the 24-point palette, both 12-point insets and the arrow.
+        prefersAbove = above >= 24 + 2 * 12 + 12 || above >= below
+    }
+}
+
 /// Both readers use the same language-action slot and markup palette.
 struct ReaderSelectionButtons: View {
     let canMark: Bool

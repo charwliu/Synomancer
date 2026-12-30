@@ -560,7 +560,7 @@ struct EBookReadingSurface: View {
     @GestureState private var gestureActive = false
     #if os(macOS)
     @State private var lookupConsumedPress = false
-    @State private var selectionActionsPoint: CGPoint?
+    @State private var selectionActionsAnchor: ReaderSelectionAnchor?
     @State private var contextLookup: (() -> Void)?
     @State private var lookupAfterDismissal: (() -> Void)?
     @State private var showsSelectionActions = false
@@ -884,7 +884,7 @@ struct EBookReadingSurface: View {
         .overlay(alignment: .topLeading) { selectionActionsPopover }
         .onChange(of: showsSelectionActions) { _, visible in
             guard !visible else { return }
-            if selectionActionsPoint != nil, highlightActionIDs.isEmpty { session.dismissSelection() }
+            if selectionActionsAnchor != nil, highlightActionIDs.isEmpty { session.dismissSelection() }
             hideSelectionActions()
         }
         .onChange(of: session.marks) { _, marks in
@@ -1382,11 +1382,12 @@ struct EBookReadingSurface: View {
     #if os(macOS)
     @ViewBuilder
     private var selectionActionsPopover: some View {
-        if let point = selectionActionsPoint {
+        if let anchor = selectionActionsAnchor {
             Color.clear
-                .frame(width: 2, height: 2)
+                .frame(width: anchor.rect.width, height: anchor.rect.height)
                 .allowsHitTesting(false)
-                .popover(isPresented: $showsSelectionActions, arrowEdge: .bottom) {
+                .popover(isPresented: $showsSelectionActions,
+                         arrowEdge: anchor.prefersAbove ? .bottom : .top) {
                     Group {
                         if highlightActionIDs.count > 1 && activeHighlightID == nil {
                             highlightActionsChooser
@@ -1410,8 +1411,7 @@ struct EBookReadingSurface: View {
                         }
                     }
                 }
-                .position(x: min(max(1, point.x), max(1, surfaceSize.width - 1)),
-                          y: min(max(1, point.y), max(1, surfaceSize.height - 1)))
+                .position(x: anchor.rect.midX, y: anchor.rect.midY)
         }
     }
 
@@ -1506,8 +1506,8 @@ struct EBookReadingSurface: View {
     }
 
     private func presentContextActions(isSelected: Bool, highlightIDs: [String], windowPoint: CGPoint,
-                                       lookup: (() -> Void)?) -> Bool {
-        guard let point = contextAnchor.viewportPoint(windowPoint) else { return false }
+                                       windowLine: CGRect?, lookup: (() -> Void)?) -> Bool {
+        guard let anchor = contextAnchor.placement(at: windowPoint, line: windowLine) else { return false }
         let hasSelection = isSelected && session.hasCompletedSelection
         let matches = hasSelection ? [] : session.marks.filter { highlightIDs.contains($0.id) }.map(\.id)
         if !hasSelection { session.dismissSelection() }
@@ -1518,7 +1518,7 @@ struct EBookReadingSurface: View {
         contextLookup = hasSelection ? lookup : nil
         highlightActionIDs = matches
         activeHighlightID = matches.count == 1 ? matches.first : nil
-        selectionActionsPoint = point
+        selectionActionsAnchor = anchor
         showsSelectionActions = true
         return true
     }
@@ -1534,7 +1534,7 @@ struct EBookReadingSurface: View {
 
     private func hideSelectionActions() {
         showsSelectionActions = false
-        selectionActionsPoint = nil
+        selectionActionsAnchor = nil
         contextLookup = nil
         highlightActionIDs = []
         activeHighlightID = nil
@@ -3112,10 +3112,11 @@ private struct EBookMouseSelection: NSViewRepresentable {
     final class ContextAnchor {
         weak var view: Surface?
 
-        func viewportPoint(_ windowPoint: CGPoint) -> CGPoint? {
+        func placement(at windowPoint: CGPoint, line: CGRect?) -> ReaderSelectionAnchor? {
             guard let view, view.window != nil else { return nil }
-            let point = view.convert(windowPoint, from: nil)
-            return view.bounds.contains(point) ? point : nil
+            return ReaderSelectionAnchor(click: view.convert(windowPoint, from: nil),
+                                         line: line.map { view.convert($0, from: nil) },
+                                         viewport: view.visibleRect, flipped: view.isFlipped)
         }
     }
 

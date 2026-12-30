@@ -2103,9 +2103,9 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         } else {
             line = currentSelection?.selectionsByLine().lazy.map { $0.bounds(for: page) }.first { $0.contains(location) }
         }
-        guard window != nil, let line, visibleRect.contains(point) else { return false }
-        let hit = convert(line, from: page).intersection(visibleRect)
-        guard !hit.isEmpty else { return false }
+        guard window != nil, let line,
+              let anchor = ReaderSelectionAnchor(click: point, line: convert(line, from: page),
+                                                 viewport: visibleRect, flipped: isFlipped) else { return false }
         selectionPopover?.close()
         let panel = NSPopover()
         panel.behavior = .transient
@@ -2137,16 +2137,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         panel.contentSize = size
         selectionPopover = panel
 
-        // Keep the arrow at the click even in a long, multi-line selection.
-        // Clear just the clicked line, and allow AppKit to flip at screen edges.
-        let anchor = CGRect(x: point.x - 1, y: hit.minY - 4, width: 2, height: hit.height + 8)
-        let low = anchor.minY - visibleRect.minY
-        let high = visibleRect.maxY - anchor.maxY
-        let above = isFlipped ? low : high
-        let below = isFlipped ? high : low
-        let preferAbove = above >= size.height + 12 || above >= below
-        let edge: NSRectEdge = preferAbove == isFlipped ? .minY : .maxY
-        panel.show(relativeTo: anchor, of: self, preferredEdge: edge)
+        let edge: NSRectEdge = anchor.prefersAbove == isFlipped ? .minY : .maxY
+        panel.show(relativeTo: anchor.rect, of: self, preferredEdge: edge)
         return true
     }
 
