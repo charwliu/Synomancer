@@ -186,7 +186,7 @@ struct ReaderPDFSplitView: View {
     #endif
 
     private var comparison: ReaderBook? {
-        books.first { $0.id == tab.comparisonID && $0.format == .pdf && $0.removedAt == nil }
+        tab.comparisonFile?.book ?? books.first { $0.id == tab.comparisonID && $0.format == .pdf && $0.removedAt == nil }
     }
 
     private var primary: ReaderBook? {
@@ -502,7 +502,7 @@ struct ReaderPDFSplitView: View {
 
     private func paneDocument(_ side: ReaderPDFSplitFocus.Side, bookID: String, initialLocation: ReaderLocation?,
                               context: ReaderPDFPaneContext) -> some View {
-        let direct = side == .primary && tab.replacementPDFID == nil ? tab.direct : nil
+        let direct = side == .comparison ? tab.comparisonFile : (tab.replacementPDFID == nil ? tab.direct : nil)
         return ReaderBookView(bookID: direct?.book.id ?? bookID, positionWriter: positionWriter,
                               initialLocation: initialLocation,
                               canWritePosition: { context.isReading }, onViewportLocation: { location in
@@ -510,7 +510,7 @@ struct ReaderPDFSplitView: View {
             if side == .comparison && comparisonPosition != location { comparisonPosition = location }
         }, direct: direct)
         .readerDocumentScope(direct: direct)
-        .id(direct?.book.id ?? bookID)
+        .id(direct.map { $0.id + ":" + $0.book.id } ?? bookID)
         .environment(\.readerTabIsActive, context.isReading)
         .environment(\.readerPDFPane, isSplit ? context : nil)
         .simultaneousGesture(TapGesture().onEnded { context.activate() }, isEnabled: isSplit)

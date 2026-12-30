@@ -80,8 +80,7 @@ struct SynomancerApp: App {
         .environment(\.locale, locale)
 
         WindowGroup(String(appLocalized: "Ebook"), id: ReaderWindow.readingGroupID, for: String.self) { $id in
-            ReaderMacDocumentScene(id: id)
-                .id(id)
+            ReaderMacDocumentScene(id: $id)
                 .appInterfaceLocale()
                 .onOpenURL(perform: openBookInReader)
         }
@@ -167,13 +166,13 @@ struct SynomancerApp: App {
 
 #if os(macOS)
 private struct ReaderMacDocumentScene: View {
-    let id: String?
+    @Binding var id: String?
     @State private var admitted: ReaderLibraryPresentation?
 
     var body: some View {
         ZStack {
             if let admitted, let id {
-                ReaderLibraryView(presentation: admitted, readingWindowID: id)
+                ReaderLibraryView(presentation: admitted, readingWindowID: id, sceneID: self.$id)
                     .background(ReaderMacWindowAttachment { window in
                         admitted.windowSlot.readerMounted(in: window, key: ReaderWindow.frameKey(for: id))
                     })
@@ -185,7 +184,7 @@ private struct ReaderMacDocumentScene: View {
         .background(ReaderMacWindowAttachment(preparing: admitted == nil) { window in
             guard let id, let destination = ReaderLibraryPresentation.existingReader(id),
                   destination.windowSlot.claim(window, onClose: { [weak destination] in
-                      if let destination { ReaderLibraryPresentation.closeReader(id, presentation: destination) }
+                      destination?.unregisterWindow()
                   }) else {
                 window.close()
                 return

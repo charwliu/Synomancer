@@ -13,10 +13,11 @@ import AppKit
 
 extension EnvironmentValues {
     @Entry var readerPDFTabID: String? = nil
-    @Entry var readerSavedPDF: @MainActor (URL, UUID) -> Void = { _, _ in }
+    @Entry var readerSavedPDF: @MainActor (ReaderDirectBook, UUID) -> Bool = { _, _ in false }
 }
 
 struct ReaderPDFEditorHandle: Equatable, Sendable {
+    let file: URL
     let tab: String
     let comparison: Bool
     let revision: UUID
@@ -29,7 +30,7 @@ struct ReaderPDFEditorHandle: Equatable, Sendable {
     let canQuitWithoutSaving: @MainActor () -> Bool
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.tab == rhs.tab && lhs.comparison == rhs.comparison && lhs.revision == rhs.revision
+        lhs.file == rhs.file && lhs.tab == rhs.tab && lhs.comparison == rhs.comparison && lhs.revision == rhs.revision
             && lhs.modified == rhs.modified && lhs.busy == rhs.busy && lhs.canSave == rhs.canSave
     }
 }
@@ -336,6 +337,19 @@ final class ReaderLibraryPresentation {
     }
 
     #if os(macOS)
+    func unregisterWindow() {
+        Self.shared.readers = Self.shared.readers.filter { $0.value !== self }
+    }
+
+    func retarget(from old: String, to new: String) -> Bool {
+        guard Self.shared.readers[old] === self, Self.shared.readers[new] == nil,
+              !hasPendingRequests else { return false }
+        Self.shared.readers[old] = nil
+        Self.shared.readers[new] = self
+        windowSlot.retargetFrame(to: ReaderWindow.frameKey(for: new))
+        return true
+    }
+
     let windowSlot = ReaderMacWindowSlot()
     var hasPendingRequests: Bool { !requests.isEmpty || !readingRequests.isEmpty }
     #endif
@@ -416,6 +430,9 @@ struct ReaderLibraryView: View {
     var onClose: (() -> Void)? = nil
     var presentation = ReaderLibraryPresentation.shared
     var readingWindowID: String? = nil
+    #if os(macOS)
+    var sceneID: Binding<String?>? = nil
+    #endif
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
@@ -943,6 +960,24 @@ struct ReaderLibraryView: View {
         ReaderOpenBooksSidebar(tabs: readingTabs, select: { readingTabs.select($0) }, close: { closeReaderTab(.book($0)) })
     }
 
+    #if os(macOS)
+    private func switchSavedPDF(_ file: ReaderDirectBook, tab: String, owner: UUID) -> Bool {
+        guard let editor = editors(in: tab, comparison: nil).first(where: { $0.revision == owner }) else { return false }
+        let target = ReaderWindow.fileID(file.source.url)
+        guard ReaderLibraryPresentation.existingReader(target) == nil else { return false }
+        var updated = readingTabs
+        guard updated.switchSavedPDF(in: tab, comparison: editor.comparison, to: file) else { return false }
+        if !editor.comparison, let readingWindowID {
+            guard let sceneID, sceneID.wrappedValue == readingWindowID,
+                  presentation.retarget(from: readingWindowID, to: target) else { return false }
+            sceneID.wrappedValue = target
+        }
+        readingTabs = updated
+        ReaderRecentBooks.shared.record(file)
+        return true
+    }
+    #endif
+
     private var workspace: some View {
         VStack(spacing: 0) {
             if selection.showsWorkspace, !usesSeparateReadingPage, let tabBar { tabBar }
@@ -963,19 +998,15 @@ struct ReaderLibraryView: View {
                             libraryPane.readerPresentationBoundary()
                         }
                     }
-                    ForEach(readingTabs.books) { book in
+                    ForEach(readingTabs.books, id: \.viewID) { book in
                         let isActive = selection == .book(book.id)
                         readingPane(book)
                             .environment(\.readerPDFTabID, book.id)
-                            .environment(\.readerSavedPDF, { url, revision in
-                                guard ReaderLibraryPresentation.open(url, using: openWindow) else { return }
-                                // Never close a comparison or a different tab after an asynchronous write.
-                                let panes = editors(in: book.id, comparison: nil)
-                                guard selection == .book(book.id),
-                                      readingTabs.books.contains(where: { $0.id == book.id && $0.comparison == .none }),
-                                      panes.count == 1, panes.first?.revision == revision else { return }
-                                readingTabs.close(book.id)
+                            #if os(macOS)
+                            .environment(\.readerSavedPDF, { file, owner in
+                                switchSavedPDF(file, tab: book.id, owner: owner)
                             })
+                            #endif
                             .readerPresentationBoundary()
                             .environment(\.readerTabIsActive, isActive)
                             .environment(\.readerHandoffInbox, isActive ? handoffInbox : nil)

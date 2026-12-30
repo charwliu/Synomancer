@@ -42613,6 +42613,26 @@ struct ReaderLibraryTests {
         tabs.setComparison(imported, in: direct.id)
         tabs.reconcile(with: [imported])
         precondition(tabs.bookToResume?.direct?.id == direct.id && tabs.bookToResume?.comparisonID == imported.id)
+        // Save As keeps the slot even when the new PDF has identical bytes.
+        let destination = root.appending(path: "Saved As.pdf")
+        let output = try await direct.library.saveReadingPDF(bytes, book: direct.book, revisionID: nil,
+                                                             pageCount: 2, destination: destination, copyOnly: true)
+        guard let output else { throw ReaderFailure.unsupportedPDFEdit }
+        let saved = try await ReaderLibrary.openDirect(ReaderImportSource(output), storage: storage)
+        var savedTabs = tabs
+        let slot = savedTabs.books[1].viewID
+        precondition(!savedTabs.switchSavedPDF(in: imported.id, comparison: false, to: saved))
+        precondition(savedTabs.switchSavedPDF(in: direct.id, comparison: false, to: saved))
+        savedTabs.reconcile(with: [imported])
+        precondition(savedTabs.order == [.book(imported.id), .book(saved.id)])
+        precondition(savedTabs.books[1].viewID == slot && savedTabs.selection == .book(saved.id))
+        precondition(savedTabs.bookToResume?.direct?.source.url == saved.source.url)
+        precondition(savedTabs.bookToResume?.comparisonID == imported.id)
+        precondition(savedTabs.switchSavedPDF(in: saved.id, comparison: true, to: direct))
+        savedTabs.reconcile(with: [])
+        precondition(savedTabs.bookToResume?.comparisonFile?.id == direct.id)
+        savedTabs.setComparison(nil, in: saved.id)
+        precondition(savedTabs.bookToResume?.comparisonFile == nil)
         tabs.reconcile(with: [])
         precondition(tabs.bookToResume?.direct?.id == direct.id && tabs.bookToResume?.comparisonID == nil)
         tabs.open(imported)

@@ -67,11 +67,14 @@ struct ReaderTabs {
         }
 
         let id: String
+        // The tab survives Save As even though the document identity changes.
+        var viewID = UUID()
         var title: String
         let format: ReaderFormat
         var comparison: Comparison = .none
         var replacementPDFID: String?
         var direct: ReaderDirectBook?
+        var comparisonFile: ReaderDirectBook?
         var primaryPDFID: String { replacementPDFID ?? id }
 
         var comparisonID: String? {
@@ -107,6 +110,25 @@ struct ReaderTabs {
             books[index] = tab
         }
         open(tab)
+    }
+
+    mutating func switchSavedPDF(in tabID: String, comparison: Bool, to file: ReaderDirectBook) -> Bool {
+        guard file.book.format == .pdf, selection == .book(tabID),
+              let index = books.firstIndex(where: { $0.id == tabID && $0.format == .pdf }),
+              let slot = order.firstIndex(of: .book(tabID)),
+              !books.contains(where: { $0.id == file.id || $0.comparisonFile?.id == file.id }) else { return false }
+        let current = books[index]
+        if comparison {
+            guard current.comparisonID != nil else { return false }
+            books[index].comparisonFile = file
+            books[index].comparison = .book(file.id)
+        } else {
+            books[index] = Book(id: file.id, viewID: current.viewID, title: file.book.title, format: .pdf,
+                                comparison: current.comparison, direct: file, comparisonFile: current.comparisonFile)
+            order[slot] = .book(file.id)
+            select(.book(file.id))
+        }
+        return true
     }
 
     private mutating func open(_ book: Book) {
@@ -189,6 +211,7 @@ struct ReaderTabs {
 
     private mutating func updateComparison(_ comparison: Book.Comparison, in primaryID: String) {
         guard let index = books.firstIndex(where: { $0.id == primaryID && $0.format == .pdf }) else { return }
+        books[index].comparisonFile = nil
         books[index].comparison = comparison
     }
 
@@ -198,12 +221,13 @@ struct ReaderTabs {
         books = books.compactMap { tab in
             guard let book = tab.direct?.book ?? availableByID[tab.id] else { return nil }
             var comparison = tab.comparison
-            if book.format != .pdf || (tab.comparisonID.map { availableByID[$0]?.format != .pdf } ?? false) {
+            if book.format != .pdf || (tab.comparisonFile == nil && tab.comparisonID.map { availableByID[$0]?.format != .pdf } ?? false) {
                 comparison = .none
             }
             let replacement = tab.replacementPDFID.flatMap { availableByID[$0] }.flatMap { $0.format == .pdf ? $0 : nil }
-            return Book(id: tab.id, title: replacement?.title ?? book.title, format: book.format,
-                        comparison: comparison, replacementPDFID: replacement?.id, direct: tab.direct)
+            return Book(id: tab.id, viewID: tab.viewID, title: replacement?.title ?? book.title, format: book.format,
+                        comparison: comparison, replacementPDFID: replacement?.id, direct: tab.direct,
+                        comparisonFile: comparison == .none ? nil : tab.comparisonFile)
         }
         let openIDs = Set(books.map(\.id))
         order.removeAll { tab in

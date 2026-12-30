@@ -18041,7 +18041,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "目标 PDF 已在其他窗口打开。"
+            "value" : "目标 PDF 已打开。"
           }
         }
       }
@@ -18294,6 +18294,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法打开PDF页面。"
+          }
+        }
+      }
+    },
+    "The PDF was saved, but the active document changed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF 已保存。当前文档已变化，未切换到新文件。"
           }
         }
       }

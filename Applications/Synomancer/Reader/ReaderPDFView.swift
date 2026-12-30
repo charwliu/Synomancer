@@ -788,7 +788,6 @@ struct ReaderPDFView: View {
     @Environment(\.readerPDFTabID) private var tabID
     @Environment(\.readerSavedPDF) private var savedPDF
     #if os(macOS)
-    @Environment(\.openWindow) private var openWindow
     @State private var pdfSaveRequest: PDFSaveRequest?
     @State private var savingFile = false
     @State private var pdfChangeNumber = 0
@@ -1270,7 +1269,12 @@ struct ReaderPDFView: View {
             panel.allowedContentTypes = [.pdf]
             panel.nameFieldStringValue = String(book.title.prefix(100)).replacingOccurrences(of: "/", with: "–") + ".pdf"
             guard panel.runModal() == .OK, let url = panel.url else { return }
-            if ReaderLibraryPresentation.existingReader(ReaderWindow.fileID(url)) != nil {
+            // Comparison panes share their window's registration with the primary PDF.
+            let target = ReaderWindow.fileID(url)
+            if ReaderLibraryPresentation.existingReader(target) != nil ||
+                ReaderPDFQuit.windows.values.contains(where: { editors in
+                    editors.contains { ReaderWindow.fileID($0.file) == target }
+                }) {
                 operationError = String(appLocalized: "The destination PDF is already open.")
                 return
             }
@@ -1319,13 +1323,18 @@ struct ReaderPDFView: View {
                 let url = try await library.saveReadingPDF(bytes, book: book, revisionID: expected,
                                                            pageCount: document.pageCount, destination: request.destination,
                                                            copyOnly: request.destination != nil)
+                if let url {
+                    let file = try await ReaderLibrary.openDirect(ReaderImportSource(url))
+                    guard self.document === document, change == pdfChangeNumber, !pendingPDFDraft,
+                          !pdfView.hasChangedFormFields, window === pdfView.window,
+                          savedPDF(file, commandOwner) else {
+                        operationError = String(appLocalized: "The PDF was saved, but the active document changed.")
+                        return
+                    }
+                }
                 savedPDFChangeNumber = change
                 if !pdfView.hasChangedFormFields { formModified = false }
                 succeeded = true
-                if let url, change == pdfChangeNumber, !pendingPDFDraft, window === pdfView.window {
-                    if tabID != nil { savedPDF(url, commandOwner) }
-                    else { _ = ReaderLibraryPresentation.open(url, using: openWindow) }
-                }
             } catch { operationError = error.localizedDescription }
         }
     }
@@ -1354,7 +1363,7 @@ struct ReaderPDFView: View {
         let save: @MainActor () async -> Bool = { false }
         let canClose: @MainActor (Bool) -> Bool = { _ in !editorBusy }
         #endif
-        return [.init(tab: tabID, comparison: pane?.side == .comparison, revision: commandOwner,
+        return [.init(file: file, tab: tabID, comparison: pane?.side == .comparison, revision: commandOwner,
                       modified: modified, busy: editorBusy, canSave: canSave, canClose: canClose,
                       save: save, saveBeforeQuit: save, canQuitWithoutSaving: { canClose(true) })]
     }

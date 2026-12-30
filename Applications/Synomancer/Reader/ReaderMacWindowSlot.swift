@@ -216,6 +216,10 @@ final class ReaderMacWindowSlot: NSObject {
 
     // Observe the owner, not the lifetime of the SwiftUI attachment. A
     // rejected duplicate or a loading window must never write a frame.
+    func retargetFrame(to key: String) {
+        frameKey = key
+    }
+
     func readerMounted(in window: NSWindow, key: String) {
         guard owner === window, frameKey == nil else { return }
         frameKey = key
