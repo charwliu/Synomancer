@@ -24,9 +24,9 @@ import Security
         func read(_ name: String) throws -> Data {
             try Data(contentsOf: directory.appendingPathComponent("go-" + name + ".der"))
         }
-        func save(_ data: Data, _ name: String) throws {
-            try data.write(to: directory.appendingPathComponent("swift-" + name + ".der"))
-        }
+        let original = directory.appendingPathComponent("interop.in")
+        try bytes.write(to: original)
+        func destination(_ name: String) -> URL { directory.appendingPathComponent("swift-" + name + ".der") }
         func modified(_ data: Data) -> Data {
             var copy = data
             copy[copy.count - 1] ^= 1
@@ -36,7 +36,7 @@ import Security
             let name = detached ? "detached" : "signed"
             let external = detached ? bytes : nil
             let signed = try GM.sign(bytes, using: signer, detached: detached)
-            try save(signed, name)
+            try GM.sign(original, to: destination(name), using: signer, detached: detached)
             if !detached {
                 var altered = signed
                 altered[altered.range(of: bytes)!.lowerBound] ^= 1
@@ -61,13 +61,13 @@ import Security
             let name = cipher == .sm4CBC ? "cbc" : "gcm"
             let mismatch: GM.Cipher = cipher == .sm4CBC ? .sm4GCM : .sm4CBC
             let envelope = try GM.seal(bytes, for: [recipient, certificate], cipher: cipher)
-            try save(envelope, name)
+            try GM.seal(original, to: destination(name), for: [recipient, certificate], cipher: cipher)
             let opened = try GM.open(envelope, with: receiver, cipher: cipher)
             precondition(opened == bytes)
             precondition((try? GM.open(envelope, with: receiver, cipher: mismatch)) == nil)
             if cipher == .sm4CBC { precondition((try? GM.open(envelope, with: receiver)) == nil) }
             let value = try GM.signAndSeal(bytes, using: signer, for: [recipient], cipher: cipher)
-            try save(value, "combined-" + name)
+            try GM.signAndSeal(original, to: destination("combined-" + name), using: signer, for: [recipient], cipher: cipher)
             let plain = try GM.openAndVerify(value, with: receiver, certificate: certificate, cipher: cipher)
             precondition(plain == bytes)
             precondition((try? GM.open(value, with: receiver, cipher: cipher)) == nil)
@@ -480,8 +480,119 @@ import Security
         if book == nil { print("Verified indirect CRLs, delegated signer revocation, issuer inheritance and reason partitions") }
     }
 
+    static func largeFile(_ dir: URL, wide: Bool) throws {
+        typealias GM = PDFGMEnvelope
+        func file(_ name: String) -> URL { dir.appendingPathComponent(name) }
+        let cert = SecCertificateCreateWithData(nil, try Data(contentsOf: file("s.cer")) as CFData)!
+        let key = try Data(contentsOf: file("s.der"))
+        let signer = PDFSM2Signer(certificate: cert, privateKeyPKCS8: key)!
+        let identity = PDFRecipientIdentity(certificate: cert, privateKeyPKCS8: key)!
+        let source = file("large.in"), container = file("large.der"), output = file("large.out")
+        try Data().write(to: source)
+        let writer = try FileHandle(forWritingTo: source)
+        let blocks = wide ? 4096 : 531
+        for n in 0..<blocks {
+            try autoreleasepool {
+                try writer.write(contentsOf: Data(repeating: UInt8(truncatingIfNeeded: n), count: 1 << 20))
+            }
+        }
+        try writer.write(contentsOf: Data(repeating: 73, count: 17))
+        try writer.close()
+        try GM.signAndSeal(source, to: container, using: signer, for: [cert])
+        let size = try container.resourceValues(forKeys: [.fileSizeKey]).fileSize!
+        precondition(size > blocks << 20)
+        let header = try FileHandle(forReadingFrom: container)
+        let bytes = try header.read(upToCount: 2)
+        precondition(bytes == Data([48, wide ? 0x85 : 0x84]))
+        try header.close()
+        try GM.openAndVerify(container, to: output, with: identity, certificate: cert)
+        let reader = try FileHandle(forReadingFrom: output)
+        for n in 0..<blocks {
+            try autoreleasepool {
+                let data = try reader.read(upToCount: 1 << 20)
+                precondition(data == Data(repeating: UInt8(truncatingIfNeeded: n), count: 1 << 20))
+            }
+        }
+        let end = try reader.read(upToCount: 18)
+        precondition(end == Data(repeating: 73, count: 17))
+        try reader.close()
+        var usage = rusage()
+        precondition(getrusage(RUSAGE_SELF, &usage) == 0)
+        print("Streamed SM2 + SM4-GCM", size, "bytes, peak RSS", usage.ru_maxrss, "bytes")
+        precondition(usage.ru_maxrss < size, "streaming retained the full payload")
+        for url in [source, container, output] { try FileManager.default.removeItem(at: url) }
+    }
+
+    @MainActor static func streamFiles(_ dir: URL, data: Data, cert: SecCertificate, signer: PDFSM2Signer,
+                                       recipient: SecCertificate, identity: PDFRecipientIdentity,
+                                       chain: Chain, online: Online) async throws {
+        typealias GM = PDFGMEnvelope
+        let source = dir.appendingPathComponent("stream.in")
+        let envelope = dir.appendingPathComponent("stream.der")
+        let output = dir.appendingPathComponent("stream.out")
+        func matches(_ bytes: Data) throws {
+            let actual = try Data(contentsOf: output)
+            precondition(actual == bytes)
+        }
+        try data.write(to: source)
+        for detached in [true, false] {
+            try GM.sign(source, to: envelope, options: chain.options, detached: detached)
+            let result = try await GM.verify(envelope, to: output, signers: online.signers, anchors: [online.root],
+                                             revocation: online.service, detachedContent: detached ? source : nil)
+            precondition(result.count == 2)
+            try matches(data)
+            let cross = try GM.verify(Data(contentsOf: envelope), policy: chain.policy, detachedContent: detached ? data : nil)
+            precondition(cross.data == data)
+        }
+        let marker = Data("keep destination".utf8)
+        for cipher in [GM.Cipher.sm4GCM, .sm4CBC] {
+            try GM.signAndSeal(source, to: envelope, options: chain.options, for: [recipient], cipher: cipher)
+            let result = try await GM.openAndVerify(envelope, to: output, with: identity, signers: online.signers,
+                anchors: [online.root], revocation: online.service, cipher: cipher)
+            precondition(result.count == 2)
+            try matches(data)
+            try marker.write(to: output)
+            precondition((try? GM.openAndVerify(envelope, to: output, with: identity, policy: chain.revoked,
+                                                 cipher: cipher)) == nil)
+            try matches(marker)
+            try GM.seal(source, to: envelope, for: [recipient], cipher: cipher)
+            try GM.open(envelope, to: output, with: identity, cipher: cipher)
+            try matches(data)
+        }
+        try GM.seal(source, to: envelope, for: [recipient])
+        var damaged = try Data(contentsOf: envelope)
+        damaged[damaged.count - 1] ^= 1
+        try marker.write(to: output)
+        for bad in [damaged, Data(damaged.dropLast()), Data([48, 0x88]) + Data(repeating: 255, count: 8)] {
+            try bad.write(to: envelope)
+            precondition((try? GM.open(envelope, to: output, with: identity)) == nil)
+            try matches(marker)
+        }
+        try GM.sign(source, to: envelope, using: signer)
+        var altered = try Data(contentsOf: envelope)
+        altered[altered.count - 1] ^= 1
+        try altered.write(to: envelope)
+        precondition((try? GM.verify(envelope, to: output, certificate: cert)) == nil)
+        try matches(marker)
+        for count in [0, 1, 16, 127, 128, 262143, 262144, 262145] {
+            let bytes = Data(repeating: 19, count: count)
+            try bytes.write(to: source)
+            for cipher in [GM.Cipher.sm4CBC, .sm4GCM] {
+                try GM.signAndSeal(source, to: source, using: signer, for: [recipient], cipher: cipher)
+                try GM.openAndVerify(source, to: source, with: identity, certificate: cert, cipher: cipher)
+                let actual = try Data(contentsOf: source)
+                precondition(actual == bytes)
+            }
+        }
+        print("Verified streaming signed, detached, sealed and combined files, chunk boundaries and atomic failure")
+    }
+
     @MainActor static func main() async throws {
         let dir = URL(fileURLWithPath: CommandLine.arguments[1])
+        if CommandLine.arguments.last == "--large-file" {
+            try largeFile(dir, wide: ProcessInfo.processInfo.environment["PDF_GM_WIDE_DER"] == "1")
+            return
+        }
         if CommandLine.arguments.last == "--reopen" {
             try await scoped(dir, reopen: true)
             return
@@ -774,6 +885,8 @@ import Security
                 let signedBook = reopenedGM.dataRepresentation(options: [sign: signer])!
                 precondition(PDFSM2Signer.verify(signedBook, certificate: cert))
                 try await scoped(dir, reopen: false, book: signedBook, recipient: (second, other))
+                try await streamFiles(dir, data: signedBook, cert: cert, signer: signer, recipient: second,
+                                      identity: other, chain: chain, online: online)
                 print("Verified versioned indirect, partitioned and delta CRLs", name, doc.pageCount)
                 let signedContainer = try PDFGMEnvelope.sign(signedBook, options: chain.options)
                 let verified = try PDFGMEnvelope.verify(signedContainer, policy: chain.policy).data

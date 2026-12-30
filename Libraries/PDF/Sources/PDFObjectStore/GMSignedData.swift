@@ -4,28 +4,6 @@ import Security
 extension GMEnvelope {
     enum Kind: UInt8 { case signed = 2, enveloped = 3, combined = 4 }
 
-    private static let containerLimit = 530 << 20
-
-    static func wrap(_ fields: Data, as kind: Kind) throws -> Data {
-        guard fields.count <= containerLimit else { throw PDFObjectError.limit }
-        let body = DER.seq(SignedMAC.version + fields)
-        let result = DER.seq(DER.oid(prefix + [kind.rawValue]) + DER.field(160, body))
-        guard result.count <= containerLimit else { throw PDFObjectError.limit }
-        return result
-    }
-
-    static func unwrap(_ data: Data, as kind: Kind) throws -> DER {
-        guard data.count <= containerLimit else { throw PDFObjectError.limit }
-        var der = DER(bytes: data)
-        var info = try der.sequence()
-        try info.expect(6, prefix + [kind.rawValue])
-        var explicit = try info.sequence(160)
-        var body = try explicit.sequence()
-        try body.expect(2, [1])
-        guard der.bytes.isEmpty, info.bytes.isEmpty, explicit.bytes.isEmpty else { throw PDFObjectError.invalid }
-        return body
-    }
-
     private static let sm3 = DER.oid([42, 129, 28, 207, 85, 1, 131, 17])
     private static let sm2 = DER.oid([42, 129, 28, 207, 85, 1, 130, 45, 1])
     private static let null = Data([5, 0])
@@ -36,8 +14,8 @@ extension GMEnvelope {
         guard value == oid || value == oid + null else { throw PDFObjectError.unsupported }
     }
 
-    static func checkDigests(_ body: inout DER) throws {
-        var set = try body.sequence(49)
+    static func checkDigests(_ body: inout GMStream) throws {
+        var set = try DER(bytes: body.field(49).bytes(maximum: 1024))
         var count = 0
         repeat {
             try algorithm(&set, sm3)
@@ -46,7 +24,7 @@ extension GMEnvelope {
         } while !set.bytes.isEmpty
     }
 
-    static func signature(_ data: Data, signing: Signing, attributes: Bool) throws -> Data {
+    static func signature(_ data: GMStream, signing: Signing, attributes: Bool) throws -> Data {
         guard (1...16).contains(signing.signers.count), signing.certificates.count <= 32 else { throw PDFObjectError.limit }
         var certs = [Data: Data]()
         var budget = 2 << 20
@@ -63,23 +41,20 @@ extension GMEnvelope {
         }
         var tail = DER.field(160, sortedSet(Array(certs.values)))
         if !signing.crls.isEmpty {
-            budget = containerLimit - tail.count
             for list in signing.crls {
                 try Task.checkCancellation()
-                budget -= list.count
-                guard budget >= 0 else { throw PDFObjectError.limit }
                 try checkCRL(list)
             }
             tail.append(DER.field(161, sortedSet(signing.crls)))
         }
-        let message: Data
+        let message: GMStream
         let signed: Data
         if attributes {
-            let hash = try digest(data, gap: data.startIndex..<data.startIndex)
+            let hash = try data.digest()
             let attrs = SignedMAC.attribute(Data(SignedMAC.attrsPrefix + [3]), DER.oid(prefix + [1]))
                 + SignedMAC.attribute(Data(SignedMAC.attrsPrefix + [4]), DER.octets(hash))
             signed = DER.field(160, attrs)
-            message = DER.field(49, attrs)
+            message = GMStream(DER.field(49, attrs))
         } else {
             signed = Data()
             message = data
@@ -122,7 +97,7 @@ extension GMEnvelope {
         return DER.field(49, attrs)
     }
 
-    static func checkSignature(_ body: inout DER, data: Data, policy: Policy,
+    static func checkSignature(_ body: inout GMStream, data: GMStream, policy: Policy,
                                allowAttributes: Bool) throws -> [SignerInfo] {
         guard (1...16).contains(policy.pins.count) else { throw PDFObjectError.limit }
         var expected = [Data: SecCertificate]()
@@ -132,9 +107,8 @@ extension GMEnvelope {
             expected[id] = pin
         }
         var certificates = [Data: SecCertificate]()
-        if body.bytes.first == 160 {
-            var certs = try body.sequence(160)
-            guard certs.bytes.count <= 2 << 20 else { throw PDFObjectError.limit }
+        if try body.first() == 160 {
+            var certs = try DER(bytes: body.field(160).bytes(maximum: 2 << 20))
             while !certs.bytes.isEmpty {
                 guard certificates.count < 32, let cert = try SecCertificateCreateWithData(nil, DER.seq(certs.take(48)) as CFData)
                 else { throw PDFObjectError.invalid }
@@ -144,33 +118,33 @@ extension GMEnvelope {
             }
         }
         var lists = [Data]()
-        if body.bytes.first == 161 {
-            var crls = try body.sequence(161)
-            guard !crls.bytes.isEmpty else { throw PDFObjectError.limit }
-            while !crls.bytes.isEmpty {
+        if try body.first() == 161 {
+            var crls = try body.field(161)
+            guard crls.count > 0 else { throw PDFObjectError.limit }
+            while crls.count > 0 {
                 try Task.checkCancellation()
-                let list = try DER.seq(crls.take(48))
+                let list = try DER.seq(crls.field(48).bytes(maximum: Int.max))
                 try checkCRL(list)
                 lists.append(list)
             }
         }
-        var signers = try body.sequence(49)
+        var signers = try body.field(49)
         var results = [SignerInfo]()
         var contentHash: Data?
-        while !signers.bytes.isEmpty {
+        while signers.count > 0 {
             try Task.checkCancellation()
-            var signer = try signers.sequence()
+            var signer = try DER(bytes: signers.field(48).bytes(maximum: 3 << 20))
             try signer.expect(2, [1])
             let id = try DER.seq(signer.take(48))
             guard let pinned = expected.removeValue(forKey: id),
                   certificates[id].map({ CFEqual($0, pinned) }) ?? certificates.isEmpty,
                   let key = try ExtendedKey.publicKey(pinned), key.isSM2 else { throw PDFObjectError.protectedDocument }
             try algorithm(&signer, sm3)
-            let message: Data
+            let message: GMStream
             if allowAttributes && signer.bytes.first == 160 {
-                let hash = try contentHash ?? digest(data, gap: data.startIndex..<data.startIndex)
+                let hash = try contentHash ?? data.digest()
                 contentHash = hash
-                message = try signedMessage(signer.take(160), hash: hash)
+                message = try GMStream(signedMessage(signer.take(160), hash: hash))
             } else {
                 message = data
             }
@@ -186,33 +160,49 @@ extension GMEnvelope {
             }
             results.append((pinned, path, attrs))
         }
-        guard body.bytes.isEmpty, expected.isEmpty else { throw PDFObjectError.protectedDocument }
+        guard body.count == 0, expected.isEmpty else { throw PDFObjectError.protectedDocument }
         return results
     }
 
-    package static func sign(_ data: Data, using signing: Signing, detached: Bool) throws -> Data {
-        guard data.count <= 512 << 20 else { throw PDFObjectError.limit }
-        let payload = detached ? Data() : DER.field(160, DER.octets(data))
-        let content = DER.seq(DER.oid(prefix + [1]) + payload)
+    static func sign(_ data: GMStream, using signing: Signing, detached: Bool,
+                     write: (Data) throws -> Void) throws {
         let tail = try signature(data, signing: signing, attributes: true)
-        return try wrap(digests + content + tail, as: .signed)
+        let length = detached ? 0 : data.count
+        let payload = try detached ? Data() : header(160, DER.header(4, count: length), remaining: length)
+        let content = try header(48, DER.oid(prefix + [1]) + payload, remaining: length)
+        guard length <= Int.max - tail.count else { throw PDFObjectError.limit }
+        try write(wrap(digests + content, as: .signed, remaining: length + tail.count))
+        if !detached { try data.chunks(write) }
+        try write(tail)
+    }
+
+    package static func sign(_ data: Data, using signing: Signing, detached: Bool) throws -> Data {
+        var output = Data()
+        try sign(GMStream(data), using: signing, detached: detached) { output.append($0) }
+        return output
+    }
+
+    static func signedPayload(_ input: GMStream, detached: GMStream?) throws -> (GMStream, GMStream) {
+        var body = try unwrap(input, as: .signed)
+        try checkDigests(&body)
+        var content = try body.field(48)
+        try content.expect(6, prefix + [1])
+        let payload: GMStream
+        if let detached {
+            payload = detached
+        } else {
+            var explicit = try content.field(160)
+            payload = try explicit.field(4)
+            guard explicit.count == 0 else { throw PDFObjectError.invalid }
+        }
+        guard content.count == 0 else { throw PDFObjectError.invalid }
+        return (payload, body)
     }
 
     package static func verify(_ data: Data, policy: Policy, detachedContent: Data?) throws -> Result {
-        var body = try unwrap(data, as: .signed)
-        try checkDigests(&body)
-        var content = try body.sequence()
-        try content.expect(6, prefix + [1])
-        let payload: Data
-        if let detachedContent {
-            payload = detachedContent
-        } else {
-            var explicit = try content.sequence(160)
-            payload = try explicit.take(4)
-            guard explicit.bytes.isEmpty else { throw PDFObjectError.invalid }
-        }
-        guard content.bytes.isEmpty, payload.count <= 512 << 20 else { throw PDFObjectError.invalid }
+        let (payload, tail) = try signedPayload(GMStream(data), detached: detachedContent.map(GMStream.init))
+        var body = tail
         let signers = try checkSignature(&body, data: payload, policy: policy, allowAttributes: true)
-        return (Data(payload), signers)
+        return (try Data(payload.bytes(maximum: Int.max)), signers)
     }
 }

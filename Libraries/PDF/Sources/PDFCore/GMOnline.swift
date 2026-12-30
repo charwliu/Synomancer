@@ -316,7 +316,7 @@ extension PDFGMEnvelope {
             }
         }
 
-        fileprivate func check(_ paths: [[Data]]) async throws {
+        func check(_ paths: [[Data]]) async throws {
             var checked = Set<[Data]>()
             var updated = Set<Data>()
             var responses = [(Data, Data, [Data])]()

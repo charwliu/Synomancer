@@ -932,10 +932,27 @@ func saveReview(_ document: PDFDocument, identity: SecIdentity, to url: URL) -> 
 | SignedAndEnvelopedData | `signAndSeal(_:using:for:cipher:)` | `openAndVerify(_:with:certificate:cipher:)` |
 
 - [签名容器](Sources/PDFObjectStore/GMSignedData.swift) 支持版本 1、1 至 16 个 SM2 签名者、SM3 摘要和签发者加序列号标识。生成 SignedData 时签署内容类型及消息摘要属性，读取时也接受直接签名。默认内嵌原文，只有分离签名允许传入外部原文。单证书入口仅验证指定证书的签名。要验证证书链与吊销状态，可使用离线 `.trusted` 策略或下述异步验证接口。
-- [数字信封](Sources/PDFObjectStore/GMEnvelope.swift) 采用 SM2 密钥传输，支持 1 至 128 个收件人、2 MiB 收件人信息、512 MiB 原文。保留原有两参数接口，默认 SM4-GCM，使用 12 字节 nonce 与 16 字节认证标签。收发双方都须显式选择 `.sm4CBC` 才能使用 CBC，采用随机 16 字节 IV 和 PKCS#7 填充。普通 CBC 信封不验证完整性，建议优先选择 GCM 或签名联合容器。PDF 文档处理器仍只接受 GCM。
+- [数字信封](Sources/PDFObjectStore/GMEnvelope.swift) 采用 SM2 密钥传输，支持 1 至 128 个收件人和合计 2 MiB 的收件人信息。保留原有两参数接口，默认 SM4-GCM，使用 12 字节 nonce 与 16 字节认证标签。收发双方都须显式选择 `.sm4CBC` 才能使用 CBC，采用随机 16 字节 IV 和 PKCS#7 填充。普通 CBC 信封不验证完整性，建议优先选择 GCM 或签名联合容器。PDF 文档处理器仍只接受 GCM。
 - 联合容器使用独立的 SignedAndEnvelopedData 结构，直接签署明文。解密后必须验证签名才能返回内容。普通解封入口拒绝联合容器。签名不覆盖外层收件人名单。当前 DER 子集不支持 BER 不定长编码。
 - 样书回归对每本书执行 SM4 导出、解锁、签名、封装、解封及批注重开，比较两种联合容器还原后的原始字节。独立脚本用 OpenSSL 验证 PDF 内嵌签名，用 Python cryptography 和 ASN.1 解密 CBC、GCM 信封与 PDF 批注。
 - 可选的 [Go 互操作测试](../../Tests/GMInterop.go) 使用 [gmsm v0.45.7](https://pkg.go.dev/github.com/emmansun/gmsm@v0.45.7/pkcs7) 双向验证内嵌签名、分离签名、双签名及两种加密模式。Go 还检查 Swift 输出的链和 CRL、未签名属性的数量。在临时 Go 模块中固定该版本，编译该单文件，将可执行文件的绝对路径传给 `PDF_GM_INTEROP`，与下文的 `PDF_RECIPIENT_PYTHON` 一同运行。没有设置该变量时只运行 Swift 与 Python 测试。Go 不参与产品构建。
+
+#### 本地文件流式读写
+
+[文件接口](Sources/PDFCore/GMFileAPI.swift) 沿用 Swift 的 URL 和 `to:` 参数。已有 `Data` 调用方式保持兼容。独立容器属于 PDFCore 扩展，使用 `PDFDocument.write(to:)` 保存的文件可直接作为输入。
+
+```swift
+try PDFGMEnvelope.signAndSeal(pdfURL, to: containerURL, using: signer, for: [recipient])
+let signers = try PDFGMEnvelope.openAndVerify(
+    containerURL, to: restoredURL, with: identity,
+    policy: .trusted(signers: [author], anchors: [root], crls: lists)
+)
+```
+
+- `seal(_:to:for:cipher:)` 和 `open(_:to:with:cipher:)` 处理数字信封。签名接口接受 `using:` 或 `options:`。分离签名使用 `sign(_:to:using:detached:)`，验证时将原文 URL 传给 `detachedContent:`。两种验签接口都返回签名者信息数组，省略输出 URL 时只验证。异步重载会等待在线吊销检查成功才导出。
+- [DER 读写](Sources/PDFObjectStore/GMStream.swift) 使用可定位的本地普通文件、确定长度编码和溢出检查。内容以 256 KiB 为一块。SM3、SM2 及 SM4 的 OpenSSL 上下文跨块保持，GCM 每条消息只有一个认证标签。取消原文 512 MiB 和容器 530 MiB 固定上限，实际容量取决于平台整数范围、算法实现和可用存储。证书、CRL、签名属性等元数据仍需内存。`Data` 入口仍会持有输入和输出。
+- [文件输出](Sources/PDFObjectStore/GMFile.swift) 对内嵌签名和联合容器先固定原文快照，防止计算签名和写出过程中原文变化。解密和验签在已取消目录链接的私有临时文件中进行。通过全部检查后才在目标目录建立临时副本，完成写入后原子替换。可原地转换。需预留临时卷上的原文空间和目标卷上的输出空间。单独使用 CBC 解封仍不能证明内容真实性。
+- 独立进程默认对 531 MiB 加 17 字节的合成内容执行联合容器往返，逐块比对并记录峰值 RSS。设置 `PDF_GM_WIDE_DER=1` 改测 4 GiB 加 17 字节，覆盖五个长度字节。三本样书覆盖内嵌、分离、联合签名，两种 SM4 模式、吊销失败、损坏标签、截断、原地写入及失败时保留旧文件。
 
 #### 多签名与离线验证
 
@@ -984,7 +1001,7 @@ let result = try await PDFGMEnvelope.verify(
 - 分区端点要求关键 issuingDistributionPoint。每个分区可独立指定 `deltaCRL` 或多个 `deltaCRLs`，上级和委托签发者也可各自使用完整和增量清单。离线验签按签发者和 issuingDistributionPoint 的 DER 配对，不依赖输入顺序。完整和增量清单必须由同一密钥签名，缺少匹配基准、范围不同或同编号内容冲突均拒绝。只允许解除暂停，永久吊销不能解除。
 - 混合验签由 OpenSSL 选择覆盖目标证书的完整清单并验证签发授权，随后对所选清单和对应增量按证书签发者与序列号检查状态。在线校验要求上级证书链提供完整 CRL。仅配置上级 OCSP 时无法完成分区检查。
 - [版本选择](Sources/PDFObjectStore/GMVersions.swift) 按签发者名称和分发点范围归组。离线按验证时间排除尚未发布的清单，选择编号最大的完整清单。若更新的增量存在，只应用最新的累积增量，要求其基准编号不超过完整清单编号。较新的完整清单覆盖旧增量。允许历史版本过期，拒绝编号与发布时间倒序、缺号的多版本、同号不同内容或最新版本过期、验签失败。完全相同的副本可重复出现。
-- 清单数量和 DER 总量取消单独的 32 份和 8 MiB 上限。原有 GM 容器总长 530 MiB、内容 512 MiB、证书及信任锚限制保持不变。在线服务按签发者累计全部下载版本，默认预算为物理内存的 1/32，可用 `maximumCRLBytes` 指定字节数，磁盘重开遵从相同预算。OCSP 响应上限仍为 1 MiB。
+- 清单数量和 DER 总量取消单独的 32 份和 8 MiB 上限。证书及信任锚限制保持不变。在线服务按签发者累计全部下载版本，默认预算为物理内存的 1/32，可用 `maximumCRLBytes` 指定字节数，磁盘重开遵从相同预算。OCSP 响应上限仍为 1 MiB。
 - 同一范围的多个 URL 代表不同版本，必须全部可访问、通过签名校验且类型和范围一致。按配置区分完整与增量。多版本快照保留下载的原始 DER，重开时重新选择，调整同组内版本 URL 顺序不重置历史编号。
 - [持久化缓存](Sources/PDFCore/GMCache.swift) 由调用方传入私有文件目录启用。默认只使用内存。按签发者、完整与增量端点顺序及委托证书区分清单组。逐分区检查完整和增量编号，以整组最早到期时间决定刷新。文件锁和原子替换保护整组更新。存储清单 DER、获取时间和失效标记，重开复核签名、范围、编号和时效。OCSP 响应不落盘。损坏时拒绝使用，清除缓存或更改配置会失去该组历史编号。摘要检测意外损坏，无法防止有本地写权限者恢复旧快照。
 

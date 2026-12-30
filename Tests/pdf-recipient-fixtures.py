@@ -563,6 +563,7 @@ def online_checks(directory, command):
         thread.start()
         try:
             env = {**os.environ, "PDF_OCSP_TEST": str(server.server_port)}
+            subprocess.run([*command[:2], "--large-file"], check=True, env=env)
             subprocess.run(command, check=True, env=env)
             subprocess.run([*command[:2], "--reopen"], check=True, env=env)
         finally:

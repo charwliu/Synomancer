@@ -53,7 +53,7 @@ public enum PDFGMEnvelope {
     }
 
     public struct SigningOptions {
-        fileprivate let value: GMEnvelope.Signing
+        let value: GMEnvelope.Signing
 
         /// Provide intermediate certificates once even when signers share a chain.
         public init(signers: [Signer], certificates: [SecCertificate] = [], crls: [Data] = []) {
@@ -68,7 +68,7 @@ public enum PDFGMEnvelope {
         /// CRL collection replaces the embedded collection.
         case trusted(signers: [SecCertificate], anchors: [SecCertificate], crls: [Data] = [], date: Date? = nil)
 
-        fileprivate var value: GMEnvelope.Policy {
+        var value: GMEnvelope.Policy {
             switch self {
             case .pinned(let signers): return (signers, nil, [], Date(), false)
             case let .trusted(signers, anchors, crls, date): return (signers, anchors, crls, date ?? Date(), false)
@@ -81,6 +81,12 @@ public enum PDFGMEnvelope {
         /// Leaf through trust anchor. Empty for signature-only verification.
         public let verifiedChain: [SecCertificate]
         public let unsignedAttributes: UnsignedAttributes
+
+        init(_ info: GMEnvelope.SignerInfo) {
+            certificate = info.certificate
+            verifiedChain = info.path
+            unsignedAttributes = info.attributes
+        }
     }
 
     public struct VerifiedContent {
@@ -89,9 +95,7 @@ public enum PDFGMEnvelope {
 
         init(_ result: GMEnvelope.Result) {
             data = result.data
-            signers = result.signers.map {
-                SignerInfo(certificate: $0.certificate, verifiedChain: $0.path, unsignedAttributes: $0.attributes)
-            }
+            signers = result.signers.map(SignerInfo.init)
         }
     }
 

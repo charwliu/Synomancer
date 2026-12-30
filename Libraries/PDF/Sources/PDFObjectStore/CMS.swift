@@ -5,16 +5,20 @@ import Security
 /// Definite-length DER for the CMS profiles supported by the PDF handlers.
 extension DER {
     static func field(_ tag: UInt8, _ value: Data) -> Data {
+        header(tag, count: value.count) + value
+    }
+
+    static func header(_ tag: UInt8, count: Int) -> Data {
         var header = Data([tag])
-        if value.count < 128 {
-            header.append(UInt8(value.count))
+        if count < 128 {
+            header.append(UInt8(count))
         } else {
-            var length = value.count.bigEndian
+            var length = count.bigEndian
             let octets = withUnsafeBytes(of: &length) { Data($0).drop(while: { $0 == 0 }) }
             header.append(128 + UInt8(octets.count))
             header.append(octets)
         }
-        return header + value
+        return header
     }
 
     static func seq(_ content: Data) -> Data { field(48, content) }
