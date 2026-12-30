@@ -33,6 +33,7 @@ struct AtlasBinding {
     static func transient(_ page: AtlasPage, texture: any MTLTexture) throws -> Self {
         var shelf = Shelf()
         var jobs = [Int]()
+        if page.pageLocal { jobs.reserveCapacity(page.stamps.count) }
         let positions = try page.stamps.enumerated().map { i, stamp in
             guard let p = shelf.place(stamp, width: page.width, height: page.height)
             else { throw MVGError.capacityExceeded }

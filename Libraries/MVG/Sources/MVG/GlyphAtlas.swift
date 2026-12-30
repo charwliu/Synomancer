@@ -138,12 +138,34 @@ struct AtlasPage: Sendable {
     let instances: [GlyphInstance]
     let bounds: Rect2D
     let color: Bool
-    var pageLocal = false
-    var storageBytes: Int {
-        stamps.reduce(stamps.storageBytes + indices.storageBytes + instances.storageBytes) {
-            $0 + $1.storageBytes
+    var pageLocal: Bool
+    let computeLength: Int
+    let storageBytes: Int
+
+    init(id: UUID, generation: Int, width: Int, height: Int, stamps: [Stamp], indices: [Int],
+         instances: [GlyphInstance], bounds: Rect2D, color: Bool, pageLocal: Bool = false) {
+        self.id = id
+        self.generation = generation
+        self.width = width
+        self.height = height
+        self.stamps = stamps
+        self.indices = indices
+        self.instances = instances
+        self.bounds = bounds
+        self.color = color
+        self.pageLocal = pageLocal
+        // Freeze both costs after subdivision. Admission and retries reuse
+        // the full upload size even when some slots are already resident.
+        var storage = stamps.storageBytes + indices.storageBytes + instances.storageBytes
+        var upload = 0
+        for stamp in stamps {
+            storage += stamp.storageBytes
+            upload += stamp.computeLength
         }
+        self.storageBytes = storage
+        self.computeLength = upload
     }
+
     var bufferLength: Int { instances.count * MemoryLayout<GlyphInstance>.stride }
 }
 

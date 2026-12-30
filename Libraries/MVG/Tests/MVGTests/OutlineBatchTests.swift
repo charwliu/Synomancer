@@ -5,6 +5,46 @@ import XCTest
 @testable import MVG
 
 final class OutlineBatchTests: XCTestCase {
+    func testPartialAtlasUploadPreservesResidentSlotAndPadding() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: 18, height: 12, mipmapped: false)
+        desc.storageMode = .shared
+        desc.usage = .shaderWrite
+        let atlas = try XCTUnwrap(device.makeTexture(descriptor: desc))
+        let region = MTLRegionMake2D(0, 0, 18, 12)
+        var pixels = [UInt8](repeating: 37, count: 18 * 12)
+        atlas.replace(region: region, mipmapLevel: 0, withBytes: pixels, bytesPerRow: 18)
+        func bar(_ left: Float, _ height: Int) -> Stamp {
+            Stamp(box: .init(x: 0, y: 0, width: 4, height: Double(height)), pixels: [], color: false,
+                  edges: [.init(left, 0, left, Float(height)), .init(3, Float(height), 3, 0)])
+        }
+        let page = AtlasPage(id: UUID(), generation: 0, width: 18, height: 12,
+                             stamps: [bar(0.25, 9), bar(0, 9), bar(1.75, 3)], indices: [], instances: [],
+                             bounds: .init(x: 0, y: 0, width: 18, height: 12), color: false)
+        // Upload in reverse order, skipping a resident slot. The last
+        // four-row band has only one valid row in the taller glyph.
+        let binding = AtlasBinding(texture: atlas, positions: [.init(1, 1), .init(6, 1), .init(11, 2)],
+                                   owner: nil, jobs: [2, 0])
+        XCTAssertEqual(page.computeLength, 3 * 32 + 6 * 16)
+        let batch = try GlyphCompute(device: device, page: page, binding: binding)
+        XCTAssertEqual(batch.buffer.length, 2 * 32 + 4 * 16)
+        let command = try XCTUnwrap(queue.makeCommandBuffer())
+        let encoder = try XCTUnwrap(command.makeComputeCommandEncoder())
+        var pipelines = try Pipelines(device: device, glyphOnly: true)
+        encoder.setComputePipelineState(try pipelines.coverageState())
+        batch.encode(encoder)
+        encoder.endEncoding()
+        command.commit()
+        command.waitUntilCompleted()
+        XCTAssertEqual(command.status, .completed)
+        atlas.getBytes(&pixels, bytesPerRow: 18, from: region, mipmapLevel: 0)
+        var expected = [UInt8](repeating: 37, count: 18 * 12)
+        for y in 1...9 { expected.replaceSubrange((18 * y + 1)...(18 * y + 4), with: [191, 255, 255, 0]) }
+        for y in 2...4 { expected.replaceSubrange((18 * y + 11)...(18 * y + 14), with: [0, 64, 255, 0]) }
+        XCTAssertEqual(pixels, expected)
+    }
+
     func testFractionalCoverageAndHoleInTransientAtlas() throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let queue = try XCTUnwrap(device.makeCommandQueue())

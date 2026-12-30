@@ -67,9 +67,9 @@ extension Stamp {
     }
 }
 
-extension AtlasPage {
+extension Stamp {
     var computeLength: Int {
-        stamps.reduce(0) { $0 + ($1.needsCompute ? 32 + 16 * $1.edges.count : 0) }
+        needsCompute ? 32 + 16 * edges.count : 0
     }
 }
 
@@ -88,7 +88,10 @@ struct GlyphCompute {
 
     init(device: any MTLDevice, page: AtlasPage, binding: AtlasBinding) throws {
         let jobs = binding.jobs
-        let length = jobs.reduce(32 * jobs.count) { $0 + 16 * page.stamps[$1].edges.count }
+        // Bindings list each missing vector slot once. A partial cache hit
+        // needs only the descriptors and edges of the outstanding jobs.
+        let length = jobs.count == page.stamps.count ? page.computeLength
+            : jobs.reduce(0) { $0 + page.stamps[$1].computeLength }
         guard length <= device.maxBufferLength,
               let input = device.makeBuffer(length: length, options: .storageModeShared)
         else { throw MVGError.capacityExceeded }
