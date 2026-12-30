@@ -18,7 +18,16 @@ package extension EBookLayout.Page {
     var spreadRegions: [Rect2D] {
         var regions = floatingImages.map { $0.rect }
         regions += spanningImages.map { $0.rect }
-        regions += columns.map { $0.bounds }
+        // A single column can host the next chapter below an illustration.
+        // Use the same line extents as remainingTableColumns for that column.
+        regions += columns.compactMap { column in
+            let bounds = column.bounds
+            guard let next = continuationRegion, bounds.intersects(next),
+                  next.minY > bounds.minY else { return bounds }
+            guard let bottom = column.lines.map(\.bounds.maxY).max() else { return nil }
+            return Rect2D(x: bounds.minX, y: bounds.minY, width: bounds.width,
+                          height: bottom - bounds.minY)
+        }
         regions += inlineTables.map { $0.frame }
         if let table { regions.append(table.frame) }
         return regions

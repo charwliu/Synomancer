@@ -2256,6 +2256,29 @@ extension LayoutTests {
     }
 
     @MainActor
+    func testSingleColumnIllustrationAboveContinuation() async throws {
+        let image = Data(#"<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1387"><rect width="2000" height="1387" fill="navy"/></svg>"#.utf8)
+        let book = try LayoutBook(["<div><img src='map.svg' style='width:100%' alt='map'/></div>",
+                                   "<p>Afternoon.</p>"], images: ["map.svg": image])
+        let chapter = try book.chapter(at: 0)
+        let layout = try EBookLayout.paginatedSection(package: book, chapter: chapter,
+            configuration: .init(viewport: .init(width: 812, height: 907), appearance: .init(columns: .single)),
+            imageDimensions: EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book))
+        let continuation = try XCTUnwrap(layout.pages[0].continuation)
+        let snapshot = try XCTUnwrap(EBookTextSpreadSnapshot(
+            leading: EBookNativePage(layout: layout, index: 0),
+            following: EBookNativePage(layout: continuation.layout, index: 0), pixelsPerPoint: 2))
+        let top = snapshot.leaves[0].region
+        let bottom = snapshot.leaves[1].region
+        XCTAssertLessThanOrEqual(top.maxY, bottom.minY)
+        XCTAssertEqual(snapshot.locatePoint(.init(x: top.minX + 1, y: top.minY + 1))?.leaf.spineIndex, 0)
+        XCTAssertEqual(snapshot.locatePoint(.init(x: bottom.minX + 1, y: bottom.minY + 1))?.leaf.spineIndex, 1)
+        let frame = try await EBookMetalWindow().displayFrame(.spread(snapshot))
+        XCTAssertEqual(frame.width, 1624)
+        XCTAssertEqual(frame.height, 1814)
+    }
+
+    @MainActor
     func testIllustrationContinuationSnapshots() async throws {
         let image = Data(#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="navy"/></svg>"#.utf8)
         let book = try LayoutBook(["<p>Morning.</p>", "<p><img src='map.svg' alt='map'/></p>", "<p>Afternoon.</p>"],
