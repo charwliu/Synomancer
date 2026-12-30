@@ -465,8 +465,14 @@ struct Encoding {
             // A negative encoded radius is reserved for this linear equation.
             let tangent = g.innerRatio == 0 &&
                 abs(hypot(g.focalOffset.x, g.focalOffset.y) - 1) <= 8 * Double.ulpOfOne
-            let encodedInner = tangent ? -r : inner
-            data += [try ramp(g)] + offset.words + c.words + [encodedInner.bitPattern, r.bitPattern]
+            // The tangent root |p|² / (2 p·delta) is invariant under a
+            // common scale. Divide by a power of two so rounding 1/r cannot
+            // swamp a tiny distance to the tangent. Rescale the focal vector
+            // before narrowing to Float, including for oblique projections.
+            let unit = tangent ? r.binade : r
+            let encodedOffset = tangent ? Point(g.focalOffset * Double(r / unit)) : offset
+            let encodedInner = tangent ? -unit : inner
+            data += [try ramp(g)] + encodedOffset.words + c.words + [encodedInner.bitPattern, unit.bitPattern]
         case .sweep(let g, let c, let a, let b):
             guard c.valid, a.isFinite, b.isFinite, a != b else { throw VectorError.invalidPaint }
             draws.append(596)

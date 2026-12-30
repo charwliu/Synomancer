@@ -12275,6 +12275,40 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testSVG11RadialFocusNearTangentPixel() async throws {
+        // The focus is on the rim, but no pixel center coincides with it.
+        // Binary fractions keep all authored coordinates exactly representable.
+        let inset = 1.0 / 65536, cross = 1.0 / 64
+        for (ux, uy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let cx = 16.5 - ux * inset - uy * cross
+            let cy = 16.5 - uy * inset + ux * cross
+            let fx = cx - 15 * ux, fy = cy - 15 * uy
+            let xml = """
+            <svg version="1.1" width="33" height="33">
+              <radialGradient id="g" gradientUnits="userSpaceOnUse" cx="\(cx)" cy="\(cy)" r="15" fx="\(fx)" fy="\(fy)">
+                <stop stop-color="red"/><stop offset="1" stop-color="red" stop-opacity="0"/>
+              </radialGradient>
+              <rect width="33" height="33" fill="url(#g)"/>
+            </svg>
+            """
+            let pixels = try await compare(scene(xml), label: "near tangent \(ux) \(uy)",
+                replayRegions: [PixelRegion(x: 1, y: 1, width: 31, height: 31)])
+            var peak = [0, 0, 0, 0]
+            for y in 0..<33 {
+                for x in 0..<33 {
+                    let dx = Double(x) + 0.5 - fx, dy = Double(y) + 0.5 - fy
+                    let diameter = 30 * (dx * ux + dy * uy)
+                    let t = diameter > 0 ? min(1, (dx * dx + dy * dy) / diameter) : 1
+                    let alpha = Int((255 * (1 - t)).rounded())
+                    for (c, expected) in [alpha, 0, 0, alpha].enumerated() {
+                        peak[c] = max(peak[c], abs(Int(pixels[(33 * y + x) * 4 + c]) - expected))
+                    }
+                }
+            }
+            XCTAssertEqual(peak, [0, 0, 0, 0], "focus (\(fx), \(fy))")
+        }
+    }
+
     func testSVG11RadialFocus() async throws {
         // At a point focus on the rim, every intermediate circle touches F.
         // Its diameter along FC is 2tR, so projecting FP onto FC gives t.
