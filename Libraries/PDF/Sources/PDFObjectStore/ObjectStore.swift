@@ -45,7 +45,7 @@ package final class PDFObjectStore {
     // XRef streams are always clear, even in an encrypted document.
     private(set) var opening: PDFOpening?
 
-    func authenticate(ownerPassword: String) throws -> PDFProtection {
+    func authenticate(ownerPassword: PDFCredential) throws -> PDFProtection {
         guard let encryption = trailer["Encrypt"], groups.isEmpty,
               encryption.reference.map({ !isPacked($0) }) ?? true else { throw PDFObjectError.invalid }
         let handler = try PDFProtection.owner(dictionary(encryption), password: ownerPassword,
@@ -284,7 +284,8 @@ package final class PDFObjectStore {
         return d
     }
 
-    private func stream(_ d: PDFDictionary, scanner: inout PDFScanner, group: Int? = nil) throws -> Data {
+    private func stream(_ fields: PDFDictionary, scanner: inout PDFScanner, group: Int? = nil) throws -> Data {
+        var d = fields
         guard let size = d["Length"] else { throw PDFObjectError.invalid }
         let lengthValue: PDFValue
         if group != nil, let ref = size.reference {
@@ -304,8 +305,8 @@ package final class PDFObjectStore {
             try scanner.token() == "endobj"
         else { throw PDFObjectError.invalid }
         var bytes = source[start..<(start + length)]
-        if let group, let opening {
-            bytes = try opening.decrypt(bytes, at: PDFObjectReference(number: group, generation: 0))
+        if let group, opening != nil {
+            bytes = try openStream(bytes, at: PDFObjectReference(number: group, generation: 0), fields: &d, container: true)
         }
         if d["Filter"] == nil {
             guard bytes.count <= budget else { throw PDFObjectError.limit }

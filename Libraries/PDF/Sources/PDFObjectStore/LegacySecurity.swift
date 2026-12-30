@@ -6,8 +6,6 @@ import Foundation
 /// authenticated with CGPDF. Never emit RC4 or use an old object key for writes.
 struct LegacySecurity {
     private let key: Data
-    private let aes: Bool
-    let metadata: Bool
     let output: PDFProtection
 
     private static let padding = Data([
@@ -34,30 +32,20 @@ struct LegacySecurity {
         return output
     }
 
-    init(_ fields: PDFDictionary, password: String, id: Data, revision: Int, flags: Int32, metadata: Bool) throws {
+    init(_ fields: PDFDictionary, password: PDFCredential, id: Data, revision: Int, flags: Int32, metadata: Bool) throws {
         guard !id.isEmpty, let version = fields["V"]?.integer,
               [(2, 1), (3, 2), (4, 4)].contains(where: { $0 == (revision, version) }),
               let o = try fields["O"]?.stringBytes(), o.count == 32,
               let u = try fields["U"]?.stringBytes(), u.count == 32,
-              (1...32).contains(password.utf8.count), password.utf8.allSatisfy({ (32...126).contains($0) })
+              (1...32).contains(password.bytes.count)
         else { throw PDFObjectError.unsupported }
         let bits = fields["Length"]?.integer ?? 40
         guard (40...128).contains(bits), bits.isMultiple(of: 8), revision != 2 || bits == 40 else {
             throw PDFObjectError.unsupported
         }
-        if revision == 4 {
-            let method = try PDFProtection.filter(fields)
-            guard method == "V2" || (method == "AESV2" && bits == 128) else { throw PDFObjectError.unsupported }
-            aes = method == "AESV2"
-        } else {
-            guard metadata, fields["CF"] == nil, fields["StmF"] == nil, fields["StrF"] == nil,
-                  fields["EFF"] == nil else { throw PDFObjectError.unsupported }
-            aes = false
-        }
-        self.metadata = metadata
         let length = bits / 8
         // Algorithms 3, 7 and 2. Only the owner path can create an editing session.
-        var wrap = Self.digest((Data(password.utf8) + Self.padding).prefix(32))
+        var wrap = Self.digest((password.bytes + Self.padding).prefix(32))
         if revision >= 3 {
             for _ in 0..<50 { wrap = Self.digest(wrap) }
         }
@@ -81,10 +69,8 @@ struct LegacySecurity {
             throw PDFObjectError.protectedDocument
         }
 
-        // Convert only unambiguous printable credentials. A different byte
-        // encoding or silent truncation could lock the reader out after saving.
-        guard let size = (0...32).first(where: { padded.dropFirst($0) == Self.padding.prefix(32 - $0) }),
-              padded.prefix(size).allSatisfy({ (32...126).contains($0) }) else { throw PDFObjectError.unsupported }
+        guard let size = (0...32).first(where: { padded.dropFirst($0) == Self.padding.prefix(32 - $0) })
+        else { throw PDFObjectError.unsupported }
         var rights = flags
         if revision == 2 {
             // R2 reserved bits aren't independent grants in a modern handler.
@@ -94,10 +80,10 @@ struct LegacySecurity {
             if flags & 16 != 0 { rights |= 512 }
             if flags & 32 != 0 { rights |= 256 }
         }
-        output = try PDFProtection(userBytes: padded.prefix(size), ownerBytes: Data(password.utf8), permissions: rights)
+        output = try PDFProtection(user: password.migratedUser(padded.prefix(size)), owner: password.text, permissions: rights)
     }
 
-    func open(_ bytes: Data, at ref: PDFObjectReference) throws -> Data {
+    func open(_ bytes: Data, at ref: PDFObjectReference, aes: Bool) throws -> Data {
         guard (1...0xffffff).contains(ref.number), (0...65535).contains(ref.generation) else {
             throw PDFObjectError.invalid
         }

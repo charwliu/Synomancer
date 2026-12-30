@@ -106,7 +106,7 @@ package struct PDFProtection {
         try self.init(userBytes: userBytes, ownerBytes: ownerBytes, permissions: permissions)
     }
 
-    init(userBytes: Data, ownerBytes: Data, permissions: Int32) throws {
+    private init(userBytes: Data, ownerBytes: Data, permissions: Int32) throws {
         guard !ownerBytes.isEmpty, ownerBytes != userBytes else { throw PDFObjectError.unsupported }
         let key = try Self.random(32)
         let u = try Self.record(userBytes, binding: Data(), key: key)
@@ -132,19 +132,10 @@ package struct PDFProtection {
         return fields
     }
 
-    static func filter(_ fields: PDFDictionary) throws -> String {
-        guard let name = fields["StmF"]?.name, name != "Identity", fields["StrF"]?.name == name,
-              fields["EFF"] == nil || fields["EFF"]?.name == name,
-              let filter = fields["CF"]?.dictionary?[name]?.dictionary,
-              filter["AuthEvent"] == nil || filter["AuthEvent"]?.name == "DocOpen",
-              let method = filter["CFM"]?.name else { throw PDFObjectError.unsupported }
-        return method
-    }
-
     // The platform must already have opened the document with this credential.
     // Validate the owner entry independently: unrestricted user rights alone
     // are insufficient to allow editing or replacing the security handler.
-    static func owner(_ fields: PDFDictionary, password: String, id: Data?) throws -> PDFOpening {
+    static func owner(_ fields: PDFDictionary, password: PDFCredential, id: Data?) throws -> PDFOpening {
         guard fields["Filter"]?.name == "Standard", let revision = fields["R"]?.integer,
               let p = fields["P"]?.integer, let flags = Int32(exactly: p)
         else { throw PDFObjectError.unsupported }
@@ -154,20 +145,21 @@ package struct PDFProtection {
         case Data("false".utf8): metadata = false
         default: throw PDFObjectError.invalid
         }
+        let filters = try PDFCryptFilters(fields, revision: revision, metadata: metadata)
         if revision < 5, let id {
             let legacy = try LegacySecurity(fields, password: password, id: id, revision: revision,
                                             flags: flags, metadata: metadata)
-            return PDFOpening(output: legacy.output, metadata: metadata, legacy: legacy)
+            return PDFOpening(output: legacy.output, filters: filters, legacy: legacy)
         }
         guard fields["V"]?.integer == 5, revision == 5 || revision == 6,
-              fields["Length"]?.integer == 256, try filter(fields) == "AESV3"
+              fields["Length"]?.integer == 256
         else { throw PDFObjectError.unsupported }
         func bytes(_ key: String, _ count: Int) throws -> Data {
             guard let value = try fields[key]?.stringBytes(), value.count == count else { throw PDFObjectError.invalid }
             return value
         }
         let o = try bytes("O", 48), u = try bytes("U", 48)
-        let input = try Self.password(password)
+        let input = try Self.password(password.text)
         func ownerHash(_ salt: Data) throws -> Data {
             if revision == 5 { return Data(SHA256.hash(data: input + salt + u)) }
             return try derive(input, salt: salt, user: u)
@@ -181,7 +173,7 @@ package struct PDFProtection {
         guard perms.starts(with: permissionBlock(flags, metadata: metadata)) else { throw PDFObjectError.protectedDocument }
         var result = try Self(key: key, user: (u, bytes("UE", 32)), owner: (o, bytes("OE", 32)), permissions: flags)
         result.revision = revision
-        return PDFOpening(output: result, metadata: metadata, legacy: nil)
+        return PDFOpening(output: result, filters: filters, legacy: nil)
     }
 
     static func openAES(_ input: Data, key: Data) throws -> Data {
@@ -201,12 +193,17 @@ package struct PDFProtection {
 
 struct PDFOpening {
     let output: PDFProtection
-    let metadata: Bool
+    let filters: PDFCryptFilters
     let legacy: LegacySecurity?
 
-    func decrypt(_ input: Data, at ref: PDFObjectReference) throws -> Data {
-        if let legacy { return try legacy.open(input, at: ref) }
-        return try output.open(input)
+    func decrypt(_ input: Data, at ref: PDFObjectReference, method: PDFCryptFilters.Method) throws -> Data {
+        switch method {
+        case .identity: return input
+        case .aes256: return try output.open(input)
+        case .rc4, .aes128:
+            guard let legacy else { throw PDFObjectError.unsupported }
+            return try legacy.open(input, at: ref, aes: method == .aes128)
+        }
     }
 }
 

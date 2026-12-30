@@ -3506,9 +3506,17 @@ import GraphicsCoreCG
     }
 
     @MainActor static func editProtected(_ file: URL, output: URL, verify: Bool) throws {
+        let user: String, owner: String
+        if CommandLine.arguments.contains("--pdfdoc") {
+            (user, owner) = ("café€", "sëcret–Œ")
+        } else if CommandLine.arguments.contains("--utf8") {
+            (user, owner) = ("读者密码", "所有者密码")
+        } else {
+            (user, owner) = ("fixture-reader", "fixture-owner")
+        }
         let document = PDFDocument(url: file)!
         precondition(document.isEncrypted && document.isLocked && !document.unlock(withPassword: "wrong"))
-        precondition(document.unlock(withPassword: "fixture-reader") && document.permissionsStatus == .user)
+        precondition(document.unlock(withPassword: user) && document.permissionsStatus == .user)
         precondition(!document.allowsCopying && !document.allowsCommenting)
         let page = document.page(at: 0)!
         let marker = "Owner edit (protected)"
@@ -3517,11 +3525,25 @@ import GraphicsCoreCG
             return
         }
         #if !REFERENCE_PDFKIT
+        if CommandLine.arguments.contains("--pdfdoc") || CommandLine.arguments.contains("--utf8") {
+            let snapshot = try PDFReadingSnapshot(data: Data(contentsOf: file), password: user)
+            precondition(snapshot.isEncrypted && snapshot.count == document.pageCount && !snapshot.allowsCopying)
+        }
+        if CommandLine.arguments.contains("--unsupported-crypt") {
+            precondition(document.unlock(withPassword: owner) && document.permissionsStatus == .user)
+            precondition(document.dataRepresentation(options: [PDFDocumentWriteOption.ownerPasswordOption: "new"]) == nil)
+            return
+        }
         let count = page.annotations.count
         precondition(page.string == nil)
         precondition(document.dataRepresentation(options: [PDFDocumentWriteOption.accessPermissionsOption: 255]) == nil)
-        precondition(document.unlock(withPassword: "fixture-owner") && document.permissionsStatus == .owner)
+        precondition(document.unlock(withPassword: owner) && document.permissionsStatus == .owner)
         precondition(document.page(at: 0) === page && page.string != nil)
+        if CommandLine.arguments.contains("--mixed") {
+            precondition(page.string?.contains("Alpha beta") == true)
+            precondition(document.page(at: 1)?.string?.contains("Delta") == true)
+            precondition(page.annotations.first?.contents == "Packed text")
+        }
         let note = PDFAnnotation(bounds: CGRect(x: 30, y: 40, width: 20, height: 20), forType: .text, withProperties: nil)
         note.contents = marker
         page.addAnnotation(note)
@@ -3529,7 +3551,7 @@ import GraphicsCoreCG
         let saved = try Data(contentsOf: output)
         precondition(saved.range(of: Data(marker.utf8)) == nil)
         let reopened = PDFDocument(data: saved)!
-        precondition(reopened.isLocked && reopened.unlock(withPassword: "fixture-owner"))
+        precondition(reopened.isLocked && reopened.unlock(withPassword: owner))
         precondition(reopened.permissionsStatus == .owner && reopened.pageCount == document.pageCount)
         for index in 0..<document.pageCount {
             let a = document.page(at: index)!, b = reopened.page(at: index)!
@@ -3538,14 +3560,14 @@ import GraphicsCoreCG
         }
         let restrictions: [PDFDocumentWriteOption: Any] = [.accessPermissionsOption: 0]
         let restricted = PDFDocument(data: document.dataRepresentation(options: restrictions)!)!
-        precondition(restricted.unlock(withPassword: "fixture-reader") && restricted.permissionsStatus == .user)
+        precondition(restricted.unlock(withPassword: user) && restricted.permissionsStatus == .user)
         precondition(!restricted.allowsPrinting && !restricted.allowsCopying)
-        precondition(restricted.unlock(withPassword: "fixture-owner") && restricted.permissionsStatus == .owner)
+        precondition(restricted.unlock(withPassword: owner) && restricted.permissionsStatus == .owner)
         let options: [PDFDocumentWriteOption: Any] = [
             .userPasswordOption: "next-reader", .ownerPasswordOption: "next-owner"
         ]
         let renewed = PDFDocument(data: document.dataRepresentation(options: options)!)!
-        precondition(!renewed.unlock(withPassword: "fixture-reader") && !renewed.unlock(withPassword: "fixture-owner"))
+        precondition(!renewed.unlock(withPassword: user) && !renewed.unlock(withPassword: owner))
         precondition(renewed.unlock(withPassword: "next-reader") && !renewed.allowsCopying)
         precondition(renewed.unlock(withPassword: "next-owner") && renewed.permissionsStatus == .owner)
         print("Verified protected owner edit", file.lastPathComponent, document.pageCount)

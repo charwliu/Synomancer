@@ -7,7 +7,7 @@ extension PDFProtection {
         try ProtectedCopy(store: PDFObjectStore(data), protection: self).write()
     }
 
-    package static func openForEditing(_ data: Data, ownerPassword: String) throws -> (PDFProtection, Data) {
+    package static func openForEditing(_ data: Data, ownerPassword: PDFCredential) throws -> (PDFProtection, Data) {
         let index = try PDFObjectStore(data, permissionsOnly: true)
         let handler = try index.authenticate(ownerPassword: ownerPassword)
         let clear = try ProtectedCopy(store: index, protection: handler).write()
@@ -74,7 +74,7 @@ private final class ProtectedCopy {
             let transformed: Data
             if let handler = store.opening {
                 // A packed value already passed through its container's cipher.
-                transformed = store.isPacked(ref) ? value : try handler.decrypt(value, at: ref)
+                transformed = store.isPacked(ref) ? value : try handler.decrypt(value, at: ref, method: handler.filters.strings)
             } else {
                 transformed = try protection.encrypt(value)
             }
@@ -102,19 +102,20 @@ private final class ProtectedCopy {
 
         while offsets.count < pending.count {
             let ref = pending[offsets.count]
-            let item = try store.object(ref)
+            var item = try store.object(ref)
             let stream = try store.encodedStream(ref, value: item)
-            if stream != nil, let filter = item.dictionary?["Filter"] {
+            if !opening, stream != nil, let filter = item.dictionary?["Filter"] {
                 let resolved = try store.resolve(filter)
                 for f in resolved.array ?? [resolved] {
                     guard let name = try store.resolve(f).name, name != "Crypt" else { throw PDFObjectError.unsupported }
                 }
             }
             let payload = try stream.map { bytes in
-                guard let handler = store.opening else { return try protection.encrypt(bytes) }
-                if !handler.metadata, let type = item.dictionary?["Type"],
-                   try store.resolve(type).name == "Metadata" { return bytes }
-                return try handler.decrypt(bytes, at: ref)
+                guard opening else { return try protection.encrypt(bytes) }
+                guard var fields = item.dictionary else { throw PDFObjectError.invalid }
+                let result = try store.openStream(bytes, at: ref, fields: &fields)
+                item = PDFValue(bytes: item.bytes, range: item.range, kind: .dictionary(fields))
+                return result
             }
             guard (payload?.count ?? 0) <= 64 << 20 else { throw PDFObjectError.limit }
             beginObject()

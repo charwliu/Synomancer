@@ -1,9 +1,20 @@
 import CoreGraphics
 import Foundation
 import PDFLabelCore
+import PDFObjectStore
 
 public enum PDFOpenError: Error, Equatable {
     case passwordRequired, incorrectPassword
+}
+
+func authenticatePDF(_ document: CGPDFDocument, data: Data, password: String) -> PDFCredential? {
+    guard !password.utf8.contains(0) else { return nil }
+    let credential = PDFCredential(password)
+    if password.withCString({ document.unlockWithPassword($0) }), document.isUnlocked { return credential }
+    guard let legacy = credential.pdfDocEncoding(for: data),
+          (legacy.bytes + [0]).withUnsafeBytes({ document.unlockWithPassword($0.bindMemory(to: CChar.self).baseAddress!) }),
+          document.isUnlocked else { return nil }
+    return legacy
 }
 
 @_spi(PDFRendering) public func openReadingSource(_ data: Data, password: String?) throws -> CGPDFDocument {
@@ -12,8 +23,7 @@ public enum PDFOpenError: Error, Equatable {
     }
     if !source.isUnlocked {
         guard let password else { throw PDFOpenError.passwordRequired }
-        guard !password.utf8.contains(0), password.withCString({ source.unlockWithPassword($0) }),
-              source.isUnlocked else { throw PDFOpenError.incorrectPassword }
+        guard authenticatePDF(source, data: data, password: password) != nil else { throw PDFOpenError.incorrectPassword }
     }
     guard source.numberOfPages > 0 else { throw PDFUnsupported("empty document") }
     return source

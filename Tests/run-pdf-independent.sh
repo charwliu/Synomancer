@@ -379,6 +379,7 @@ for file in "${files[@]}"; do
     qpdf --password=fixture-reader --check "$dest" > "$dest.info"
     grep -qx 'R = 6' "$dest.info"
 done
+python3 Tests/pdf-crypt-fixtures.py "$security" "$bin/PDFAPIClient" "$bin/PDFKitReference"
 # End encryption matrix
 for file in "${files[@]}"; do
     protected="$out/protected-$(basename "$file")"

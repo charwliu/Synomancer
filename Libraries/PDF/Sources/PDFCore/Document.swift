@@ -363,12 +363,12 @@ public final class PDFDocument: NSObject, NSCopying {
         let wasLocked = isLocked
         // A document with an empty user password is already open. Authenticate
         // on a fresh reference so a failed owner upgrade cannot relock it.
-        guard !password.utf8.contains(0), let provider = CGDataProvider(data: source as CFData),
+        guard let provider = CGDataProvider(data: source as CFData),
               let candidate = CGPDFDocument(provider),
-              password.withCString({ candidate.unlockWithPassword($0) }), candidate.isUnlocked,
+              let credential = authenticatePDF(candidate, data: source, password: password),
               candidate.numberOfPages > 0 else { return false }
         if candidate.accessPermissions.rawValue & 0xff == 0xff,
-           let (security, working) = try? PDFProtection.openForEditing(source, ownerPassword: password),
+           let (security, working) = try? PDFProtection.openForEditing(source, ownerPassword: credential),
            let snapshot = try? PDFReadingSnapshot(data: working), snapshot.count == candidate.numberOfPages,
            let bindings = try? livePages.map({ ($0, try snapshot.source($0.index + 1)) }) {
             protection = security
