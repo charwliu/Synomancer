@@ -167,6 +167,8 @@ struct Encoding {
                    }) {
                     flags |= 0x0001_0000 // STYLE_FLAGS_FINE_CURVE
                 }
+                // Share the device-space small-circle hint with fills.
+                flags |= draw.path.ovalStyle(transform: t) & 0x0040_0000
                 // Separate open one-segment subpaths (e.g. crosshairs) have
                 // no stroke join, even when their projections intersect.
                 var previousSegment = false
@@ -525,6 +527,7 @@ private extension VectorPath {
         }
         let minimumChord: Float = 224
         var longChords = true
+        var smallCircle = true
         var circularCoverage = true
         var from = start
         for command in commands[1...4] {
@@ -536,6 +539,9 @@ private extension VectorPath {
             guard (error * error).sum() <= (chord * chord).sum() * 1e-8 else { return 0 }
             let span2 = squaredSpan(chord)
             if span2 < minimumChord * minimumChord { longChords = false }
+            // A quarter chord has squared length 2r². Limit the extra
+            // subdivision to circles no larger than 16 device pixels across.
+            if span2 > 128 { smallCircle = false }
             if circularCoverage {
                 circularCoverage = span2 <= 160 * 160
                     && circularHandles(a - from, end - b, transform)
@@ -544,6 +550,7 @@ private extension VectorPath {
         }
         guard from == start else { return 0 }
         if longChords { return 0x0002_0000 } // STYLE_FLAGS_OVAL_FILL
+        if circularCoverage && smallCircle { return 0x0040_0000 } // STYLE_FLAGS_SMALL_CIRCLE
         if circularCoverage { return 0x0010_0000 } // STYLE_FLAGS_ROUNDED_CORNERS
         return 0
     }

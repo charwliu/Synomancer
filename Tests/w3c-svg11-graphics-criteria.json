@@ -129,10 +129,10 @@
   },
   "painting-render-01-b.svg": {
     "category": "interpolation",
-    "review": "默认与 sRGB 色带内部相同。linearRGB 色带避开描边和标记的 10992 个像素与双精度 RGBA 逐字节一致，局部重放一致。非标签区的描边抗锯齿仍与参考图不同，保留待核查。",
-    "verdict": "pending",
+    "review": "默认与 sRGB 色带及标记逐字节一致，linearRGB 与前两行不同。三行按色标、矩形面积、圆盘积分和逐层合成对照，含边框、圆环及中点标记。局部重放一致，保留固定 PNG 的抗锯齿差异。",
+    "verdict": "pass",
     "reviewedRGBA": [
-      "718ff057212ed04a5429f110d30831755bccee9f89f0f1241cfae95fc243e36a"
+      "9641dfc013e7f866fce6299f16a343ec3f38112c9956a8b9df1c445add5cf7f6"
     ]
   },
   "painting-render-02-b.svg": {

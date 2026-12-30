@@ -1262,10 +1262,11 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
                         cornerTurn.y = tan_prev.x * tan_next.y - tan_prev.y * tan_next.x;
                     }
                 }
+                float strokeTol = (style_flags & STYLE_FLAGS_SMALL_CIRCLE) ? 1.0f / 512.0f : 0.03125f;
                 flatten_euler(
-                    pts, path_ix, transform, offset, pts.p0 + n_start, pts.p3 + n_prev, config, bump, lines, bbox, cornerTurn, 0.03125f);
+                    pts, path_ix, transform, offset, pts.p0 + n_start, pts.p3 + n_prev, config, bump, lines, bbox, cornerTurn, strokeTol);
                 flatten_euler(
-                    pts, path_ix, transform, -(offset), pts.p0 - n_start, pts.p3 - n_prev, config, bump, lines, bbox, cornerTurn, 0.03125f);
+                    pts, path_ix, transform, -(offset), pts.p0 - n_start, pts.p3 - n_prev, config, bump, lines, bbox, cornerTurn, strokeTol);
             }
             bool cap_join = round_caps && neighbor.returns_to_start;
             if (neighbor.do_join || cap_join) {
@@ -1338,6 +1339,7 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
             // 1/32 pixel for round corners and 1/64 for general curves.
             float m = max(length(a - 2.0f * b + c), length(b - 2.0f * c + d));
             float factor = (style_flags & STYLE_FLAGS_ROUNDED_CORNERS) ? 24.0f : 48.0f;
+            if (style_flags & STYLE_FLAGS_SMALL_CIRCLE) factor = 384.0f; // 1/512 px
             // Halving a cubic quarters the second-difference bound.
             // Use the same count in every dyadic interval and evaluate in
             // the parent basis so adjacent intervals share exact endpoints.

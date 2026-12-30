@@ -2607,6 +2607,77 @@ extension ResvgSuiteTests {
         }
     }
 
+    // Integrate one pixel in the positive quadrant of a disk. The four
+    // marker centers lie on pixel boundaries, so reflection is exact.
+    private func checkInterpolationMarkers(_ pixels: [UInt8]) {
+        func area(_ r: Double, _ x: Double, _ y: Double) -> Double {
+            guard x < r, y < r else { return 0 }
+            func edge(_ v: Double) -> Double { sqrt(max(0, r * r - v * v)) }
+            func integral(_ u: Double) -> Double {
+                (u * edge(u) + r * r * asin(u / r)) / 2
+            }
+            let a = min(x + 1, max(x, edge(y + 1)))
+            let b = min(x + 1, max(x, edge(y)))
+            return a - x + integral(b) - integral(a) - y * (b - a)
+        }
+        let stops: [SIMD4<Double>] = [[1,1,1,1], [0,0,1,1], [1,0,0,1], [1,1,0,1]]
+        let markers: [SIMD4<Double>] = [[128,128,255,255], [128,0,128,255], [255,128,0,255]]
+        for top in [80, 160, 240] {
+            for y in -15...41 {
+                for x in -5...304 {
+                    var color = SIMD4<Double>.zero
+                    func over(_ source: SIMD4<Double>, _ coverage: Double) {
+                        color = source * coverage + color * (1 - coverage)
+                    }
+                    func outline(_ u: Int, _ v: Int, _ w: Int, _ h: Int) -> Double {
+                        func box(_ r: Double) -> Double {
+                            func span(_ i: Int, _ n: Int) -> Double {
+                                max(0, min(Double(i + 1), Double(n) + r) - max(Double(i), -r))
+                            }
+                            return span(u, w) * span(v, h)
+                        }
+                        return box(0.5) - box(-0.5)
+                    }
+                    let black = SIMD4<Double>(0, 0, 0, 255)
+                    if (0..<300).contains(x), (0..<40).contains(y) {
+                        let k = min(2, x / 99)
+                        let t = (Double(x - 99 * k) + 0.5) / (k == 2 ? 102 : 99)
+                        color = stops[k] * (1 - t) + stops[k + 1] * t
+                        if top == 240 {
+                            for c in 0..<3 {
+                                let v = color[c]
+                                color[c] = v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055
+                            }
+                        }
+                        color *= 255
+                    }
+                    over(black, outline(x, y, 300, 40))
+                    let k = (x + 50) / 100
+                    let dx = abs(Double(x - 100 * k) + 0.5) - 0.5
+                    let dy = abs(Double(y + 10) + 0.5) - 0.5
+                    if dx < 4 && dy < 4 {
+                        over(stops[k] * 255, area(3, dx, dy))
+                        over(black, area(3.5, dx, dy) - area(2.5, dx, dy))
+                    }
+                    if dx == 0 && (-7..<40).contains(y) { over(black, 0.5) }
+                    if (47...52).contains(x % 100), (15..<25).contains(y) {
+                        let marker = markers[x / 100]
+                        let u = x % 100 - 48, v = y - 18
+                        if (0..<4).contains(u), (0..<4).contains(v) { color = marker }
+                        over(black, outline(u, v, 4, 4))
+                        if u == 1 || u == 2 { over(marker, 0.5) }
+                    }
+                    let i = ((top + y) * 480 + 40 + x) * 4
+                    for c in 0..<4 {
+                        let error = abs(Double(pixels[i + c]) - color[c])
+                        XCTAssertLessThanOrEqual(error, dx < 4 && dy < 4 ? 1 : 0.500000001,
+                                                 "bar \(top) (\(x),\(y)) channel \(c)")
+                    }
+                }
+            }
+        }
+    }
+
     private func checkW3CGeometry(_ name: String, _ rgba: [UInt8]) {
         func offset(_ x: Int, _ y: Int) -> Int { (480 * y + x) * 4 }
         func same(_ x: Int, _ y: Int, _ width: Int, _ height: Int, dx: Int, dy: Int) -> Bool {
@@ -2850,7 +2921,8 @@ extension ResvgSuiteTests {
             }
         case "painting-render-01-b.svg":
             guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
-            XCTAssertTrue(same(41, 81, 298, 38, dx: 0, dy: 80))
+            checkInterpolationMarkers(rgba)
+            XCTAssertTrue(same(35, 65, 310, 57, dx: 0, dy: 80))
             XCTAssertFalse(same(41, 81, 298, 38, dx: 0, dy: 160))
             // Stops at 0, .33, .66 and 1 span 99, 99 and 102 pixels.
             func encoded(_ value: Double) -> UInt8 {
@@ -3975,6 +4047,7 @@ extension ResvgSuiteTests {
             default: replay = nil
             }
             var regions = name == "pservers-grad-08-b.svg" ? [(13, 23, 441), (13, 165, 441)] : [replay].compactMap { $0 }
+            if name == "painting-render-01-b.svg" { regions += [(35, 61, 312), (35, 141, 312)] }
             if name == "pservers-grad-11-b.svg" { regions += [(5, 167, 469), (5, 211, 469)] }
             for (left, top, width) in regions {
                 let pitch = width * 4
