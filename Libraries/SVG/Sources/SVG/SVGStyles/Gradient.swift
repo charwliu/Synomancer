@@ -33,11 +33,12 @@ private struct GradientDefinition {
      *
      * @param space 目标图元的包围盒与当前用户坐标系的视口。
      * @param reference 正在绑定的渐变引用。
-     * @return 绑定后的渐变或纯色画刷；空色标、不可逆变换与负外半径不产生画刷。
-     * @throws SVGError 当对象框退化、坐标或几何映射求值失败时抛出。
+     * @return 绑定后的渐变或纯色画刷；空色标与负外半径不产生画刷。
+     * @throws SVGError 当变换不可逆、对象框退化、坐标或几何映射求值失败时抛出。
      */
     func bind(in space: EffectSpace, reference: String) throws -> Brush? {
-        guard let last = stops.last, let transform else { return nil }
+        guard let last = stops.last else { return nil }
+        guard let transform else { throw SVGError.missingResource(reference) }
         guard usesUserSpace || (space.bounds.size.width > 0 && space.bounds.size.height > 0)
         else { throw SVGError.missingResource(reference) }
         let (basis, map) = try space.units(usesUserSpace ? "userSpaceOnUse" : "objectBoundingBox")
@@ -203,7 +204,7 @@ final class GradientResolver {
             let node = document.nodes[current]
             let keys = node.name == document.nodes[id].name ? matchingKeys : common
             for key in keys where attributes[key] == nil {
-                attributes[key] = node.attributes[key]
+                attributes[key] = node.paintServerAttribute(key)
             }
             if stops.isEmpty {
                 for child in node.children {
@@ -260,8 +261,8 @@ final class GradientResolver {
      *
      * @param reference 以 `#` 开头的渐变元素片段引用字符串。
      * @param space 目标图元的包围盒与当前用户坐标系的视口。
-     * @return 解析并绑定后的画刷，若渐变为空或图元包围盒退化则返回 `nil`。
-     * @throws SVGError 当引用为外部资源、目标缺失或渐变解析失败时抛出。
+     * @return 解析并绑定后的画刷，若渐变为空或外半径为负则返回 `nil`。
+     * @throws SVGError 当引用为外部资源、目标缺失、变换不可逆、对象框退化或渐变解析失败时抛出。
      */
     func resolve(_ reference: String, in space: EffectSpace) throws -> Brush? {
         if let entry = imported[reference] {

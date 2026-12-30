@@ -372,3 +372,38 @@ extension GradientTests {
         XCTAssertEqual(fill.toUser, Affine2D(a: 80, b: 0, c: 0, d: 40, tx: 10, ty: 5))
     }
 }
+
+extension GradientTests {
+    func testSingularTransformFallbackBelongsToConsumer() throws {
+        let list = paints(try scene("""
+        <defs><linearGradient id="g" gradientTransform="scale(0)"><stop/></linearGradient></defs>
+        <g fill="url(#g) currentColor" fill-opacity=".8">
+          <rect color="lime" width="10" height="10"/>
+          <rect color="red" x="10" width="10" height="10"/>
+        </g>
+        """))
+        guard list.count == 2, case .color(let a) = list[0].fill,
+              case .color(let b) = list[1].fill else { return XCTFail("missing fallback") }
+        XCTAssertEqual(a.channels, SIMD4(0, 1, 0, 0.8))
+        XCTAssertEqual(b.channels, SIMD4(1, 0, 0, 0.8))
+    }
+
+    func testEmptyTransformInTemplateChain() throws {
+        let list = paints(try scene("""
+        <defs>
+          <linearGradient id="base" gradientTransform="translate(.5 0)">
+            <stop/><stop offset="1" stop-color="red"/>
+          </linearGradient>
+          <radialGradient id="mid" href="#base" gradientTransform=" "/>
+          <linearGradient id="g" href="#mid" gradientTransform=""/>
+          <linearGradient id="reset" href="#g" gradientTransform="scale(1)"/>
+        </defs>
+        <rect width="20" height="10" fill="url(#g)"/>
+        <rect width="20" height="10" fill="url(#reset)"/>
+        """))
+        guard list.count == 2, case .gradient(let a) = list[0].fill,
+              case .gradient(let b) = list[1].fill else { return XCTFail("missing gradient") }
+        XCTAssertEqual(a.toUser, Affine2D(a: 20, b: 0, c: 0, d: 10, tx: 10, ty: 0))
+        XCTAssertEqual(b.toUser, Affine2D(a: 20, b: 0, c: 0, d: 10, tx: 0, ty: 0))
+    }
+}

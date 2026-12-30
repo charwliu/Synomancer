@@ -2690,6 +2690,7 @@ final class ComparisonTests: XCTestCase {
         // instead keeps the outer top-left corner fixed at (36,20).
         for (name, stroke, pen) in [
             ("empty", "url(#empty) red", false), ("singular", "url(#singular)", false),
+            ("singular-fallback", "url(#singular) red", true),
             ("negative", "url(#negative)", false), ("negative-fr", "url(#negative-fr)", true),
             ("zero", "url(#zero)", false),
             ("pattern-fallback", "url(#zero) red", true), ("inherited", "url(#derived)", true),

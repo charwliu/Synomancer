@@ -254,3 +254,15 @@ func svgSymbolReference(_ attributes: [String: String], mapping: Affine2D, user:
                        coordinate(attributes["refY"], near: "top", far: "bottom", basis: user.height,
                                   scale: mapping.d, translation: mapping.ty))
 }
+
+extension Element {
+    // An empty transform list leaves the template in control. An explicit
+    // identity such as scale(1) still overrides the referenced transform.
+    func paintServerAttribute(_ key: String) -> String? {
+        guard let value = attributes[key] else { return nil }
+        if (key == "gradientTransform" || key == "patternTransform") && value.allSatisfy(\.isWhitespace) {
+            return nil
+        }
+        return value
+    }
+}

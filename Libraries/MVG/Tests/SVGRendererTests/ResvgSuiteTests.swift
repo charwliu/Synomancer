@@ -5168,3 +5168,46 @@ extension ResvgSuiteTests {
         XCTAssertTrue(pixels.elementsEqual(expected))
     }
 }
+
+extension ResvgSuiteTests {
+    func testPaintServerTransformPixels() async throws {
+        let renderer = try MVGRenderer()
+        for (tag, transform, first, last, fallback) in [
+            ("linearGradient", "scale(0)", "red", "red", "lime"),
+            ("radialGradient", "matrix(0 0 0 0 0 0)", "red", "red", "lime"),
+            ("linearGradient", "translate(1 0)", "lime", "red", "red"),
+            ("radialGradient", "translate(0 -2)", "red", "lime", "red"),
+            ("pattern", "scale(2)", "lime", "red", "red")
+        ] {
+            let defs = tag == "pattern" ? """
+            <pattern id="base" patternUnits="userSpaceOnUse" width="8" height="8" patternTransform="scale(2)">
+              <rect width="4" height="8" fill="lime"/>
+            </pattern>
+            <pattern id="g" href="#base" patternTransform=" "/>
+            """ : """
+            <\(tag) id="base" gradientTransform="\(transform)">
+              <stop stop-color="\(first)"/><stop offset="1" stop-color="\(last)"/>
+            </\(tag)>
+            <\(tag) id="g" href="#base" gradientTransform=""/>
+            """
+            let xml = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+              <defs>\(defs)</defs>
+              <rect x="4" y="4" width="24" height="24" fill="url(#g) \(fallback)" fill-opacity=".8"/>
+            </svg>
+            """
+            let scene = try SVGDocument(data: Data(xml.utf8), source: "paint.svg", limits: SVGLimits()).scene()
+            var stage = "record"
+            let pixels = try await metalPixels(scene, width: 32, height: 32, renderer: renderer, stage: &stage)
+            var expected = [UInt8](repeating: 0, count: 32 * 32 * 4)
+            for y in 4..<28 {
+                for x in 4..<28 where tag != "pattern" || x % 16 < 8 {
+                    let i = (32 * y + x) * 4
+                    expected[i + 1] = 204
+                    expected[i + 3] = 204
+                }
+            }
+            XCTAssertTrue(pixels.elementsEqual(expected), "\(tag) \(transform)")
+        }
+    }
+}

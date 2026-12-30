@@ -306,7 +306,7 @@ extension SceneBuilder {
             let node = document.nodes[current]
             for name in ["patternUnits", "patternTransform", "patternContentUnits", "viewBox",
                          "preserveAspectRatio", "x", "y", "width", "height"] where a[name] == nil {
-                a[name] = node.attributes[name]
+                a[name] = node.paintServerAttribute(name)
             }
             if content == nil {
                 for child in node.children {
