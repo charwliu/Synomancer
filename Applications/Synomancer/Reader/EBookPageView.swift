@@ -502,7 +502,8 @@ struct EBookPageView: View {
         let localPresentation = presentation.map {
             EBookLayout.DictionaryPresentation(
                 string: $0.string,
-                baseline: .init(x: $0.baseline.x - origin.x, y: $0.baseline.y - origin.y)
+                baseline: .init(x: $0.baseline.x - origin.x, y: $0.baseline.y - origin.y),
+                advance: $0.advance
             )
         }
         return DictionaryWord(range: word, text: text, rect: rect.platformRect.offsetBy(dx: -origin.x, dy: -origin.y),
@@ -729,22 +730,29 @@ private struct EBookPlatformPage: NSViewRepresentable {
         private func showWordDefinition(_ word: EBookPageView.DictionaryWord) {
             let rect = word.rect.intersection(bounds)
             guard !rect.isNull, !rect.isEmpty else { return }
-            let query: NSAttributedString
-            let baseline: CGPoint
             if let presentation = word.presentation, bounds.contains(presentation.baseline.platformPoint) {
-                query = presentation.string
-                baseline = presentation.baseline.platformPoint
-            } else {
-                // AppKit lays out its indicator horizontally. Keep the anchor inside a
-                // selected fragment when the rendered word spans lines or runs vertically.
-                query = NSAttributedString(string: word.text, attributes: [
-                    .font: NSFont.systemFont(ofSize: 0.1), .foregroundColor: NSColor.clear
-                ])
-                baseline = CGPoint(x: rect.midX, y: rect.midY)
+                let style = presentation.typeface
+                var traits: NSFontTraitMask = []
+                if style?.bold == true { traits.insert(.boldFontMask) }
+                if style?.italic == true { traits.insert(.italicFontMask) }
+                let families = (style?.families ?? []) + ["Georgia"]
+                let font = families.lazy.compactMap { family in
+                    NSFontManager.shared.font(withFamily: family, traits: traits, weight: 5, size: 18)
+                        ?? NSFont(name: family, size: 18)
+                }.first ?? NSFont.systemFont(ofSize: 18)
+                var frame = word.rect
+                frame.size.width = presentation.advance ?? frame.width
+                ReaderDictionaryPresentation(word: word.text, font: font, rect: frame, flipped: isFlipped,
+                                             baseline: presentation.baseline.platformPoint).show(in: self)
+                return
             }
+            // A rotated or split word has no single horizontal baseline.
+            let query = NSAttributedString(string: word.text, attributes: [
+                .font: NSFont.systemFont(ofSize: 0.1), .foregroundColor: NSColor.clear
+            ])
             showDefinition(for: query, range: NSRange(location: 0, length: query.length),
                            options: [.presentationType: NSView.DefinitionPresentationType.overlay.rawValue]) { _ in
-                baseline
+                CGPoint(x: rect.midX, y: rect.midY)
             }
         }
 

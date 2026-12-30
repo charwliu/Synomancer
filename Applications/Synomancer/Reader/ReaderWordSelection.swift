@@ -172,6 +172,33 @@ private struct ChineseLexicon: Sendable {
 #if os(macOS)
 import AppKit
 
+/// AppKit redraws the query on its yellow indicator. Supply only native attributes
+/// and fit the advance in view points, independent of the backing pixel scale.
+@MainActor
+struct ReaderDictionaryPresentation {
+    let query: NSAttributedString
+    let origin: CGPoint
+
+    init(word: String, font: NSFont, rect: CGRect, flipped: Bool, baseline: CGPoint? = nil) {
+        func styled(_ face: NSFont) -> NSAttributedString {
+            NSAttributedString(string: word, attributes: [.font: face, .foregroundColor: NSColor.black])
+        }
+        let width = CTLineGetTypographicBounds(CTLineCreateWithAttributedString(styled(font)), nil, nil, nil)
+        let size = font.pointSize * rect.width / max(width, 0.01)
+        let face = NSFont(descriptor: font.fontDescriptor, size: min(max(size, 1), rect.height * 1.25)) ?? font
+        query = styled(face)
+        let advance = CTLineGetTypographicBounds(CTLineCreateWithAttributedString(query), nil, nil, nil)
+        origin = baseline ?? CGPoint(x: rect.midX - advance / 2,
+                                     y: rect.midY + (flipped ? 1 : -1) * (face.ascender + face.descender) / 2)
+    }
+
+    func show(in view: NSView) {
+        let point = origin
+        view.showDefinition(for: query, range: NSRange(location: 0, length: query.length),
+                            options: [.presentationType: NSView.DefinitionPresentationType.overlay.rawValue]) { _ in point }
+    }
+}
+
 /// A stationary primary press can outlast the AppKit mouse tracking loop.
 /// Also check the event timestamps on release if the timer was deferred.
 @MainActor

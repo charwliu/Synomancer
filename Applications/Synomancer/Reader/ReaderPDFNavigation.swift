@@ -2215,16 +2215,21 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     @objc private func lookUpReaderWord() {
         guard let word = selectedReaderWord else { return }
         let rect: CGRect
+        var font: NSFont?
         if let visibleOCRSelectionBounds {
             rect = visibleOCRSelectionBounds
         } else if let selection = currentSelection, let page = selection.pages.first {
             rect = convert(selection.bounds(for: page), from: page)
+            if let text = selection.attributedString, text.length > 0 {
+                font = text.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+            }
         } else {
             return
         }
-        let bounds = rect.intersection(self.bounds)
-        guard !bounds.isNull, !bounds.isEmpty else { return }
-        showDefinition(for: NSAttributedString(string: word), at: CGPoint(x: bounds.minX, y: bounds.midY))
+        let visible = rect.intersection(bounds)
+        guard !visible.isNull, !visible.isEmpty else { return }
+        ReaderDictionaryPresentation(word: word, font: font ?? NSFont.systemFont(ofSize: 18),
+                                     rect: rect, flipped: isFlipped).show(in: self)
     }
     #elseif os(iOS)
     func containsNativeSelection(at point: CGPoint) -> Bool {

@@ -3063,7 +3063,8 @@ public final class EBookLayout {
          * @param string 按页面实际缩放字号、颜色与字距重建后的属性字符串。
          * @param baseline 词条首字符在页面坐标系下的基线原点。
          */
-        public init(string: NSAttributedString, baseline: Point2D) {
+        public init(string: NSAttributedString, baseline: Point2D, advance: Double? = nil) {
+            self.advance = advance
             self.string = string
             self.baseline = baseline
         }
@@ -3072,6 +3073,13 @@ public final class EBookLayout {
         public let string: NSAttributedString
         /// @brief 词条在页面坐标系下的绘制基线起点。
         public let baseline: Point2D
+        /// Horizontal advance in page points, including tracking and fixed layout scaling.
+        public let advance: Double?
+
+        public var typeface: (families: [String], bold: Bool, italic: Bool)? {
+            guard case .hb(let font)? = EBookFont.read(string, at: 0) else { return nil }
+            return (font.families, font.bold, font.italic)
+        }
     }
 
     /**
@@ -3119,7 +3127,7 @@ public final class EBookLayout {
                   leading.isFinite, trailing.isFinite, leading != trailing else { continue }
             let styled = text.attributed.attributedSubstring(from: NSRange(start..<end))
             let baseline = Point2D(x: line.baseline.x + min(leading, trailing), y: line.baseline.y).applying(transform)
-            return DictionaryPresentation(string: styled, baseline: baseline)
+            return DictionaryPresentation(string: styled, baseline: baseline, advance: abs(trailing - leading) * transform.a)
         }
         return nil
     }
