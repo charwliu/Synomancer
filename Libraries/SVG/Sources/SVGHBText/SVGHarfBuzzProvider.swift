@@ -55,11 +55,72 @@ public struct SVGHarfBuzzProvider: SVGTextProvider, SVGTextShaper {
         if font.orientation != .horizontal {
             return try selected.shapeWithVerticalEmFallback(input, request: request)
         }
-        if let policy {
-            return try selected.shape(input, request: request,
+        guard let policy else { return try selected.shape(input, request: request) }
+        let blob = try selected.shape(input, request: request,
                                       direction: policy.rightToLeft ? .rightToLeft : .leftToRight,
                                       overrideDirection: policy.overrideDirection)
+        guard !policy.overrideDirection, input.unit == .unicodeScalar,
+              blob.runs.count > 1 else { return blob }
+        return try kernVisualPairs(blob, input: input, fonts: selected, request: request)
+    }
+
+    private func kernVisualPairs(_ blob: TextBlob, input: GraphicsCore.TextRange,
+                                 fonts: HBFonts, request: FontRequest) throws -> TextBlob {
+        guard let mapping = blob.mapping else { return blob }
+        // Explicit embeddings split HB runs even when adjacent visual glyphs
+        // still form a kerning pair. Recheck simple visual text in one run.
+        // Never substitute glyphs or lose the original logical source ranges.
+        let bytes = try input.source.convert(input, to: .utf8).bounds
+        let slice = input.source.text.utf8.dropFirst(bytes.lowerBound).prefix(bytes.count)
+        let scalars = Array(String(decoding: slice, as: UTF8.self).unicodeScalars)
+        func control(_ s: Unicode.Scalar) -> Bool { (0x202a...0x202e).contains(s.value) }
+        guard scalars.contains(where: control),
+              scalars.allSatisfy({ control($0) || (32...126).contains($0.value) }) else { return blob }
+        var visual = ""
+        for cluster in mapping.clusters {
+            guard cluster.source.bounds.count == 1, cluster.glyphRange.count == 1 else { return blob }
+            let scalar = scalars[cluster.source.bounds.lowerBound - input.bounds.lowerBound]
+            if !control(scalar) { visual.unicodeScalars.append(scalar) }
         }
-        return try selected.shape(input, request: request)
+        guard !visual.isEmpty else { return blob }
+        let range = try TextIndexMap(visual).range(0..<visual.utf8.count, in: .unicodeScalar)
+        let check = try fonts.shape(range, request: request, direction: .leftToRight, overrideDirection: true)
+        guard check.runs.count == 1, let run = check.runs.first,
+              run.glyphs.count == visual.utf8.count else { return blob }
+        var glyphs: [PositionedGlyph] = []
+        var clusters: [GlyphCluster] = []
+        guard mapping.carets.count == mapping.clusters.count * 2 else { return blob }
+        var carets: [TextCaret] = []
+        var pen = 0.0, index = 0
+        for cluster in mapping.clusters {
+            let original = blob.runs[cluster.runIndex]
+            let glyph = original.glyphs[cluster.glyphRange.lowerBound]
+            let scalar = scalars[cluster.source.bounds.lowerBound - input.bounds.lowerBound]
+            guard original.font == run.font else { return blob }
+            let start = pen
+            if control(scalar) {
+                guard glyph.advance.x == 0, glyph.advance.y == 0 else { return blob }
+                glyphs.append(PositionedGlyph(id: glyph.id, position: Point2D(x: pen, y: 0), advance: glyph.advance))
+            } else {
+                let replacement = run.glyphs[index]
+                guard glyph.id == replacement.id else { return blob }
+                glyphs.append(replacement)
+                pen += replacement.advance.x
+                index += 1
+            }
+            // Keep logical affinity at each visual edge, including RTL spans.
+            let a = mapping.carets[carets.count], b = mapping.carets[carets.count + 1]
+            guard a.point.bounds.lowerBound == cluster.source.bounds.lowerBound,
+                  b.point.bounds.lowerBound == cluster.source.bounds.upperBound else { return blob }
+            let rtl = a.position.x > b.position.x
+            carets.append(TextCaret(point: a.point, affinity: a.affinity, position: Point2D(x: rtl ? pen : start, y: 0)))
+            carets.append(TextCaret(point: b.point, affinity: b.affinity, position: Point2D(x: rtl ? start : pen, y: 0)))
+            clusters.append(GlyphCluster(source: cluster.source, runIndex: 0,
+                                         glyphRange: (glyphs.count - 1)..<glyphs.count))
+        }
+        let joined = try GlyphRun(font: run.font, fontSize: run.fontSize, glyphs: glyphs,
+                                  orientation: run.orientation, runToUser: run.runToUser)
+        let result = try TextMapping(runs: [joined], coverage: input, clusters: clusters, carets: carets)
+        return try TextBlob(mapping: result, fonts: blob.fonts)
     }
 }

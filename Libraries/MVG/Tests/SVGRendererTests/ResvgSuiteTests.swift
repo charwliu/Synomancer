@@ -4750,6 +4750,7 @@ extension ResvgSuiteTests {
         let ahem: URL?
         let greenPNG: URL?
         let bitmap: Bool?
+        let textFont: URL?
         let width: Int
         let height: Int
     }
@@ -4763,6 +4764,13 @@ extension ResvgSuiteTests {
         XCTAssertFalse(jobs.isEmpty)
         let renderer = try MVGRenderer()
         let decoder = SVGHarfBuzzProvider()
+        var textFonts: [URL: SVGHarfBuzzProvider] = [:]
+        for file in Set(jobs.compactMap(\.textFont)) {
+            guard file.isFileURL, ["Arial.ttf", "Courier New.ttf"].contains(file.lastPathComponent) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            textFonts[file] = try SVGHarfBuzzProvider(fontFiles: [file])
+        }
         let files = Set(jobs.compactMap(\.ahem))
         guard files.count <= 1, files.allSatisfy(\.isFileURL) else { throw CocoaError(.fileReadCorruptFile) }
         let ahem = try files.first.map { try SVGHarfBuzzProvider(fontFiles: [$0]) }
@@ -4813,8 +4821,9 @@ extension ResvgSuiteTests {
                     resources[name] = SVGResource(bytes: try Data(contentsOf: file), revision: "wpt")
                 }
                 stage = "scene"
+                let provider = job.textFont.flatMap { textFonts[$0] } ?? (job.bitmap == true ? decoder : (job.ahem == nil ? nil : ahem))
                 let scene = try document.scene(viewport: .init(width: Double(job.width), height: Double(job.height)),
-                                               resources: resources, text: job.bitmap == true ? decoder : (job.ahem == nil ? nil : ahem), preferredLanguages: ["en"])
+                                               resources: resources, text: provider, preferredLanguages: ["en"])
                 bytes = try await metalPixels(scene, width: job.width, height: job.height,
                                               renderer: renderer, stage: &stage)
             } catch {

@@ -316,11 +316,30 @@ class WPTTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(name, wrong)
 
+    def test_reviewed_font_documents_and_independent_geometry(self):
+        verify = self.runner["verify_text_geometry"]
+        self.assertEqual(len(self.runner["FONT_DOCS"]), 14)
+        with tempfile.TemporaryDirectory() as tmp:
+            for face in self.runner["TEXT_FONTS"]:
+                (Path(tmp) / face).write_bytes(b"substituted")
+                with self.assertRaises(ValueError):
+                    self.runner["checked_text_font"](face, Path(tmp))
+        for name in self.runner["FONT_TESTS"]:
+            with self.assertRaises(ValueError, msg=name):
+                verify(name, np.zeros((600, 800, 4), np.uint8))
+        name = "text/reftests/tspan-opacity-mixed-direction.svg"
+        image = np.zeros((200, 400, 4), np.uint8)
+        image[90, [110, 130, 160, 180], 3] = [128, 255, 128, 255]
+        verify(name, image)
+        image[90, [130, 160], 3] = [128, 255]
+        with self.assertRaises(ValueError):
+            verify(name, image)
+
     def test_baseline_consistency(self):
         report = json.loads(self.runner["BASELINE"].read_text())
         self.assertEqual(report["revision"], self.runner["REVISION"])
         self.assertEqual(report["digest"], self.runner["DIGEST"])
-        self.assertEqual(len(report["cases"]), 276)
+        self.assertEqual(len(report["cases"]), 283)
         for name, row in report["cases"].items():
             if row.get("different") != 0:
                 self.assertNotEqual(self.runner["diagnosis"](name), "unclassified", name)

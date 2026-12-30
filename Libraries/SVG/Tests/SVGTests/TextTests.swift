@@ -1945,6 +1945,37 @@ extension TextTests {
         XCTAssertEqual(glyphs(isolated).map(\.id), [single.id, single.id])
     }
 
+    func testVisualKerningAcrossBidiControls() throws {
+        let file = URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")
+        guard FileManager.default.fileExists(atPath: file.path) else { throw XCTSkip("Requires Arial") }
+        let provider = try SVGHarfBuzzProvider(fontFiles: [file])
+        func positions(_ string: String, _ direction: String, _ kern: String) throws -> [Double] {
+            let drawing = try scene("""
+            <text x="200" y="60" text-anchor="middle" font-family="Arial" font-size="24"
+              direction="\(direction)" font-kerning="\(kern)">\(string)</text>
+            """, provider: provider)
+            let mapping = try XCTUnwrap(layouts(drawing).first?.geometry.mapping)
+            XCTAssertEqual(mapping.coverage.source.text, string)
+            XCTAssertEqual(mapping.clusters.map { $0.source.bounds.lowerBound }.sorted(),
+                           Array(0..<string.unicodeScalars.count))
+            return mapping.runs.flatMap { run in
+                run.glyphs.filter { $0.advance.x != 0 }.map { run.runToUser.tx + $0.position.x }
+            }
+        }
+        for kern in ["normal", "none"] {
+            for (source, direction, visual) in [
+                ("Start \u{202B}Anchor\u{202C}", "ltr", "Start Anchor"),
+                ("Start \u{202E}Anchor\u{202C}", "rtl", "rohcnA Start"),
+                ("A\u{202B}V\u{202C}", "ltr", "AV")
+            ] {
+                let expected = try positions(visual, "ltr", kern)
+                XCTAssertEqual(expected.count, visual.count)
+                XCTAssertEqual(try positions(source, direction, kern), expected, source)
+            }
+        }
+        XCTAssertNotEqual(try positions("AV", "ltr", "normal"), try positions("AV", "ltr", "none"))
+    }
+
     func testBidiTrackingFollowsVisualGaps() throws {
         func origins(_ text: String) throws -> [Double] {
             try layouts(scene(text)).flatMap { layout in

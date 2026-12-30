@@ -64,6 +64,78 @@ GENERIC_DOCS = GENERIC_TESTS | {
 }
 
 
+# Use distinguishable outlines for visual order and a 0.6em cell for 1ch.
+# Ahem's 1em advance would push the last glyph off the 400px guide.
+TEXT_FONTS = {
+    "Arial.ttf": "525979822591a3447cfc49d943d6f7683508e25543407871c0ed8fed05fd2bd9",
+    "Courier New.ttf": "c886ca3172d8ce9189976992d145ec090500a4ff516ecb9d4df56b1a78336247",
+}
+FONT_TESTS = {
+    "text/reftests/" + stem + ".svg": face
+    for face, stems in [
+        ("Arial.ttf", ("text-bidi-controls-anchors-1", "text-bidi-controls-anchors-2",
+                       "tspan-opacity-mixed-direction")),
+        ("Courier New.ttf", ("text-xml-space-001", "textpath-letter-spacing-01")),
+        ("Ahem.ttf", ("multiple-textpaths", "text-decoration-zero-width-fragment-stroke")),
+    ] for stem in stems
+}
+FONT_DOCS = {name[:-4] + suffix: face for name, face in FONT_TESTS.items()
+             for suffix in (".svg", "-ref.svg")}
+
+
+def checked_text_font(face, folder=Path("/System/Library/Fonts/Supplemental")):
+    file = folder / face
+    if hashlib.sha256(file.read_bytes()).hexdigest() != TEXT_FONTS[face]:
+        raise ValueError("Unexpected WPT text font: " + face)
+    return file.as_uri()
+
+
+def verify_text_geometry(name, image):
+    alpha = image[:, :, 3]
+    peak = alpha.max(axis=0)
+    black = not image[:, :, :3].any()
+    if "bidi-controls" in name:
+        # Each block has three baselines at x=200. The black ruler
+        # contributes no RGB. The first embedding preserves the Latin order.
+        rtl = name.endswith("-2.svg")
+        valid = np.array_equal(image[30:63], image[70:103]) and not np.array_equal(image[30:63], image[190:223])
+        for top in range(30, 300, 40):
+            for i, direction in enumerate((1, 0, -1)):
+                band = image[top + i * 10:top + i * 10 + 10, :, i]
+                ink = np.flatnonzero(band.max(axis=0))
+                side = -direction if rtl else direction
+                valid = valid and ink.size > 20 and (
+                    (ink[0] >= 198 and ink[-1] > 240) if side > 0 else
+                    (ink[-1] <= 201 and ink[0] < 160) if side < 0 else
+                    (ink[0] < 180 and ink[-1] > 220))
+    elif "mixed-direction" in name:
+        # a, gimel, bet, b. Only a and bet belong to the half-opacity span.
+        valid = black and [int(peak[x:y].max()) for x, y in
+                           ((100, 127), (127, 147), (147, 176), (176, 202))] == [128, 255, 128, 255]
+    elif "letter-spacing" in name:
+        # 30px Courier New, 18px advance + 18px spacing, blank sixth cell.
+        valid = black and not peak[:50].any() and not peak[428:].any()
+        for i in range(11):
+            x = 50 + i * 36
+            valid = valid and bool(peak[x:x + 18].any()) == (i != 5) and not peak[x + 18:x + 36].any()
+    elif "xml-space" in name:
+        valid = black and peak[50:88].any() and not peak[89:107].any() and peak[137:146].any()
+    elif "multiple-textpaths" in name:
+        valid = all(tuple(image[y, 60]) == (0, 0, 0, 255) for y in (45, 94)) and not alpha[70, 60]
+    else:
+        # 100px Ahem box with a centered 20px stroke and no second fragment.
+        expected = np.zeros_like(alpha)
+        expected[30:150, 10:130] = 255
+        expected[50:119, 30:110] = 0
+        # Underline starts inside row 119. Check both solid and empty areas.
+        edge = alpha[119, 30:110]
+        valid = (black and np.all((edge > 0) & (edge < 255)) and
+                 np.array_equal(alpha[:119], expected[:119]) and
+                 np.array_equal(alpha[120:], expected[120:]) and not alpha[:, 130:].any())
+    if not valid:
+        raise ValueError("Unexpected static text RGBA: " + name)
+
+
 def verify_generic(name, image):
     key = Path(name).stem
     expected = np.zeros_like(image)
@@ -350,7 +422,7 @@ def select(folder):
         raw = path.read_bytes()
         digest.update(name.encode() + b"\0" + hashlib.sha256(raw).digest())
         docs[name] = inspect(raw, EXTERNAL_SVG.get(name), bitmap=name in SIZING | LARGE,
-                             generic=name in GENERIC_DOCS)
+                             generic=name in GENERIC_DOCS or name in FONT_DOCS)
     for name, resource in EXTERNAL_SVG.items():
         if name not in docs:
             continue
@@ -393,7 +465,13 @@ def prepare(folder, run, font=None, green=None):
             job["greenPNG"] = green.as_uri()
         if name in EXTERNAL_SVG:
             job["resources"] = [EXTERNAL_SVG[name]]
-        if font is not None and (name in GENERIC_DOCS or uses_ahem(ET.parse(folder / name).getroot())):
+        if font is not None and name in FONT_DOCS:
+            face = FONT_DOCS[name]
+            if face == "Ahem.ttf":
+                job["ahem"] = font.as_uri()
+            else:
+                job["textFont"] = checked_text_font(face)
+        elif font is not None and (name in GENERIC_DOCS or uses_ahem(ET.parse(folder / name).getroot())):
             job["ahem"] = font.as_uri()
     print(run, len(docs), "SVG files", len(pairs), "pairs", len(jobs), "jobs", digest, flush=True)
     print(Counter(excluded.values()), flush=True)
@@ -574,6 +652,9 @@ def compare(pairs, jobs, ahem_cases=()):
         if errors:
             results[name] = dict(status="error", errors=errors)
             continue
+        if name in FONT_TESTS:
+            for image in images:
+                verify_text_geometry(name, image)
         if name in GENERIC_TESTS:
             for image in images:
                 verify_generic(name, image)

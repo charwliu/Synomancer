@@ -9026,3 +9026,20 @@ image-large-bitmap 两页分别内嵌 10240×10240 的 RGB 和灰度 PNG。测�
 | 参考视口 | 1 | 需区分宿主视口与根元素百分比尺寸 |
 
 沿用隔离 MVG 包和当前 SVG 源码，macOS 与 iPad 模拟器 Metal 各 276/276 对逐字节相同，403 份回读跨端一致。两端原 251 对的配对、任务和 363 份输出均与第 442 阶段相同。两端各 60 项专项、macOS SVG 308 项和离线验收 21 项通过。原始树摘要、参考文件、像素阈值与默认资源预算不变。
+
+### 第 444 阶段 · 等宽字距与双向文字
+
+第 443 阶段余下的 17 个 font 候选中，纳入 text/reftests 下七对。原页和参考页共享同一固定字面，未改写 SVG。运行器校验宿主 /System/Library/Fonts/Supplemental 中 Arial.ttf 和 Courier New.ttf 的 SHA-256，缺失或版本变化即报错。字体不随仓库分发。仅为审核过的 14 个文件启用字面，继续执行原有脚本和外部资源限制。
+
+| 原页 | 字面和独立检查 |
+| --- | --- |
+| text-xml-space-001 | Courier New，16px，检查两个空格占位及末字 |
+| textpath-letter-spacing-01 | Courier New，30px，约 18px 推进加 1ch，检查 11 个位置、第六格留空和末字。Ahem 的 1em 字宽会让末字超出 400px 引导线 |
+| text-bidi-controls-anchors-1、2 | Arial，按七组三色基线核对 x=200 两侧的起点、中点与终点方向，检查嵌入和反向覆盖。修复前分别有 1648、1626 个 RGBA 通道值不同 |
+| tspan-opacity-mixed-direction | Arial，视觉顺序 a、gimel、bet、b，检查四段 Alpha 峰值 128、255、128、255 |
+| multiple-textpaths | Ahem，两条斜线上的字形内部和中间空白分别取样 |
+| text-decoration-zero-width-fragment-stroke | Ahem，检查 100px 字框、20px 描边、下划线边缘和零宽片段留白 |
+
+独立检查同时作用于两侧，另做整页逐字节对照。剩余 87 个候选，其中 font 10 个，包括 6 个 marker 标签、3 个绘制上下文或顺序用例及 1 个内嵌 FreeSans 用例。单独的 font-face 分类仍有 12 个。
+
+macOS 与 iPad 模拟器 Metal 各 283/283 对逐字节一致，417 份 RGBA 回读跨端相同。两端分别与第 443 阶段核对，原 276 对配对、403 份任务与输出均未变化。两端各 60 项专项、macOS SVG 309 项、离线测试 22 项通过。原始树摘要、参考文件、像素阈值与默认资源预算不变。为隔离并行 JBIG2 解码改动与 PDFViewer 模拟器编译问题，验证包使用 6df9efee 的依赖及本阶段源码，临时清单只保留 MVG、SVG 和桥接相关目标，不覆盖 PDF。

@@ -1,7 +1,7 @@
 {
   "revision": "542a238f92a317d1c6bb0e4a172f8d75904b3435",
   "digest": "d855983b654acccd73d4630e5f95bd03148c1ab4885fb95abf0da406c82b5550",
-  "selection": "2168d5be3529ad318f1a9b08bb014eec0c68f5991f365c42f3266e9761c9ecba",
+  "selection": "26c83588c5e434ea85d63ccc9cb0fa3ced9346ea22a7d2d456aa1b21d1332bba",
   "cases": {
     "coordinate-systems/viewBox-zero-disables-rendering-001.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "coordinate-systems/viewBox-zero-disables-rendering-002.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
@@ -249,11 +249,17 @@
     "text/reftests/lengthAdjust-large-font-vertical.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "text/reftests/lengthAdjust-large-font.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "text/reftests/lengthAdjust-vertical.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/multiple-textpaths.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "text/reftests/no-background.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "text/reftests/no-margin-border-padding.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "text/reftests/opacity.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/text-bidi-controls-anchors-1.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/text-bidi-controls-anchors-2.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "text/reftests/text-context-fill.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/text-decoration-zero-width-fragment-stroke.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "text/reftests/text-unknown-element-not-rendered.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/text-xml-space-001.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/textpath-letter-spacing-01.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "text/reftests/textpath-path-attr-ancestor-transform.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "text/reftests/textpath-path-attr-dangling-href.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "text/reftests/textpath-path-attr-empty-fallback.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
@@ -278,6 +284,7 @@
     "text/reftests/textpath-side-004.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "text/reftests/textpath-side-005.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "text/reftests/textpath-side-right-startoffset.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
-    "text/reftests/textpath-side-right-subpaths.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0}
+    "text/reftests/textpath-side-right-subpaths.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/tspan-opacity-mixed-direction.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0}
   }
 }
