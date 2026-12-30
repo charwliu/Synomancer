@@ -96,6 +96,9 @@ final class ReaderTurnMetalView: MTKView, MTKViewDelegate {
     func retire() {
         #if os(iOS)
         mesh = nil
+        chrome = nil
+        barScale = 1
+        bodyUV = SIMD4(0, 0, 1, 1)
         #endif
         isHidden = true
         source = nil
@@ -103,6 +106,65 @@ final class ReaderTurnMetalView: MTKView, MTKViewDelegate {
     }
 
     #if os(iOS)
+    private var barScale: Float = 1
+    private var chrome: (any MTLTexture)?
+    private var bodyUV = SIMD4<Float>(0, 0, 1, 1)
+
+    // The live Metal page stays on the GPU. Render the surrounding window
+    // once into shared memory, packing the top and bottom bars for full-width pages.
+    func prepareWindow(_ window: UIWindow, body: CGRect) -> Bool {
+        guard let device, let scene = window.windowScene else { return false }
+        let scale = scene.screen.scale
+        let area = window.bounds
+        let width = Int((area.width * scale).rounded())
+        let height = Int((area.height * scale).rounded())
+        guard width > 0, height > 0, width <= 16384, height <= 16384 else { return false }
+        let rect = body.offsetBy(dx: -area.minX, dy: -area.minY)
+        bodyUV = SIMD4(Float(rect.minX / area.width), Float(rect.minY / area.height),
+                       Float(rect.width / area.width), Float(rect.height / area.height))
+        let packed = rect.minX <= 0 && rect.maxX >= area.width
+        let top = max(0, min(height, Int((rect.minY * scale).rounded(.up))))
+        let bottom = max(top, min(height, Int((rect.maxY * scale).rounded(.down))))
+        let rows = packed ? top + height - bottom : height
+        guard rows > 0 else { return true }
+        let alignment = max(64, device.minimumLinearTextureAlignment(for: .bgra8Unorm))
+        let stride = (width * 4 + alignment - 1) / alignment * alignment
+        let spec = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width,
+                                                            height: rows, mipmapped: false)
+        spec.storageMode = .shared
+        spec.usage = .shaderRead
+        guard let buffer = device.makeBuffer(length: stride * rows, options: .storageModeShared),
+              let texture = buffer.makeTexture(descriptor: spec, offset: 0, bytesPerRow: stride),
+              let context = CGContext(data: buffer.contents(), width: width, height: rows, bitsPerComponent: 8,
+                                      bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+        else { return false }
+        context.translateBy(x: 0, y: CGFloat(rows))
+        context.scaleBy(x: scale, y: -scale)
+        func capture(_ clip: CGRect, shift: CGFloat) {
+            guard !clip.isEmpty else { return }
+            context.saveGState()
+            context.clip(to: clip)
+            context.translateBy(x: -area.minX, y: -area.minY - shift)
+            window.layer.render(in: context)
+            context.restoreGState()
+        }
+        if packed {
+            capture(CGRect(x: 0, y: 0, width: area.width, height: CGFloat(top) / scale), shift: 0)
+            capture(CGRect(x: 0, y: CGFloat(top) / scale, width: area.width, height: CGFloat(height - bottom) / scale),
+                    shift: CGFloat(bottom - top) / scale)
+        } else {
+            context.addRect(CGRect(origin: .zero, size: area.size))
+            context.addRect(rect)
+            context.clip(using: .evenOdd)
+            capture(CGRect(origin: .zero, size: area.size), shift: 0)
+        }
+        context.flush()
+        barScale = Float(height) / Float(rows)
+        chrome = texture
+        return true
+    }
+
     func present(_ mesh: ReaderPageCurlMesh) {
         self.mesh = mesh
         draw()
@@ -138,8 +200,15 @@ final class ReaderTurnMetalView: MTKView, MTKViewDelegate {
             bind(page)
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
-        if let destination { flat(destination, offset: 0) }
         #if os(iOS)
+        if let destination {
+            // The live controls behind the curl remain visible while dragging.
+            let w = Double(drawable.texture.width), h = Double(drawable.texture.height)
+            encoder.setViewport(MTLViewport(originX: w * Double(bodyUV.x), originY: h * Double(bodyUV.y),
+                                            width: w * Double(bodyUV.z), height: h * Double(bodyUV.w), znear: 0, zfar: 1))
+            flat(destination, offset: 0)
+            encoder.setViewport(MTLViewport(originX: 0, originY: 0, width: w, height: h, znear: 0, zfar: 1))
+        }
         if let mesh, !mesh.vertices.isEmpty, let buffer = mesh.vertices.withUnsafeBytes({ bytes in
             bytes.baseAddress.flatMap { pipelines.queue.device.makeBuffer(bytes: $0, length: bytes.count) }
         }) {
@@ -149,9 +218,15 @@ final class ReaderTurnMetalView: MTKView, MTKViewDelegate {
             encoder.setRenderPipelineState(pipelines.paper)
             encoder.setDepthStencilState(pipelines.depth)
             bind(source)
+            var body = bodyUV
+            encoder.setFragmentBytes(&body, length: MemoryLayout.size(ofValue: body), index: 2)
+            encoder.setFragmentTexture(chrome ?? source.texture, index: 1)
+            var aspect = barScale
+            encoder.setFragmentBytes(&aspect, length: MemoryLayout<Float>.size, index: 3)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: mesh.vertices.count)
         }
         #else
+        if let destination { flat(destination, offset: 0) }
         flat(source, offset: shift)
         #endif
         encoder.endEncoding()
@@ -192,8 +267,22 @@ final class ReaderTurnMetalView: MTKView, MTKViewDelegate {
         return { float4(v.positionAndNormal.xy + offset, 0.9, 1), v.uv, v.positionAndNormal.w, height };
     }
     fragment float4 paperFragment(Varying in [[stage_in]], texture2d<float> paper [[texture(0)]],
-                                  constant float4 &backside [[buffer(0)]], constant float4 &region [[buffer(1)]]) {
-        float3 color = readPage(paper, in.uv, region, backside).rgb;
+                                  constant float4 &backside [[buffer(0)]], constant float4 &region [[buffer(1)]],
+                                  texture2d<float> chrome [[texture(1)]], constant float4 &body [[buffer(2)]],
+                                  constant float &ratio [[buffer(3)]]) {
+        float2 local = (in.uv - body.xy) / body.zw;
+        float3 color;
+        if (all(local >= 0) && all(local <= 1)) {
+            color = readPage(paper, local, region, backside).rgb;
+        } else {
+            constexpr sampler pixel(filter::linear, address::clamp_to_edge);
+            float2 uv = in.uv;
+            if (ratio > 1) {
+                uv.y = local.y < 0 ? uv.y * ratio : 1 - (1 - uv.y) * ratio;
+            }
+            float4 bar = chrome.sample(pixel, uv);
+            color = bar.rgb + backside.rgb * (1 - bar.a);
+        }
         if (in.normal < 0) color = mix(backside.rgb, color, 0.36);
         float curvature = sqrt(saturate(1 - in.normal * in.normal));
         return float4(color * (1 - 0.26 * curvature), 1);

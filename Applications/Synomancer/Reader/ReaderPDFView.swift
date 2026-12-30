@@ -5053,8 +5053,8 @@ struct ReaderPDFView: View {
                 searchToolbarButton
                 ReaderSidebarToggle(section: $localSidebarSection)
                 displayOptionsMenu
-                aiToolbarButton()
                 moreToolsMenu(document)
+                aiToolbarButton()
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
@@ -5085,21 +5085,17 @@ struct ReaderPDFView: View {
                     HStack(spacing: 12) {
                         navigation
                         compactEditing
-                        #if os(iOS)
-                        documentReadingTools(includeTransport: false)
-                        #else
-                        reading
-                        #endif
+                        documentReadingTools(compact: true)
                     }
                 }
                 .scrollIndicators(.hidden)
                 .scrollBounceBehavior(.basedOnSize)
-                #if os(iOS)
-                // Keep transport reachable in portrait and narrow iPad windows.
                 if document != nil && !locked {
+                    #if os(iOS)
                     readingTransport.fixedSize(horizontal: true, vertical: false)
+                    #endif
+                    documentAIButton.fixedSize()
                 }
-                #endif
             }
         }
         .labelStyle(.iconOnly)
@@ -5504,18 +5500,26 @@ struct ReaderPDFView: View {
         }
     }
 
+    private var documentAIButton: some View {
+        #if os(macOS)
+        aiToolbarButton()
+            .buttonStyle(ReaderPDFToolbarButtonStyle())
+            .foregroundStyle(showsAI ? Color.accentColor : .primary)
+        #else
+        aiToolbarButton(round: true)
+            .buttonStyle(.plain)
+        #endif
+    }
+
     @ViewBuilder
-    private func documentReadingTools(includeTransport: Bool = true) -> some View {
+    private func documentReadingTools(compact: Bool = false) -> some View {
         if document != nil && !locked {
             HStack(spacing: 12) {
                 #if os(macOS)
-                aiToolbarButton()
-                    .buttonStyle(ReaderPDFToolbarButtonStyle())
-                    .foregroundStyle(showsAI ? Color.accentColor : .primary)
+                readingTransport
                 #else
-                aiToolbarButton(round: true)
+                if !compact { readingTransport }
                 #endif
-                if includeTransport { readingTransport }
                 #if os(macOS)
                 shareToolbarButton
                     .buttonStyle(ReaderPDFToolbarButtonStyle())
@@ -5527,6 +5531,7 @@ struct ReaderPDFView: View {
                     bookmarkToolbar.bookmarkButton(round: true, dark: true)
                 }
                 #endif
+                if !compact { documentAIButton }
             }
             .buttonStyle(.plain)
         }

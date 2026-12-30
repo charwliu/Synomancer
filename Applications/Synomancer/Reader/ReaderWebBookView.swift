@@ -225,7 +225,8 @@ struct ReaderReflowBookView: View {
                                          currentChapterTitle: session.currentChapterTitle,
                                          publicationReadingStatus: publicationReadingStatus,
                                          usesFullReader: usesFullReader,
-                                         publicationPopoverActions: publicationPopoverActions) {
+                                         publicationPopoverActions: publicationPopoverActions,
+                                         publicationAI: canOpenAI ? AnyView(publicationAIButton) : nil) {
             readingContent
         } panel: { section, didNavigate in
             sidebarContent(section, didNavigate: didNavigate)
@@ -561,20 +562,6 @@ struct ReaderReflowBookView: View {
     @ViewBuilder
     private var readerToolbar: some View {
         if editsDesktopBookmarks || hasIPadEPUBToolbar { publicationReadingOptions }
-        if canOpenAI {
-            Button {
-                sidebarSection = sidebarSection == .ai ? nil : .ai
-            } label: {
-                if usesFullReader && !usesFlatTitlebarTools {
-                    ReaderRoundButtonLabel(symbol: "sparkles", ink: hasIPadEPUBToolbar ? epubToolbarInk : nil,
-                                           showsBackground: showsToolbarButtonBackground)
-                        .accessibilityLabel("AI")
-                } else {
-                    Label("AI", systemImage: "sparkles")
-                }
-            }
-            .disabled(!session.ready)
-        }
         if !usesFullReader {
             Button("Search in Book", systemImage: "magnifyingglass", action: toggleSearch)
                 .disabled(!session.ready)
@@ -596,6 +583,21 @@ struct ReaderReflowBookView: View {
             Menu("Jump History", systemImage: "arrow.turn.up.left") { historyActions }
                 .disabled(!session.canGoBack && !session.canGoForward)
         }
+    }
+
+    private var publicationAIButton: some View {
+        Button {
+            sidebarSection = sidebarSection == .ai ? nil : .ai
+        } label: {
+            if usesFullReader && !usesFlatTitlebarTools {
+                ReaderRoundButtonLabel(symbol: "sparkles", ink: hasIPadEPUBToolbar ? epubToolbarInk : nil,
+                                       showsBackground: showsToolbarButtonBackground)
+                    .accessibilityLabel("AI")
+            } else {
+                Label("AI", systemImage: "sparkles")
+            }
+        }
+        .disabled(!session.ready)
     }
 
     // The page theme can differ from the system appearance on iPad.

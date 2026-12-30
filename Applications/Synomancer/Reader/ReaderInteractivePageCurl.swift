@@ -6,6 +6,7 @@ import UIKit
 /// Handles drags that start on the sheet itself. Ordinary swipes and button taps keep their own routes.
 struct ReaderInteractivePageCurl: UIViewRepresentable {
     let scene: ReaderMetalTurnScene?
+    let wholeWindow: Bool
     let canTurn: (Bool) -> Bool
     let configureCommands: (((Bool, EBookSession.TurnSource) -> Bool)?) -> Void
     let destination: (Bool) async -> ReaderPageTurnDestination?
@@ -13,10 +14,14 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
     func makeUIView(context: Context) -> Surface { Surface(frame: .zero) }
 
     func updateUIView(_ surface: Surface, context: Context) {
-        surface.configure(scene, canTurn: canTurn, destination: destination)
+        surface.configure(scene, wholeWindow: wholeWindow, canTurn: canTurn, destination: destination)
         configureCommands(scene == nil ? nil : { [weak surface] right, source in
             surface?.turn(right, source: source) ?? false
         })
+    }
+
+    static func dismantleUIView(_ surface: Surface, coordinator: ()) {
+        surface.reset()
     }
 
     final class Surface: UIView, UIGestureRecognizerDelegate {
@@ -39,6 +44,9 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
         private var destination: ((Bool) async -> ReaderPageTurnDestination?)?
         private var candidate: Grab?
         private var grab: Grab?
+        private var wholeWindow = false
+        private var turnBounds = CGRect.zero
+        private var turnPaper = CGRect.zero
         private var finger = CGPoint.zero
         private var renderer: ReaderTurnMetalView?
         private var preparing: Task<Void, Never>?
@@ -77,8 +85,10 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
 
         }
 
-        func configure(_ next: ReaderMetalTurnScene?, canTurn: @escaping (Bool) -> Bool,
+        func configure(_ next: ReaderMetalTurnScene?, wholeWindow: Bool, canTurn: @escaping (Bool) -> Bool,
                        destination: @escaping (Bool) async -> ReaderPageTurnDestination?) {
+            if self.wholeWindow != wholeWindow { reset() }
+            self.wholeWindow = wholeWindow
             if revealingLivePage && next == nil { return }
             if (!revealingLivePage && scene?.identity != next?.identity) || scene?.viewport != next?.viewport
                 || next == nil { reset() }
@@ -94,7 +104,7 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
             guard touch.type == .direct, !UIAccessibility.isReduceMotionEnabled, let scene, window != nil,
                   grab == nil, settlement == nil, !isHidden else { return false }
             let point = touch.location(in: self)
-            let paper = scene.paper
+            let paper = wholeWindow ? bounds : scene.paper
             guard bounds.contains(point), (paper.minY...paper.maxY).contains(point.y) else { return false }
             let right = point.x >= paper.midX
             let edge = right ? paper.maxX : paper.minX
@@ -128,25 +138,38 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
 
         private func begin(_ candidate: Grab, source: EBookSession.TurnSource?) -> Bool {
             let command = source != nil
-            guard let scene, window != nil, !bounds.isEmpty, !UIAccessibility.isReduceMotionEnabled else { return false }
+            guard let scene, let window, !bounds.isEmpty, !UIAccessibility.isReduceMotionEnabled else { return false }
+            let host: UIView = wholeWindow ? window : self
+            let body = convert(bounds, to: host)
+            guard !body.isEmpty, host.bounds.intersects(body) else { return false }
+            let area = host.bounds
+            let view: ReaderTurnMetalView
             if let renderer {
-                renderer.reuse(scene.page, in: bounds)
+                view = renderer
+                view.reuse(scene.page, in: area)
             } else {
-                guard let view = ReaderTurnMetalView(page: scene.page, frame: bounds) else { return false }
-                view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                addSubview(view)
-                renderer = view
+                guard let metal = ReaderTurnMetalView(page: scene.page, frame: area) else { return false }
+                view = metal
+                renderer = metal
             }
-            grab = candidate
+            if wholeWindow {
+                guard view.prepareWindow(window, body: body) else { reset(); return false }
+            }
+            host.addSubview(view)
+            turnBounds = area
+            turnPaper = wholeWindow ? CGRect(origin: .zero, size: area.size) : scene.paper
+            let y = convert(candidate.origin, to: host).y - area.minY
+            let edge = CGPoint(x: candidate.right ? turnPaper.maxX : turnPaper.minX, y: y)
+            grab = Grab(origin: edge, right: candidate.right)
             if command {
                 // Commit the leading edge before navigation replaces the live
                 // surface. Otherwise the first drawable can be coalesced away.
                 let inset: CGFloat = candidate.right ? -2 : 2
-                frame(at: CGPoint(x: candidate.origin.x + inset, y: candidate.origin.y))
+                frame(at: CGPoint(x: edge.x + inset, y: edge.y))
                 CATransaction.flush()
                 return true
             }
-            frame(at: pan.location(in: self))
+            frame(at: pan.location(in: renderer))
             preparing = Task { [weak self] in
                 guard let self else { return }
                 let next = await destination?(candidate.right)
@@ -166,14 +189,14 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
             case .began:
                 if let candidate { _ = begin(candidate, source: nil) }
             case .changed:
-                frame(at: pan.location(in: self))
+                frame(at: pan.location(in: renderer))
             case .ended:
-                frame(at: pan.location(in: self))
-                guard let grab, let scene else { reset(); return }
+                frame(at: pan.location(in: renderer))
+                guard let grab else { reset(); return }
                 let sign: CGFloat = grab.right ? -1 : 1
                 let distance = sign * (finger.x - grab.origin.x)
                 let velocity = sign * pan.velocity(in: self).x
-                let commit = ReaderPageTurnMotion.completes(distance: distance, velocity: velocity, width: scene.paper.width)
+                let commit = ReaderPageTurnMotion.completes(distance: distance, velocity: velocity, width: turnPaper.width)
                 if commit, preparing != nil { pendingCompletion = true }
                 else { settle(commit: commit && target != nil) }
             case .cancelled, .failed:
@@ -184,17 +207,17 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
         }
 
         private func frame(at point: CGPoint) {
-            guard let renderer, let scene, let grab else { return }
+            guard let renderer, let grab else { return }
+            guard renderer.superview?.bounds == turnBounds else { reset(); return }
             finger = point
-            let paper = scene.paper
-            renderer.present(ReaderPageCurlMesh(viewport: bounds.size, paper: paper, anchor: grab.origin, touch: point))
+            renderer.present(ReaderPageCurlMesh(viewport: turnBounds.size, paper: turnPaper, anchor: grab.origin, touch: point))
         }
 
         private func settle(commit: Bool) {
             guard let grab, settlement == nil else { if self.grab == nil { reset() }; return }
             pendingCompletion = false
             let endpoint = commit
-                ? CGPoint(x: grab.right ? -bounds.width * 1.25 : bounds.width * 2.25, y: grab.origin.y)
+                ? CGPoint(x: grab.right ? -turnBounds.width * 1.25 : turnBounds.width * 2.25, y: grab.origin.y)
                 : grab.origin
             settlement = Settlement(from: finger, to: endpoint, commit: commit)
             let link = CADisplayLink(target: self, selector: #selector(animate(_:)))
@@ -231,7 +254,7 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
             }
         }
 
-        private func reset() {
+        fileprivate func reset() {
             clock?.invalidate()
             clock = nil
             preparing?.cancel()
@@ -242,6 +265,7 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
             candidate = nil
             grab = nil
             renderer?.retire()
+            renderer?.removeFromSuperview()
             revealingLivePage = false
         }
     }

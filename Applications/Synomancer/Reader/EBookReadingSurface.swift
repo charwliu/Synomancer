@@ -712,7 +712,7 @@ struct EBookReadingSurface: View {
             .overlay {
                 let scene = transitionScene(viewport: geometry.size)
                 #if os(iOS)
-                ReaderInteractivePageCurl(scene: scene, canTurn: canStartPageTurn,
+                ReaderInteractivePageCurl(scene: scene, wholeWindow: session.curlsReaderWindow, canTurn: canStartPageTurn,
                                           configureCommands: { session.animatePageTurn = $0 }) { right in
                     await transitionDestination(right: right, viewport: geometry.size)
                 }

@@ -154,6 +154,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     var documentProperties: AnyView? = nil
     var publishesSplitToolbar = true
     var publicationPopoverActions: ((ReaderSidebarSection) -> AnyView?)? = nil
+    var publicationAI: AnyView? = nil
     @ViewBuilder let reader: () -> Reader
     @ViewBuilder let panel: (ReaderSidebarSection, @escaping () -> Void) -> Panel
     @ViewBuilder let tools: () -> Tools
@@ -578,16 +579,27 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                         }
                     }
                     if !usesPublicationPopovers && showsPublicationBookmarkButton {
-                        ScrollView(.horizontal) {
-                            HStack(spacing: 12) {
-                                leadingControls
-                                publicationPageTitle(leadingTitle)
-                                if let trailingTitle { publicationPageTitle(trailingTitle) }
-                                trailingControls
+                        HStack(spacing: 12) {
+                            ScrollView(.horizontal) {
+                                HStack(spacing: 12) {
+                                    leadingControls
+                                    publicationPageTitle(leadingTitle)
+                                    if let trailingTitle { publicationPageTitle(trailingTitle) }
+                                    publicationActions
+                                        .opacity(controlsVisible ? 1 : 0)
+                                        .allowsHitTesting(controlsVisible)
+                                        .accessibilityHidden(!controlsVisible)
+                                }
+                                .environment(\.layoutDirection, trailingTitle == nil ? layoutDirection : .leftToRight)
                             }
-                            .environment(\.layoutDirection, trailingTitle == nil ? layoutDirection : .leftToRight)
+                            .scrollIndicators(.hidden)
+                            if let publicationAI {
+                                publicationAI.fixedSize()
+                                    .opacity(controlsVisible ? 1 : 0)
+                                    .allowsHitTesting(controlsVisible)
+                                    .accessibilityHidden(!controlsVisible)
+                            }
                         }
-                        .scrollIndicators(.hidden)
                     } else {
                         HStack(spacing: 12) {
                             leadingControls.fixedSize()
@@ -721,6 +733,13 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     #endif
 
     private var publicationTools: some View {
+        HStack(spacing: 12) {
+            publicationActions
+            if let publicationAI { publicationAI }
+        }
+    }
+
+    private var publicationActions: some View {
         HStack(spacing: 12) {
             tools()
             if !pinsEPUBHeader, let bookToolbar {

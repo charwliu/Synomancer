@@ -512,6 +512,7 @@ final class EBookSession: ReaderReflowSession {
         return address.point ?? layout?.fixedTextPoint(for: address.offset, onPage: pageIndex)
             ?? (address.pointsToText ? nil : ReaderPagePoint(x: 0.5, y: 0.5))
     }
+    var curlsReaderWindow: Bool { usesEPUBSettings }
     var curlsPages: Bool { appearance.pageTurnEffect != .instant }
     var supportsFixedSpreads: Bool { package?.supportsFixedSpreads == true }
     var supportsSpineSelection: Bool { package != nil && !fixed }
