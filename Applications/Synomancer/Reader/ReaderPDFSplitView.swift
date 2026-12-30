@@ -96,6 +96,9 @@ struct ReaderPDFLayoutSidebar: PreferenceKey {
 }
 
 extension EnvironmentValues {
+    #if os(macOS)
+    @Entry var readerPDFSaveAsViewport: ReaderPDFSaveAsViewport? = nil
+    #endif
     @Entry var readerPDFPane: ReaderPDFPaneContext? = nil
     @Entry var readerPDFComparisonMenu: AnyView? = nil
     #if os(macOS)
@@ -162,7 +165,9 @@ struct ReaderPDFSplitView: View {
     @State private var search = ""
     #if os(macOS)
     // Seeds for a future pane, not layout inputs for the current scroll.
-    private final class PanePositions {
+    @MainActor private final class PanePositions {
+        let primarySave = ReaderPDFSaveAsViewport()
+        let comparisonSave = ReaderPDFSaveAsViewport()
         var primary: ReaderLocation?
         var comparison: ReaderLocation?
     }
@@ -510,6 +515,9 @@ struct ReaderPDFSplitView: View {
             if side == .comparison && comparisonPosition != location { comparisonPosition = location }
         }, direct: direct)
         .readerDocumentScope(direct: direct)
+        #if os(macOS)
+        .environment(\.readerPDFSaveAsViewport, side == .primary ? positions.primarySave : positions.comparisonSave)
+        #endif
         .id(direct.map { $0.id + ":" + $0.book.id } ?? bookID)
         .environment(\.readerTabIsActive, context.isReading)
         .environment(\.readerPDFPane, isSplit ? context : nil)

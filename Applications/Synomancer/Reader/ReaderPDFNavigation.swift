@@ -194,6 +194,42 @@ struct ReaderPDFChapterTitles {
     }
 }
 
+#if os(macOS)
+// Save As keeps the page order, but the new file has its own revision and page IDs.
+// Only the destination session in this pane may consume the snapshot.
+@MainActor
+final class ReaderPDFSaveAsViewport {
+    struct Snapshot {
+        let index: Int
+        let layout: PDFDisplayMode
+        let fit: PDFFitMode?
+        let referenceIndex: Int?
+        let scale: CGFloat
+        let scroll: ReaderPDFJumpHistory.Viewport.ScrollPosition?
+        let point: CGPoint?
+
+        func viewport(pageID: String) -> ReaderPDFJumpHistory.Viewport {
+            .init(pageID: pageID, point: point, scroll: scroll, scale: fit == nil ? scale : nil)
+        }
+    }
+
+    private weak var destination: ReaderLibrary?
+    private var pending: Snapshot?
+
+    func capture(_ view: ReaderPDFNavigationView, for library: ReaderLibrary, fingerprint: String) {
+        destination = library
+        pending = view.saveAsSnapshot(fingerprint: fingerprint)
+    }
+
+    func take(for library: ReaderLibrary, pageCount: Int) -> Snapshot? {
+        guard destination === library, let pending else { return nil }
+        destination = nil
+        self.pending = nil
+        return (0..<pageCount).contains(pending.index) ? pending : nil
+    }
+}
+#endif
+
 struct ReaderPDFJumpHistory {
     enum Direction { case backward, forward }
 
@@ -4021,6 +4057,26 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     }
 
     // Keep zoom local to this device and stable across edited PDF revisions.
+    func saveAsSnapshot(fingerprint: String) -> ReaderPDFSaveAsViewport.Snapshot? {
+        guard let document, let page = readingFocusPage, scaleFactor.isFinite, scaleFactor > 0 else { return nil }
+        let destination = currentDestination
+        let point = destination?.page === page ? destination?.point : nil
+        return .init(index: document.index(for: page), layout: readingDisplayMode, fit: fitMode,
+                     referenceIndex: currentFitReference.map { document.index(for: $0) },
+                     scale: scaleFactor, scroll: readingScrollPosition(fingerprint: fingerprint), point: point)
+    }
+
+    func restoreSaveAsZoom(_ snapshot: ReaderPDFSaveAsViewport.Snapshot) {
+        guard let document, let scale = navigationScale(snapshot.scale) else { return }
+        applyNavigationScale(scale)
+        if let fit = snapshot.fit {
+            fitMode = fit
+            fitReferencePage = document.page(at: snapshot.referenceIndex ?? snapshot.index)
+            usesSidebarWidthForFit = true
+            requestFitUpdate()
+        }
+    }
+
     func saveReadingZoom(for book: ReaderBookGeneration, defaults: UserDefaults = .standard) {
         let key = "reader.pdf.zoom." + book.key
         switch fitMode {

@@ -552,6 +552,7 @@ struct ReaderLibraryTests {
         }
         if CommandLine.arguments.dropFirst().first == "--pdf-zoom-viewport" {
             checkPDFSidebarPlacement()
+            try await checkPDFSaveAsViewport()
             try await checkPDFPanReopen()
             try await checkPDFZoomAndSidebarViewport()
             try await checkPDFFitPreservesReadingPoint()
@@ -5264,6 +5265,67 @@ struct ReaderLibraryTests {
         placement.update(viewportWidth: 1_000, page: page, insets: .init(), scrollbarWidth: 28, centering: true)
         precondition(page.midX + placement.offset == 486, "Center pages in the width remaining after the scrollbar")
         print("PDF sidebars retained unobstructed centers and restored them after temporary overlap.")
+    }
+
+    @MainActor
+    private static func checkPDFSaveAsViewport() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "Original.pdf")
+        try makePDF(url, pages: 6)
+        let library = ReaderLibrary(root: root.appending(path: "Source"))
+        let book = try await library.importBook(from: url)
+        let copy = root.appending(path: "Saved.pdf")
+        _ = try await library.saveReadingPDF(Data(contentsOf: url), book: book, revisionID: nil,
+                                             pageCount: 6, destination: copy, copyOnly: true)
+        let saved = try await ReaderLibrary.openDirect(ReaderImportSource(copy), storage: root.appending(path: "Saved"))
+        let frame = CGRect(x: 0, y: 0, width: 390, height: 320)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let transfer = ReaderPDFSaveAsViewport()
+        for layout in [PDFDisplayMode.singlePageContinuous, .twoUpContinuous] {
+            let view = ReaderPDFNavigationView(frame: frame)
+            window.contentView = view
+            view.configureReadingLayout(layout)
+            view.document = PDFDocument(url: url)
+            view.setReadingZoom(2.45)
+            view.layoutSubtreeIfNeeded()
+            view.scrollToPositionFraction(0.57)
+            view.panReadingViewport(by: CGSize(width: -47, height: -30))
+            guard let scroll = view.readingScrollPosition(fingerprint: "original"),
+                  scroll.offset.x > 0, scroll.offset.y > 0, let page = view.readingFocusPage else {
+                preconditionFailure("Expected nonzero horizontal and vertical offsets")
+            }
+            transfer.capture(view, for: saved.library, fingerprint: "original")
+            precondition(transfer.take(for: library, pageCount: 6) == nil)
+            let snapshot = transfer.take(for: saved.library, pageCount: 6)!
+            precondition(transfer.take(for: saved.library, pageCount: 6) == nil)
+            precondition(snapshot.index == view.document!.index(for: page) && snapshot.layout == layout)
+            let next = ReaderPDFNavigationView(frame: frame)
+            window.contentView = next
+            next.configureReadingLayout(snapshot.layout)
+            next.document = PDFDocument(url: copy)
+            next.restoreSaveAsZoom(snapshot)
+            next.layoutSubtreeIfNeeded()
+            var viewport = snapshot.viewport(pageID: ReaderPDFAnchor.originalID(at: snapshot.index))
+            viewport.scroll = viewport.scroll?.rebased(to: "saved")
+            let target = next.document!.page(at: snapshot.index)!
+            var result: ReaderPDFNavigationView.ReadingRestoreResult?
+            next.restoreReadingTarget(.history(viewport, page: target, fingerprint: "saved")) { result = $0 }
+            for _ in 0..<100 where result == nil { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(result == .visible && next.readingFocusPage === target)
+            precondition(abs(next.scaleFactor - 2.45) < 0.001 && next.fitMode == nil)
+            precondition(next.readingScrollPosition(fingerprint: "saved")?.isNear(scroll) == true)
+            for fit in [PDFFitMode.page, .width] {
+                view.fit(fit)
+                transfer.capture(view, for: saved.library, fingerprint: "original")
+                next.restoreSaveAsZoom(transfer.take(for: saved.library, pageCount: 6)!)
+                precondition(next.fitMode == fit && abs(next.scaleFactor - view.scaleFactor) < 0.001)
+            }
+        }
+        print("Save As retained continuous and spread layout, page, zoom, scroll offsets and fit modes")
     }
 
     @MainActor

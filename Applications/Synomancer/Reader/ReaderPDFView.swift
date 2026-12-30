@@ -788,6 +788,7 @@ struct ReaderPDFView: View {
     @Environment(\.readerPDFTabID) private var tabID
     @Environment(\.readerSavedPDF) private var savedPDF
     #if os(macOS)
+    @Environment(\.readerPDFSaveAsViewport) private var saveAsViewport
     @State private var pdfSaveRequest: PDFSaveRequest?
     @State private var savingFile = false
     @State private var pdfChangeNumber = 0
@@ -1331,6 +1332,7 @@ struct ReaderPDFView: View {
                         operationError = String(appLocalized: "The PDF was saved, but the active document changed.")
                         return
                     }
+                    saveAsViewport?.capture(pdfView, for: file.library, fingerprint: documentFingerprint)
                 }
                 savedPDFChangeNumber = change
                 if !pdfView.hasChangedFormFields { formModified = false }
@@ -1969,6 +1971,10 @@ struct ReaderPDFView: View {
             Task { await loadRecognition() }
         }
         .onChange(of: mode) { _, value in
+            #if os(macOS)
+            // Save As configures the native layout before SwiftUI observes mode.
+            if pdfView.displayMode == value { return }
+            #endif
             changePageLayout(to: value)
         }
         .onChange(of: showsFirstPageAlone) { _, _ in
@@ -10338,7 +10344,7 @@ struct ReaderPDFView: View {
                               preferred: ReaderLocation?, recognitionPassword: String? = nil,
                               selectedBook: ReaderBook? = nil, keepingViewport: Bool = false,
                               bodyTextPreviewPageID: String? = nil) {
-        let viewport = keepingViewport ? currentViewport(includingPagedScroll: true) : nil
+        var viewport = keepingViewport ? currentViewport(includingPagedScroll: true) : nil
         let newOrder = ReaderPDFPageOrder(revision?.pages ?? ReaderPDFAnchor.originalPages(count: document.pageCount))
         #if os(macOS)
         var previewID: UUID?
@@ -10453,6 +10459,13 @@ struct ReaderPDFView: View {
         hasForms = ReaderPDFEditing.configureFormWidgets(in: document, readOnly: !canFill)
         let openingDocument = pdfView.document == nil
         let openingFullReader = openingDocument && usesFullReader
+        #if os(macOS)
+        let saved = openingDocument ? saveAsViewport?.take(for: library, pageCount: document.pageCount) : nil
+        if let saved {
+            mode = saved.layout
+            viewport = saved.viewport(pageID: pageIDs[saved.index])
+        }
+        #endif
         pdfView.prepareNavigation {
             pdfView.displaysAsBook = mode.readerShowsSpread && showsFirstPageAlone
             pdfView.configureReadingLayout(mode)
@@ -10468,6 +10481,12 @@ struct ReaderPDFView: View {
             #if os(macOS)
             formModified = false
             pdfView.trackFormFields(hasForms ? document : nil)
+            #endif
+            #if os(macOS)
+            if let saved {
+                pdfView.restoreSaveAsZoom(saved)
+                return
+            }
             #endif
             if openingFullReader {
                 #if os(macOS)
