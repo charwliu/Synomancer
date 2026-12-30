@@ -147,6 +147,7 @@ extension SceneBuilder {
                 if part == "markers" {
                     if marked {
                         try drawMarkers(path, ignored: node.arcInteriors, ids: markers, width: width,
+                                        nonScaling: fixed,
                                         context: paint, patterns: patterns, user: user, world: world,
                                         generatedShape: ["rect", "circle", "ellipse"].contains(node.name))
                     }

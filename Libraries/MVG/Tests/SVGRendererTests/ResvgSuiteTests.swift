@@ -4996,3 +4996,42 @@ extension ResvgSuiteTests {
         }
     }
 }
+
+extension ResvgSuiteTests {
+    func testNonScalingMarkerPixels() async throws {
+        let renderer = try MVGRenderer()
+        let fixed = "vector-effect='non-scaling-stroke'"
+        let cases: [(String, String, String, Range<Int>, Range<Int>)] = [
+            ("strokeWidth", fixed, "translate(16 32) scale(2 3)", 16..<32, 24..<40),
+            ("strokeWidth", fixed, "translate(16 32) scale(.25)", 16..<32, 24..<40),
+            ("strokeWidth", fixed, "translate(-8 32) scale(.1)", 0..<8, 24..<40),
+            ("strokeWidth", fixed, "translate(16 32) rotate(90) scale(3)", 8..<24, 32..<48),
+            ("userSpaceOnUse", fixed, "translate(16 32) scale(2 3)", 16..<24, 26..<38),
+            ("strokeWidth", "", "translate(16 32) scale(2 3)", 16..<48, 8..<56)
+        ]
+        for (units, effect, transform, xs, ys) in cases {
+            let xml = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+              <marker id="m" markerUnits="\(units)" markerWidth="4" markerHeight="4" refY="2">
+                <rect width="4" height="4" fill="lime" fill-opacity=".8"/>
+              </marker>
+              <g transform="\(transform)">
+                <line x2="5" \(effect) stroke-width="4" marker-start="url(#m)"/>
+              </g>
+            </svg>
+            """
+            let scene = try SVGDocument(data: Data(xml.utf8), source: "marker.svg", limits: SVGLimits()).scene()
+            var stage = "record"
+            let pixels = try await metalPixels(scene, width: 64, height: 64, renderer: renderer, stage: &stage)
+            var expected = [UInt8](repeating: 0, count: 64 * 64 * 4)
+            for y in ys {
+                for x in xs {
+                    let offset = (64 * y + x) * 4
+                    expected[offset + 1] = 204
+                    expected[offset + 3] = 204
+                }
+            }
+            XCTAssertTrue(pixels.elementsEqual(expected), "\(units) \(effect) \(transform)")
+        }
+    }
+}

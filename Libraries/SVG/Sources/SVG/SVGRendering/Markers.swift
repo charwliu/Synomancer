@@ -27,6 +27,27 @@ private struct Vertex {
     }
 }
 
+// Stroke-width markers use the host pen's units. Only transform directions:
+// the vertex and the reference point must still coincide in local space.
+private struct MarkerPen {
+    let toPen: Affine2D
+    let toLocal: Affine2D
+    let handedness: Double
+
+    init(_ transform: Affine2D) throws {
+        toPen = transform
+        toLocal = try Geometry64.inverse(transform)
+        let x = max(abs(transform.a), abs(transform.b))
+        let y = max(abs(transform.c), abs(transform.d))
+        handedness = (transform.a / x) * (transform.d / y) < (transform.b / x) * (transform.c / y) ? -1 : 1
+    }
+
+    func direction(_ angle: Double) -> Double {
+        let c = cos(angle), s = sin(angle)
+        return atan2(toPen.b * c + toPen.d * s, toPen.a * c + toPen.c * s)
+    }
+}
+
 extension SceneBuilder {
     /**
      * @brief 遍历路径各子路径顶点并在起点、中点与终点放置对应的 SVG 标记。
@@ -35,6 +56,7 @@ extension SceneBuilder {
      * @param ignored 需跳过标记绘制的合成顶点索引集合（如圆弧拆分的内部段）。
      * @param ids 依次对应 `marker-start`、`marker-mid`、`marker-end` 的节点索引三元组。
      * @param width 宿主路径的描边宽度（用于 `markerUnits="strokeWidth"` 缩放）。
+     * @param nonScaling 宿主描边是否在根视口中保持宽度。
      * @param context 宿主路径的解析画笔，用于供标记内部 `context-fill`/`context-stroke` 引用。
      * @param patterns 宿主路径使用的填充/描边图案节点映射。
      * @param user 当前用户坐标系的参考尺寸。
@@ -42,8 +64,14 @@ extension SceneBuilder {
      * @throws 当任务取消、标记属性非法或展开标记子树失败时抛出错误。
      */
     func drawMarkers(_ path: [PathElement2D], ignored: Set<Int>, ids: [Int?], width: Double,
-                     context: Paint?, patterns: [String: PaintBinding], user: Size2D, world: Affine2D,
+                     nonScaling: Bool, context: Paint?, patterns: [String: PaintBinding], user: Size2D, world: Affine2D,
                      generatedShape: Bool) throws {
+        let usesPen = nonScaling && ids.contains { id in
+            guard let id else { return false }
+            return document.nodes[id].attributes["markerUnits"] != "userSpaceOnUse"
+        }
+        let transform = try strokePen(world, nonScaling: usesPen)
+        let pen = try transform == .identity ? nil : MarkerPen(transform)
         var vertices: [Vertex] = []
         var firstSubpath = true
         func flush(finalSubpath: Bool = false) throws {
@@ -62,10 +90,10 @@ extension SceneBuilder {
                 let start = firstSubpath && i == 0
                 let end = finalSubpath && i == vertices.count - 1
                 if let id = ids[start ? 0 : end ? 2 : 1] {
-                    try marker(id, at: v, start: start, width: width, context: context, patterns: patterns, user: user, world: world)
+                    try marker(id, at: v, start: start, width: width, pen: pen, context: context, patterns: patterns, user: user, world: world)
                 }
                 if start && end, let id = ids[2] {
-                    try marker(id, at: v, start: false, width: width, context: context, patterns: patterns, user: user, world: world)
+                    try marker(id, at: v, start: false, width: width, pen: pen, context: context, patterns: patterns, user: user, world: world)
                 }
             }
             firstSubpath = false
@@ -109,32 +137,41 @@ extension SceneBuilder {
      * @param v 目标顶点及其切向角信息。
      * @param start 是否放置整条路径的起点标记（用于 `auto-start-reverse` 方向翻转）。
      * @param width 宿主路径的描边宽度。
+     * @param pen 非缩放描边使用的视口方向和逆映射。
      * @param context 宿主路径的解析画笔。
      * @param patterns 宿主路径的图案映射。
      * @param user 当前用户坐标系的参考尺寸。
      * @param world 当前路径到输出空间的累计仿射变换。
      * @throws 当方向、长度或视口映射解析失败，或超出预算时抛出错误。
      */
-    private func marker(_ id: Int, at v: Vertex, start: Bool, width: Double,
+    private func marker(_ id: Int, at v: Vertex, start: Bool, width: Double, pen: MarkerPen?,
                         context: Paint?, patterns: [String: PaintBinding], user: Size2D, world: Affine2D) throws {
         try gradients.charge()
         guard !ancestors.contains(id) else { return }
         let node = document.nodes[id], a = node.attributes
-        let scale = a["markerUnits"] == "userSpaceOnUse" ? 1 : width
+        let userSpace = a["markerUnits"] == "userSpaceOnUse"
+        let scale = userSpace ? 1 : width
+        let markerPen = userSpace ? nil : pen
         let w = try svgLength(a["markerWidth"], basis: user.width, viewport: user, fallback: 3)
         let h = try svgLength(a["markerHeight"], basis: user.height, viewport: user, fallback: 3)
         guard w > 0, h > 0, scale > 0 else { return }
         let box = try svgViewBox(a["viewBox"])
         if box?.size.isEmptyViewBox == true { return }
+        var oriented = v
+        if let markerPen {
+            // Bisect the transformed tangents, not the local angles.
+            oriented.incoming = v.incoming.map(markerPen.direction)
+            oriented.outgoing = v.outgoing.map(markerPen.direction)
+        }
         let angle: Double
         switch a["orient"] ?? "0" {
-        case "auto": angle = v.angle
-        case "auto-start-reverse": angle = v.angle + (start ? .pi : 0)
+        case "auto": angle = oriented.angle
+        case "auto-start-reverse": angle = oriented.angle + (start ? .pi : 0)
         case let value:
             let units = [("deg", Double.pi / 180), ("grad", .pi / 200), ("rad", 1.0), ("turn", 2 * .pi)]
             let unit = units.first { value.hasSuffix($0.0) } ?? ("", .pi / 180)
             guard let n = Double(value.dropLast(unit.0.count)), n.isFinite else { throw SVGError.invalidGeometry }
-            angle = n * unit.1
+            angle = markerPen?.direction(n * unit.1) ?? (n * unit.1)
         }
         let size = Size2D(width: w, height: h)
         let basis = box?.size ?? size
@@ -147,8 +184,12 @@ extension SceneBuilder {
             svgReferenceLength(a["refY"], near: "top", far: "bottom", basis: referenceBasis.height, viewport: basis)
         ))
         let c = cos(angle) * scale, s = sin(angle) * scale
-        let local = Affine2D(a: c, b: s, c: -s, d: c, tx: v.point.x - c * ref.x + s * ref.y,
-                             ty: v.point.y - s * ref.x - c * ref.y)
+        let sign = markerPen?.handedness ?? 1
+        var basisMap = Affine2D(a: c, b: s, c: -s * sign, d: c * sign, tx: 0, ty: 0)
+        if let markerPen { basisMap = try Geometry64.compose(markerPen.toLocal, basisMap) }
+        let local = Affine2D(a: basisMap.a, b: basisMap.b, c: basisMap.c, d: basisMap.d,
+                             tx: v.point.x - basisMap.a * ref.x - basisMap.c * ref.y,
+                             ty: v.point.y - basisMap.b * ref.x - basisMap.d * ref.y)
         let global = try Geometry64.compose(world, local)
         let k = key(a["id"] ?? node.key)
         let source = MarkerContext(paint: context, patterns: patterns, placement: local)

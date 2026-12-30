@@ -2097,3 +2097,38 @@ extension EffectTests {
         }
     }
 }
+
+extension EffectTests {
+    func testNonScalingMarkerFrameAndReferencePoint() throws {
+        let drawing = try scene("""
+        <marker id="m" markerWidth="6" markerHeight="4" viewBox="0 0 12 8" refX="4" refY="2" orient="auto">
+          <rect width="12" height="8"/>
+        </marker>
+        <g stroke-width="4" stroke="blue" fill="none">
+          <path transform="matrix(-2 0 1 3 120 10)" d="M10 10L20 20" vector-effect="non-scaling-stroke" marker-start="url(#m)"/>
+          <path transform="matrix(2 0 1 1 0 0)" d="M0 10H10V20" vector-effect="non-scaling-stroke" marker-mid="url(#m)"/>
+        </g>
+        """)
+        let placements = drawing.commands.compactMap { command -> Affine2D? in
+            guard case .push(let key, let transform) = command, key.node == "marker-placement" else { return nil }
+            return transform
+        }
+        XCTAssertEqual(placements.count, 2)
+        let first = try XCTUnwrap(placements.first)
+        // The mirrored diagonal points along (-1,3). Its reflected normal is (3,1).
+        let unit = 4 / sqrt(10.0)
+        XCTAssertEqual(-2 * first.a + first.b, -unit, accuracy: 1e-12)
+        XCTAssertEqual(3 * first.b, 3 * unit, accuracy: 1e-12)
+        XCTAssertEqual(-2 * first.c + first.d, 3 * unit, accuracy: 1e-12)
+        XCTAssertEqual(3 * first.d, unit, accuracy: 1e-12)
+        // The viewBox maps (4,2) to (2,1), which must coincide with the host vertex.
+        for placement in placements {
+            XCTAssertEqual(2 * placement.a + placement.c + placement.tx, 10, accuracy: 1e-12)
+            XCTAssertEqual(2 * placement.b + placement.d + placement.ty, 10, accuracy: 1e-12)
+        }
+        let mid = try XCTUnwrap(placements.last)
+        // The shear maps the two tangents to 0 and 45 degrees.
+        XCTAssertEqual(2 * mid.a + mid.b, 4 * cos(Double.pi / 8), accuracy: 1e-12)
+        XCTAssertEqual(mid.b, 4 * sin(Double.pi / 8), accuracy: 1e-12)
+    }
+}

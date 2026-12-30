@@ -1410,7 +1410,7 @@ final class SceneBuilder {
         return Rect2D(origin: box.origin - pad, size: size)
     }
 
-    private func strokePen(_ world: Affine2D, nonScaling: Bool) throws -> Affine2D {
+    func strokePen(_ world: Affine2D, nonScaling: Bool) throws -> Affine2D {
         guard nonScaling else { return .identity }
         let pen = try Geometry64.compose(output.useGeometry?.toScene ?? output.toScene, world)
         return .init(a: pen.a, b: pen.b, c: pen.c, d: pen.d, tx: 0, ty: 0)
