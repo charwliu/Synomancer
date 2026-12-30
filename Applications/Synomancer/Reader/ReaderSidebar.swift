@@ -191,6 +191,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     private var width: CGFloat { size.width }
     #if os(iOS)
     @State private var portraitViewport: Bool?
+    @State private var curlRegion = ReaderCurlRegion()
     #endif
 
     private var docksAIBelowReader: Bool {
@@ -476,6 +477,14 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         #endif
         return layout {
             readerColumn
+                #if os(iOS)
+                .environment(\.readerCurlRegion, isEPUB && section == .ai ? curlRegion : nil)
+                .background {
+                    if isEPUB && section == .ai {
+                        ReaderCurlRegionMarker(region: curlRegion).allowsHitTesting(false)
+                    }
+                }
+                #endif
                 .environment(\.layoutDirection, layoutDirection)
                 .accessibilityHidden((showsPublicationNavigator && !usesPublicationPopovers) || showsPublicationSearch)
             if showsLocalPanel, let section, isVisible, width > 0,

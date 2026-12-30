@@ -112,10 +112,9 @@ final class ReaderTurnMetalView: MTKView, MTKViewDelegate {
 
     // The live Metal page stays on the GPU. Render the surrounding window
     // once into shared memory, packing the top and bottom bars for full-width pages.
-    func prepareWindow(_ window: UIWindow, body: CGRect) -> Bool {
+    func prepareWindow(_ window: UIWindow, area: CGRect, body: CGRect) -> Bool {
         guard let device, let scene = window.windowScene else { return false }
         let scale = scene.screen.scale
-        let area = window.bounds
         let width = Int((area.width * scale).rounded())
         let height = Int((area.height * scale).rounded())
         guard width > 0, height > 0, width <= 16384, height <= 16384 else { return false }

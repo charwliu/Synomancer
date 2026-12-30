@@ -3,9 +3,47 @@ import MetalKit
 import SwiftUI
 import UIKit
 
+// Resolve the reader column directly in UIKit coordinates at the start of a turn.
+// This includes the header and footer without capturing the adjacent AI panel.
+@MainActor
+final class ReaderCurlRegion {
+    weak var view: UIView?
+
+    func frame(in window: UIWindow) -> CGRect? {
+        guard let view, view.window === window else { return nil }
+        let frame = view.convert(view.bounds, to: window).intersection(window.bounds)
+        return frame.isEmpty ? nil : frame
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var readerCurlRegion: ReaderCurlRegion? = nil
+}
+
+struct ReaderCurlRegionMarker: UIViewRepresentable {
+    let region: ReaderCurlRegion
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        region.view = view
+        return view
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIView, context: Context) -> CGSize? {
+        guard let width = proposal.width, let height = proposal.height else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        region.view = view
+    }
+}
+
 /// Handles drags that start on the sheet itself. Ordinary swipes and button taps keep their own routes.
 struct ReaderInteractivePageCurl: UIViewRepresentable {
     let scene: ReaderMetalTurnScene?
+    @Environment(\.readerCurlRegion) private var region
     let wholeWindow: Bool
     let canTurn: (Bool) -> Bool
     let configureCommands: (((Bool, EBookSession.TurnSource) -> Bool)?) -> Void
@@ -14,7 +52,7 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
     func makeUIView(context: Context) -> Surface { Surface(frame: .zero) }
 
     func updateUIView(_ surface: Surface, context: Context) {
-        surface.configure(scene, wholeWindow: wholeWindow, canTurn: canTurn, destination: destination)
+        surface.configure(scene, wholeWindow: wholeWindow, region: region, canTurn: canTurn, destination: destination)
         configureCommands(scene == nil ? nil : { [weak surface] right, source in
             surface?.turn(right, source: source) ?? false
         })
@@ -45,6 +83,8 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
         private var candidate: Grab?
         private var grab: Grab?
         private var wholeWindow = false
+        private var region: ReaderCurlRegion?
+        private var hostBounds = CGRect.zero
         private var turnBounds = CGRect.zero
         private var turnPaper = CGRect.zero
         private var finger = CGPoint.zero
@@ -85,9 +125,11 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
 
         }
 
-        func configure(_ next: ReaderMetalTurnScene?, wholeWindow: Bool, canTurn: @escaping (Bool) -> Bool,
+        func configure(_ next: ReaderMetalTurnScene?, wholeWindow: Bool, region: ReaderCurlRegion?,
+                       canTurn: @escaping (Bool) -> Bool,
                        destination: @escaping (Bool) async -> ReaderPageTurnDestination?) {
-            if self.wholeWindow != wholeWindow { reset() }
+            if self.wholeWindow != wholeWindow || self.region !== region { reset() }
+            self.region = region
             self.wholeWindow = wholeWindow
             if revealingLivePage && next == nil { return }
             if (!revealingLivePage && scene?.identity != next?.identity) || scene?.viewport != next?.viewport
@@ -142,7 +184,13 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
             let host: UIView = wholeWindow ? window : self
             let body = convert(bounds, to: host)
             guard !body.isEmpty, host.bounds.intersects(body) else { return false }
-            let area = host.bounds
+            let area: CGRect
+            if wholeWindow, let region {
+                guard let frame = region.frame(in: window), frame.intersects(body) else { return false }
+                area = frame
+            } else {
+                area = host.bounds
+            }
             let view: ReaderTurnMetalView
             if let renderer {
                 view = renderer
@@ -153,9 +201,10 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
                 renderer = metal
             }
             if wholeWindow {
-                guard view.prepareWindow(window, body: body) else { reset(); return false }
+                guard view.prepareWindow(window, area: area, body: body) else { reset(); return false }
             }
             host.addSubview(view)
+            hostBounds = host.bounds
             turnBounds = area
             turnPaper = wholeWindow ? CGRect(origin: .zero, size: area.size) : scene.paper
             let y = convert(candidate.origin, to: host).y - area.minY
@@ -208,7 +257,10 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
 
         private func frame(at point: CGPoint) {
             guard let renderer, let grab else { return }
-            guard renderer.superview?.bounds == turnBounds else { reset(); return }
+            guard renderer.superview?.bounds == hostBounds else { reset(); return }
+            if wholeWindow, let region {
+                guard let window, region.frame(in: window) == turnBounds else { reset(); return }
+            }
             finger = point
             renderer.present(ReaderPageCurlMesh(viewport: turnBounds.size, paper: turnPaper, anchor: grab.origin, touch: point))
         }
