@@ -11,6 +11,9 @@ private typealias TextFont = UIFont
 struct ReadingFace: Hashable, Sendable {
     let postScriptName: String
     let bold, italic: Bool
+    #if os(macOS)
+    var lookupScope: SIMD2<UInt64>?
+    #endif
 
     init(_ base: String?, descriptor: Dict?) {
         let raw = descriptor.flatMap { name($0, "FontName") } ?? base ?? ""

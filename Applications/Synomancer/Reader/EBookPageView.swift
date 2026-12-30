@@ -487,6 +487,7 @@ struct EBookPageView: View {
         let text: String
         let rect: CGRect
         let presentation: EBookLayout.DictionaryPresentation?
+        let baseline: CGPoint?
     }
 
     fileprivate func dictionaryWord(at point: CGPoint, character: Range<Int>? = nil) -> DictionaryWord? {
@@ -499,15 +500,9 @@ struct EBookPageView: View {
         let text = (layout.chapter.text.string as NSString).substring(with: NSRange(word))
         let presentation = layout.dictionaryPresentation(for: word, word: text, onPage: index,
                                                          at: uncroppedPoint(point).bookPoint, inTableFragment: table != nil)
-        let localPresentation = presentation.map {
-            EBookLayout.DictionaryPresentation(
-                string: $0.string,
-                baseline: .init(x: $0.baseline.x - origin.x, y: $0.baseline.y - origin.y),
-                advance: $0.advance
-            )
-        }
+        let baseline = presentation.map { CGPoint(x: $0.baseline.x - origin.x, y: $0.baseline.y - origin.y) }
         return DictionaryWord(range: word, text: text, rect: rect.platformRect.offsetBy(dx: -origin.x, dy: -origin.y),
-                              presentation: localPresentation)
+                              presentation: presentation, baseline: baseline)
     }
     #endif
 
@@ -730,7 +725,7 @@ private struct EBookPlatformPage: NSViewRepresentable {
         private func showWordDefinition(_ word: EBookPageView.DictionaryWord) {
             let rect = word.rect.intersection(bounds)
             guard !rect.isNull, !rect.isEmpty else { return }
-            if let presentation = word.presentation, bounds.contains(presentation.baseline.platformPoint) {
+            if let presentation = word.presentation, let baseline = word.baseline, bounds.contains(baseline) {
                 let style = presentation.typeface
                 var traits: NSFontTraitMask = []
                 if style?.bold == true { traits.insert(.boldFontMask) }
@@ -743,7 +738,7 @@ private struct EBookPlatformPage: NSViewRepresentable {
                 var frame = word.rect
                 frame.size.width = presentation.advance ?? frame.width
                 ReaderDictionaryPresentation(word: word.text, font: font, rect: frame, flipped: isFlipped,
-                                             baseline: presentation.baseline.platformPoint).show(in: self)
+                                             baseline: baseline, original: presentation.lookupFont).show(in: self)
                 return
             }
             // A rotated or split word has no single horizontal baseline.

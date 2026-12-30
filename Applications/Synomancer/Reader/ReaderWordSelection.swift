@@ -179,7 +179,17 @@ struct ReaderDictionaryPresentation {
     let query: NSAttributedString
     let origin: CGPoint
 
-    init(word: String, font: NSFont, rect: CGRect, flipped: Bool, baseline: CGPoint? = nil) {
+    init(word: String, font: NSFont, rect: CGRect, flipped: Bool, baseline: CGPoint? = nil,
+         original: (CGFont, CGFloat)? = nil, ascentRatio: CGFloat? = nil) {
+        // Keep the document face local. Registering it by name would let two
+        // books with different subsets of the same face interfere.
+        if let (graphics, size) = original, size.isFinite, size > 0, size <= rect.height * 2,
+           let exact = Self.originalQuery(word, graphics: graphics, size: size, width: rect.width) {
+            query = exact
+            let fraction = ascentRatio ?? 0.5
+            origin = baseline ?? CGPoint(x: rect.minX, y: rect.minY + (flipped ? fraction : 1 - fraction) * rect.height)
+            return
+        }
         func styled(_ face: NSFont) -> NSAttributedString {
             NSAttributedString(string: word, attributes: [.font: face, .foregroundColor: NSColor.black])
         }
@@ -190,6 +200,25 @@ struct ReaderDictionaryPresentation {
         let advance = CTLineGetTypographicBounds(CTLineCreateWithAttributedString(query), nil, nil, nil)
         origin = baseline ?? CGPoint(x: rect.midX - advance / 2,
                                      y: rect.midY + (flipped ? 1 : -1) * (face.ascender + face.descender) / 2)
+    }
+
+    private static func originalQuery(_ word: String, graphics: CGFont, size: CGFloat, width: CGFloat) -> NSAttributedString? {
+        let face = CTFontCreateWithGraphicsFont(graphics, size, nil, nil)
+        let units = Array(word.utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: units.count)
+        // PDF subsets may encode only CIDs, with no Unicode mapping for Look Up.
+        guard !units.isEmpty, CTFontGetGlyphsForCharacters(face, units, &glyphs, units.count) else { return nil }
+        let result = NSMutableAttributedString(string: word, attributes: [.font: face as NSFont, .foregroundColor: NSColor.black])
+        func advance() -> CGFloat {
+            CTLineGetTypographicBounds(CTLineCreateWithAttributedString(result), nil, nil, nil)
+        }
+        let delta = width - advance()
+        if abs(delta) > 0.25, word.count > 1 {
+            let spacing = delta / CGFloat(word.count - 1)
+            guard abs(spacing) <= size * 0.25 else { return nil }
+            result.addAttribute(.kern, value: spacing, range: NSRange(word.startIndex..<word.index(before: word.endIndex), in: word))
+        }
+        return abs(width - advance()) <= 0.75 ? result : nil
     }
 
     func show(in view: NSView) {

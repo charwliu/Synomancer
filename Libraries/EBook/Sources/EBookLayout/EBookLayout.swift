@@ -3075,6 +3075,7 @@ public final class EBookLayout {
         public let baseline: Point2D
         /// Horizontal advance in page points, including tracking and fixed layout scaling.
         public let advance: Double?
+        public fileprivate(set) var resolvedFont: (fonts: HBFonts, id: FontID, size: Double)?
 
         public var typeface: (families: [String], bold: Bool, italic: Bool)? {
             guard case .hb(let font)? = EBookFont.read(string, at: 0) else { return nil }
@@ -3127,7 +3128,15 @@ public final class EBookLayout {
                   leading.isFinite, trailing.isFinite, leading != trailing else { continue }
             let styled = text.attributed.attributedSubstring(from: NSRange(start..<end))
             let baseline = Point2D(x: line.baseline.x + min(leading, trailing), y: line.baseline.y).applying(transform)
-            return DictionaryPresentation(string: styled, baseline: baseline, advance: abs(trailing - leading) * transform.a)
+            var result = DictionaryPresentation(string: styled, baseline: baseline, advance: abs(trailing - leading) * transform.a)
+            // Use the shaped run, not the CSS family (possibly a private alias).
+            if let hb = line.hb, let lo = line.stringIndex(start), let hi = line.stringIndex(end, affinity: .before),
+               lo < hi, let fragment = hb.fragments.first(where: { $0.range.bounds.contains(lo) }),
+               hi <= fragment.range.bounds.upperBound, let index = fragment.runIndex, hb.blob.runs.indices.contains(index) {
+                let run = hb.blob.runs[index]
+                result.resolvedFont = (text.hb.fonts, run.font, run.fontSize * transform.a)
+            }
+            return result
         }
         return nil
     }

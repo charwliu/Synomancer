@@ -50,7 +50,7 @@ public final class PDFReadingSnapshot {
     let document: CGPDFDocument
     public let count: Int
     let identity: UUID
-    private let cache = PageFontCache()
+    fileprivate let cache = PageFontCache()
     var namedTargets: [Data: List]?
     var pageNumbers: [Dict: Int]?
     private lazy var structure = ReadingStructure(document)
@@ -252,6 +252,17 @@ public actor PDFReadingDocument {
 public struct PDFTextMatch: Equatable, Sendable {
     public let start, end: PDFTextPosition
 }
+
+#if os(macOS)
+extension PDFPage {
+    @_spi(PDFRendering) public func lookupFont(range: NSRange) -> (face: CGFont, size: CGFloat, baseline: CGFloat)? {
+        guard range.location != NSNotFound, range.length > 0, let reading = try? readingPage(),
+              let run = reading.styles.first(where: { NSIntersectionRange($0.range, range) == range }),
+              let scope = run.style.face.lookupScope, let (face, baseline) = reader.cache.lookupFace(scope) else { return nil }
+        return (face, run.style.size, baseline)
+    }
+}
+#endif
 
 extension PDFReadingSnapshot {
     public func word(at position: PDFTextPosition) throws -> PDFTextFragment? {

@@ -38,7 +38,7 @@ final class PageFont {
     var encoding = String.Encoding.windowsCP1252
     var outlines = [Int: (GlyphID, [PathElement2D])]()
     let metrics: FontMetrics
-    let readingFace: ReadingFace
+    private(set) var readingFace: ReadingFace
     var outlineBytes = 0
     fileprivate(set) var windowExtentRejects = 0
     // Same resolved CID and darkening bit as the outline cache. Bound both
@@ -404,6 +404,9 @@ final class PageFont {
         darkFace = darkened?.fonts.first
         let face = try require(fonts.fonts.first, "embedded face")
         source = (fonts, face)
+        #if os(macOS)
+        readingFace.lookupScope = fonts.scope
+        #endif
         let cmap = symbolic || builtIn ? try TrueTypeEncoding(bytes) : nil
         if builtIn && !symbolic && cmap == nil { throw PDFUnsupported("TrueType built-in encoding") }
         if cmap != nil || (symbolic && !namedEncoding) {
@@ -750,6 +753,18 @@ final class WindowCID {
     private var recency = [Dict]()
     private var bytes = 0
     public init() {}
+
+    #if os(macOS)
+    // Keep only an identity on reading runs. Never pin font data in search results.
+    func lookupFace(_ scope: SIMD2<UInt64>) -> (CGFont, CGFloat)? {
+        guard let entry = entries.values.first(where: { $0.0.readingFace.lookupScope == scope })?.0,
+              let src = entry.source, let file = src.fonts.fontFile(src.face),
+              let provider = CGDataProvider(data: file.data as CFData), let face = CGFont(provider) else { return nil }
+        let ascent = entry.metrics.ascent > 0 ? entry.metrics.ascent : 0.8
+        let descent = entry.metrics.descent > 0 ? entry.metrics.descent : 0.2
+        return (face, ascent / (ascent + descent))
+    }
+    #endif
 
     func load(_ d: Dict, page: CGPDFPage) throws -> PageFont {
         if let entry = entries[d] {

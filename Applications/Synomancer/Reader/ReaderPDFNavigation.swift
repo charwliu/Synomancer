@@ -2,6 +2,7 @@ import EBookSystemRenderer
 import Foundation
 import PDFCore
 import PDFViewer
+@_spi(PDFRendering) import class PDFCore.PDFPage
 @_spi(PDFRendering) import struct PDFCore.PDFReadingPage
 import struct PDFCore.PageGeometry
 @_spi(PDFRendering) import struct PDFCore.PDFPagePreview
@@ -2216,10 +2217,17 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         guard let word = selectedReaderWord else { return }
         let rect: CGRect
         var font: NSFont?
+        var original: (CGFont, CGFloat)?
+        var ascentRatio: CGFloat?
         if let visibleOCRSelectionBounds {
             rect = visibleOCRSelectionBounds
         } else if let selection = currentSelection, let page = selection.pages.first {
             rect = convert(selection.bounds(for: page), from: page)
+            if selection.numberOfTextRanges(on: page) == 1,
+               let resolved = page.lookupFont(range: selection.range(at: 0, on: page)) {
+                original = (resolved.face, resolved.size * scaleFactor)
+                ascentRatio = resolved.baseline
+            }
             if let text = selection.attributedString, text.length > 0 {
                 font = text.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
             }
@@ -2229,7 +2237,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         let visible = rect.intersection(bounds)
         guard !visible.isNull, !visible.isEmpty else { return }
         ReaderDictionaryPresentation(word: word, font: font ?? NSFont.systemFont(ofSize: 18),
-                                     rect: rect, flipped: isFlipped).show(in: self)
+                                     rect: rect, flipped: isFlipped, original: original,
+                                     ascentRatio: ascentRatio).show(in: self)
     }
     #elseif os(iOS)
     func containsNativeSelection(at point: CGPoint) -> Bool {

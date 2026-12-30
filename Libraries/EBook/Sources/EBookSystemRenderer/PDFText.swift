@@ -6,6 +6,15 @@ import GraphicsCoreCG
 @_spi(PDFText) import GraphicsCoreHBCG
 import EBookLayout
 
+#if os(macOS)
+extension EBookLayout.DictionaryPresentation {
+    @_spi(Reader) public var lookupFont: (CGFont, CGFloat)? {
+        guard let run = resolvedFont, let face = run.fonts.graphicsFont(run.id) else { return nil }
+        return (face, run.size)
+    }
+}
+#endif
+
 enum PDFText {
     #if os(iOS)
     // Installed CJK faces may share a glyph between a Kangxi radical and
