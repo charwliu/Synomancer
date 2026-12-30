@@ -8,7 +8,7 @@ package struct EBookArtworkSurface: Sendable {
         package let pixelWidth: Int
         package let pixelHeight: Int
 
-        init(bounds: Rect2D, crop: Rect2D?, pixelsPerPoint: Double) throws {
+        package init(bounds: Rect2D, crop: Rect2D?, pixelsPerPoint: Double) throws {
             let crop = (crop ?? bounds).intersection(bounds)
             let width = (crop.width * pixelsPerPoint).rounded(.up)
             let height = (crop.height * pixelsPerPoint).rounded(.up)

@@ -711,7 +711,8 @@ public struct EBookTypography {
                     return .init(top: side("top"), right: side("right"), bottom: side("bottom"), left: side("left"))
                 }
                 var boxed = insideFlowBox.contains(parent)
-                if !tableContent.contains(parent), !element.range.isEmpty, ["div", "aside", "section", "blockquote"].contains(element.name),
+                if !tableContent.contains(parent), !element.range.isEmpty,
+                   ["div", "aside", "section", "blockquote"].contains(element.name) || Self.headingNames.contains(element.name),
                    display == "block" || (display == nil && element.isBlock) {
                     let color = EBookCSSColor.resolve(declarations["background-color"])
                     let borders = EBookBoxBorder.resolve(declarations) {
@@ -1451,6 +1452,8 @@ public struct EBookTypography {
         }
     }
 
+    private static let headingNames: Set<String> = ["h1", "h2", "h3", "h4", "h5", "h6"]
+
     /**
      * @brief 结合元素标签默认样式、SVG 表现属性与 CSS 层叠声明计算单个元素的最终 `Style`。
      *
@@ -1511,6 +1514,13 @@ public struct EBookTypography {
             style.underline = inherited.underline
         }
         apply(values, to: &style, inherited: inherited, baseSize: baseSize)
+        // A fixed body line box can be smaller than a single enlarged heading
+        // glyph. Keep explicit heading leading and unitless inheritance intact.
+        if !fixed, values["line-height"] == nil, case .points(let height) = inherited.lineHeight,
+           height < style.size, style.size > inherited.size,
+           headingNames.contains(element.name) {
+            style.lineHeight = .normal
+        }
         // Reflow flattens nested lists into paragraphs. Carry the list boxes' leading
         // padding so a hanging first line stays inside the column.
         if !fixed, style.mode == .horizontal, ["ol", "ul", "li"].contains(element.name) {

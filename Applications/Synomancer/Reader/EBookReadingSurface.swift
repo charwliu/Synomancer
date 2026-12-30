@@ -144,7 +144,10 @@ struct EBookReadingSurface: View {
             guard let first = sheets.first else { throw EBookFallbackReason.unsupported }
             switch mode {
             case .paged:
-                if sheets.count == 1, let page = try EBookTextPageSnapshot(first.page, region: region?.bookRect, pixelsPerPoint: scale) {
+                if sheets.count == 1, region == nil, let frame = try EBookMetalSurface.Frame.paged(first.page, pixelsPerPoint: scale) {
+                    return frame
+                }
+                if sheets.count == 1, region != nil, let page = try EBookTextPageSnapshot(first.page, region: region?.bookRect, pixelsPerPoint: scale) {
                     return .page(page)
                 }
                 if sheets.count == 2, let pair = try EBookTextSpreadSnapshot(
@@ -397,9 +400,16 @@ struct EBookReadingSurface: View {
             try Task.checkCancellation()
             try await session.prepareFirstFrame(in: metalWindow)
             let player: EBookImagePlayback
-            let frame: EBookMetalSurface.Frame
+            var frame: EBookMetalSurface.Frame?
             var raster: EBookMetalFrame
-            if let outgoing = published?.updates, let prepared = outgoing.pending,
+            let lookupStart = ContinuousClock.now
+            if request.mode == .paged, request.sheets.count == 1, let sheet = request.sheets.first,
+               published?.updates == nil, pageClock.next == nil,
+               let cached = metalWindow.displayCachedPage(sheet.page, pixelsPerPoint: request.scale) {
+                raster = cached
+                player = EBookImagePlayback()
+                EBookTiming.record("frame.hitBeforeCapture", since: lookupStart)
+            } else if let outgoing = published?.updates, let prepared = outgoing.pending,
                prepared.imminent(at: .now) {
                 (player, frame, raster) = try await turnFrame(request, outgoing: outgoing, prepared: prepared)
                 try Task.checkCancellation()
@@ -408,7 +418,8 @@ struct EBookReadingSurface: View {
                 published?.updates?.pending = nil
                 player = pageClock.next ?? EBookImagePlayback()
                 let captureStart = ContinuousClock.now
-                frame = try player.capture { try request.capture() }
+                let captured = try player.capture { try request.capture() }
+                frame = captured
                 EBookTiming.record("frame.capture", since: captureStart)
                 if request.mode == .continuous && request.animates && player.hasAnimations {
                     let pages = Set(request.sheets.map { pageAddress(in: $0.layout, index: $0.index) })
@@ -425,14 +436,15 @@ struct EBookReadingSurface: View {
                 let renderStart = ContinuousClock.now
                 let hits = metalWindow.pageHits
                 let promotions = metalWindow.promotions
-                raster = try await renderPoster(frame, player: player, animates: request.animates)
+                raster = try await renderPoster(captured, player: player, animates: request.animates)
                 let phase = metalWindow.pageHits != hits ? "frame.hit" :
                     (metalWindow.promotions != promotions ? "frame.promoted" : "frame.render")
                 EBookTiming.record(phase, since: renderStart)
             }
             try Task.checkCancellation()
-            let animation = request.animates && player.hasAnimations
-                ? try metalWindow.animation(frame, player: player) : nil
+            let animation = try frame.flatMap {
+                request.animates && player.hasAnimations ? try metalWindow.animation($0, player: player) : nil
+            }
             var margin = raster.posterInset
             var edgeImage: CGImage?
             #if os(iOS)
@@ -446,7 +458,7 @@ struct EBookReadingSurface: View {
             }
             #endif
             try Task.checkCancellation()
-            if raster.texture == nil { _ = try raster.presentationBytes() }
+            if !raster.hasTiles { _ = try raster.presentationBytes() }
             let updates = animation.map {
                 EBookLayerUpdates(bounds: $0.pixelBounds?.platformRect, raster: raster, margin: margin, edgeImage: edgeImage)
             }
@@ -489,6 +501,8 @@ struct EBookReadingSurface: View {
             } else { return }
             guard !Task.isCancelled, token == metalWindow.generation, published?.request == request else { return }
             let neighbor = EBookNativePage(layout: target.0, index: target.1)
+            if target.0.pages[target.1].continuation == nil,
+               !metalWindow.needsPageCaptureForPrefetch(neighbor, pixelsPerPoint: request.scale) { return }
             // Keep speculative captures out of the visible cursor. A poster
             // with live resources must be captured again by its own player.
             let probe = EBookImagePlayback()
@@ -498,7 +512,7 @@ struct EBookReadingSurface: View {
                     return try EBookTextSpreadSnapshot(leading: neighbor, following: following,
                                                        pixelsPerPoint: request.scale).map { .spread($0) }
                 }
-                return try EBookTextPageSnapshot(neighbor, pixelsPerPoint: request.scale).map { .page($0) }
+                return try EBookMetalSurface.Frame.paged(neighbor, pixelsPerPoint: request.scale)
             }
             if let prepared, !probe.hasAnimations { metalWindow.prefetch(prepared) }
         } catch is CancellationError {
@@ -1188,7 +1202,7 @@ struct EBookReadingSurface: View {
             }
         }
         #if os(iOS)
-        if let output = published, output.updates != nil || output.raster.texture != nil,
+        if let output = published, output.updates != nil || output.raster.hasTiles,
            output.request.sheets.contains(where: { $0.layout === layout && $0.index == index }) {
             page.hasMetalSurface = true
         }
@@ -2593,12 +2607,13 @@ struct EBookReadingSurface: View {
             frame = output.raster
         }
         let target = layout.chapter.isFixedPage ? viewportBounds : CGRect(origin: canvasOrigin, size: canvas)
-        guard let texture = frame.texture, target.width > 0, target.height > 0 else { return nil }
+        guard let texture = frame.texture ?? frame.leaves.first?.texture, target.width > 0, target.height > 0 else { return nil }
         let rgb = paperColor.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent,
                                        options: nil)?.components ?? [1, 1, 1, 1]
         let region = SIMD4(Float(target.minX / viewport.width), Float(target.minY / viewport.height),
                            Float(target.width / viewport.width), Float(target.height / viewport.height))
-        var page = ReaderTurnPage(texture: texture, lease: frame, region: region,
+        var page = ReaderTurnPage(texture: texture, rightTexture: frame.leaves.last?.texture,
+                                  lease: frame, region: region,
                                  paper: SIMD4(Float(rgb[0]), Float(rgb[1]), Float(rgb[2]), 1))
         #if os(macOS)
         if let output = published, output.raster === frame, output.edits.isEmpty, output.updates == nil {

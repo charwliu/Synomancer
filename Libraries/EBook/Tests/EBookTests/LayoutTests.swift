@@ -3,6 +3,7 @@
 @_spi(Reader) import EBookRenderer
 @testable @_spi(Reader) import EBookLayout
 import Metal
+import enum GraphicsCoreHB.HBLineHeight
 import QuartzCore
 @_spi(EBook) import MVG
 import SVG
@@ -2902,6 +2903,129 @@ extension LayoutTests {
         await window.releaseResources().value
         let drained = await engine.usage()
         XCTAssertEqual(drained.cpuBytes + drained.gpuBytes + drained.inFlight, 0)
+    }
+
+    @MainActor
+    func testCachedChapterLeafBeforeCapture() async throws {
+        let book = try LayoutBook(["First chapter", "Second chapter"].map {
+            "<p>" + String(repeating: $0 + " abc 中文. ", count: 80) + "</p>"
+        })
+        func chapter(_ index: Int) throws -> EBookLayout {
+            try EBookLayout(package: book, chapter: book.chapter(at: index),
+                configuration: .init(viewport: .init(width: 340, height: 290),
+                                     appearance: .init(columns: .single)))
+        }
+        let a = try chapter(0), b = try chapter(1)
+        let first = EBookNativePage(layout: a, index: 0)
+        let next = EBookNativePage(layout: b, index: 0)
+        let window = EBookMetalSurface()
+        func snapshot(_ page: EBookNativePage) throws -> EBookMetalSurface.Frame {
+            .page(try XCTUnwrap(EBookTextPageSnapshot(page, pixelsPerPoint: 2)))
+        }
+        let original = try await window.displayFrame(snapshot(first))
+        let generation = window.generation
+        var hovered = first
+        hovered.linkState.hoveredPath = [0]
+        for other in [next, hovered, EBookNativePage(layout: a, index: 1),
+                      EBookNativePage(layout: a, index: 0, selection: 1..<3),
+                      EBookNativePage(layout: a, index: 0, highlights: [.init(markID: nil, range: 1..<3, color: .blue)]),
+                      EBookNativePage(layout: try chapter(0), index: 0)] {
+            XCTAssertNil(window.displayCachedPage(other, pixelsPerPoint: 2))
+        }
+        XCTAssertNil(window.displayCachedPage(first, pixelsPerPoint: 1))
+        XCTAssertFalse(window.needsPageCaptureForPrefetch(first, pixelsPerPoint: 2))
+        XCTAssertTrue(window.needsPageCaptureForPrefetch(next, pixelsPerPoint: 2))
+        XCTAssertEqual(window.generation, generation)
+        window.prefetch(try snapshot(next))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while window.prefetches == 0 && ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertFalse(window.needsPageCaptureForPrefetch(next, pixelsPerPoint: 2))
+        let hit = try XCTUnwrap(window.displayCachedPage(next, pixelsPerPoint: 2))
+        XCTAssertFalse(hit === original)
+        let reference = try await EBookMetalSurface(pageBudget: 0).displayFrame(snapshot(next))
+        XCTAssertEqual(try hit.bgraBytes(), try reference.bgraBytes())
+        XCTAssertTrue(window.displayCachedPage(first, pixelsPerPoint: 2) === original)
+        XCTAssertEqual(window.pageHits, 2)
+        await window.releaseResources().value
+        XCTAssertNil(window.displayCachedPage(first, pixelsPerPoint: 2))
+    }
+
+    @MainActor
+    func testIndependentChapterLeaves() async throws {
+        let text = "<p>" + String(repeating: "中文正文", count: 350) + "</p>"
+        let book = try LayoutBook(["<p>Title</p>", text, "<p>Start</p><p style='page-break-before:always'>End</p>"])
+        var settings = EBookLayout.Configuration(viewport: .init(width: 640, height: 512),
+                                                  appearance: .init(columns: .double))
+        settings.independentChapters = true
+        func chapter(_ index: Int) throws -> EBookLayout {
+            try EBookLayout.paginatedSection(package: book, chapter: book.chapter(at: index),
+                                              configuration: settings, imageDimensions: [:])
+        }
+        let title = try chapter(0), body = try chapter(1), forced = try chapter(2)
+        XCTAssertNil(title.followingContinuation)
+        XCTAssertNil(body.openingLeaf)
+        XCTAssertEqual(forced.pages.count, 2)
+        XCTAssertEqual(title.pages.first?.columns.count, 1)
+        let native = EBookNativePage(layout: body, index: 0)
+        let pair = try XCTUnwrap(EBookMetalSurface.Frame.paged(native, pixelsPerPoint: 1.25))
+        guard case .facing = pair else { return XCTFail("Expected two static snapshots, columns \(body.pages[0].columns.count)") }
+        let window = EBookMetalSurface()
+        let result = try await window.displayFrame(pair)
+        XCTAssertEqual(result.leaves.count, 2)
+        XCTAssertEqual(result.leaves.map(\.width), [400, 400])
+        let whole = try XCTUnwrap(EBookTextPageSnapshot(native, pixelsPerPoint: 1.25))
+        let reference = try await EBookMetalPageRenderer.makeDefault().frame(whole)
+        XCTAssertEqual(try result.bgraBytes(), try reference.bgraBytes())
+        XCTAssertTrue(window.displayCachedPage(native, pixelsPerPoint: 1.25) === result)
+        let marked = EBookNativePage(layout: body, index: 0, selection: 2..<8)
+        XCTAssertNil(window.displayCachedPage(marked, pixelsPerPoint: 1.25))
+        if case .facing = try EBookMetalSurface.Frame.paged(marked, pixelsPerPoint: 1.25) {
+            XCTFail("Selection must keep the complete spread")
+        }
+        let tiny = EBookMetalSurface(pageBudget: 1)
+        _ = try await tiny.displayFrame(pair)
+        XCTAssertNil(tiny.displayCachedPage(native, pixelsPerPoint: 1.25))
+    }
+
+    @MainActor
+    func testFacingFractionalClipRounding() async throws {
+        let book = try LayoutBook(["<p>" + String(repeating: "A chapter with flowing text. ", count: 140) + "</p>"])
+        var settings = EBookLayout.Configuration(viewport: .init(width: 640, height: 512),
+                                                  appearance: .init(columns: .double))
+        settings.independentChapters = true
+        let layout = try EBookLayout.paginatedSection(package: book, chapter: book.chapter(at: 0),
+                                                      configuration: settings, imageDimensions: [:])
+        let page = EBookNativePage(layout: layout, index: 0)
+        let pair = try XCTUnwrap(EBookMetalSurface.Frame.paged(page, pixelsPerPoint: 2))
+        let frame = try await EBookMetalSurface().displayFrame(pair)
+        let full = try XCTUnwrap(EBookTextPageSnapshot(page, pixelsPerPoint: 2))
+        let expected = try await EBookMetalPageRenderer.makeDefault().frame(full)
+        XCTAssertEqual(try frame.bgraBytes(), try expected.bgraBytes())
+    }
+
+    func testReflowHeadingLeading() throws {
+        func distance(_ rule: String) throws -> Double {
+            let book = try LayoutBook(["<div style='font-size:16px;line-height:1.618em'><h1 style='font-size:2.5em;white-space:pre;\(rule)'>第三章\n的奇迹吗</h1></div>"])
+            let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                configuration: .init(viewport: .init(width: 450, height: 720), appearance: .init()))
+            let lines = try XCTUnwrap(layout.pages.first?.columns.first).lines
+            guard lines.count >= 2 else { throw CocoaError(.fileReadCorruptFile) }
+            return lines[1].baseline.y - lines[0].baseline.y
+        }
+        XCTAssertGreaterThanOrEqual(try distance(""), 40)
+        // Baseline spacing can also include glyph extents. Check the
+        // authored line box before the typesetter positions either line.
+        let explicit = try LayoutBook(["<h1 style='font-size:40px;line-height:32px'>标题</h1>"])
+        let chapter = try explicit.chapter(at: 0)
+        let type = try EBookTypography(chapter: chapter, stylesheet: EBookCSS(chapter: chapter, publication: explicit),
+                                       appearance: .init(), publication: explicit)
+        XCTAssertEqual(type.attributed.attribute(.ebookLineHeight, at: 0, effectiveRange: nil) as? HBLineHeight, .points(32))
+        let bordered = try LayoutBook(["<h1 style='border-bottom:2px dashed #c7c7c7'>章节标题</h1><p>正文</p>"])
+        let layout = try EBookLayout(package: bordered, chapter: bordered.chapter(at: 0),
+            configuration: .init(viewport: .init(width: 450, height: 720), appearance: .init()))
+        let box = try XCTUnwrap(layout.flowBoxFragments(onPage: 0).first)
+        XCTAssertNotNil(box.borders[.bottom])
+        XCTAssertFalse(box.borderPaints.isEmpty)
     }
 
     @MainActor

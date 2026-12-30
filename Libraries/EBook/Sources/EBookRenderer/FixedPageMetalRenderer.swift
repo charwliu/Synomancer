@@ -6,7 +6,7 @@ import os
 @_spi(EBook) import MVG
 import SVGRenderer
 @_spi(Reader) import EBookRendering
-import EBookLayout
+@_spi(Reader) import EBookLayout
 @_spi(Reader) import EBook
 
 /// Retains immutable MVG output. A complete page can be sampled directly
@@ -19,6 +19,8 @@ import EBookLayout
     public var texture: (any MTLTexture)? { tile?.texture }
     public let presentationID = UUID()
     public var presentationTile: RenderedTile? { tile }
+    public let leaves: [EBookMetalFrame]
+    public var hasTiles: Bool { tile != nil || !leaves.isEmpty }
     fileprivate let tile: RenderedTile?
     private let pixels: Data?
     private let cached = OSAllocatedUnfairLock<Data?>(initialState: nil)
@@ -26,12 +28,24 @@ import EBookLayout
 
     fileprivate init(width: Int, height: Int, tile: RenderedTile? = nil,
                      pixels: Data? = nil, posterInset: Int = 0, readback: @escaping @Sendable (Double) -> Void = { _ in }) {
+        self.leaves = []
         self.width = width
         self.height = height
         self.posterInset = posterInset
         self.tile = tile
         self.pixels = pixels
         self.readback = readback
+    }
+
+    // Retain the two page textures, never a third full-width texture.
+    fileprivate init(left: EBookMetalFrame, right: EBookMetalFrame) {
+        leaves = [left, right]
+        width = left.width + right.width
+        height = left.height
+        posterInset = 0
+        tile = nil
+        pixels = nil
+        readback = { _ in }
     }
 
     fileprivate static func shared(_ texture: any MTLTexture) -> Bool {
@@ -55,6 +69,22 @@ import EBookLayout
 
     public func bgraBytes() throws -> NSData {
         if let pixels { return pixels as NSData }
+        if !leaves.isEmpty {
+            // Export and compatibility readback only. Screen presentation uses placements.
+            var data = Data(count: bytesPerRow * height)
+            try data.withUnsafeMutableBytes { (dest: UnsafeMutableRawBufferPointer) in
+                var x = 0
+                for leaf in leaves {
+                    let source = try leaf.presentationBytes()
+                    for y in 0..<height {
+                        memcpy(dest.baseAddress! + y * bytesPerRow + x,
+                               source.data.bytes + y * source.stride, leaf.bytesPerRow)
+                    }
+                    x += leaf.bytesPerRow
+                }
+            }
+            return data as NSData
+        }
         guard let texture, texture.width == width, texture.height == height,
               texture.pixelFormat == .bgra8Unorm else { throw EBookFallbackReason.gpu }
         if Self.shared(texture), texture.bufferBytesPerRow == bytesPerRow {
@@ -97,6 +127,7 @@ import EBookLayout
     private struct BodyCache: Sendable {
         struct Key: Hashable {
             let scope: SIMD2<UInt64>
+            let leaf: Int?
             let baselines: [Double]
             let atlas: Bool
             let page: Int
@@ -272,7 +303,7 @@ import EBookLayout
 
         func drawStatic(_ range: Range<Int>, column: Int?) throws {
             let commands = pageCommands[range]
-            let key = BodyCache.Key(scope: body.layoutScope, baselines: body.baselines, atlas: atlas != nil, page: body.page,
+            let key = BodyCache.Key(scope: body.layoutScope, leaf: body.leaf, baselines: body.baselines, atlas: atlas != nil, page: body.page,
                                     tableOnly: body.tableOnly, offset: body.offset, column: column)
             let list = try cache.resolve(key, cost: { Self.listCost(commands) }) {
                 let inner = try MVGRecorder(bounds: coreRect(art.bounds), resources: resources)
@@ -359,6 +390,22 @@ import EBookLayout
         let tile: RenderedTile?
         var scroll: ScrollFrame?
         var sharesImageStorage = false
+    }
+
+    // A fractional column clip can force only one side through the vector
+    // compositor. In a whole spread that choice applies to both sides. Keep
+    // the same rounding for the entire spread without recapturing the text.
+    fileprivate func joinedOutput(_ pair: EBookMetalSurface.Facing) async throws -> Output {
+        let bounds = pair.left.pageCrop.union(pair.right.pageCrop)
+        let viewport = try EBookArtworkSurface.Viewport(bounds: bounds, crop: nil, pixelsPerPoint: pair.left.pixelsPerPoint)
+        return try await output(viewport: viewport, mode: .outlines) {
+            let root = try viewportRecorder(crop: bounds)
+            for leaf in [pair.left, pair.right] {
+                let list = try record(leaf.surface, atlas: leaf.surface.artwork.hbAtlas)
+                try root.draw(list: list, transform: identityMatrix, opacity: 1)
+            }
+            return try root.finish()
+        }
     }
 
     fileprivate func pageOutput(_ page: EBookTextPageSnapshot, window: Bool = false) async throws -> Output {
@@ -518,7 +565,46 @@ import EBookLayout
 
 /// One owner per reader window. Only immutable captures cross into the render task.
 @_spi(Reader) @MainActor public final class EBookMetalSurface: EBookWindowFrames {
+    /// Only split independent, non-overlapping static text columns. The
+    /// physical order may differ from the reading order in a vertical book.
+    public struct Facing: Sendable {
+        public let left, right: EBookTextPageSnapshot
+
+        fileprivate init?(_ page: EBookNativePage, scale: Double) throws {
+            guard Key(plain: page, scale: scale) != nil else { return nil }
+            let layout = page.layout
+            let sheet = layout.pages[page.index]
+            let size = sheet.artworkSize
+            let middle = size.width / 2
+            guard layout.configuration.independentChapters, layout.configuration.columnCount == 2,
+                  sheet.columns.count == 2, (middle * scale).rounded() == middle * scale,
+                  (size.height * scale).rounded() == size.height * scale else { return nil }
+            let l = sheet.columns[0].bounds.minX < sheet.columns[1].bounds.minX ? 0 : 1
+            let r = 1 - l
+            guard sheet.columns[l].bounds.maxX <= middle, sheet.columns[r].bounds.minX >= middle else { return nil }
+            func capture(_ index: Int, x: Double) throws -> EBookTextPageSnapshot? {
+                let crop = Rect2D(x: x, y: 0, width: middle, height: size.height)
+                return try EBookTextPageSnapshot(page, crop: crop, pixelsPerPoint: scale,
+                                                 pairedChapter: false, spreadOrigin: .zero, leafIndex: index)
+            }
+            guard let a = try capture(l, x: 0), let b = try capture(r, x: middle),
+                  a.staticPaper, b.staticPaper, a.surface.artwork.hbAtlas != nil, b.surface.artwork.hbAtlas != nil,
+                  a.surface.artwork.resources.imageBytes == 0,
+                  b.surface.artwork.resources.imageBytes == 0 else { return nil }
+            left = a
+            right = b
+        }
+    }
+
     public enum Frame: Sendable {
+        case facing(Facing)
+
+        public static func paged(_ page: EBookNativePage, pixelsPerPoint scale: Double) throws -> Self? {
+            if page.layout.configuration.independentChapters,
+               let pair = try Facing(page, scale: scale) { return .facing(pair) }
+            return try EBookTextPageSnapshot(page, pixelsPerPoint: scale).map(Self.page)
+        }
+
         case page(EBookTextPageSnapshot)
         case spread(EBookTextSpreadSnapshot)
         case viewport(EBookTextViewportSnapshot)
@@ -526,10 +612,22 @@ import EBookLayout
 
         fileprivate func draw(_ renderer: EBookMetalPageRenderer, update: ScrollFrame.Update?) async throws -> EBookMetalPageRenderer.Output {
             switch self {
-            case .page(let page): try await renderer.pageOutput(page, window: true)
-            case .spread(let spread): try await renderer.spreadOutput(spread)
-            case .viewport(let viewport): try await renderer.scrollOutput(viewport, update: update)
-            case .fixed(let viewport): .init(image: try await renderer.frame(viewport), tile: nil)
+            case .facing(let pair):
+                async let left = renderer.pageOutput(pair.left, window: true)
+                async let right = renderer.pageOutput(pair.right, window: true)
+                let (a, b) = try await (left, right)
+                guard let first = a.tile, let second = b.tile, a.image.height == b.image.height else {
+                    throw EBookFallbackReason.budget
+                }
+                if first.texture.usage.contains(.renderTarget) != second.texture.usage.contains(.renderTarget) {
+                    return try await renderer.joinedOutput(pair)
+                }
+                return .init(image: EBookMetalFrame(left: a.image, right: b.image), tile: nil,
+                             sharesImageStorage: a.sharesImageStorage && b.sharesImageStorage)
+            case .page(let page): return try await renderer.pageOutput(page, window: true)
+            case .spread(let spread): return try await renderer.spreadOutput(spread)
+            case .viewport(let viewport): return try await renderer.scrollOutput(viewport, update: update)
+            case .fixed(let viewport): return .init(image: try await renderer.frame(viewport), tile: nil)
             }
         }
     }
@@ -542,8 +640,44 @@ import EBookLayout
         private let crop: Rect2D
         var imageBytes: Int { leading.imageBytes + (following?.imageBytes ?? 0) }
 
+        // Probe the existing full-page entry before capturing the page. A layout
+        // scope identifies one chapter at one pagination, even across book changes.
+        init?(plain page: EBookNativePage, scale: Double) {
+            guard page.isValid, page.fillsPaper, !page.tableOnly, page.tableViewport == nil,
+                  page.selection == nil, page.highlights.isEmpty, page.rubyMatch == nil,
+                  page.linkState == .init(), scale.isFinite, scale > 0 else { return nil }
+            let layout = page.layout
+            let leaf = layout.pages[page.index]
+            guard leaf.continuation == nil, page.index != 0 || layout.openingLeaf == nil,
+                  layout.configuration.appearance.flow == .paginated,
+                  !layout.containsTableOrInlineArtwork(onPage: page.index) else { return nil }
+            crop = Rect2D(origin: .zero, size: leaf.artworkSize)
+            leading = LeafKey(scope: layout.artworkScope, index: page.index, crop: crop, scale: scale)
+            following = nil
+        }
+
+        var facing: Key {
+            let half = crop.width / 2
+            func leaf(_ x: Double) -> LeafKey {
+                LeafKey(scope: leading.scope, index: leading.index,
+                        crop: Rect2D(x: x, y: 0, width: half, height: crop.height), scale: leading.scale)
+            }
+            return Key(leading: leaf(0), following: leaf(half), crop: crop)
+        }
+
+        private init(leading: LeafKey, following: LeafKey, crop: Rect2D) {
+            self.leading = leading
+            self.following = following
+            self.crop = crop
+        }
+
         init?(_ frame: Frame, continuous: Bool = false) {
             switch frame {
+            case .facing(let pair):
+                guard let left = LeafKey(pair.left), let right = LeafKey(pair.right) else { return nil }
+                leading = left
+                following = right
+                crop = pair.left.pageCrop.union(pair.right.pageCrop)
             case .page(let page):
                 guard continuous || page.staticPaper, let leaf = LeafKey(page) else { return nil }
                 leading = leaf
@@ -578,6 +712,17 @@ import EBookLayout
 
         let capture: UUID?
         let tableOrigin: Point2D?
+
+        init(scope: SIMD2<UInt64>, index: Int, crop: Rect2D, scale: Double) {
+            self.scope = scope
+            self.index = index
+            self.crop = crop
+            self.scale = scale
+            imageBytes = 0
+            bitmaps = []
+            capture = nil
+            tableOrigin = nil
+        }
 
         init?(_ page: EBookTextPageSnapshot, companion: Bool = false) {
             // An animated poster belongs to its live player. Retaining the
@@ -623,10 +768,13 @@ import EBookLayout
 
     @discardableResult
     private func store(_ output: Output, for key: Key, adjacent: Bool) -> Bool {
-        guard let tile = output.tile else { return false }
+        guard output.image.hasTiles else { return false }
         let imageBytes = output.image.bytesPerRow * output.image.height
         var allocation = MVGTextureBudget()
-        allocation.include(tile.texture)
+        if let tile = output.tile { allocation.include(tile.texture) }
+        for leaf in output.image.leaves {
+            if let tile = leaf.tile { allocation.include(tile.texture) }
+        }
         let extra = output.sharesImageStorage ? max(0, imageBytes - allocation.bytes) : imageBytes
         return entries.store((output, extra + key.imageBytes), for: key, prefetch: adjacent)
     }
@@ -655,6 +803,9 @@ import EBookLayout
         limit = max(0, pageBudget)
         entries = MVGTextureCache(limit: pageBudget, capacity: 3) { entry, budget in
             if let tile = entry.output.tile { budget.include(tile.texture) }
+            for leaf in entry.output.image.leaves {
+                if let tile = leaf.tile { budget.include(tile.texture) }
+            }
             budget.include(bytes: entry.extra)
         }
         history = MVGTextureCache(limit: pageBudget, capacity: 2) { frame, budget in
@@ -713,6 +864,27 @@ import EBookLayout
         return result.image
     }
     #endif
+
+    /// A speculative lookup must not promote an entry or cancel a visible request.
+    public func needsPageCaptureForPrefetch(_ page: EBookNativePage, pixelsPerPoint: Double) -> Bool {
+        guard limit > 0, engine != nil, pending == nil, history.isEmpty, !Task.isCancelled else { return false }
+        guard let key = Key(plain: page, scale: pixelsPerPoint) else { return true }
+        return entries.canPrefetch(key, pending: speculative?.key)
+            && (!page.layout.configuration.independentChapters || entries.canPrefetch(key.facing, pending: speculative?.key))
+    }
+
+    /// Only a completed, static texture can skip capture. In-flight pages
+    /// still use displayFrame so cancellation and promotion stay together.
+    public func displayCachedPage(_ page: EBookNativePage, pixelsPerPoint: Double) -> EBookMetalFrame? {
+        guard !Task.isCancelled, entries.bytes > 0, let key = Key(plain: page, scale: pixelsPerPoint),
+              let hit = entries.promote(key) ?? (page.layout.configuration.independentChapters
+                  ? entries.promote(key.facing) : nil) else { return nil }
+        invalidate()
+        reusedPixels = 0
+        pageHits += 1
+        path = .mvg
+        return hit.output.image
+    }
 
     public func prefetch(_ frame: Frame) {
         guard let engine, pending == nil, history.isEmpty, let key = Key(frame),
@@ -971,6 +1143,7 @@ private func rectanglePath(_ rect: Rect2D) throws -> [PathElement2D] {
             }
         }
         switch frame {
+        case .facing: break // static leaves only
         case .page(let page): try collect(page.surface, in: page.surface.viewport)
         case .spread(let spread):
             try collect(spread.leading.surface, in: spread.viewport)

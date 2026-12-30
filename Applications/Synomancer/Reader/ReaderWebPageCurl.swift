@@ -189,6 +189,9 @@ final class ReaderTurnMetalView: MTKView, MTKViewDelegate {
         func bind(_ page: ReaderTurnPage) {
             var region = page.region, paper = page.paper
             encoder.setFragmentTexture(page.texture, index: 0)
+            var paired: UInt32 = page.rightTexture == nil ? 0 : 1
+            encoder.setFragmentTexture(page.rightTexture ?? page.texture, index: 2)
+            encoder.setFragmentBytes(&paired, length: MemoryLayout<UInt32>.size, index: 4)
             encoder.setFragmentBytes(&paper, length: MemoryLayout.size(ofValue: paper), index: 0)
             encoder.setFragmentBytes(&region, length: MemoryLayout.size(ofValue: region), index: 1)
         }
@@ -244,14 +247,18 @@ final class ReaderTurnMetalView: MTKView, MTKViewDelegate {
         float2 uv = float2(i & 1, i >> 1);
         return {float4(2 * (uv.x + offset) - 1, 1 - 2 * uv.y, 0, 1), uv};
     }
-    float4 readPage(texture2d<float> page, float2 uv, float4 region, float4 paper) {
+    float4 readPage(texture2d<float> page, texture2d<float> second, uint paired, float2 uv, float4 region, float4 paper) {
         float2 coord = (uv - region.xy) / region.zw;
         constexpr sampler pixel(filter::linear, address::clamp_to_edge);
-        return all(coord >= 0) && all(coord <= 1) ? page.sample(pixel, coord) : paper;
+        if (any(coord < 0) || any(coord > 1)) return paper;
+        if (!paired) return page.sample(pixel, coord);
+        coord.x *= 2;
+        return coord.x < 1 ? page.sample(pixel, coord) : second.sample(pixel, coord - float2(1, 0));
     }
     fragment float4 flatFragment(Flat in [[stage_in]], texture2d<float> page [[texture(0)]],
+                                  texture2d<float> second [[texture(2)]], constant uint &paired [[buffer(4)]],
                                   constant float4 &paper [[buffer(0)]], constant float4 &region [[buffer(1)]]) {
-        return readPage(page, in.uv, region, paper);
+        return readPage(page, second, paired, in.uv, region, paper);
     }
     struct Vertex { float4 positionAndNormal; float2 uv; };
     struct Varying { float4 position [[position]]; float2 uv; float normal; float elevation; };
@@ -266,13 +273,14 @@ final class ReaderTurnMetalView: MTKView, MTKViewDelegate {
         return { float4(v.positionAndNormal.xy + offset, 0.9, 1), v.uv, v.positionAndNormal.w, height };
     }
     fragment float4 paperFragment(Varying in [[stage_in]], texture2d<float> paper [[texture(0)]],
+                                  texture2d<float> second [[texture(2)]], constant uint &paired [[buffer(4)]],
                                   constant float4 &backside [[buffer(0)]], constant float4 &region [[buffer(1)]],
                                   texture2d<float> chrome [[texture(1)]], constant float4 &body [[buffer(2)]],
                                   constant float &ratio [[buffer(3)]]) {
         float2 local = (in.uv - body.xy) / body.zw;
         float3 color;
         if (all(local >= 0) && all(local <= 1)) {
-            color = readPage(paper, local, region, backside).rgb;
+            color = readPage(paper, second, paired, local, region, backside).rgb;
         } else {
             constexpr sampler pixel(filter::linear, address::clamp_to_edge);
             float2 uv = in.uv;

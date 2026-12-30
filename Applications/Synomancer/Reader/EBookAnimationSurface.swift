@@ -232,7 +232,7 @@ struct EBookTextureSlice: View {
         let pixels = viewport.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
         let visible = pixels.intersection(bounds)
         if !visible.isEmpty {
-            if !unavailable, frame.texture != nil, patches.allSatisfy({ $0.frame.texture != nil }) {
+            if !unavailable, frame.hasTiles, patches.allSatisfy({ $0.frame.texture != nil }) {
                 ZStack(alignment: .topLeading) {
                     ForEach(Self.bands(visible, animated: animated), id: \.slot) { band in
                         Group {
@@ -356,8 +356,6 @@ struct EBookTextureSlice: View {
     }
 
     private func prepared(on view: Surface, patches: [EBookMetalPatch]) throws -> MVGPresentationFrame {
-        guard let body = frame.presentationTile else { throw MVGError.invalidGeometry }
-        let page = MVGPageID(document: frame.presentationID, layout: 0, leaf: 0, revision: 0)
         var placements = [MVGPlacement]()
         var tiles = [RenderedTile]()
         placements.reserveCapacity(patches.count + 1)
@@ -375,8 +373,15 @@ struct EBookTextureSlice: View {
             tiles.append(tile)
         }
 
-        try place(body, at: .zero, page: page)
-        guard placements.first?.destination.rect == CGRect(origin: .zero, size: visible.size) else {
+        var x: CGFloat = 0
+        for leaf in frame.leaves.isEmpty ? [frame] : frame.leaves {
+            guard let tile = leaf.presentationTile else { throw MVGError.invalidGeometry }
+            let page = MVGPageID(document: leaf.presentationID, layout: 0, leaf: 0, revision: 0)
+            try place(tile, at: CGPoint(x: x, y: 0), page: page)
+            x += CGFloat(leaf.width)
+        }
+        let coverage = placements.reduce(CGRect.null) { $0.union($1.destination.rect) }
+        guard coverage == CGRect(origin: .zero, size: visible.size) else {
             throw MVGError.invalidGeometry
         }
         for patch in patches {

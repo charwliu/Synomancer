@@ -5,6 +5,7 @@ import Metal
 /// The lease keeps the MVG tile out of the reuse pool until GPU completion.
 struct ReaderTurnPage {
     let texture: any MTLTexture
+    var rightTexture: (any MTLTexture)? = nil
     let lease: any Sendable
     #if os(macOS)
     // Already published by the Metal reader. Never request a readback to turn.

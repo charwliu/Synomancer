@@ -378,7 +378,7 @@ extension EBookHBText {
                 let transform = Affine2D(a: run.fontSize, b: 0, c: 0, d: run.fontSize,
                                                   tx: baseline.x + glyph.position.x, ty: baseline.y + glyph.position.y)
                 if let outline = try fonts.outline(glyph.id, in: run.font) {
-                    path += outline.placed(by: transform)
+                    path.appendPlaced(outline, by: transform)
                 } else {
                     if geometryOnly && !traceBitmap { continue }
                     let pixels = try fonts.bitmap(glyph.id, in: run.font, pixelsPerEm: min(128, run.fontSize))
@@ -484,16 +484,24 @@ extension EBookHBText {
 
 extension Array where Element == PathElement2D {
     func placed(by t: Affine2D) -> Self {
+        var result = Self()
+        result.reserveCapacity(count)
+        result.appendPlaced(self, by: t)
+        return result
+    }
+
+    // Accumulate directly in the run buffer instead of allocating a transformed array per glyph.
+    fileprivate mutating func appendPlaced(_ outline: Self, by t: Affine2D) {
         func place(_ p: Point2D) -> Point2D {
             .init(x: t.a * p.x + t.c * p.y + t.tx, y: t.b * p.x + t.d * p.y + t.ty)
         }
-        return map { element in
+        for element in outline {
             switch element {
-            case .move(let p): return .move(place(p))
-            case .line(let p): return .line(place(p))
-            case .quad(let a, let p): return .quad(place(a), place(p))
-            case .cubic(let a, let b, let p): return .cubic(place(a), place(b), place(p))
-            case .close: return .close
+            case .move(let p): append(.move(place(p)))
+            case .line(let p): append(.line(place(p)))
+            case .quad(let a, let p): append(.quad(place(a), place(p)))
+            case .cubic(let a, let b, let p): append(.cubic(place(a), place(b), place(p)))
+            case .close: append(.close)
             }
         }
     }

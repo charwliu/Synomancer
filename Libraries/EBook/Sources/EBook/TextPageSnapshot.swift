@@ -44,8 +44,8 @@ import EBookLayout
         try self.init(page, pixelsPerPoint: pixelsPerPoint)
     }
 
-    init?(_ page: EBookNativePage, crop: Rect2D?, pixelsPerPoint: Double, pairedChapter: Bool,
-          spreadOrigin: Point2D? = nil) throws {
+    package init?(_ page: EBookNativePage, crop: Rect2D?, pixelsPerPoint: Double, pairedChapter: Bool,
+          spreadOrigin: Point2D? = nil, leafIndex: Int? = nil) throws {
         try Task.checkCancellation()
         guard page.isValid else { throw EBookError.invalidIndex }
         let layout = page.layout
@@ -69,7 +69,7 @@ import EBookLayout
                                              highlights: page.highlights, rubyMatch: page.rubyMatch,
                                              fillsPaper: page.fillsPaper && !page.tableOnly,
                                              pairedChapter: pairedChapter, tableContent: page.tableOnly ? artworkBounds : nil,
-                                             tableViewport: page.tableViewport, screenTransform: pixels)
+                                             tableViewport: page.tableViewport, screenTransform: pixels, leafIndex: leafIndex)
         } catch is EBookPageArtwork.ArtworkError {
             return nil
         } catch is TextIndexError {

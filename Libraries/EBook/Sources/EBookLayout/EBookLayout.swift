@@ -77,6 +77,16 @@ public final class EBookDecodedImages: Sendable {
     public func image(_ request: Request, in package: any LayoutPublication) -> RasterPixels? {
         let playback = EBookImagePlayback.current
         if let current = playback?.pixels(for: request) { return current }
+        guard let asset = asset(request, in: package) else { return nil }
+        return playback?.register(asset, request: request) ?? asset.poster
+    }
+
+    @_spi(Reader) public func preparePoster(_ request: Request, in package: any LayoutPublication) {
+        guard !Task.isCancelled, let asset = asset(request, in: package), !Task.isCancelled else { return }
+        _ = asset.posterBytes()
+    }
+
+    private func asset(_ request: Request, in package: any LayoutPublication) -> BookRasterAsset? {
         let key = "\(request.reference.imageCacheKey):\(request.maxSize):\(request.removesWhite)" as NSString
         let asset: BookRasterAsset
         if let cached = storage.images.object(forKey: key) {
@@ -87,7 +97,15 @@ public final class EBookDecodedImages: Sendable {
             asset = decoded
             if !Task.isCancelled { storage.images.setObject(asset, forKey: key, cost: asset.cost) }
         }
-        return playback?.register(asset, request: request) ?? asset.poster
+        return asset
+    }
+
+    fileprivate func capture(_ request: Request, in package: any LayoutPublication) -> (RasterPixels, [UInt8]?)? {
+        let playback = EBookImagePlayback.current
+        if let pixels = playback?.pixels(for: request) { return (pixels, nil) }
+        guard let asset = asset(request, in: package) else { return nil }
+        let pixels = playback?.register(asset, request: request) ?? asset.poster
+        return (pixels, pixels === asset.poster ? asset.posterBytes() : nil)
     }
 }
 
@@ -184,6 +202,11 @@ public final class EBookChapterOpenings: Sendable {
     public func opening(for chapter: EBookChapter, in package: any ChapterFlowPublication,
                  configuration: EBookLayout.Configuration) -> Opening? {
         guard configuration.columnCount == 2, chapter.spineIndex > 0 else { return nil }
+        if configuration.independentChapters {
+            guard let host = EBookLayout.illustrationHost(for: chapter, in: package, configuration: configuration),
+                  let continuation = host.followingContinuation else { return nil }
+            return Opening(host: host.chapter.spineIndex, frame: continuation.frame)
+        }
         let boundary = configuration.leftPageSection ?? 0
         guard chapter.spineIndex != boundary else { return nil }
         let resumed = boundary > 0 && chapter.spineIndex > boundary
@@ -308,6 +331,9 @@ public final class EBookLayout {
         public var pageStart: PageStart?
         /// @brief 双栏模式下强制从左页开始、不可衔接至上一章尾页的章节脊柱索引。
         public var leftPageSection: Int?
+        /// In a reflowable EPUB a new spine item starts its own run of leaves.
+        /// Illustration continuations and fixed spreads keep their authored placement.
+        @_spi(Reader) public var independentChapters = false
         /// @brief 固定版式各章节中需要额外记录几何边界的锚点元素路径集合。
         public var fixedAnchorPaths: [Int: Set<[Int]>]
         /// @brief 可选的固定版式归一化聚焦区域矩形（范围 `0...1`）。
@@ -1029,7 +1055,7 @@ public final class EBookLayout {
     private let continuesChapters: Bool
     /// @brief 经样式、占位符与索引映射构建后的章节排版文本对象。
     private let text: EBookLayoutText
-    private let artworkScope = withUnsafeBytes(of: UUID().uuid) { $0.loadUnaligned(as: SIMD2<UInt64>.self) }
+    package let artworkScope = withUnsafeBytes(of: UUID().uuid) { $0.loadUnaligned(as: SIMD2<UInt64>.self) }
     /// @brief 所属电子书出版物对象。
     private let package: any LayoutPublication
     /// @brief 跨布局共享的解码位图缓存。
@@ -1081,7 +1107,7 @@ public final class EBookLayout {
         }
         let layout = try EBookLayout(package: package, chapter: chapter, configuration: configuration,
                                      imageDimensions: imageDimensions, continuesChapters: continuesChapters)
-        if continuesChapters, let flow = package as? any ChapterFlowPublication,
+        if continuesChapters, !configuration.independentChapters, let flow = package as? any ChapterFlowPublication,
            flow.spine.indices.contains(chapter.spineIndex), flow.spine[chapter.spineIndex].isLinear,
            reflowImages(in: chapter).allSatisfy({ imageDimensions[$0] != nil && imageDimensions[$0] != .pending }) {
             flow.chapterOpenings.record(layout)
@@ -1253,7 +1279,7 @@ public final class EBookLayout {
                     rendered[index].continuation = Self.continuation(after: rendered[index], chapter: chapter, in: package,
                                                                      configuration: configuration, bounds: bounds)
                 }
-                if continuesChapters, rendered[index].continuation == nil {
+                if continuesChapters, !configuration.independentChapters, rendered[index].continuation == nil {
                     rendered[index].continuation = Self.chapterContinuation(after: rendered[index], chapter: chapter,
                                                                            in: package, configuration: configuration,
                                                                            bounds: bounds, mode: writingMode)
@@ -3517,11 +3543,11 @@ public final class EBookLayout {
             return
         }
         let request = imageRequest(for: reference, in: rect, decodeSize: decodeSize, followsTheme: followsTheme, sampling: .auto)
-        guard let image = imageCache.image(request, in: package) else {
+        guard let (image, bytes) = imageCache.capture(request, in: package) else {
             try Task.checkCancellation()
             throw EBookError.missingResource
         }
-        let id = try builder.image(image, request: request)
+        let id = try builder.image(image, request: request, prepared: bytes)
         builder.commands.append(.image(id, rect))
     }
 
@@ -3580,7 +3606,7 @@ public final class EBookLayout {
 
     package func textArtwork(onPage index: Int, linkState: EBookCSS.LinkState = .init(), selection: Range<Int>?, highlights: [Highlight],
                              rubyMatch: EBookChapter.RubySearchMatch?, fillsPaper: Bool, pairedChapter: Bool,
-                             tableContent region: GraphicsCore.Rect2D?, tableViewport: TableViewport?, screenTransform matrix: Affine2D) throws
+                             tableContent region: GraphicsCore.Rect2D?, tableViewport: TableViewport?, screenTransform matrix: Affine2D, leafIndex: Int? = nil) throws
         -> (artwork: EBookPageArtwork, selectedRects: [Rect2D], highlightBoxes: [[Rect2D]]) {
         let tableContent = region
         let screenTransform = matrix
@@ -3665,7 +3691,7 @@ public final class EBookLayout {
                 return cell.lines.map { Column(bounds: frame, lines: [$0.translated(x: origin.x, y: origin.y)]) }
             }
         } else {
-            columns = page.columns
+            columns = leafIndex.map { [page.columns[$0]] } ?? page.columns
         }
         let hasInlineObjects = page.image != nil || page.followingIllustration != nil
             || !page.spanningImages.isEmpty || !page.floatingImages.isEmpty
@@ -3678,7 +3704,7 @@ public final class EBookLayout {
             try appendArtworkImage(.init(reference: image.reference, rect: image.rect), to: &builder)
         }
         if let image = page.followingIllustration { try appendArtworkImage(image.placement, to: &builder) }
-        let body = EBookPageArtwork.Body(layoutScope: artworkScope, page: index, tableOnly: tableContent != nil,
+        let body = EBookPageArtwork.Body(layoutScope: artworkScope, page: index, leaf: leafIndex, tableOnly: tableContent != nil,
                                          offset: tableViewport?.scrollOffset, range: bodyStart..<builder.commands.count,
                                          baselines: ink.baselines, columnInk: ink.columnInk)
         if let rubyMatch {
@@ -6847,47 +6873,55 @@ private extension EBookLayout {
         var pages: [Page] = []
         var index = 0
         var offset = range.lowerBound
+        // The setter belongs to this chapter. Break one physical leaf at
+        // a time, then group leaves for the existing spread navigation API.
+        // An authored break ends this invocation, including an unpaired leaf.
+        var columns: [Column] = []
+        var start = offset
         while offset < range.upperBound {
             try Task.checkCancellation()
-            let start = offset
-            var columns: [Column] = []
-            let slots = pages.isEmpty ? opening.map { [$0] } ?? bounds : bounds
-            for slot in slots where offset < range.upperBound {
-                let frame = try setter.frame(startingAt: index, capacity: vertical ? slot.width : slot.height,
-                                             origin: slot.origin)
-                var lines = frame.lines
-                if lines.isEmpty {
-                    // A single oversize glyph or attachment must still consume its source.
-                    guard index < setter.lines.count else { throw PublicationReadError.resourceLimit }
-                    lines = [setter.lines[index]]
-                }
-                var rows = lines.map { row -> Line in
-                    var baseline = row.origin
-                    if frame.lines.isEmpty {
-                        baseline = vertical
-                            ? Point2D(x: mode == .verticalRightToLeft ? slot.maxX - row.descent : slot.minX + row.ascent,
-                                      y: slot.minY + row.origin.y)
-                            : Point2D(x: slot.minX + row.origin.x, y: slot.minY + row.ascent)
-                    }
-                    return hbLine(row, baseline: baseline, mode: mode)
-                }
-                // An empty tail of a fixed-height block must not occupy the next leaf.
-                // Consume its layout range so anchors and the closing border stay on this page.
-                if let trailingEdge, let last = rows.last, last.layoutRange.upperBound == trailingEdge,
-                   index + rows.count < setter.lines.count,
-                   setter.lines[index + rows.count].consumed.bounds == trailingEdge..<range.upperBound {
-                    let top = min(slot.maxY, last.bounds.maxY)
-                    rows.append(Line(bounds: Rect2D(x: slot.minX, y: top, width: 1, height: slot.maxY - top),
-                                     baseline: Point2D(x: slot.minX, y: slot.maxY),
-                                     layoutRange: trailingEdge..<range.upperBound, mode: mode,
-                                     hb: setter.lines[index + rows.count]))
-                }
-                columns.append(Column(bounds: slot, lines: rows))
-                index += rows.count
-                offset = rows.last?.layoutRange.upperBound ?? offset
+            let carried = pages.isEmpty ? opening : nil
+            let slot = carried ?? bounds[columns.count]
+            let frame = try setter.frame(startingAt: index, capacity: vertical ? slot.width : slot.height,
+                                         origin: slot.origin)
+            var lines = frame.lines
+            if lines.isEmpty {
+                // A single oversize glyph or attachment must still consume its source.
+                guard index < setter.lines.count else { throw PublicationReadError.resourceLimit }
+                lines = [setter.lines[index]]
             }
-            guard offset > start else { throw PublicationReadError.resourceLimit }
-            pages.append(Page(size: viewport, columns: columns, layoutRange: start..<offset))
+            var rows = lines.map { row -> Line in
+                var baseline = row.origin
+                if frame.lines.isEmpty {
+                    baseline = vertical
+                        ? Point2D(x: mode == .verticalRightToLeft ? slot.maxX - row.descent : slot.minX + row.ascent,
+                                  y: slot.minY + row.origin.y)
+                        : Point2D(x: slot.minX + row.origin.x, y: slot.minY + row.ascent)
+                }
+                return hbLine(row, baseline: baseline, mode: mode)
+            }
+            // An empty tail of a fixed-height block must not occupy the next leaf.
+            // Consume its layout range so anchors and the closing border stay on this page.
+            if let trailingEdge, let last = rows.last, last.layoutRange.upperBound == trailingEdge,
+               index + rows.count < setter.lines.count,
+               setter.lines[index + rows.count].consumed.bounds == trailingEdge..<range.upperBound {
+                let top = min(slot.maxY, last.bounds.maxY)
+                rows.append(Line(bounds: Rect2D(x: slot.minX, y: top, width: 1, height: slot.maxY - top),
+                                 baseline: Point2D(x: slot.minX, y: slot.maxY),
+                                 layoutRange: trailingEdge..<range.upperBound, mode: mode,
+                                 hb: setter.lines[index + rows.count]))
+            }
+            guard let end = rows.last?.layoutRange.upperBound, end > offset else {
+                throw PublicationReadError.resourceLimit
+            }
+            columns.append(Column(bounds: slot, lines: rows))
+            index += rows.count
+            offset = end
+            if carried != nil || columns.count == bounds.count || offset == range.upperBound {
+                pages.append(Page(size: viewport, columns: columns, layoutRange: start..<offset))
+                columns = []
+                start = offset
+            }
         }
         return pages
     }

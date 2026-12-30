@@ -25,7 +25,21 @@ final class BookRasterAsset: Sendable {
         delay = Self.delay(input.durationMilliseconds)
     }
 
-    var cost: Int { poster.bytes.count + (source?.count ?? 0) }
+    // The renderer needs an Array. Convert immutable posters once, off the
+    // visible capture path when prefetched. Animated frames are player-owned.
+    private let prepared = OSAllocatedUnfairLock<[UInt8]?>(initialState: nil)
+    private var shareable: Bool { source == nil && poster.bytes.count <= 12 << 20 }
+    var cost: Int { poster.bytes.count * (shareable ? 2 : 1) + (source?.count ?? 0) }
+
+    func posterBytes() -> [UInt8]? {
+        guard shareable else { return nil }
+        return prepared.withLock { stored in
+            if let stored { return stored }
+            let bytes = Array(poster.bytes.prefix(poster.bytesPerRow * poster.height))
+            stored = bytes
+            return bytes
+        }
+    }
 
     static func delay(_ milliseconds: Int) -> Duration {
         // Zero-duration GIF frames must not spin the display loop.

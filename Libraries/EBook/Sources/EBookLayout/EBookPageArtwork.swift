@@ -33,6 +33,7 @@ package struct EBookPageArtwork: Sendable {
     package struct Body: Sendable {
         package let layoutScope: SIMD2<UInt64>
         package let page: Int
+        package let leaf: Int?
         package let tableOnly: Bool
         package let offset: Double?
         package let range: Range<Int>
@@ -180,7 +181,7 @@ package struct EBookPageArtwork: Sendable {
             commands.append(.image(id, rect))
         }
 
-        mutating func image(_ source: RasterPixels, request: EBookDecodedImages.Request) throws -> ImageID {
+        mutating func image(_ source: RasterPixels, request: EBookDecodedImages.Request, prepared: [UInt8]? = nil) throws -> ImageID {
             if let existing = images[request] { return existing.id }
             try Task.checkCancellation()
             guard source.width > 0, source.height > 0,
@@ -194,7 +195,7 @@ package struct EBookPageArtwork: Sendable {
             images[request] = try ImageResource(id: id, width: source.width, height: source.height,
                                                 rowBytes: source.bytesPerRow, format: .premultipliedRGBA8,
                                                 space: .sRGB, orientation: .up,
-                                                bytes: Array(source.bytes.prefix(byteCount)))
+                                                bytes: prepared ?? Array(source.bytes.prefix(byteCount)))
             remainingImageBytes -= byteCount
             return id
         }

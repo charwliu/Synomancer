@@ -51,7 +51,7 @@ private actor EBookPageIndexCache {
         let leftPage: Int?
         let sections: [Int]
         let os = ProcessInfo.processInfo.operatingSystemVersionString
-        let version = 1
+        let version = 2
     }
 
     struct Entry: Codable, Sendable {
@@ -988,9 +988,11 @@ final class EBookSession: ReaderReflowSession {
             effectiveAppearance.columns = .single
         }
         #endif
-        return .init(viewport: viewport.bookSize, appearance: effectiveAppearance, fixedMagnification: fixedMagnification,
+        var settings = EBookLayout.Configuration(viewport: viewport.bookSize, appearance: effectiveAppearance, fixedMagnification: fixedMagnification,
                      singleColumnInPortrait: singleColumnInPortrait,
                      leftPageSection: openingSection, fixedAnchorPaths: fixedIndexAnchorPaths)
+        settings.independentChapters = usesEPUBSettings && settings.columnCount == 2 && effectiveAppearance.flow == .paginated
+        return settings
     }
 
     private func layout(for chapter: EBookChapter, package: any ReaderReflowPublication,
@@ -1643,7 +1645,8 @@ final class EBookSession: ReaderReflowSession {
             // At chapter entry keep two chapters of history until another
             // turn confirms the direction, especially on immediate reversal.
             if recentPageLayouts.count == 4 && remaining == current.pages.count - 1 { return }
-            guard settings.columnCount == 1, (2...3).contains(via.pages.count),
+            guard settings.columnCount == 1 || settings.independentChapters,
+                  ((settings.independentChapters ? 1 : 2)...3).contains(via.pages.count),
                   via.openingLeaf == nil, via.followingContinuation == nil,
                   via.followingIllustrationSection == nil, remaining + via.pages.count < 8 else { return }
             let indices = package.spine.indices
@@ -1675,6 +1678,14 @@ final class EBookSession: ReaderReflowSession {
                 recentPageLayouts.remove(at: victim)
             }
             recentPageLayouts.append(prepared)
+            if let flow = package as? any ChapterFlowPublication, !prepared.pages.isEmpty {
+                let edge = forward ? 0 : prepared.pages.count - 1
+                let requests = prepared.illustrationsToDecode(onPage: edge)
+                if !requests.isEmpty {
+                    await Self.decodeIllustrations(requests, in: flow, lease: readingLease)
+                    guard !Task.isCancelled, self.layout === visible else { return }
+                }
+            }
             if section == adjacent {
                 self.upcoming = nil
                 self.prepareNeighbor(of: visible, forward: forward)
@@ -4396,7 +4407,7 @@ final class EBookSession: ReaderReflowSession {
         withExtendedLifetime(lease) {
             for request in requests {
                 guard !Task.isCancelled else { return }
-                _ = package.decodedImages.image(request, in: package)
+                package.decodedImages.preparePoster(request, in: package)
             }
         }
     }

@@ -84,6 +84,113 @@ private struct EBookMetalPatch {
     }
 }
 
+// Compare independent leaves against a single full-width render. Pixel
+// readback is isolated from both latency and peak-footprint runs.
+@MainActor private func measureLeaves(_ book: FileLayoutBook, surface: EBookDrawable.Surface,
+                                      check: Bool, joined: Bool) async throws {
+    let pixels = surface.drawableSize
+    #if os(macOS)
+    let scale = surface.window!.backingScaleFactor
+    #else
+    let scale = surface.window!.windowScene!.screen.scale
+    #endif
+    let width = Int(pixels.width), height = Int(pixels.height)
+    print("VIEWPORT", width, height, scale)
+    var config = EBookLayout.Configuration(viewport: .init(width: pixels.width / scale, height: pixels.height / scale),
+                                             appearance: .init(columns: .double))
+    config.independentChapters = true
+    var layouts = [EBookLayout]()
+    for section in 0..<2 {
+        let chapter = try book.chapter(at: section)
+        let images = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
+        let layout = try EBookLayout.paginatedSection(package: book, chapter: chapter,
+                                                       configuration: config, imageDimensions: images)
+        let reference = try EBookLayout(package: book, chapter: chapter, configuration: config, imageDimensions: images)
+        guard layout.openingLeaf == nil, layout.pages.count >= (section == 0 ? 3 : 2),
+              layout.pages.count == reference.pages.count else { throw CocoaError(.fileReadCorruptFile) }
+        for i in layout.pages.indices {
+            guard layout.logicalRange(onPage: i) == reference.logicalRange(onPage: i) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+        print("CHAPTER", section, layout.pages.count)
+        layouts.append(layout)
+    }
+    if CommandLine.arguments.contains("prewarm") {
+        let start = CACurrentMediaTime()
+        let requests = layouts[0].illustrationsToDecode(onPage: 0)
+        for request in requests { book.decodedImages.preparePoster(request, in: book) }
+        print("POSTER", requests.count, (CACurrentMediaTime() - start) * 1000)
+    }
+    let window = EBookMetalSurface()
+    let last = layouts[0].pages.count - 1
+    // A full-screen chapter can have only four spreads. Present each once
+    // before the reversal, as unchanged frame IDs need no new drawable.
+    let forward = Set([0, 1, 2, last - 1, last]).sorted()
+    let sequence = forward.map { (0, $0) } + [(1, 0), (1, 1), (1, 0), (0, last)]
+    var pairs = 0
+    let oracle = check ? try EBookMetalPageRenderer.makeDefault() : nil
+    if check {
+        Probe.output = EBookDrawable.Surface.gpu?.makeBuffer(length: width * height * 4, options: .storageModeShared)
+        precondition(Probe.output != nil)
+    }
+    func capture(_ page: EBookNativePage) throws -> EBookMetalSurface.Frame {
+        if joined, let whole = try EBookTextPageSnapshot(page, pixelsPerPoint: scale) { return .page(whole) }
+        guard let frame = try EBookMetalSurface.Frame.paged(page, pixelsPerPoint: scale) else {
+            throw CocoaError(.featureUnsupported)
+        }
+        return frame
+    }
+    for (section, index) in sequence {
+        let native = EBookNativePage(layout: layouts[section], index: index)
+        let hits = window.pageHits
+        let start = CACurrentMediaTime()
+        let output: EBookMetalFrame
+        let ready: Double
+        if let cached = window.displayCachedPage(native, pixelsPerPoint: scale) {
+            output = cached
+            ready = CACurrentMediaTime()
+        } else {
+            let request = try capture(native)
+            ready = CACurrentMediaTime()
+            output = try await window.displayFrame(request)
+        }
+        let raster = CACurrentMediaTime()
+        if !output.leaves.isEmpty { pairs += 1 }
+        let visible = CGRect(x: 0, y: 0, width: width, height: height)
+        let display = EBookDrawable(frame: output, patches: [], scale: scale, visible: visible, failed: { exit(29) })
+        let stamp = try await Probe.present(display, on: surface)
+        print("LEAF", section, index, output.leaves.count, window.pageHits - hits, (ready-start)*1000,
+              (raster-ready)*1000, (stamp-start)*1000, window.cachedBytes, footprint())
+        if let oracle, let outputBuffer = Probe.output {
+            guard let whole = try EBookTextPageSnapshot(native, pixelsPerPoint: scale) else {
+                throw CocoaError(.featureUnsupported)
+            }
+            let expected = try await oracle.frame(whole).bgraBytes()
+            let actual = Data(bytes: outputBuffer.contents(), count: outputBuffer.length)
+            let diff = zip(actual, Data(referencing: expected)).reduce(0) { $0 + ($1.0 == $1.1 ? 0 : 1) }
+            #if os(macOS)
+            if index == 0 && CommandLine.arguments.contains("dumpOpening") {
+                try actual.write(to: URL(fileURLWithPath: "opening-\(section).bgra"))
+            }
+            #endif
+            print("COMPARE", section, index, diff)
+            guard expected.length == actual.count, diff == 0, try output.bgraBytes() == expected else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+        if section == 0 && index == last && window.prefetches == 0 {
+            let next = EBookNativePage(layout: layouts[1], index: 0)
+            window.prefetch(try capture(next))
+            let deadline = ContinuousClock.now + .seconds(5)
+            while window.prefetches == 0 && ContinuousClock.now < deadline { await Task.yield() }
+            guard window.prefetches == 1 else { throw CocoaError(.featureUnsupported) }
+        }
+    }
+    guard joined || pairs > 0 else { throw CocoaError(.featureUnsupported) }
+    print("PASS LEAVES", pairs, window.pageHits, window.prefetches, footprint())
+}
+
 @MainActor private func runView(_ view: QAView) async throws {
     let memory = CommandLine.arguments.contains("memory")
     let chinese = CommandLine.arguments.contains("zh")
@@ -97,7 +204,9 @@ private struct EBookMetalPatch {
     let started = CACurrentMediaTime()
     EBookLayout.prepareSystemFonts()
     print("FONTS", (CACurrentMediaTime() - started) * 1000, footprint(), resident())
-    let book = try FileLayoutBook(source: .archive(Archive(file: url)), paths: [path], language: chinese ? "zh" : "en")
+    let facing = CommandLine.arguments.contains("leaves")
+    let following = chinese ? "OEBPS/Text/part0012.xhtml" : "e9781982185169/xhtml/ch08.xhtml"
+    let book = try FileLayoutBook(source: .archive(Archive(file: url)), paths: facing ? [path, following] : [path], language: chinese ? "zh" : "en")
     let chapter = try book.chapter(at: 0)
     let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(
         viewport: .init(width: 640, height: 512), appearance: LayoutAppearance(columns: .single)))
@@ -133,6 +242,21 @@ private struct EBookMetalPatch {
               window.cachedBytes, usage.cpuBytes, usage.gpuBytes, usage.peakGPUBytes)
     }
     // Compare presentations on an attached surface, separately from cold window activation.
+    let nativeSize = facing && CommandLine.arguments.contains("nativeSize")
+    if nativeSize {
+        #if os(macOS)
+        if let screen = view.window?.screen {
+            var area = screen.visibleFrame
+            if CommandLine.arguments.contains("padSize") {
+                area.size = CGSize(width: 2752 / screen.backingScaleFactor, height: 2064 / screen.backingScaleFactor)
+            }
+            view.window?.setFrame(area, display: true)
+        }
+        #else
+        view.window?.layoutIfNeeded()
+        if let parent = view.superview { view.frame = parent.bounds }
+        #endif
+    }
     let surface = EBookDrawable.makeSurface()
     surface.frame = view.bounds
     #if os(iOS)
@@ -142,7 +266,16 @@ private struct EBookMetalPatch {
     precondition(!surface.isHidden && surface.isPaused)
     precondition((surface.layer as? CAMetalLayer)?.maximumDrawableCount == 3)
     view.addSubview(surface)
-    surface.drawableSize = CGSize(width: 1280, height: 1024)
+    if nativeSize {
+        #if os(macOS)
+        surface.drawableSize = view.convertToBacking(view.bounds).size
+        #else
+        let scale = view.window!.windowScene!.screen.scale
+        surface.drawableSize = CGSize(width: view.bounds.width * scale, height: view.bounds.height * scale)
+        #endif
+    } else {
+        surface.drawableSize = CGSize(width: 1280, height: 1024)
+    }
     #if os(iOS)
     while view.window?.windowScene?.activationState != .foregroundActive {
         guard CACurrentMediaTime() - started < 10 else { throw CocoaError(.featureUnsupported) }
@@ -154,19 +287,38 @@ private struct EBookMetalPatch {
     #endif
     CATransaction.flush()
     print("ATTACHED", (CACurrentMediaTime() - started) * 1000, footprint(), resident())
+    if facing {
+        try await measureLeaves(book, surface: surface, check: check, joined: CommandLine.arguments.contains("joined"))
+        return
+    }
+    if CommandLine.arguments.contains("prewarm") {
+        let now = CACurrentMediaTime()
+        for request in layout.illustrationsToDecode(onPage: indices[2]) {
+            book.decodedImages.preparePoster(request, in: book)
+        }
+        print("PREPARE", (CACurrentMediaTime()-now)*1000)
+    }
     for i in (check ? [1] : [0, 1, 2, 1, 0]) {
         if memory { await sample("before", i) }
         let start = CACurrentMediaTime()
         let page = EBookNativePage(layout: layout, index: indices[i])
-        guard let snapshot = try EBookTextPageSnapshot(page, pixelsPerPoint: 2) else {
-            throw CocoaError(.featureUnsupported)
+        let captured: Double
+        let frame: EBookMetalFrame
+        let early = CommandLine.arguments.contains("earlyLookup")
+        if early, let cached = window.displayCachedPage(page, pixelsPerPoint: 2) {
+            captured = CACurrentMediaTime()
+            frame = cached
+        } else {
+            guard let snapshot = try EBookTextPageSnapshot(page, pixelsPerPoint: 2) else {
+                throw CocoaError(.featureUnsupported)
+            }
+            if memory {
+                await sample("captured", i)
+                print("BITMAP", i, snapshot.surface.artwork.resources.imageBytes)
+            }
+            captured = CACurrentMediaTime()
+            frame = try await window.displayFrame(.page(snapshot))
         }
-        if memory {
-            await sample("captured", i)
-            print("BITMAP", i, snapshot.surface.artwork.resources.imageBytes)
-        }
-        let captured = CACurrentMediaTime()
-        let frame = try await window.displayFrame(.page(snapshot))
         if memory { await sample("raster", i) }
         let raster = CACurrentMediaTime()
         guard let texture = frame.texture, frame.width == 1280, frame.height == 1024 else {
@@ -227,6 +379,7 @@ private struct EBookMetalPatch {
         guard shown >= raster else { throw CocoaError(.fileReadCorruptFile) }
         print("FRAME", i, (captured-start)*1000, (raster-captured)*1000,
               (shown-raster)*1000, (shown-start)*1000, window.pageHits, footprint(), resident())
+        if early { print("LOOKUP", Probe.serial, (captured - start) * 1000, window.pageHits) }
         if !check {
             for stage in Probe.stages {
                 print("STAGE", Probe.serial, stage.attempt, raster, stage.submitted,
