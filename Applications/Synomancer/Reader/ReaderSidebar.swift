@@ -175,9 +175,12 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     private var toolbarPosition: ReaderPDFToolbarPosition = .top
     #endif
     @State private var size = CGSize.zero
-    @State private var preferredWidth: CGFloat?
+    @State private var regularWidth: CGFloat?
+    @State private var landscapeAIWidth: CGFloat?
     #if os(macOS)
-    private var chatWidth = ReaderChatSidebarWidth()
+    private var chatWidth = ReaderChatSidebarWidth(ai: true)
+    private var propertyWidth = ReaderChatSidebarWidth()
+    private var documentShowsAI = false
     #endif
     #if os(macOS)
     @State private var adjustment: CGFloat = 0
@@ -186,7 +189,25 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     #endif
 
     private var width: CGFloat { size.width }
-    private var baseWidth: CGFloat { clamped(preferredWidth ?? min(350, width * 0.32)) }
+    private var usesLandscapeAIWidth: Bool {
+        #if os(iOS)
+        section == .ai && UIDevice.current.userInterfaceIdiom == .pad && size.width > size.height
+        #else
+        false
+        #endif
+    }
+
+    private var preferredWidth: CGFloat? {
+        get { usesLandscapeAIWidth ? landscapeAIWidth : regularWidth }
+        nonmutating set {
+            if usesLandscapeAIWidth { landscapeAIWidth = newValue }
+            else { regularWidth = newValue }
+        }
+    }
+
+    private var baseWidth: CGFloat {
+        clamped(preferredWidth ?? (usesLandscapeAIWidth ? width / 2 : min(350, width * 0.32)))
+    }
     private var sidebarWidth: CGFloat { clamped(baseWidth + adjustment) }
     private var resizeHandleWidth: CGFloat {
         #if os(macOS)
@@ -249,10 +270,11 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     #if os(macOS)
     func reportingPDFSidebarInsets(to report: @escaping (PDFSidebarInsets) -> Void,
-                                   toolbarPosition: ReaderPDFToolbarPosition) -> Self {
+                                   toolbarPosition: ReaderPDFToolbarPosition, showsAI: Bool) -> Self {
         var layout = self
         layout.pdfSidebarInsetsChanged = report
         layout.toolbarPosition = toolbarPosition
+        layout.documentShowsAI = showsAI
         return layout
     }
 
@@ -262,10 +284,11 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         let leadingSection = usesLeadingDocumentPanel ? localSection : nil
         let trailingSection = usesLeadingDocumentPanel ? nil : localSection
         let properties = isVisible && width > 0 ? documentProperties : nil
+        let panelWidth = documentShowsAI ? chatWidth : propertyWidth
         var insets = pdfSidebarInsets
         if leadingSection != nil { insets.leading = sidebarWidth + resizeHandleOutset }
         if trailingSection != nil { insets.trailing += sidebarWidth + resizeHandleOutset }
-        if properties != nil { insets.trailing += chatWidth.width(in: width) }
+        if properties != nil { insets.trailing += panelWidth.width(in: width) }
 
         return readerColumn
             .environment(\.layoutDirection, layoutDirection)
@@ -286,7 +309,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             .overlay(alignment: .trailing) {
                 HStack(spacing: 0) {
                     if let properties {
-                        chatWidth.column(in: width) { properties }
+                        panelWidth.column(in: width) { properties }
                             .background(Color(nsColor: .windowBackgroundColor), ignoresSafeAreaEdges: [])
                             .clipped()
                     }
@@ -1060,7 +1083,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     }
 
     private func clamped(_ proposed: CGFloat) -> CGFloat {
-        let maximum = min(470, max(0, (width - resizeHandleOutset) * 0.5))
+        let maximum = usesLandscapeAIWidth ? width / 2 : min(470, max(0, (width - resizeHandleOutset) * 0.5))
         return min(max(min(248, maximum), proposed), maximum)
     }
 }
@@ -1239,16 +1262,26 @@ struct ReaderSidebarResizeInput: NSViewRepresentable {
 }
 
 struct ReaderChatSidebarWidth: DynamicProperty {
-    @AppStorage("readerChatSidebarWidth") private var preferredWidth = 350.0
+    @AppStorage private var preferredWidth: Double
+    private let ai: Bool
+
+    init(ai: Bool = false) {
+        self.ai = ai
+        // The inspector and PDF tool properties previously shared this preference with AI.
+        _preferredWidth = AppStorage(wrappedValue: ai ? 0.0 : 350.0,
+                                     ai ? "readerAISidebarWidth" : "readerChatSidebarWidth")
+    }
+
     @State private var adjustment: CGFloat = 0
 
     private func clamped(_ proposed: CGFloat, in availableWidth: CGFloat) -> CGFloat {
-        let maximum = min(750, max(0, availableWidth * 0.65))
+        let limit = ai ? max(750, availableWidth / 2) : 750
+        let maximum = min(limit, max(0, availableWidth * 0.65))
         return min(max(min(245, maximum), proposed), maximum)
     }
 
     private func baseWidth(in availableWidth: CGFloat) -> CGFloat {
-        clamped(preferredWidth, in: availableWidth)
+        clamped(ai && preferredWidth == 0 ? availableWidth / 2 : preferredWidth, in: availableWidth)
     }
 
     func width(in availableWidth: CGFloat) -> CGFloat {

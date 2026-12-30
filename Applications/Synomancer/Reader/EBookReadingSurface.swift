@@ -17,6 +17,7 @@ import UIKit
 extension EnvironmentValues {
     @Entry var readerEditEPUBHighlightNote: ReaderAction<ReaderTextMark>? = nil
     @Entry var readerSearchEPUBHighlight: ReaderAction<String>? = nil
+    @Entry var readerEPUBShowsAI = false
     @Entry var readerEPUBPageBookmarks: EBookPageBookmarks? = nil
     #if os(macOS)
     @Entry var readerEPUBBookmarkNavigatorIsOpen = false
@@ -546,6 +547,12 @@ struct EBookReadingSurface: View {
     @State private var translationText = ""
     @State private var translationAnchor = UnitPoint.bottom
     @State private var pageFrames: [EBookPageFrames.Address: CGRect] = [:]
+    private struct ReadingViewport: Equatable, Sendable {
+        let size: CGSize
+        let showsAI: Bool
+    }
+
+    @Environment(\.readerEPUBShowsAI) private var showsAI
     @State private var surfaceSize = CGSize.zero
     @Environment(\.readerControls) private var readingControls
     @Environment(\.readerEPUBPageBookmarks) private var pageBookmarks
@@ -761,9 +768,11 @@ struct EBookReadingSurface: View {
                 suspendContinuousScroll(recording: true)
             }
         }
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-            surfaceSize = size
-            session.setViewport(size)
+        .onGeometryChange(for: ReadingViewport.self) { [showsAI] geometry in
+            ReadingViewport(size: geometry.size, showsAI: showsAI)
+        } action: { viewport in
+            surfaceSize = viewport.size
+            session.setViewport(viewport.size, showsAI: viewport.showsAI)
             reportNarrationViewport()
         }
         #if os(iOS)

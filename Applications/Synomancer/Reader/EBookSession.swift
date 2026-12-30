@@ -332,6 +332,7 @@ final class EBookSession: ReaderReflowSession {
     private var chapter: EBookChapter?
     private var address: Address?
     private var viewport = CGSize.zero
+    private var showsAISidebar = false
     #if os(macOS)
     @ObservationIgnored private weak var readingWindow: NSWindow?
     @ObservationIgnored private var fitsHalfBuiltInScreen = false
@@ -769,14 +770,15 @@ final class EBookSession: ReaderReflowSession {
     }
     #endif
 
-    func setViewport(_ size: CGSize) {
+    func setViewport(_ size: CGSize, showsAI: Bool = false) {
         let rounded = CGSize(width: size.width.rounded(.down), height: size.height.rounded(.down))
-        guard rounded.width >= 1, rounded.height >= 1, viewport != rounded else { return }
+        guard rounded.width >= 1, rounded.height >= 1, viewport != rounded || showsAISidebar != showsAI else { return }
         #if os(macOS)
         fitsHalfBuiltInScreen = readingWindowFitsHalfBuiltInScreen
         #endif
         retainVisibleFixedPanFocus()
         viewport = rounded
+        showsAISidebar = showsAI
         zoomFocus = nil
         rebuild()
     }
@@ -978,7 +980,10 @@ final class EBookSession: ReaderReflowSession {
         let singleColumnInPortrait = false
         #endif
         var effectiveAppearance = appearance
-        #if os(macOS)
+        #if os(iOS)
+        // Keep the saved column preference for when the AI sidebar closes.
+        if showsAISidebar { effectiveAppearance.columns = .single }
+        #elseif os(macOS)
         if package is EPUBPackage, appearance.columns == .automatic, macEPUBAutomaticUsesSinglePage {
             effectiveAppearance.columns = .single
         }

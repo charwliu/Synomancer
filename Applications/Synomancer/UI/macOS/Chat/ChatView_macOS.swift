@@ -364,7 +364,7 @@ struct ChatView: View {
                     if let selectedModel = selectedModel {
                         _ = onSendMessageTap(selectedMessage, selectedModel, nil, nil)
                     }
-                }, compact: detailOnly)
+                }, compact: detailOnly, model: selectedModel, reading: attachesBookContext)
             }
 
             #if os(macOS)

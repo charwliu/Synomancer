@@ -205,7 +205,7 @@ struct ChatView: View {
                     if let selectedModel = selectedModel {
                         onSendMessageTap(selectedMessage, selectedModel, nil, nil)
                     }
-                })
+                }, model: selectedModel)
             }
             
             ConversationStatusView(state: conversationState)

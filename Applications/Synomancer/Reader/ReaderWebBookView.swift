@@ -370,6 +370,10 @@ struct ReaderReflowBookView: View {
                 .environment(\.readerUsesSharedPaper, true)
                 .environment(\.readerEPUBBookmarkNavigatorIsOpen, isTabActive && editsDesktopBookmarks && sidebarSection == .bookmarks)
                 #endif
+                #if os(iOS)
+                .environment(\.readerEPUBShowsAI, book.format == .epub && canOpenAI && sidebarSection == .ai
+                             && UIDevice.current.userInterfaceIdiom == .pad)
+                #endif
                 .environment(\.readerEPUBPageBookmarks, pageBookmarks)
                 .environment(\.readerEbookProgressOverlayVisible, !immersive && !progressInFooter && position != nil)
                 .environment(\.readerEditEPUBHighlightNote, ReaderAction(owner: commandOwner) {

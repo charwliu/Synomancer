@@ -44,7 +44,7 @@ struct ChatMessageView: View {
         message.image != nil ? Image(data: message.image!) : nil
     }
     
-    private static let assistantAvatar: Image = {
+    static let assistantAvatar: Image = {
         #if os(macOS)
         return Image(nsImage: NSApplication.shared.applicationIconImage)
         #else

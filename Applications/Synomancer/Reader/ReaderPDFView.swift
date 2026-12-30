@@ -1825,7 +1825,7 @@ struct ReaderPDFView: View {
             readerToolbar
         }
         #if os(macOS)
-        .reportingPDFSidebarInsets(to: { pdfSidebarInsets = $0 }, toolbarPosition: toolbarPosition)
+        .reportingPDFSidebarInsets(to: { pdfSidebarInsets = $0 }, toolbarPosition: toolbarPosition, showsAI: showsAI)
         #endif
         #if os(iOS)
         .modifier(ReaderIdleImmersion(enabled: UIDevice.current.userInterfaceIdiom == .pad && isTabActive

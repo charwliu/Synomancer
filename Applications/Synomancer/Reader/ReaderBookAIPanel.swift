@@ -186,6 +186,7 @@ final class ReaderBookAIConversation {
     private(set) var clearing = false
     private(set) var requestScope: ReaderAICurrentText.Scope?
     private(set) var summaryProgress: (completed: Int, total: Int)?
+    private var startingBranch = false
     private var refreshID = UUID()
     private var requestID: UUID?
     @ObservationIgnored private var request: Task<Void, Never>?
@@ -221,6 +222,7 @@ final class ReaderBookAIConversation {
             case ReaderFailure.missingBook, ReaderAIConversationError.sourceUnavailable:
                 stop()
                 history = nil
+                startingBranch = false
                 selectedTurnID = nil
                 pendingTurn = nil
                 turns.removeAll()
@@ -233,8 +235,19 @@ final class ReaderBookAIConversation {
         }
     }
 
+    func startConversation() {
+        guard canSend, !isPrivate else { return }
+        startingBranch = true
+        selectedTurnID = nil
+        turns.removeAll()
+        question = ""
+        selectedPassage = nil
+        feedback = nil
+    }
+
     func selectTurn(_ turn: UUID) {
         guard !running, !clearing, let history, history.contains(turn) else { return }
+        startingBranch = false
         selectedTurnID = turn
         displayBranch(history)
     }
@@ -245,6 +258,7 @@ final class ReaderBookAIConversation {
             if snapshot.generation == history.generation, snapshot.turns.count < history.turns.count { return }
             if snapshot.generation > history.generation {
                 stop()
+                startingBranch = false
                 selectedTurnID = nil
                 pendingTurn = nil
                 question = ""
@@ -252,7 +266,12 @@ final class ReaderBookAIConversation {
             }
         }
         history = snapshot
-        if let selection, snapshot.contains(selection) { selectedTurnID = selection }
+        if let selection, snapshot.contains(selection) {
+            startingBranch = false
+            selectedTurnID = selection
+        }
+        // A library refresh must not reattach a new draft to the last saved branch.
+        guard !startingBranch else { return }
         if selectedTurnID.map(snapshot.contains) != true { selectedTurnID = snapshot.heads.last?.id }
         displayBranch(snapshot)
     }
@@ -629,11 +648,22 @@ private struct ReaderSourceAIChat: View {
     @State private var searchesBook = false
     @State private var models = LanguageModelStore.shared
     @State private var remoteModels: [LanguageModelSD] = []
+    @AppStorage("readerLastRemoteModel") private var lastRemoteModel = ""
     @State private var modelConfigurationError: String?
     @State private var saveRequest: SaveRequest?
     @State private var externalRequest: ExternalRequest?
     @State private var summaryPreview: SummaryPreview?
     @State private var confirmingClear = false
+
+    @State private var recording = false
+
+    private var padReader: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad && readCurrentText != nil
+        #else
+        false
+        #endif
+    }
 
     private var availableModels: [LanguageModelSD] {
         if remoteModelsOnly { return conversation.isPrivate ? [] : remoteModels }
@@ -655,17 +685,54 @@ private struct ReaderSourceAIChat: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            #if os(iOS)
+            if padReader {
+                padToolbar
+                Divider()
+            }
+            #endif
             if conversation.turns.isEmpty {
+                #if os(iOS)
+                if padReader {
+                    ScrollView {
+                        EmptyConversaitonView(sendPrompt: { prompt in
+                            conversation.question = prompt
+                            if selectedModel != nil { sendQuestion() }
+                        }, compact: true, model: selectedModel, reading: true)
+                        .disabled(!conversation.canSend || !conversation.question.isEmpty || sourcePreparation != nil || summaryPreparation != nil || recording)
+                    }
+                    .defaultScrollAnchor(.center, for: .alignment)
+                } else {
+                    ContentUnavailableView("Ask AI", systemImage: "sparkles", description: Text(source.title))
+                }
+                #else
                 ContentUnavailableView("Ask AI", systemImage: "sparkles", description: Text(source.title))
+                #endif
             } else {
                 ScrollViewReader { scroll in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 14) {
                             ForEach(conversation.turns) { turn in
                                 VStack(alignment: .leading, spacing: 8) {
+                                    #if os(iOS)
+                                    if padReader {
+                                        Text(turn.question).textSelection(.enabled)
+                                            .padding(12).background(.regularMaterial, in: .rect(cornerRadius: 25))
+                                            .frame(maxWidth: .infinity, alignment: .trailing)
+                                        HStack(alignment: .top, spacing: 8) {
+                                            ChatMessageView.assistantAvatar.resizable().scaledToFit()
+                                                .frame(width: 24, height: 24)
+                                                .clipShape(.rect(cornerRadius: 5)).accessibilityHidden(true)
+                                            answerContent(turn)
+                                        }
+                                    } else {
+                                        Text(turn.question).font(.headline).textSelection(.enabled)
+                                        answerContent(turn)
+                                    }
+                                    #else
                                     Text(turn.question).font(.headline).textSelection(.enabled)
-                                    if let scope = turn.currentScope { scopeLabel(scope) }
-                                    ReaderMarkdownAnswerView(document: turn.answer.document)
+                                    answerContent(turn)
+                                    #endif
                                     if let review = turn.citations { sources(review) }
                                     saveMenu(turn)
                                     if !conversation.isPrivate, turn.id != conversation.selectedTurnID {
@@ -685,7 +752,7 @@ private struct ReaderSourceAIChat: View {
                 }
             }
 
-            Divider()
+            if !padReader { Divider() }
             composer.padding(12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -740,7 +807,7 @@ private struct ReaderSourceAIChat: View {
         .task { await conversation.refresh() }
         .task {
             if remoteModelsOnly {
-                refreshRemoteModels()
+                refreshRemoteModels(restoringPreference: true)
                 return
             }
             do {
@@ -761,7 +828,7 @@ private struct ReaderSourceAIChat: View {
         }
     }
 
-    private func refreshRemoteModels() {
+    private func refreshRemoteModels(restoringPreference: Bool = false) {
         guard !Task.isCancelled, !conversation.closed else { return }
         do {
             remoteModels = try models.configuredRemoteModels()
@@ -770,7 +837,9 @@ private struct ReaderSourceAIChat: View {
             remoteModels = []
             modelConfigurationError = error.localizedDescription
         }
-        if selectedModel == nil { conversation.modelName = nil }
+        if restoringPreference || selectedModel == nil {
+            conversation.modelName = remoteModels.first { $0.name == lastRemoteModel }?.name ?? selectedModel?.name
+        }
     }
 
     private func externalModel(for model: LanguageModelSD) throws -> ReaderAIExternalModel? {
@@ -967,20 +1036,108 @@ private struct ReaderSourceAIChat: View {
         .font(.caption).foregroundStyle(.secondary)
     }
 
+    private func answerContent(_ turn: ReaderBookAIConversation.Turn) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let scope = turn.currentScope { scopeLabel(scope) }
+            ReaderMarkdownAnswerView(document: turn.answer.document)
+        }
+    }
+
+    #if os(iOS)
+    private var padToolbar: some View {
+        HStack(spacing: 10) {
+            if let first = conversation.turns.first {
+                Text(first.question).lineLimit(1)
+            } else {
+                Text("New Conversation").lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Button("New Conversation", systemImage: "plus.bubble") { conversation.startConversation() }
+                .disabled(!conversation.canSend || conversation.turns.isEmpty || !conversation.question.isEmpty)
+            Menu("Conversation History", systemImage: "clock.arrow.circlepath") {
+                if let history = conversation.history {
+                    ForEach(history.heads.reversed()) { head in
+                        Button(String(head.question.prefix(72))) { conversation.selectTurn(head.id) }
+                    }
+                    Divider()
+                    Button("Clear Conversation", role: .destructive) { confirmingClear = true }
+                }
+            }
+            .disabled(conversation.history?.heads.isEmpty != false || !conversation.canSend)
+        }
+        .disabled(sourcePreparation != nil || summaryPreparation != nil || selectionRequest != nil || recording)
+        .font(.headline).labelStyle(.iconOnly).buttonStyle(.borderless)
+        .padding(.horizontal, 10).padding(.vertical, 8)
+    }
+
+    @ViewBuilder
+    private var padModelMenu: some View {
+        if availableModels.isEmpty {
+            modelPicker
+        } else {
+            Menu {
+                modelPicker.pickerStyle(.inline)
+            } label: {
+                HStack(spacing: 5) {
+                    Group {
+                        if let selectedModel { Text(verbatim: selectedModel.displayName) }
+                        else { Text("Choose a Model") }
+                    }
+                    .lineLimit(2)
+                    .multilineTextAlignment(.trailing)
+                    .minimumScaleFactor(0.85)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption).fixedSize()
+                }
+                .font(.callout)
+                .frame(maxWidth: .infinity, minHeight: 32, alignment: .trailing)
+                .contentShape(Rectangle())
+            }
+            .disabled(conversation.running || sourcePreparation != nil)
+            .accessibilityIdentifier("ReaderChatComposerModel")
+        }
+    }
+
+    private var padInput: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("Ask about this page or section", text: $conversation.question, axis: .vertical)
+                .lineLimit(2...7).textFieldStyle(.plain)
+                .disabled(conversation.running || conversation.clearing || sourcePreparation != nil)
+            HStack(spacing: 8) {
+                Menu {
+                    selectionAction
+                    if readSummarySource != nil { summaryAction }
+                    if readBookPassages != nil, conversation.excerpt == nil { scopePicker }
+                } label: {
+                    Image(systemName: "plus").frame(width: 28, height: 32)
+                }
+                .accessibilityLabel("Question Scope")
+                padModelMenu
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                RecordingView(isRecording: $recording) { conversation.question = $0 }
+                    .disabled(conversation.running || sourcePreparation != nil || summaryPreparation != nil)
+                    .frame(width: 28)
+                sendAction.font(.title).fixedSize().disabled(recording)
+            }
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 18))
+        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.12)) }
+    }
+    #endif
+
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ViewThatFits(in: .horizontal) {
-                HStack { modelPicker; Spacer(minLength: 8); selectionAction; conversationMenu }
-                VStack(alignment: .leading, spacing: 8) { modelPicker; selectionAction; conversationMenu }
+            if !padReader {
+                ViewThatFits(in: .horizontal) {
+                    HStack { modelPicker; Spacer(minLength: 8); selectionAction; conversationMenu }
+                    VStack(alignment: .leading, spacing: 8) { modelPicker; selectionAction; conversationMenu }
+                }
             }
             if conversation.isPrivate {
                 Text("Protected PDF. This chat runs on this device and is cleared when closed.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if readSummarySource != nil {
-                Button("Summarize Book", systemImage: "book") { prepareSummary() }
-                    .disabled(!conversation.canSend || selectedModel == nil || sourcePreparation != nil || summaryPreparation != nil)
-            }
+            if !padReader, readSummarySource != nil { summaryAction }
             if let excerpt = conversation.excerpt {
                 HStack {
                     Label(excerpt, systemImage: "quote.opening").font(.caption).lineLimit(2)
@@ -989,25 +1146,19 @@ private struct ReaderSourceAIChat: View {
                         .labelStyle(.iconOnly)
                 }
             } else {
-                if readBookPassages != nil {
-                    Picker("Question Scope", selection: $searchesBook) {
-                        Text("Current Page or Section").tag(false)
-                        Text("Search This Book").tag(true)
-                    }
-                    .disabled(conversation.running || sourcePreparation != nil)
-                }
+                if !padReader, readBookPassages != nil { scopePicker }
                 if let scope = conversation.requestScope {
                     scopeLabel(scope)
                 } else if sourcePreparation != nil {
                     ProgressView("Finding passages").font(.caption)
                 } else if searchesBook, readBookPassages != nil {
                     Text("Uses matching passages from this version").font(.caption).foregroundStyle(.secondary)
-                } else if readCurrentText != nil {
+                } else if readCurrentText != nil && !padReader {
                     Text("Uses the current page or section when sent").font(.caption).foregroundStyle(.secondary)
                 } else if readNote != nil {
                     Text("Uses saved paragraphs from this note")
                         .font(.caption).foregroundStyle(.secondary)
-                } else {
+                } else if !padReader {
                     Text("Book details as context").font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -1032,28 +1183,54 @@ private struct ReaderSourceAIChat: View {
                     Button("Discard Unsaved Answer", action: conversation.discardPendingSave)
                 }
             }
-            HStack(alignment: .bottom) {
-                TextField("Ask a question", text: $conversation.question, axis: .vertical)
-                    .lineLimit(1...4)
-                    .textFieldStyle(.roundedBorder)
-                    .disabled(conversation.running || conversation.clearing || sourcePreparation != nil)
-                if let summaryPreparation {
-                    Button("Stop", systemImage: "stop.circle", action: summaryPreparation.cancel).labelStyle(.iconOnly)
-                } else if let sourcePreparation {
-                    Button("Stop", systemImage: "stop.circle", action: sourcePreparation.cancel).labelStyle(.iconOnly)
-                } else if conversation.running {
-                    Button("Stop", systemImage: "stop.circle", action: conversation.stop).labelStyle(.iconOnly)
-                } else {
-                    Button("Send", systemImage: "arrow.up.circle.fill") {
-                        sendQuestion()
-                    }
-                    .labelStyle(.iconOnly)
-                    .disabled(!conversation.canSend || selectedModel == nil
-                              || conversation.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
+            #if os(iOS)
+            if padReader { padInput } else { standardInput }
+            #else
+            standardInput
+            #endif
         }
         .background(.background)
+    }
+
+    private var summaryAction: some View {
+        Button("Summarize Book", systemImage: "book") { prepareSummary() }
+            .disabled(!conversation.canSend || selectedModel == nil || sourcePreparation != nil || summaryPreparation != nil)
+    }
+
+    private var scopePicker: some View {
+        Picker("Question Scope", selection: $searchesBook) {
+            Text("Current Page or Section").tag(false)
+            Text("Search This Book").tag(true)
+        }
+        .disabled(conversation.running || sourcePreparation != nil)
+    }
+
+    @ViewBuilder
+    private var sendAction: some View {
+        if let summaryPreparation {
+            Button("Stop", systemImage: "stop.circle", action: summaryPreparation.cancel).labelStyle(.iconOnly)
+        } else if let sourcePreparation {
+            Button("Stop", systemImage: "stop.circle", action: sourcePreparation.cancel).labelStyle(.iconOnly)
+        } else if conversation.running {
+            Button("Stop", systemImage: "stop.circle", action: conversation.stop).labelStyle(.iconOnly)
+        } else {
+            Button("Send", systemImage: "arrow.up.circle.fill") {
+                sendQuestion()
+            }
+            .labelStyle(.iconOnly)
+            .disabled(!conversation.canSend || selectedModel == nil
+                      || conversation.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
+    private var standardInput: some View {
+        HStack(alignment: .bottom) {
+            TextField("Ask a question", text: $conversation.question, axis: .vertical)
+                .lineLimit(1...4)
+                .textFieldStyle(.roundedBorder)
+                .disabled(conversation.running || conversation.clearing || sourcePreparation != nil)
+            sendAction
+        }
     }
 
     @ViewBuilder
@@ -1083,7 +1260,12 @@ private struct ReaderSourceAIChat: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         } else {
-            Picker("AI Model", selection: $conversation.modelName) {
+            Picker("AI Model", selection: Binding<String?>(get: { conversation.modelName }, set: { name in
+                conversation.modelName = name
+                if remoteModelsOnly, let name, remoteModels.contains(where: { $0.name == name }) {
+                    lastRemoteModel = name
+                }
+            })) {
                 if selectedModel == nil {
                     Text("Choose a Model").tag(nil as String?)
                 }

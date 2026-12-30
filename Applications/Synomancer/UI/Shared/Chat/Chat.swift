@@ -44,6 +44,7 @@ struct Chat: View, Sendable {
     @AppStorage("appUserInitials") private var userInitials: String = ""
     @AppStorage("defaultMLXModel") private var defaultMLXModel: String = ""
     @State var showMenu = false
+    @State private var promptSession = UUID()
     
     private let detailOnly: Bool
     private let readBookContext: (@MainActor @Sendable () throws -> ReaderChatContext)?
@@ -72,6 +73,13 @@ struct Chat: View, Sendable {
     
     @MainActor
     func updateSelectedModel() {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .pad, conversationStore.selectedConversation == nil,
+           let preferred = languageModelStore.models.first(where: { $0.name == defaultMLXModel }) {
+            languageModelStore.setModel(model: preferred)
+            return
+        }
+        #endif
         if languageModelStore.selectedModel == nil {
             if defaultMLXModel != "" {
                 languageModelStore.setModel(modelName: defaultMLXModel)
@@ -189,6 +197,7 @@ struct Chat: View, Sendable {
     }
     
     func newConversation() {
+        promptSession = UUID()
         conversationStore.stopGenerate()
         DispatchQueue.main.async {
             withAnimation(.easeOut(duration: 0.3)) {
@@ -321,7 +330,13 @@ struct Chat: View, Sendable {
                     messages: conversationStore.messages,
                     modelsList: languageModelStore.models,
                     selectedModel: languageModelStore.selectedModel,
-                    onSelectModel: languageModelStore.setModel,
+                    onSelectModel: { model in
+                        languageModelStore.setModel(model: model)
+                        if UIDevice.current.userInterfaceIdiom == .pad, let model,
+                           languageModelStore.selectedModel?.name == model.name {
+                            defaultMLXModel = model.name
+                        }
+                    },
                     onMenuTap: toggleMenu,
                     onNewConversationTap: newConversation,
                     onSendMessageTap: sendMessage,
@@ -334,6 +349,7 @@ struct Chat: View, Sendable {
             }
 #endif
         }
+        .environment(\.promptSession, promptSession)
         .safeAreaInset(edge: .bottom) {
             if let progress = conversationStore.loadingProgress {
                 HStack(spacing: 10) {
