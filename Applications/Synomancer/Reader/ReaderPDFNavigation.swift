@@ -1388,11 +1388,6 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
 
     var isSelectingOCR: Bool { ocrDrag != nil }
 
-    private var wordNeedingMenuOverride: String? {
-        guard selectedOCRText == nil, let word = selectedReaderWord, currentSelection?.string != word else { return nil }
-        return word
-    }
-
     private func isLookupTitle(_ title: String) -> Bool {
         ["Look Up", "查词", "查詞", "查询", "查詢", "查找", "調べる"].contains { title.hasPrefix($0) }
     }
@@ -2075,64 +2070,61 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     }
 
     #if os(macOS)
+    var highlightSelection: ((ReaderTextMark.Color) -> Void)?
+    private var selectionPopover: NSPopover?
+
+    private var lookupTerm: String? {
+        if selectedOCRText == nil, let word = selectedReaderWord { return word }
+        return ReaderWordSelection.dictionaryTerm(selectedOCRText?.text ?? currentSelection?.string ?? "")
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)
         let page = page(for: point, nearest: false)
         let pagePoint = page.map { convert(point, to: $0) }
-        if let active = selectedOCRText, let page, let pagePoint, let document,
-           active.contains(pagePoint, on: document.index(for: page)) {
-            let menu = NSMenu()
-            menu.autoenablesItems = false
-            func add(_ title: String, action: Selector) {
-                menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
-            }
-            add(String(appLocalized: "Copy"), action: #selector(copy(_:)))
-            add(String(appLocalized: "Look Up"), action: #selector(lookUpReaderWord))
-            if offersSelectionTranslation { add(String(appLocalized: "Translate Selection"), action: #selector(translateSelectedPDFText)) }
-            addAnnotationItems(to: menu)
-            if addSelectionToNote != nil {
-                add(String(appLocalized: "Add to Note"), action: #selector(saveSelectionToNote))
-            }
-            if readAloud != nil {
-                addReadingAction(String(appLocalized: "Read Selection"), origin: .selection, to: menu)
-                addReadingAction(String(appLocalized: "Read from Here"), origin: .fromSelection, to: menu)
-            }
-            return menu
-        }
-        let inSelection = if let page, let pagePoint {
-            currentSelection?.selectionsByLine().contains { $0.bounds(for: page).contains(pagePoint) } == true
-        } else { false }
+        if presentSelectionActions(at: point) { return nil }
         let menu = super.menu(for: event) ?? NSMenu()
         removePageDisplayItems(from: menu)
-        if inSelection, let word = wordNeedingMenuOverride {
-            if let item = menu.items.first(where: { isLookupTitle($0.title) }) {
-                item.title = String(appLocalized: "Look Up “\(word)”")
-                item.target = self
-                item.action = #selector(lookUpReaderWord)
-            }
-        }
-        if inSelection, let item = menu.items.first(where: { $0.action == #selector(copy(_:)) }) {
-            item.target = self
-        }
-        if inSelection, addSelectionToNote != nil {
-            let item = menu.addItem(withTitle: String(appLocalized: "Add to Note"), action: #selector(saveSelectionToNote), keyEquivalent: "")
-            item.target = self
-        }
-        if inSelection { addAnnotationItems(to: menu) }
-        if offersSelectionTranslation, let command = menu.items.first(where: { ReaderPDFTranslation.isSystemTranslationTitle($0.title) }) {
-            command.action = #selector(translateSelectedPDFText)
-            command.target = self
-        }
         if readAloud != nil, let document, !document.isLocked, document.allowsCopying, let page, let pagePoint {
-            if inSelection {
-                addReadingAction(String(appLocalized: "Read Selection"), origin: .selection, to: menu)
-            }
-            let origin: ReaderPDFSpeech.Origin = inSelection ? .fromSelection
-                : .point(page: document.index(for: page), point: pagePoint)
+            let origin = ReaderPDFSpeech.Origin.point(page: document.index(for: page), point: pagePoint)
             addReadingAction(String(appLocalized: "Read from Here"), origin: origin, to: menu)
         }
-        guard !menu.items.isEmpty else { return nil }
-        return menu
+        return menu.items.isEmpty ? nil : menu
+    }
+
+    @discardableResult
+    func presentSelectionActions(at point: CGPoint) -> Bool {
+        guard let document, let page = page(for: point, nearest: false), canCopySelectedReaderText else { return false }
+        let location = convert(point, to: page)
+        let selected = selectedOCRText?.contains(location, on: document.index(for: page))
+            ?? (currentSelection?.selectionsByLine().contains { $0.bounds(for: page).contains(location) } == true)
+        guard selected else { return false }
+        selectionPopover?.close()
+        let panel = NSPopover()
+        panel.behavior = .transient
+        panel.animates = false
+        let buttons = ReaderPDFSelectionButtons(canMark: annotateSelection != nil, canLookUp: lookupTerm != nil,
+                                                canTranslate: offersSelectionTranslation, canSave: addSelectionToNote != nil,
+                                                canRead: readAloud != nil) { [weak self, weak panel] action in
+            guard let self, let panel, self.selectionPopover === panel else { return }
+            panel.close()
+            self.selectionPopover = nil
+            guard self.canCopySelectedReaderText else { return }
+            switch action {
+            case .highlight(let color): self.highlightSelection?(color)
+            case .mark(let kind): self.annotateSelection?(kind)
+            case .copy: self.copy(nil)
+            case .lookup: self.lookUpReaderWord()
+            case .translate: self.translateSelectedPDFText()
+            case .save: self.saveSelectionToNote()
+            case .read(let origin): self.readAloud?(origin)
+            }
+        }
+        panel.contentViewController = NSHostingController(rootView: buttons)
+        selectionPopover = panel
+        panel.show(relativeTo: CGRect(origin: point, size: CGSize(width: 2, height: 2)),
+                   of: self, preferredEdge: isFlipped ? .minY : .maxY)
+        return true
     }
 
     private func removePageDisplayItems(from menu: NSMenu) {
@@ -2158,26 +2150,6 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         let item = menu.addItem(withTitle: title, action: #selector(performReadingAction(_:)), keyEquivalent: "")
         item.target = self
         item.representedObject = origin
-    }
-
-    private func addAnnotationItems(to menu: NSMenu) {
-        guard annotateSelection != nil else { return }
-        let actions: [(String, ReaderPDFMark.Kind)] = [
-            (String(appLocalized: "New PDF Note"), .note),
-            (String(appLocalized: "Highlight"), .highlight),
-            (String(appLocalized: "Squiggly"), .squiggly),
-            (String(appLocalized: "Strikeout"), .strikeOut)
-        ]
-        for (title, kind) in actions {
-            let item = menu.addItem(withTitle: title, action: #selector(annotatePDFSelection(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = kind
-        }
-    }
-
-    @objc private func annotatePDFSelection(_ item: NSMenuItem) {
-        guard let kind = item.representedObject as? ReaderPDFMark.Kind else { return }
-        annotateSelection?(kind)
     }
 
     @objc private func performReadingAction(_ item: NSMenuItem) {
@@ -2214,7 +2186,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     }
 
     @objc private func lookUpReaderWord() {
-        guard let word = selectedReaderWord else { return }
+        guard let word = lookupTerm else { return }
         let rect: CGRect
         var font: NSFont?
         var original: (CGFont, CGFloat)?
@@ -5006,3 +4978,53 @@ extension ReaderPDFNavigationView {
         if let page, currentPage !== page { go(to: page) }
     }
 }
+
+#if os(macOS)
+private struct ReaderPDFSelectionButtons: View {
+    enum Action {
+        case highlight(ReaderTextMark.Color), mark(ReaderPDFMark.Kind), copy, lookup, translate, save
+        case read(ReaderPDFSpeech.Origin)
+    }
+
+    let canMark, canLookUp, canTranslate, canSave, canRead: Bool
+    let perform: (Action) -> Void
+
+    var body: some View {
+        HStack(spacing: 9) {
+            ReaderSelectionButtons(canMark: canMark, apply: { color in
+                if let color { perform(.highlight(color)) }
+                else { perform(.mark(.underline)) }
+            }, copy: { perform(.copy) }, lookup: canLookUp ? { perform(.lookup) } : nil,
+            translate: canTranslate ? { perform(.translate) } : nil)
+            if canSave {
+                Button("Add to Note", systemImage: "note.text") { perform(.save) }
+                    .help("Add to Note")
+            }
+            if canRead {
+                Button("Read Selection", systemImage: "speaker.wave.2") { perform(.read(.selection)) }
+                    .help("Read Selection")
+            }
+            if canMark || canRead {
+                Menu {
+                    if canMark {
+                        Button("New PDF Note") { perform(.mark(.note)) }
+                        Button("Squiggly") { perform(.mark(.squiggly)) }
+                        Button("Strikeout") { perform(.mark(.strikeOut)) }
+                    }
+                    if canRead { Button("Read from Here") { perform(.read(.fromSelection)) } }
+                } label: {
+                    Label("More", systemImage: "ellipsis")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+            }
+        }
+        .buttonStyle(.borderless)
+        .labelStyle(.iconOnly)
+        .padding(12)
+        .fixedSize()
+        .accessibilityIdentifier("ReaderPDFSelectionActions")
+    }
+}
+#endif

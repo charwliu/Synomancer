@@ -1440,68 +1440,40 @@ struct EBookReadingSurface: View {
 
     private func selectionActions(for mark: ReaderTextMark?) -> some View {
         HStack(spacing: 9) {
-            if !session.readOnly {
-                ForEach(ReaderTextMark.Color.allCases) { color in
-                    let name = Text(Self.paletteName(color))
-                    let selected = mark?.style != .underline && color == mark?.color
-                    Button {
-                        if let mark {
-                            if color != mark.color || mark.style == .underline { session.updateTextMark(mark.id, note: nil, color: color) }
-                            hideSelectionActions()
-                        } else { highlightSelection(color) }
-                    } label: {
-                        Circle().fill(Color(cgColor: color.epubColor().systemColor))
-                            .frame(width: 15, height: 15)
-                            .overlay {
-                                if selected {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(.black)
-                                }
-                            }
-                            .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel(name)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .help(name)
-                }
-                Button("Underline", systemImage: "underline") {
-                    if let mark {
-                        if mark.style != .underline {
-                            session.updateTextMark(mark.id, note: nil, color: nil, style: .underline)
+            ReaderSelectionButtons(canMark: !session.readOnly, selectedColor: mark?.style == .underline ? nil : mark?.color,
+                                   underlined: mark?.style == .underline, paletteName: Self.paletteName,
+                                   apply: { color in
+                if let mark {
+                    if let color {
+                        if color != mark.color || mark.style == .underline {
+                            session.updateTextMark(mark.id, note: nil, color: color)
                         }
-                        hideSelectionActions()
-                    } else {
-                        highlightSelection(.yellow, style: .underline)
+                    } else if mark.style != .underline {
+                        session.updateTextMark(mark.id, note: nil, color: nil, style: .underline)
                     }
+                    hideSelectionActions()
+                } else {
+                    highlightSelection(color ?? .yellow, style: color == nil ? .underline : nil)
                 }
-                .foregroundStyle(mark?.style == .underline ? Color.accentColor : Color.primary)
-                .help("Underline")
-                Divider().frame(height: 18)
-            }
-            if let contextLookup {
-                Button("Look Up", systemImage: "book") {
+            }, copy: {
+                if let mark { useHighlightText(mark, translating: false) }
+                else { copySelection() }
+            }, lookup: contextLookup.map { lookup in
+                {
                     guard let selection = session.selectedLocation else { return }
                     lookupAfterDismissal = {
                         guard session.acceptsPageArrows, session.selectedLocation == selection else { return }
-                        contextLookup()
+                        lookup()
                     }
                     hideSelectionActions()
                 }
-                .help("Look Up")
-            }
-            Button("Copy Selection", systemImage: "document.on.document") {
-                if let mark { useHighlightText(mark, translating: false) }
-                else { copySelection() }
-            }
-            Button("Translate Selection", systemImage: "translate") {
+            }, translate: {
                 if let mark { useHighlightText(mark, translating: true) }
                 else {
                     hideSelectionActions()
                     translateSelection()
                 }
-            }
+            })
             if !session.readOnly, let mark, let editHighlightNote {
                 let title = mark.note.isEmpty ? String(appLocalized: "Add Note") : String(appLocalized: "Edit Note")
                 Button(title, systemImage: "note.text") {

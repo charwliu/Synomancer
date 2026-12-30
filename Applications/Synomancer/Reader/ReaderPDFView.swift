@@ -4431,6 +4431,10 @@ struct ReaderPDFView: View {
                                      translateSelection: translate, readAloud: readAloud, placedCursor: placedCursor, addSelectionToNote: addSelection,
                                      canFindRecognizedWord: canFindRecognizedWord, findRecognizedWord: recognizeWord,
                                      annotateSelection: annotateSelection,
+                                     highlightSelection: { color in
+                                         let rgb = color.epubColor().channels
+                                         addMark(.highlight, overrideColor: .init(red: rgb.x, green: rgb.y, blue: rgb.z, alpha: 0.32))
+                                     },
                                      textMarkup: textMarkup,
                                      pickOutline: pickDestination,
                                      selectAnnotation: selectAnnotation,
@@ -11599,17 +11603,17 @@ struct ReaderPDFView: View {
         }
     }
 
-    private func markRecognizedWord(_ kind: ReaderPDFMark.Kind) {
+    private func markRecognizedWord(_ kind: ReaderPDFMark.Kind, overrideColor: ReaderPDFAnnotationStyle.Color?) {
         guard canAnnotate, !writingMarks, let active = pdfView.selectedOCRText else { return }
-        let marks = textMarks(kind, color: selectedMarkupColor(for: kind), recognized: active)
+        let marks = textMarks(kind, color: overrideColor ?? selectedMarkupColor(for: kind), recognized: active)
         guard !marks.isEmpty else { return }
         pdfView.clearOCRSelection()
         persist(marks)
     }
 
-    private func addMark(_ kind: ReaderPDFMark.Kind) {
+    private func addMark(_ kind: ReaderPDFMark.Kind, overrideColor: ReaderPDFAnnotationStyle.Color? = nil) {
         if kind != .note, pdfView.selectedOCRText != nil {
-            markRecognizedWord(kind)
+            markRecognizedWord(kind, overrideColor: overrideColor)
             return
         }
         guard document != nil, canAnnotate else { return }
@@ -11634,7 +11638,7 @@ struct ReaderPDFView: View {
             return
         }
         guard let selection = pdfView.currentSelection else { return }
-        persist(textMarks(kind, color: selectedMarkupColor(for: kind), selection: selection))
+        persist(textMarks(kind, color: overrideColor ?? selectedMarkupColor(for: kind), selection: selection))
         pdfView.clearSelection()
     }
 
@@ -13509,6 +13513,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let canFindRecognizedWord: (PDFPage, CGPoint) -> Bool
     let findRecognizedWord: ReaderPDFNavigationView.RecognizedWordFinder?
     let annotateSelection: ((ReaderPDFMark.Kind) -> Void)?
+    let highlightSelection: (ReaderTextMark.Color) -> Void
     let textMarkup: TextMarkup?
     let pickOutline: ((CGPoint) -> Void)?
     let selectAnnotation: ((CGPoint, Int) -> Bool)?
@@ -14103,7 +14108,13 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                   event.window === window, !view.isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
                   window.contentLayoutRect.contains(event.locationInWindow) else { return false }
             let point = view.convert(event.locationInWindow, from: nil)
-            guard isPagePointer(at: point, in: view), let menu = objectMenu(point) else { return false }
+            guard isPagePointer(at: point, in: view) else { return false }
+            // The Metal surface can receive the mouse event before the PDF responder.
+            if view.presentSelectionActions(at: point) {
+                pane?.activate()
+                return true
+            }
+            guard let menu = objectMenu(point) else { return false }
             pane?.activate()
             window.makeFirstResponder(view)
             menu.popUp(with: event, in: view)
@@ -14230,6 +14241,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.canFindRecognizedWord = canFindRecognizedWord
         view.findRecognizedWord = findRecognizedWord
         view.annotateSelection = annotateSelection
+        view.highlightSelection = highlightSelection
         context.coordinator.textMarkup = textMarkup
         context.coordinator.pickOutline = pickOutline
         context.coordinator.selectAnnotation = selectAnnotation
@@ -14262,6 +14274,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.canFindRecognizedWord = nil
         view.findRecognizedWord = nil
         view.annotateSelection = nil
+        view.highlightSelection = nil
         coordinator.textMarkup = nil
         view.previewOCRMarkup = nil
         coordinator.pickOutline = nil

@@ -762,7 +762,14 @@ private struct EBookPlatformPage: NSViewRepresentable {
             let selected = page.selection?.contains(offset) == true
             let ids = page.highlights.filter { $0.range.contains(offset) }.compactMap(\.markID)
             if selected || !ids.isEmpty {
-                if page.onShowContextActions?(selected, ids, event.locationInWindow, nil) == true { return nil }
+                var lookup: (() -> Void)?
+                if selected, let range = page.selection, let word = page.dictionaryWord(at: point, character: character),
+                   range == word.range || (range.count <= 132 && range.contains(word.range.lowerBound)
+                    && ReaderWordSelection.dictionaryTerm((page.layout.chapter.text.string as NSString)
+                        .substring(with: NSRange(range))) == word.text) {
+                    lookup = { [weak self] in self?.showWordDefinition(word) }
+                }
+                if page.onShowContextActions?(selected, ids, event.locationInWindow, lookup) == true { return nil }
             } else if let word = page.dictionaryWord(at: point, character: character),
                       let select = page.onSelectLookupWord, let showActions = page.onShowContextActions {
                 select(word.range)
@@ -1036,6 +1043,62 @@ private struct EBookPlatformPage: UIViewRepresentable {
             self.press = nil
             guard press.dragging || press.word != nil else { return }
             page.onPadSelectionEnd?(cancelled, press.fromPencil)
+        }
+    }
+}
+#endif
+
+#if os(macOS)
+/// Both readers use the same language-action slot and markup palette.
+struct ReaderSelectionButtons: View {
+    let canMark: Bool
+    var selectedColor: ReaderTextMark.Color?
+    var underlined = false
+    var paletteName: (ReaderTextMark.Color) -> String = { $0.name }
+    let apply: (ReaderTextMark.Color?) -> Void
+    let copy: () -> Void
+    let lookup: (() -> Void)?
+    let translate: (() -> Void)?
+
+    var body: some View {
+        Group {
+            if canMark {
+                ForEach(ReaderTextMark.Color.allCases) { color in
+                    let name = Text(paletteName(color))
+                    let selected = color == selectedColor
+                    Button {
+                        apply(color)
+                    } label: {
+                        Circle().fill(Color(cgColor: color.epubColor().systemColor))
+                            .frame(width: 15, height: 15)
+                            .overlay {
+                                if selected {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.black)
+                                }
+                            }
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(name)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .help(name)
+                }
+                Button("Underline", systemImage: "underline") {
+                    apply(nil)
+                }
+                .foregroundStyle(underlined ? Color.accentColor : Color.primary)
+                .help("Underline")
+                Divider().frame(height: 18)
+            }
+            Button("Copy Selection", systemImage: "document.on.document", action: copy)
+                .help("Copy Selection")
+            if let lookup {
+                Button("Look Up", systemImage: "book", action: lookup).help("Look Up")
+            } else if let translate {
+                Button("Translate Selection", systemImage: "translate", action: translate).help("Translate Selection")
+            }
         }
     }
 }
