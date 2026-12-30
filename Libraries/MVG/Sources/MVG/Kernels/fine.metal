@@ -291,6 +291,9 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                     // Resolve exact ties explicitly before UNORM conversion.
                     if (fract(units) == 0.5f) coverage = rint(units) / 255.0f;
                 }
+                // Integer endpoints are nudged inward by path_tiling. Restore
+                // half coverage before premultiplication, without rounding RGB.
+                if (!wide && fg.a == 1.0f && abs(coverage - 0.5f) <= 2e-6f) coverage = 0.5f;
                 float4 fg_i = fg * coverage;
                 rgba[i] = (rgba[i] * (1.0f - fg_i.a)) + fg_i;
             }
@@ -350,7 +353,11 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                         source = select(source, aligned, abs(source - aligned) <= 2e-6f);
                     }
                 }
-                float4 fg = source * area[i] * end_clip.alpha;
+                // A clip ending on an integer pixel boundary can carry the
+                // same inward bias. Do not knock a half-covered edge below its tie.
+                float clipArea = area[i];
+                if (!wide && source.a == 0.5f && clipArea >= 1.0f - 2e-6f) clipArea = 1.0f;
+                float4 fg = source * clipArea * end_clip.alpha;
                 // 处理特殊的亮度蒙版混合模式。
                 if (end_clip.blend == LUMINANCE_MASK_LAYER) {
                     if (area[i] == 0.0) {
@@ -964,6 +971,7 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
     long area[PIXELS_PER_THREAD];
     uint crossing = 0, spanning = 0, paired = 0;
     float4 cuts = float4(1.0f);
+    uint4 cutCount = 0;
     // With at most one nonconstant contribution, winding spans only
     // adjacent integers and folding the signed integral is exact.
     uint partial = 0, multiple = 0;
@@ -1016,6 +1024,7 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
             float4 left = xy.x + float4(0, 1, 2, 3);
             bool4 spans = (min(segment.point0.x, segment.point1.x) <= left)
                         & (max(segment.point0.x, segment.point1.x) >= left + 1.0f - 1e-6f);
+            cutCount = select(cutCount, select(cutCount + 1u, uint4(1u), y < cuts), spans & (y <= cuts));
             cuts = select(cuts, min(cuts, float4(y)), spans);
         }
         // 处理与瓦片左边缘相交的线段的特殊情况。
@@ -1041,10 +1050,12 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
             if (value > unit) value = 2 * unit - value;
         }
         float coverage = saturate(abs(float(value)) / float(unit));
-        if (outline && (crossing & (1u << i))) {
+        // Retraced horizontal strokes can cover the same half-row twice
+        // without any sloped or vertical edge inside this pixel.
+        if (outline && (crossing & (1u << i) || cutCount[i] > 1u)) {
             float2 pixel = xy + float2(float(i), 0);
             if (cuts[i] < 1.0f) {
-                coverage = folded_coverage(fill, pixel, cuts[i], segments, value, coverage, false);
+                coverage = folded_coverage(fill, pixel, cuts[i], segments, value, coverage, cutCount[i] > 1u);
             } else if (paired & (1u << i)) {
                 coverage = paired_coverage(fill, pixel, segments, value, coverage);
             }

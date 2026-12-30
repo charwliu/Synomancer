@@ -23,7 +23,11 @@ private struct Vertex {
     var angle: Double {
         guard let a = incoming else { return outgoing ?? 0 }
         guard let b = outgoing else { return a }
-        return a + atan2(sin(b - a), cos(b - a)) / 2
+        let turn = atan2(sin(b - a), cos(b - a))
+        // Opposite tangents have two bisectors. Choose the same side of
+        // the outgoing tangent regardless of the atan2 branch cut.
+        if abs(abs(turn) - .pi) <= 4 * Double.pi.ulp { return b + .pi / 2 }
+        return a + turn / 2
     }
 }
 
@@ -74,12 +78,19 @@ extension SceneBuilder {
         let pen = try transform == .identity ? nil : MarkerPen(transform)
         var vertices: [Vertex] = []
         var firstSubpath = true
+        var closed = false
         func flush(finalSubpath: Bool = false) throws {
             guard !vertices.isEmpty else { return }
             var direction: Double?
             for i in vertices.indices.reversed() {
                 direction = vertices[i].outgoing ?? direction
                 vertices[i].outgoing = direction
+            }
+            // Only closepath joins the endpoint directions. Keep both
+            // placements and their original start/mid/end roles.
+            if closed {
+                vertices[0].incoming = vertices.reversed().lazy.compactMap(\.incoming).first
+                vertices[vertices.count - 1].outgoing = vertices[0].outgoing
             }
             direction = nil
             for i in vertices.indices {
@@ -103,17 +114,20 @@ extension SceneBuilder {
             if i.isMultiple(of: 512) { try Task.checkCancellation() }
             if case .move(let p) = element {
                 try flush()
+                closed = false
                 vertices.append(Vertex(point: p))
                 continue
             }
             guard let start = vertices.last?.point, let first = vertices.first else { continue }
             let end: Point2D, controls: [Point2D]
+            closed = false
             switch element {
             case .move: continue
             case .line(let p): end = p; controls = []
             case .quad(let c, let p): end = p; controls = [c]
             case .cubic(let a, let b, let p): end = p; controls = [a, b]
             case .close:
+                closed = true
                 // The last Bézier on a rounded basic shape already closes
                 // its equivalent path. The bookkeeping close adds no vertex.
                 if generatedShape && start == first.point { continue }

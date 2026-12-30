@@ -1442,7 +1442,12 @@ final class EffectTests: XCTestCase {
             return nil
         }
         XCTAssertEqual(maps.map(\.tx), [10, 30, 30, 10, 100])
-        XCTAssertEqual(maps.first?.a, -2)
+        // The closing tangent is -135°, the opening one 0°. Reverse only the start.
+        for (index, sign) in [(0, -1.0), (3, 1.0)] {
+            let map = try XCTUnwrap(maps.dropFirst(index).first)
+            XCTAssertEqual(map.a, sign * sqrt(2 - sqrt(2.0)), accuracy: 1e-9)
+            XCTAssertEqual(map.b, -sign * sqrt(2 + sqrt(2.0)), accuracy: 1e-9)
+        }
         XCTAssertEqual(try XCTUnwrap(maps.dropFirst().first).b, sqrt(2), accuracy: 1e-9)
         let colors = result.commands.compactMap { op -> SIMD4<Double>? in
             if case .path(_, let p, _) = op, case .color(let v) = p.fill { return v.channels }
@@ -2130,5 +2135,34 @@ extension EffectTests {
         // The shear maps the two tangents to 0 and 45 degrees.
         XCTAssertEqual(2 * mid.a + mid.b, 4 * cos(Double.pi / 8), accuracy: 1e-12)
         XCTAssertEqual(mid.b, 4 * sin(Double.pi / 8), accuracy: 1e-12)
+    }
+}
+
+extension EffectTests {
+    func testClosedMarkerDirectionsAndCoincidentOpenEndpoints() throws {
+        let result = try scene("""
+        <marker id="m" orient="auto"><rect width="2" height="1"/></marker>
+        <g marker-start="url(#m)" marker-end="url(#m)" fill="none">
+          <path d="M10 10v10z"/>
+          <path d="M30 10h-10z"/>
+          <path d="M30 30v-10z"/>
+          <path d="M10 30h10z"/>
+          <path d="M50 10v10V10"/>
+        </g>
+        """)
+        let maps = result.commands.compactMap { command -> Affine2D? in
+            guard case .push(let key, let transform) = command, key.node == "marker-placement" else { return nil }
+            return transform
+        }
+        // The four closed returns use the same turn convention. The open segment pair
+        // keeps opposite end tangents even though both points coincide.
+        let expected: [(Double, Double)] = [
+            (-1, 0), (-1, 0), (0, -1), (0, -1), (1, 0), (1, 0), (0, 1), (0, 1), (0, 1), (0, -1)
+        ]
+        XCTAssertEqual(maps.count, expected.count)
+        for (map, direction) in zip(maps, expected) {
+            XCTAssertEqual(map.a, direction.0, accuracy: 1e-12)
+            XCTAssertEqual(map.b, direction.1, accuracy: 1e-12)
+        }
     }
 }

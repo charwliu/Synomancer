@@ -5211,3 +5211,34 @@ extension ResvgSuiteTests {
         }
     }
 }
+
+extension ResvgSuiteTests {
+    func testClosedMarkerPixels() async throws {
+        // At the top of a diamond the bisector points left. The start
+        // reverses it. At the top of a down-and-back path it points left too.
+        let xml = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">
+          <marker id="m" orient="auto-start-reverse" overflow="visible">
+            <rect width="8" height="4" fill="lime" fill-opacity=".8"/>
+          </marker>
+          <path d="M12 8l-8 8 8 8 8 -8z" fill="none" marker-start="url(#m)"/>
+          <path d="M36 8l-8 8 8 8 8 -8z" fill="none" marker-end="url(#m)"/>
+          <path d="M56 8v12z" fill="none" marker-end="url(#m)"/>
+        </svg>
+        """
+        let scene = try SVGDocument(data: Data(xml.utf8), source: "closed.svg", limits: SVGLimits()).scene()
+        var stage = "record"
+        let pixels = try await metalPixels(scene, width: 64, height: 32, renderer: MVGRenderer(), stage: &stage)
+        var expected = [UInt8](repeating: 0, count: 64 * 32 * 4)
+        for (left, top) in [(12, 8), (28, 4), (48, 4)] {
+            for y in top..<(top + 4) {
+                for x in left..<(left + 8) {
+                    let i = (64 * y + x) * 4
+                    expected[i + 1] = 204
+                    expected[i + 3] = 204
+                }
+            }
+        }
+        XCTAssertTrue(pixels.elementsEqual(expected))
+    }
+}

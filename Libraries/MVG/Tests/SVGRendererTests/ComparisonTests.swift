@@ -12360,3 +12360,47 @@ func porterDuffWeights(_ op: String, _ a: Double, _ b: Double) -> (Double, Doubl
     default: preconditionFailure("unexpected test operator")
     }
 }
+
+extension ComparisonTests {
+    func testMarkerHalfPixelCoverage() async throws {
+        let drawing = try scene("""
+        <svg width="272" height="176">
+          <marker id="triangle" markerWidth="100" markerHeight="100">
+            <path d="M0 0L200 200V250H0Z" fill="green"/>
+          </marker>
+          <marker id="square" markerWidth="10" markerHeight="10">
+            <rect width="50" height="55" fill="blue"/>
+          </marker>
+          <path d="M100 0L125 25" fill="none" marker-end="url(#triangle)"/>
+          <path d="M150 140H250" stroke="black" marker-end="url(#square)"/>
+          <polygon points="10,160 50,160 100,160" stroke="black" marker-start="url(#square)"/>
+        </svg>
+        """)
+        let regions = try [PixelRegion(x: 149, y: 49, width: 104, height: 98),
+                           PixelRegion(x: 3, y: 151, width: 108, height: 21)]
+        let actual = try await compare(drawing, label: "marker-half-pixel", replayRegions: regions)
+        var expected = [UInt8](repeating: 0, count: 272 * 176 * 4)
+        for row in 0..<100 {
+            for col in 0...row {
+                let i = ((25 + row) * 272 + 125 + col) * 4
+                expected[i + 1] = col == row ? 64 : 128
+                expected[i + 3] = col == row ? 128 : 255
+            }
+        }
+        // A horizontal stroke centered on an integer covers two half rows.
+        // Traversing it back to the start does not double that coverage.
+        for (left, right, y, marker) in [(150, 250, 140, 250), (10, 100, 160, 10)] {
+            for row in (y - 1)...y {
+                for x in left..<right { expected[(row * 272 + x) * 4 + 3] = 128 }
+            }
+            for row in y..<(y + 10) {
+                for x in marker..<(marker + 10) {
+                    let i = (row * 272 + x) * 4
+                    expected[i + 2] = 255
+                    expected[i + 3] = 255
+                }
+            }
+        }
+        XCTAssertTrue(actual.elementsEqual(expected))
+    }
+}
