@@ -66,6 +66,7 @@ for filelist in sys.argv[2:]:
     )
     if missing:
         sys.exit(f"Missing Reader sources in {filelist}: {', '.join(sorted(missing))}")
+    reader = False
     viewer = False
     metal_pages = False
     errors = []
@@ -79,10 +80,14 @@ for filelist in sys.argv[2:]:
             install = re.search(r"^\s*PDFMetalDocument\.installPageDrawing\(\)", source, re.M)
             launch = re.search(r"^\s*SynomancerApp\.main\(\)", source, re.M)
             metal_pages = bool(install and launch and install.start() < launch.start())
-        if path.name == "ReaderBookView.swift" and re.search(r"\bPDFViewer\s*\(", source):
-            viewer = True
+        if path.name == "ReaderBookView.swift" and re.search(r"\bReaderPDFView\s*\(", source):
+            reader = True
+        if path.name == "ReaderPDFNavigation.swift" and re.search(r"class\s+ReaderPDFNavigationView\s*:\s*PDFView\b", source):
+            viewer = bool(re.search(r"\bimport\s+PDFViewer\b", source))
+    if not reader:
+        errors.append(f"Classic ReaderPDFView entry point missing in {filelist}")
     if not viewer:
-        errors.append(f"Independent reader entry point missing in {filelist}")
+        errors.append(f"Native PDFViewer navigation view missing in {filelist}")
     if not metal_pages:
         errors.append(f"Metal PDF page drawing missing before app launch in {filelist}")
     if errors:

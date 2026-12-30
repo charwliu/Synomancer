@@ -729,7 +729,6 @@ struct ReaderPDFView: View {
     @AppStorage("reader.pdf.pinsToolbar") private var pinsToolbar = true
     #endif
     #if canImport(PDFViewer)
-    @AppStorage("reader.pdf.openIndependentCopy") private var openIndependentCopy = true
     @State private var independentCopy: IndependentCopy?
 
     private struct IndependentCopy: Identifiable {
@@ -739,8 +738,6 @@ struct ReaderPDFView: View {
     }
 
     @ViewBuilder private var independentEditorButton: some View {
-        Toggle("Open PDFs in the Independent Viewer", isOn: $openIndependentCopy)
-            .help("Opens the selected revision next time. Bookmarks and progress follow the original pages. Library annotations are included when supported.")
         Button("Edit File Copy in Independent PDF Viewer") {
             if let url = document?.documentURL {
                 independentCopy = IndependentCopy(source: url, page: pageIndex + 1)
@@ -780,6 +777,8 @@ struct ReaderPDFView: View {
     @State private var searchHistory: [String] = []
     @State private var pendingSearchTerm: String?
     @State private var commandOwner = UUID()
+    @Environment(\.readerPDFTabID) private var tabID
+    @Environment(\.readerSavedPDF) private var savedPDF
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     @State private var pdfSaveRequest: PDFSaveRequest?
@@ -1204,6 +1203,27 @@ struct ReaderPDFView: View {
     private struct PDFSaveRequest {
         let id = UUID()
         let destination: URL?
+        var completion: CheckedContinuation<Bool, Never>?
+    }
+
+    private func finishPDFSave(_ success: Bool) {
+        let completion = pdfSaveRequest?.completion
+        pdfSaveRequest = nil
+        completion?.resume(returning: success)
+    }
+
+    private var canWritePDF: Bool {
+        document != nil && !locked && ReaderPDFEditing.allowsFormSaving(protection)
+            && canStartPDFExport && pdfSaveRequest == nil && !savingFile && pendingEdit == nil
+    }
+
+    private func saveBeforeClosing() async -> Bool {
+        guard canWritePDF, !editorBusy else { return false }
+        guard pdfModified else { return true }
+        operationError = nil
+        return await withCheckedContinuation { completion in
+            pdfSaveRequest = PDFSaveRequest(destination: nil, completion: completion)
+        }
     }
 
     private var pendingPDFDraft: Bool {
@@ -1231,15 +1251,14 @@ struct ReaderPDFView: View {
     }
 
     private func requestPDFSave(asCopy: Bool) {
-        guard pdfSaveRequest == nil, !savingFile else { return }
+        guard canWritePDF else { return }
         var destination: URL?
         if asCopy {
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
             panel.nameFieldStringValue = String(book.title.prefix(100)).replacingOccurrences(of: "/", with: "–") + ".pdf"
             guard panel.runModal() == .OK, let url = panel.url else { return }
-            if let owner = ReaderLibraryPresentation.existingReader(ReaderWindow.fileID(url))?.windowSlot.owner,
-               owner !== pdfView.window {
+            if ReaderLibraryPresentation.existingReader(ReaderWindow.fileID(url)) != nil {
                 operationError = String(appLocalized: "The destination PDF is already open.")
                 return
             }
@@ -1253,7 +1272,7 @@ struct ReaderPDFView: View {
     // write. Resume when those transactions finish, never on a fixed delay.
     private func continuePDFSave() {
         guard let request = pdfSaveRequest, readyPDFSave?.request == request.id else { return }
-        guard operationError == nil, pendingEdit == nil, let document else { pdfSaveRequest = nil; return }
+        guard operationError == nil, pendingEdit == nil, let document else { finishPDFSave(false); return }
         if editsBodyText, bodyTextDraft != nil { finishBodyText(save: true) }
         guard readyPDFSave != nil else { return }
         if textBoxDraft != nil { finishInlineTextEdit(save: true) }
@@ -1262,10 +1281,11 @@ struct ReaderPDFView: View {
         guard readyPDFSave != nil else { return }
         if pageContentTool == .link && pendingPDFDraft { commitPageLinkDestination() }
         guard readyPDFSave != nil else { return }
-        guard operationError == nil, !pendingPDFDraft else { pdfSaveRequest = nil; return }
+        guard operationError == nil, !pendingPDFDraft else { finishPDFSave(false); return }
         finishFormEditing()
         if canSaveForm && pdfView.hasChangedFormFields {
             performEdit(nil)
+            if readyPDFSave != nil { finishPDFSave(false) }
             return
         }
         let change = pdfChangeNumber
@@ -1273,7 +1293,11 @@ struct ReaderPDFView: View {
         let window = pdfView.window
         savingFile = true
         Task {
-            defer { pdfSaveRequest = nil; savingFile = false }
+            var succeeded = false
+            defer {
+                savingFile = false
+                finishPDFSave(succeeded && !pdfModified)
+            }
             guard let bytes = await pdfCopyData(), self.document === document, change == pdfChangeNumber,
                   !revisionIsBusy, !writingMarks, !pendingPDFDraft else {
                 if operationError == nil { operationError = ReaderFailure.pdfRevisionChanged.localizedDescription }
@@ -1281,18 +1305,47 @@ struct ReaderPDFView: View {
             }
             do {
                 let url = try await library.saveReadingPDF(bytes, book: book, revisionID: expected,
-                                                           pageCount: document.pageCount, destination: request.destination)
+                                                           pageCount: document.pageCount, destination: request.destination,
+                                                           copyOnly: request.destination != nil)
                 savedPDFChangeNumber = change
                 if !pdfView.hasChangedFormFields { formModified = false }
-                if let url, change == pdfChangeNumber, !pendingPDFDraft,
-                   window === pdfView.window,
-                   ReaderLibraryPresentation.open(url, using: openWindow) {
-                    window?.performClose(nil)
+                succeeded = true
+                if let url, change == pdfChangeNumber, !pendingPDFDraft, window === pdfView.window {
+                    if tabID != nil { savedPDF(url, commandOwner) }
+                    else { _ = ReaderLibraryPresentation.open(url, using: openWindow) }
                 }
             } catch { operationError = error.localizedDescription }
         }
     }
     #endif
+
+    private var editorBusy: Bool {
+        #if os(macOS)
+        if savingFile || pdfSaveRequest != nil { return true }
+        #endif
+        return revisionIsBusy || writingMarks || !canStartPDFExport
+    }
+
+    private var editors: [ReaderPDFEditorHandle] {
+        guard let tabID else { return [] }
+        #if os(macOS)
+        let modified = pdfModified
+        let canSave = canWritePDF && !editorBusy && modified
+        let save: @MainActor () async -> Bool = { await saveBeforeClosing() }
+        let canClose: @MainActor (Bool) -> Bool = { discard in
+            !editorBusy && (discard || !pdfModified)
+        }
+        #else
+        // The iPad reader commits annotations and revisions through the library.
+        let modified = false
+        let canSave = false
+        let save: @MainActor () async -> Bool = { false }
+        let canClose: @MainActor (Bool) -> Bool = { _ in !editorBusy }
+        #endif
+        return [.init(tab: tabID, comparison: pane?.side == .comparison, revision: commandOwner,
+                      modified: modified, busy: editorBusy, canSave: canSave, canClose: canClose,
+                      save: save, saveBeforeQuit: save, canQuitWithoutSaving: { canClose(true) })]
+    }
 
     private var canSaveForm: Bool {
         !locked && hasForms && document?.allowsFormFieldEntry == true && ReaderPDFEditing.allowsFormSaving(protection)
@@ -1323,7 +1376,7 @@ struct ReaderPDFView: View {
         #if os(macOS)
         actions.desktop = desktopCommands
         actions.modifiedPDF = pdfModified
-        if !exportOriginalOnly, canStartPDFExport, pdfSaveRequest == nil, !savingFile, pendingEdit == nil {
+        if canWritePDF {
             if pdfModified || canSaveForm { actions.savePDF = { requestPDFSave(asCopy: false) } }
             actions.savePDFAs = { requestPDFSave(asCopy: true) }
         }
@@ -1706,6 +1759,7 @@ struct ReaderPDFView: View {
         }
         #endif
         .preference(key: ReaderBookCommandsPreference.self, value: bookCommands)
+        .preference(key: ReaderPDFEditorsPreference.self, value: editors)
         #if os(macOS)
         .onReceive(NotificationCenter.default.publisher(for: ReaderPDFNavigationView.formChanged, object: pdfView)) { _ in
             formModified = true
@@ -2088,6 +2142,7 @@ struct ReaderPDFView: View {
         }
         .onDisappear {
             #if os(macOS)
+            if !savingFile, pdfSaveRequest != nil { finishPDFSave(false) }
             clearRevisionPreview()
             clearPageImageDrag()
             panZoom.close()
@@ -2156,21 +2211,6 @@ struct ReaderPDFView: View {
 
     private var pdfSurface: some View {
         let surface = platformPDFView
-            #if canImport(PDFViewer)
-            .onAppear { pdfView.usesPDFReplay = true }
-            .overlay {
-                if let document, !locked {
-                    ReaderPDFReplay(reader: pdfView, source: document.documentURL, marks: { page in
-                        #if os(macOS)
-                        pdfView.screenAnnotations(on: page)
-                        #else
-                        pdfView.artwork.visible(on: page)
-                        #endif
-                    })
-                        .id(ObjectIdentifier(document))
-                }
-            }
-            #endif
             #if os(macOS)
             .modifier(ReaderPageArrowKeys(enabled: canFocusPageArrows, spaceTurnsRight: true,
                                           includesVerticalKeys: true,

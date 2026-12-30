@@ -126,14 +126,10 @@ struct ReaderBookView: View {
     @State private var loadedRevision: UUID?
     @State private var loadID = UUID()
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.saveReaderNoteExcerpt) private var saveReaderNoteExcerpt
     @AppStorage("reader.pdf.independentDisplayMode") private var pdfMode = PDFDisplayMode.singlePageContinuous
     @AppStorage("reader.pdf.showsFirstPageAlone") private var pdfCover = false
-    @Environment(\.readerSavedPDF) private var savedPDF
-    @Environment(\.readerPDFPane) private var pdfPane
-    @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
-    @State private var independentBook: ReaderBook?
-    @State private var independentPages: ReaderPDFPageOrder?
+    @State private var previewBook: ReaderBook?
+    @State private var previewPages: ReaderPDFPageOrder?
     @State private var showPDFBookmarks = false
     @State private var readingLease: ReaderReadingLease?
 
@@ -164,34 +160,19 @@ struct ReaderBookView: View {
         return request.payload.location
     }
 
-    private func independentIndex(_ location: ReaderLocation?) -> Int? {
+    private func previewPageIndex(_ location: ReaderLocation?) -> Int? {
         guard let location else { return nil }
-        if let independentPages { return independentPages.index(for: location) }
+        if let previewPages { return previewPages.index(for: location) }
         return ReaderPDFAnchor.pageID(for: location).flatMap(ReaderPDFAnchor.originalIndex(of:))
     }
 
-    private func excerptHandler(book: ReaderBook, file: URL) -> PDFViewer.Excerpt? {
-        guard isActive, translationSource == nil, direct == nil, let saveReaderNoteExcerpt else { return nil }
-        let session = loadID
-        let store = library
-        let account = cloud.libraryRevision
-        return { document, selection, pages, inbox in
-            let draft = try await store.independentPDFExcerpt(book: book, original: file, live: document,
-                                                             selection: selection, sourcePages: pages)
-            try Task.checkCancellation()
-            guard session == loadID, account == cloud.libraryRevision, independentBook?.generation == book.generation,
-                  independentBook?.pdfRevisionID == book.pdfRevisionID else { throw ReaderFailure.pdfRevisionChanged }
-            saveReaderNoteExcerpt((draft, nil, inbox))
-        }
-    }
-
-    private var independentNavigation: PDFViewerNavigation {
+    private var previewNavigation: PDFViewerNavigation {
         let resume = pendingResume?.request
         let destination = resume?.location ?? jump?.location
-        let target = independentIndex(destination)
-        let opening = handoffStart ?? initialLocation ?? independentBook?.location
+        let target = previewPageIndex(destination)
+        let opening = handoffStart ?? initialLocation ?? previewBook?.location
         func point(_ location: ReaderLocation?) -> CGPoint? {
-            guard independentIndex(location) != nil, let value = location?.pdfPagePoint,
+            guard previewPageIndex(location) != nil, let value = location?.pdfPagePoint,
                   (0...4).contains(value.displayBox), value.x.isFinite, value.y.isFinite else { return nil }
             return CGPoint(x: value.x, y: value.y)
         }
@@ -199,19 +180,19 @@ struct ReaderBookView: View {
         return PDFViewerNavigation(request: resume?.id.uuidString ?? jump?.id, page: target.map { $0 + 1 },
                                    initialPoint: point(opening), targetPoint: point(destination),
                                    bookmarks: { showPDFBookmarks = true }) { page, count, user, request, visible in
-            guard session == loadID, let opened = independentBook else { return }
+            guard session == loadID, let opened = previewBook else { return }
             if request != nil, request == jump?.id { jump = nil }
             let active = opened.pdfRevisionID == book?.pdfRevisionID
             guard active, let page, page > 0, page <= count,
-                  independentPages == nil || independentPages?.ids.count == count else {
+                  previewPages == nil || previewPages?.ids.count == count else {
                 if let request, request == resume?.id.uuidString, let resume { didResumePosition(resume.id, nil, false) }
                 if request == nil || !active { lastPosition = nil }
                 return
             }
-            let id = independentPages?.ids[page - 1] ?? ReaderPDFAnchor.originalID(at: page - 1)
+            let id = previewPages?.ids[page - 1] ?? ReaderPDFAnchor.originalID(at: page - 1)
             let saved = request == nil ? opening : destination
             let anchor = visible.map { value -> ReaderPDFPagePoint in
-                if let previous = saved?.pdfPagePoint, independentIndex(saved) == page - 1,
+                if let previous = saved?.pdfPagePoint, previewPageIndex(saved) == page - 1,
                    point(saved) == value { return previous }
                 // PDFDisplayBox.cropBox is persisted as 1 in the library schema.
                 return .init(x: value.x, y: value.y, displayBox: 1)
@@ -227,70 +208,19 @@ struct ReaderBookView: View {
         }
     }
 
-    private func savingPDF(_ viewer: PDFViewer, book: ReaderBook, store: ReaderLibrary) -> PDFViewer {
-        let name = String(book.title.prefix(100)).replacingOccurrences(of: "/", with: "–")
-        #if os(macOS)
-        return viewer.savingAs(name: name, choose: {
-            let panel = NSSavePanel()
-            panel.allowedContentTypes = [.pdf]
-            panel.nameFieldStringValue = name + ".pdf"
-            guard panel.runModal() == .OK, let url = panel.url else { return nil }
-            if ReaderLibraryPresentation.existingReader(ReaderWindow.fileID(url)) != nil {
-                throw CocoaError(.fileWriteFileExists, userInfo: [
-                    NSLocalizedDescriptionKey: String(appLocalized: "The destination PDF is already open.")
-                ])
-            }
-            return url
-        }, write: { url, data, count in
-            _ = try await store.saveReadingPDF(data, book: book, revisionID: book.pdfRevisionID,
-                                              pageCount: count, destination: url, copyOnly: true)
-        }, opened: savedPDF)
-        #else
-        return viewer.savingAs(name: name, opened: savedPDF)
-        #endif
-    }
-
-    @ViewBuilder private func pdfReader(file: URL, book: ReaderBook) -> some View {
-        // Library notifications may change the selected revision while a
-        // document is dirty. Keep reads and writes bound to the opened edition.
-        if let book = independentBook {
+    // The translation source is a read-only snapshot, never an editing session.
+    @ViewBuilder private func pdfSourcePreview(file: URL) -> some View {
+        if let book = previewBook {
             let location = handoffStart ?? initialLocation ?? book.location
-            let index = independentIndex(location) ?? independentPages.map {
+            let index = previewPageIndex(location) ?? previewPages.map {
                 ReaderPDFAnchor.nearbyIndex(in: $0.ids, location: location)
             } ?? 0
             let store = library
-            let preview = translationSource != nil
             let access = PDFViewerFileAccess(snapshot: {
-                if preview {
-                    let (bytes, prefix) = try await store.independentPDFEdition(book: book, original: file)
-                    return .init(data: bytes, prefix: prefix, diskLength: bytes.count, readOnly: true, write: nil)
-                }
-                let snapshot = try await store.independentPDFSnapshot(book: book, original: file)
-                guard let state = snapshot.state else {
-                    return .init(data: snapshot.data, prefix: snapshot.prefix, diskLength: snapshot.diskLength,
-                        warning: String(appLocalized: "Some library annotations could not be loaded. Save a copy to keep file edits.")
-                            + " [PDF-\((snapshot.issue ?? .projection).code)]",
-                        write: nil)
-                }
-                return .init(data: snapshot.data, prefix: snapshot.prefix, diskLength: snapshot.diskLength,
-                             synchronize: { data in
-                    let changes = try await store.updateLibraryAnnotations(from: data, book: book, original: file, state: state)
-                    if changes > 0 {
-                        await MainActor.run {
-                            NotificationCenter.default.post(name: .readerPDFEditsChanged, object: book.id)
-                            if !store.opensExternalFile {
-                                NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-                                ReaderCloudController.shared.requestSync()
-                            }
-                        }
-                    }
-                    return changes
-                }) { baseline, edited, pages in
-                    _ = try await store.saveReadingPDF(edited, book: book, revisionID: book.pdfRevisionID, pageCount: pages,
-                                                       replacing: baseline, annotations: state)
-                }
+                let (bytes, prefix) = try await store.independentPDFEdition(book: book, original: file)
+                return .init(data: bytes, prefix: prefix, diskLength: bytes.count, readOnly: true, write: nil)
             })
-            let viewer = PDFViewer(file: file, initialPage: index + 1, access: access, navigation: independentNavigation,
+            let viewer = PDFViewer(file: file, initialPage: index + 1, access: access, navigation: previewNavigation,
                       recognize: ReaderPDFRecognition.recognizeForViewer) { _ in
                 dismiss()
             }
@@ -299,24 +229,14 @@ struct ReaderBookView: View {
                     VStack(spacing: 8) {
                         Button("Add Bookmark") { addBookmark() }
                             .disabled(lastPosition == nil || changingBookmark)
-                        bookmarkPanel.content(pageOrder: independentPages?.indices)
+                        bookmarkPanel.content(pageOrder: previewPages?.indices)
                     }.padding(.top, 8)
                 }
                 .selectingWords(ReaderPDFWordSelection.fragments)
-                .savingExcerpts(excerptHandler(book: book, file: file))
-            let configured = preview ? viewer : savingPDF(viewer, book: book, store: store).paragraphEditor(ReaderPDFBodyText.inlineTarget)
-                .annotationParagraphs(ReaderPDFBodyText.markupParagraphs)
-                .readerWorkspace { ReaderPDFWorkspace(content: $0, book: book, external: store.opensExternalFile) }
-                .hostedInTab(
-                menu: comparisonMenu, comparison: pdfPane?.synchronization, focused: isActive)
             #if os(macOS)
-            let narrated = ReaderNarratedPDF(viewer: configured.printCommand(\.readerPrint, active: isActive))
+            let narrated = ReaderNarratedPDF(viewer: viewer.printCommand(\.readerPrint, active: isActive))
             #else
-            let narrated = ReaderNarratedPDF(viewer: configured.leadingControl {
-                if !preview, let tabBar, controls?.hidden != true, !tabBar.showsLibraryTab {
-                    ReaderPublicationExitButton(tabBar: tabBar)
-                }
-            })
+            let narrated = ReaderNarratedPDF(viewer: viewer)
             #endif
             narrated.id(book.generation)
             .sheet(isPresented: $showPDFBookmarks) {
@@ -326,7 +246,7 @@ struct ReaderBookView: View {
                         Spacer()
                         Button("Done") { showPDFBookmarks = false }
                     }
-                    bookmarkPanel.content(afterSelection: { showPDFBookmarks = false }, pageOrder: independentPages?.indices)
+                    bookmarkPanel.content(afterSelection: { showPDFBookmarks = false }, pageOrder: previewPages?.indices)
                 }.padding().frame(minWidth: 280, minHeight: 320)
             }
         }
@@ -336,7 +256,19 @@ struct ReaderBookView: View {
         VStack(spacing: 0) {
             if loadedRevision == cloud.libraryRevision, let book, let file {
                 if book.format == .pdf {
-                    pdfReader(file: file, book: book)
+                    if translationSource != nil {
+                        pdfSourcePreview(file: file)
+                    } else {
+                        ReaderPDFView(
+                            file: file, book: book, jump: jump, library: library,
+                            onLocation: updateLocation, initialLocation: handoffStart ?? initialLocation,
+                            bookmarkPanel: bookmarkPanel, readingLease: readingLease,
+                            resumeRequest: pendingResume?.request, onPositionRestored: didRestorePDFPosition,
+                            onResume: didResumePosition,
+                            onAddBookmark: { addBookmark(at: $0, chapterTitle: $1, renameAfterAdding: $2) }
+                        )
+                        .id(book.generation)
+                    }
                 } else {
                     let editionID = edition?.id
                     reflow(file: file, book: book, editionID: editionID)
@@ -432,7 +364,7 @@ struct ReaderBookView: View {
                             await load()
                             return
                         }
-                        if let opened = independentBook, opened.pdfRevisionID != state.book.pdfRevisionID {
+                        if book?.pdfRevisionID != state.book.pdfRevisionID {
                             lastPosition = nil
                         }
                         book = state.book
@@ -660,9 +592,9 @@ struct ReaderBookView: View {
                 }
                 guard isCurrentLoad() else { return }
             }
-            let independent = prepared.book.format == .pdf
+            let previewPDF = translationSource != nil && prepared.book.format == .pdf
             var revisionPages: [String]?
-            if independent, let id = prepared.book.pdfRevisionID {
+            if previewPDF, let id = prepared.book.pdfRevisionID {
                 guard let revision = try await resolvedLibrary.pdfRevision(id, for: prepared.book.id) else {
                     throw ReaderFailure.missingBook
                 }
@@ -684,8 +616,8 @@ struct ReaderBookView: View {
                 beginPositionBranch(.init(current: prepared.book.primaryPosition))
             }
             // The immutable page order belongs to the opened revision.
-            independentPages = revisionPages.map(ReaderPDFPageOrder.init)
-            independentBook = independent ? prepared.book : nil
+            previewPages = revisionPages.map(ReaderPDFPageOrder.init)
+            previewBook = previewPDF ? prepared.book : nil
             readingLease = prepared.lease
             edition = prepared.edition
             file = prepared.file
@@ -713,8 +645,8 @@ struct ReaderBookView: View {
     }
 
     private func closeReader() {
-        independentBook = nil
-        independentPages = nil
+        previewBook = nil
+        previewPages = nil
         showPDFBookmarks = false
         loadID = UUID()
         book = nil
