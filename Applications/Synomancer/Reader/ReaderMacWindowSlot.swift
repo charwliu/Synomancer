@@ -2,24 +2,76 @@
 import AppKit
 import SwiftUI
 
-/// Window dismissal and Quit must leave all panes mounted until the
-/// revision-checked tab action has saved or explicitly discarded the edits.
-struct ReaderPDFWindowProtection: ViewModifier {
-    enum State { case clean, modified, busy }
-    let state: State
-    let review: () -> Void
+/// SwiftUI dismissal actions close the window before an asynchronous PDF save
+/// can fail. Reuse the tab confirmation instead and retry only after validation.
+struct ReaderPDFWindowProtection: NSViewRepresentable {
+    let intercept: Bool
+    let request: (@escaping @MainActor () -> Void) -> Void
 
-    func body(content: Content) -> some View {
-        content.dismissalConfirmationDialog("Review PDF Before Closing", shouldPresent: state != .clean) {
-            // Every non-cancel action authorizes immediate dismissal, even
-            // if its asynchronous save later fails.
-            Button("Review PDF", role: .cancel, action: review)
-        } message: {
-            if state == .modified {
-                Text("Save the PDF or close its tab to discard changes before closing this window.")
-            } else {
-                Text("Finish the current PDF operation before closing.")
+    func makeNSView(context: Context) -> Attachment { Attachment() }
+
+    func updateNSView(_ view: Attachment, context: Context) {
+        view.request = intercept ? request : nil
+        view.updateDelegate()
+    }
+
+    static func dismantleNSView(_ view: Attachment, coordinator: ()) {
+        view.detach()
+        view.request = nil
+    }
+
+    final class Attachment: NSView {
+        var request: ((@escaping @MainActor () -> Void) -> Void)?
+        private let relay = CloseDelegate()
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            detach()
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            updateDelegate()
+        }
+
+        func updateDelegate() {
+            guard let window, request != nil else { detach(); return }
+            guard window.delegate !== relay else { return }
+            relay.original = window.delegate
+            relay.attachment = self
+            window.delegate = relay
+        }
+
+        func detach() {
+            if let window, window.delegate === relay { window.delegate = relay.original }
+        }
+    }
+
+    // Forward SwiftUI's other window callbacks, including restoration and sizing.
+    @MainActor private final class CloseDelegate: NSObject, NSWindowDelegate {
+        nonisolated(unsafe) weak var original: (any NSWindowDelegate)?
+        weak var attachment: Attachment?
+        private var approved = false
+
+        nonisolated override func responds(to selector: Selector!) -> Bool {
+            super.responds(to: selector) || original?.responds(to: selector) == true
+        }
+
+        nonisolated override func forwardingTarget(for selector: Selector!) -> Any? {
+            original
+        }
+
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            guard !approved, let request = attachment?.request else {
+                return original?.windowShouldClose?(sender) ?? true
             }
+            request { [weak self, weak sender] in
+                guard let self, let sender, self.attachment?.window === sender else { return }
+                self.approved = true
+                defer { self.approved = false }
+                sender.performClose(nil)
+            }
+            return false
         }
     }
 }

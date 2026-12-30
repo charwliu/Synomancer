@@ -15037,26 +15037,6 @@
         }
       }
     },
-    "Review PDF Before Closing" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "关闭前检查 PDF"
-          }
-        }
-      }
-    },
-    "Review PDF" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "检查 PDF"
-          }
-        }
-      }
-    },
     "Finish the current PDF operation or save a copy before quitting." : {
       "localizations" : {
         "zh-Hans" : {

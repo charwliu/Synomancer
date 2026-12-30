@@ -60,8 +60,7 @@ enum ReaderPDFQuit {
         pending = true
         let alert = NSAlert()
         guard editors.allSatisfy({ $0.canQuitWithoutSaving() }) else {
-            alert.messageText = String(appLocalized: "Review PDF Before Closing")
-            alert.informativeText = String(appLocalized: "Finish the current PDF operation or save a copy before quitting.")
+            alert.messageText = String(appLocalized: "Finish the current PDF operation or save a copy before quitting.")
             alert.runModal()
             pending = false
             return .terminateCancel
@@ -115,7 +114,7 @@ enum ReaderPDFQuit {
 #endif
 
 private struct ReaderPDFExit {
-    let tab: String
+    let tab: String?
     let comparison: Bool?
     let account: UUID
     let editors: [ReaderPDFEditorHandle]
@@ -629,7 +628,6 @@ struct ReaderLibraryView: View {
     #if os(macOS)
     @State private var failedSnapshotRevision: UUID?
     @State private var pdfWindowID = UUID()
-    @State private var pendingWindowSave: ReaderPDFEditorHandle?
 
     private var shouldCloseEmptyReader: Bool {
         guard isReadingWindow else { return false }
@@ -641,15 +639,17 @@ struct ReaderLibraryView: View {
     }
 
     private var pdfWindowProtection: ReaderPDFWindowProtection {
-        let editor = pdfEditors.first { !$0.canClose(false) }
-        let state: ReaderPDFWindowProtection.State = editor.map { $0.canClose(true) ? .modified : .busy } ?? .clean
-        return ReaderPDFWindowProtection(state: state) {
-            if let current = pdfEditors.first(where: { !$0.canClose(false) }) {
-                readingTabs.select(.book(current.tab))
-                if current.modified && current.canSave {
-                    pendingWindowSave = current
-                }
+        ReaderPDFWindowProtection(intercept: pdfEditors.contains { !$0.canClose(false) }) { close in
+            guard pendingPDFExit == nil else { return }
+            let current = pdfEditors
+            guard let editor = current.first(where: { !$0.canClose(false) }) else { close(); return }
+            readingTabs.select(.book(editor.tab))
+            guard current.allSatisfy({ $0.canClose(true) }) else {
+                error = String(appLocalized: "Finish the current PDF operation before closing.")
+                return
             }
+            pendingPDFExit = .init(tab: nil, comparison: nil, account: cloud.libraryRevision,
+                                   editors: current, finish: close)
         }
     }
 
@@ -714,10 +714,10 @@ struct ReaderLibraryView: View {
 
     private func finishPDFExit(_ request: ReaderPDFExit, saving: Bool) async {
         func valid(_ discard: Bool) -> Bool {
-            let current = editors(in: request.tab, comparison: request.comparison)
+            let current = request.tab.map { editors(in: $0, comparison: request.comparison) } ?? pdfEditors
             return cloud.libraryRevision == request.account && current.count == request.editors.count
                 && Set(current.map(\.revision)) == Set(request.editors.map(\.revision))
-                && request.editors.allSatisfy { $0.canClose(discard) }
+                && current.allSatisfy { $0.canClose(discard) }
         }
         guard valid(true) else { return }
         if saving {
@@ -766,18 +766,7 @@ struct ReaderLibraryView: View {
         libraryContent
             #if os(macOS)
             .modifier(EBookMediaWindow())
-            .modifier(pdfWindowProtection)
-            .confirmationDialog("Save changes before closing the PDF?",
-                                isPresented: Binding(get: { pendingWindowSave != nil }, set: { if !$0 { pendingWindowSave = nil } }),
-                                titleVisibility: .visible, presenting: pendingWindowSave) { editor in
-                Button("Save") {
-                    Task {
-                        guard pdfEditors.contains(editor) else { return }
-                        _ = await editor.saveBeforeQuit()
-                    }
-                }
-                Button("Cancel", role: .cancel) {}
-            }
+            .background(pdfWindowProtection.frame(width: 0, height: 0))
             .onChange(of: pdfEditors, initial: true) { _, editors in
                 ReaderPDFQuit.windows[pdfWindowID] = editors.isEmpty ? nil : editors
             }
