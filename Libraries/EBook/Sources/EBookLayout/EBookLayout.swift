@@ -720,6 +720,15 @@ public final class EBookLayout {
      * @brief 描述需叠加绘制在页面文本上的高亮或下划线标注。
      */
     public struct Highlight: Equatable {
+        fileprivate var usesLineBands: Bool
+
+        /// 朗读沿整行统一背景高度，保留临时蓝色，不参与批注命中。
+        public static func readingAloud(_ range: Range<Int>) -> Self {
+            var highlight = Self(markID: nil, range: range, color: .blue)
+            highlight.usesLineBands = true
+            return highlight
+        }
+
         package var ink: RGBColor {
             style == .underline ? LayoutDecoration.underlineInk : color.epubColor(alpha: 0.40)
         }
@@ -734,6 +743,7 @@ public final class EBookLayout {
         public init(markID: String?, range: Range<Int>, color: LayoutDecoration.Color,
                     style: LayoutDecoration.Style? = nil) {
             self.markID = markID
+            self.usesLineBands = markID != nil
             self.range = range
             self.color = color
             self.style = style
@@ -3455,7 +3465,7 @@ public final class EBookLayout {
                 }
             }
             for mark in highlights {
-                try overlay(mark.range, color: mark.ink, underline: mark.style == .underline, rounded: mark.markID != nil)
+                try overlay(mark.range, color: mark.ink, underline: mark.style == .underline, rounded: mark.usesLineBands)
             }
             if let selection { try overlay(selection, color: LayoutDecoration.selectionInk, underline: false, rounded: true) }
             if let rubyMatch {
@@ -3604,10 +3614,11 @@ public final class EBookLayout {
         }
         var highlightRects = [[Rect2D]]()
         for highlight in highlights {
-            if highlight.markID != nil, highlight.style != .underline {
+            if highlight.usesLineBands, highlight.style != .underline {
                 let bands = highlightBands(for: highlight.range, columns: page.columns, table: dedicated,
                                            viewport: tableViewport ?? dedicated?.viewport(at: 0))
-                let background = highlight.color.highlightBackground(theme: configuration.appearance.theme)
+                let background = highlight.markID == nil ? highlight.ink
+                    : highlight.color.highlightBackground(theme: configuration.appearance.theme)
                 for band in bands { try builder.fill(background, in: band) }
                 highlightRects.append(bands.map(\.rect))
                 continue

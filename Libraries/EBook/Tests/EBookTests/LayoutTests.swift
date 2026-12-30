@@ -6289,6 +6289,37 @@ extension LayoutTests {
         XCTAssertGreaterThan(bar.width, bar.height)
     }
 
+    func testReadAloudBandsAcrossMixedChineseAndNumbers() throws {
+        let book = try LayoutBook(["""
+        <p style="line-height: 1.6">他仍住在<span style="font-size: 80%"> 1958 </span>年花 $31,500 买下的房里。<br/>Next line</p>
+        """])
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+            configuration: .init(viewport: .init(width: 800, height: 300), appearance: .init(columns: .single)))
+        let text = layout.chapter.text.string as NSString
+        let sentence = 0..<NSMaxRange(text.range(of: "。"))
+        let bands = layout.highlightBands(for: sentence, onPage: 0)
+        XCTAssertEqual(bands.count, 1)
+        let first = try XCTUnwrap(bands.first).rect
+        for phrase in ["1958", "$31,500", "年花"] {
+            let match = text.range(of: phrase)
+            let range = match.location..<NSMaxRange(match)
+            let speech = EBookLayout.Highlight.readingAloud(range)
+            XCTAssertNil(speech.markID)
+            XCTAssertEqual(speech.color, .blue)
+            XCTAssertNotEqual(speech, .init(markID: nil, range: range, color: .blue))
+            let snapshot = try XCTUnwrap(EBookTextPageSnapshot(.init(layout: layout, index: 0, highlights: [speech])))
+            let box = try XCTUnwrap(snapshot.highlightBoxes.first?.first)
+            XCTAssertEqual(box.minY, first.minY, accuracy: 0.001)
+            XCTAssertEqual(box.maxY, first.maxY, accuracy: 0.001)
+            XCTAssertLessThan(box.width, first.width)
+        }
+        for range in [sentence, 0..<text.length] {
+            let page = EBookNativePage(layout: layout, index: 0, highlights: [.readingAloud(range)])
+            let snapshot = try XCTUnwrap(EBookTextPageSnapshot(page))
+            XCTAssertEqual(snapshot.highlightBoxes, [layout.highlightBands(for: range, onPage: 0).map(\.rect)])
+        }
+    }
+
     func testHighlightBandsRespectLinesAndMixedFonts() throws {
         let book = try LayoutBook(["""
         <p style="line-height: 1.6">Start <span style="font-size: 125%; font-family: monospace">Code</span> end<br/>Next line</p>

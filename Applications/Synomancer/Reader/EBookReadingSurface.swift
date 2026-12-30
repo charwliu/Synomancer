@@ -1290,7 +1290,7 @@ struct EBookReadingSurface: View {
         if let passage = speech.readingHighlight(for: session.speechID),
            passage.start.section == layout.chapter.spineIndex,
            passage.start.section == passage.end.section {
-            highlights.append(.init(markID: nil, range: passage.start.offset..<passage.end.offset, color: .blue))
+            highlights.append(.readingAloud(passage.start.offset..<passage.end.offset))
         }
         return (selection, highlights)
     }
