@@ -57,7 +57,7 @@
   },
   "filters-light-02-f.svg": {
     "category": "lighting",
-    "review": "四向光轴采样完全一致，斜向圆边 3424 点与双精度 RGBA 对照峰值相差一级。白色高光在白底上仍难辨，保留人工复核。",
+    "review": "四向光轴采样完全一致，斜向圆边 3424 点与双精度 RGBA 对照峰值相差一级。剔除箭头与外框后，4666 点白光预乘 RGB 均等于 Alpha，白底合成无对比度。固定 PNG 有 1055 个灰点，原页未满足可见弧线判据。",
     "verdict": "pending",
     "reviewedRGBA": [
       "2442f784f5c903922da1cb9a509df434e0c8765aff1648618b40fa47df411cad"

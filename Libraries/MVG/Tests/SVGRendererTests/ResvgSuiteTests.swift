@@ -2197,7 +2197,7 @@ extension ResvgSuiteTests {
         XCTAssertLessThanOrEqual(peak.max()!, 1)
     }
 
-    private func checkW3CDistantLights(_ pixels: [UInt8]) {
+    private func checkW3CDistantLights(_ pixels: [UInt8], renderer: MVGRenderer) async throws {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C lighting size") }
         // Work in a frame whose positive x axis faces the light. Integrate
         // the radius-40 disk across each pixel, away from the overlaid arrows.
@@ -2238,27 +2238,31 @@ extension ResvgSuiteTests {
         // Integrate a circular segment exactly over a unit pixel in quadrant I.
         func disk(_ x: Double, _ y: Double) -> Double {
             let left = abs(x) - 0.5, bottom = abs(y) - 0.5
+            guard left < 40, bottom < 40 else { return 0 }
             func edge(_ t: Double) -> Double { sqrt(max(0, 1600 - t * t)) }
             func integral(_ t: Double) -> Double { 0.5 * (t * edge(t) + 1600 * asin(t / 40)) }
             let a = min(left + 1, max(left, edge(bottom + 1)))
             let b = min(left + 1, max(left, edge(bottom)))
             return 5 * (a - left + integral(b) - integral(a) - bottom * (b - a))
         }
+        func intensity(_ x: Double, _ y: Double) -> Double {
+            var nx = 0.0, ny = 0.0
+            for d in [-1.0, 0.0, 1.0] {
+                let weight = d == 0 ? 0.5 : 0.25
+                nx += weight * (disk(x - 1, y + d) - disk(x + 1, y + d))
+                ny += weight * (disk(x + d, y - 1) - disk(x + d, y + 1))
+            }
+            let cosine = max(0, (nx + sqrt(3.0)) / (2 * sqrt(1 + nx * nx + ny * ny)))
+            return min(1, 100 * pow(cosine, 10))
+        }
         var diagonalPeak = [0, 0, 0, 0], samples = 0
         for i in -38..<38 {
             for j in -38..<38 {
                 let x = Double(i) + 0.5, y = Double(j) + 0.5
                 guard (1369..<1764).contains(x * x + y * y) else { continue }
-                var nx = 0.0, ny = 0.0
-                for d in [-1.0, 0.0, 1.0] {
-                    let weight = d == 0 ? 0.5 : 0.25
-                    nx += weight * (disk(x - 1, y + d) - disk(x + 1, y + d))
-                    ny += weight * (disk(x + d, y - 1) - disk(x + d, y + 1))
-                }
-                let cosine = max(0, (nx + sqrt(3.0)) / (2 * sqrt(1 + nx * nx + ny * ny)))
                 // The 3px black arrow shaft starts outside the disk and
                 // crosses its back edge. The arrowhead lies inside r=37.
-                let light = min(1, 100 * pow(cosine, 10))
+                let light = intensity(x, y)
                 let shaft = x < 0 ? min(1, max(0, 2 - abs(y))) : 0
                 let expected = Int((255 * (1 - shaft) * light).rounded())
                 let alpha = Int((255 * (shaft + (1 - shaft) * light)).rounded())
@@ -2278,6 +2282,56 @@ extension ResvgSuiteTests {
         XCTAssertLessThanOrEqual(diagonalPeak.max()!, 1)
         print("W3C distant lighting RGBA peak=\(peak)")
         XCTAssertEqual(peak, [0, 0, 0, 0])
+
+        // Without arrows, compare the complete annulus against the disk
+        // integral. A white specular map has premultiplied R=G=B=A, so
+        // ordinary source-over must erase all contrast on white.
+        var mattePeak = [0, 0, 0, 0]
+        for (background, color) in [("none", "white"), ("black", "white"),
+                                    ("white", "white"), ("white", "red")] {
+            var xml = """
+            <svg width="520" height="120">
+              <rect width="520" height="120" fill="\(background)"/>
+            """
+            for k in axes.indices {
+                xml += """
+                <filter id="f\(k)">
+                  <feSpecularLighting surfaceScale="5" specularConstant="100"
+                      specularExponent="10" lighting-color="\(color)">
+                    <feDistantLight azimuth="\(90 * k)" elevation="30"/>
+                  </feSpecularLighting>
+                </filter>
+                <circle transform="scale(4)" cx="\(20 + 30 * k)" cy="15" r="10" filter="url(#f\(k))"/>
+                """
+            }
+            let scene = try SVGDocument(data: Data((xml + "</svg>").utf8), source: "matte.svg", limits: SVGLimits()).scene()
+            var stage = ""
+            let result = try await metalPixels(scene, width: 520, height: 120, renderer: renderer, stage: &stage)
+            for i in -42..<42 {
+                for j in -42..<42 {
+                    let x = Double(i) + 0.5, y = Double(j) + 0.5
+                    guard (1369..<1764).contains(x * x + y * y) else { continue }
+                    let value = Int((255 * intensity(x, y)).rounded())
+                    let red = background == "white" ? 255 : value
+                    let green = color == "red" ? 255 - value : red
+                    let expected = [red, green, green, background == "none" ? value : 255]
+                    for (k, axis) in axes.enumerated() {
+                        let px = 80 + 120 * k + Int(floor(Double(axis.0) * x - Double(axis.1) * y))
+                        let py = 60 + Int(floor(Double(axis.1) * x + Double(axis.0) * y))
+                        let offset = 4 * (520 * py + px)
+                        for c in 0..<4 {
+                            let error = abs(Int(result[offset + c]) - expected[c])
+                            mattePeak[c] = max(mattePeak[c], error)
+                        }
+                        if background == "white" && color == "white" {
+                            XCTAssertTrue(result[offset..<(offset + 4)].allSatisfy { $0 == 255 })
+                        }
+                    }
+                }
+            }
+        }
+        print("W3C lighting matte RGBA peak=\(mattePeak)")
+        XCTAssertLessThanOrEqual(mattePeak.max()!, 1)
     }
 
     private func checkW3CTurbulenceOctaves(_ pixels: [UInt8]) {
@@ -4378,7 +4432,7 @@ extension ResvgSuiteTests {
                 }
             }
             if name == "painting-stroke-06-t.svg" { checkW3CDashCoverage(bytes) }
-            if name == "filters-light-02-f.svg" { checkW3CDistantLights(bytes) }
+            if name == "filters-light-02-f.svg" { try await checkW3CDistantLights(bytes, renderer: renderer) }
             if name == "filters-turb-01-f.svg" { checkW3CTurbulenceOctaves(bytes) }
             if name == "filters-turb-02-f.svg" { checkW3CTurbulenceSeeds(bytes) }
             if name == "filters-morph-01-f.svg" { checkW3CMorphology(bytes) }
