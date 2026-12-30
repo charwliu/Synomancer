@@ -12,12 +12,13 @@ import GraphicsCore
  *
  * @param raw 原始数值列表字符串。
  * @param limit 允许解析的最大数值个数，默认 `6`。
+ * @param allowPixels 仅元素平移分量可带紧邻数值的 px 单位。
  * @return 解析得到的双精度浮点数数组。
  * @throws SVGError.invalidGeometry 当包含非法数值或非法分隔符时抛出。
  * @throws SVGError.limitExceeded 当数值个数达到或超过 `limit` 时抛出。
  * @throws CancellationError 当当前并发任务被取消时抛出。
  */
-func svgNumbers(_ raw: String, limit: Int = 6) throws -> [Double] {
+func svgNumbers(_ raw: String, limit: Int = 6, allowPixels: Bool = false) throws -> [Double] {
     var parser = SVGPathParser(bytes: Array(raw.utf8))
     var values = [Double]()
     parser.whitespace()
@@ -25,6 +26,18 @@ func svgNumbers(_ raw: String, limit: Int = 6) throws -> [Double] {
         guard values.count < limit else { throw SVGError.limitExceeded }
         if values.count % 1024 == 0 { try Task.checkCancellation() }
         values.append(try parser.number())
+        // A CSS pixel is one local user unit. Preserve the original number
+        // scanner and require a separator after a dimension token.
+        if allowPixels, parser.next == 112 || parser.next == 80 {
+            parser.cursor += 1
+            guard parser.next == 120 || parser.next == 88 else { throw SVGError.invalidGeometry }
+            parser.cursor += 1
+            let end = parser.cursor
+            parser.whitespace()
+            guard end == parser.bytes.count || parser.cursor > end || parser.next == 44 else {
+                throw SVGError.invalidGeometry
+            }
+        }
         parser.whitespace()
     }
     return values
@@ -39,7 +52,7 @@ func svgNumbers(_ raw: String, limit: Int = 6) throws -> [Double] {
  * @throws SVGError.limitExceeded 当单次变换列表中的函数数量超过 4096 时抛出。
  * @throws CancellationError 当当前并发任务被取消时抛出。
  */
-func svgTransform(_ raw: String?, patternGrid: Bool = false) throws -> Affine2D {
+func svgTransform(_ raw: String?, patternGrid: Bool = false, pixelTranslation: Bool = false) throws -> Affine2D {
     guard let raw, raw != "none" else { return .identity }
     var result = Affine2D.identity
     var count = 0
@@ -59,7 +72,8 @@ func svgTransform(_ raw: String?, patternGrid: Bool = false) throws -> Affine2D 
             throw SVGError.invalidGeometry
         }
         let op = rest[..<start].trimmingCharacters(in: .whitespacesAndNewlines)
-        let v = try svgNumbers(String(rest[rest.index(after: start)..<end]))
+        let v = try svgNumbers(String(rest[rest.index(after: start)..<end]),
+                               allowPixels: pixelTranslation && op == "translate")
         rest = rest[rest.index(after: end)...]
         let m: Affine2D
         switch (op, v.count) {
@@ -91,12 +105,14 @@ func svgTransform(_ raw: String?, patternGrid: Bool = false) throws -> Affine2D 
 }
 
 func svgElementTransform(_ raw: String?, patternGrid: Bool = false) throws -> Affine2D {
-    do { return try svgTransform(raw, patternGrid: patternGrid) }
+    do { return try svgTransform(raw, patternGrid: patternGrid, pixelTranslation: true) }
     catch SVGError.invalidGeometry { return .identity }
 }
 
 func svgPaintServerTransform(_ raw: String?, patternGrid: Bool = false) throws -> Affine2D? {
-    let transform = try svgElementTransform(raw, patternGrid: patternGrid)
+    let transform: Affine2D
+    do { transform = try svgTransform(raw, patternGrid: patternGrid) }
+    catch SVGError.invalidGeometry { return .identity }
     do { _ = try Geometry64.inverse(transform) }
     catch GraphicsValueError.singular { return nil }
     return transform

@@ -5282,3 +5282,38 @@ extension ResvgSuiteTests {
         XCTAssertTrue(pixels.elementsEqual(expected))
     }
 }
+
+extension ResvgSuiteTests {
+    func testCSSPixelTranslationPixels() async throws {
+        let xml = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="80" height="48">
+          <style>.shift { transform: translate(29px,11px); fill: cyan; fill-opacity: .8 }</style>
+          <svg width="12" height="10" overflow="hidden" style="transform: translate(8px,6px) scale(2)">
+            <rect width="18" height="14" fill="green"/>
+          </svg>
+          <rect class="shift" x="12" y="18" width="28" height="10"/>
+        </svg>
+        """
+        let scene = try SVGDocument(data: Data(xml.utf8), source: "translate.svg", limits: SVGLimits()).scene()
+        var stage = "record"
+        let pixels = try await metalPixels(scene, width: 80, height: 48, renderer: MVGRenderer(), stage: &stage)
+        var expected = [UInt8](repeating: 0, count: 80 * 48 * 4)
+        // The nested viewport clips the oversized rectangle before scaling.
+        for y in 6..<26 {
+            for x in 8..<32 {
+                let i = 4 * (80 * y + x)
+                expected[i + 1] = 128
+                expected[i + 3] = 255
+            }
+        }
+        for y in 29..<39 {
+            for x in 41..<69 {
+                let i = 4 * (80 * y + x)
+                expected[i + 1] = 204
+                expected[i + 2] = 204
+                expected[i + 3] = 204
+            }
+        }
+        XCTAssertTrue(pixels.elementsEqual(expected))
+    }
+}

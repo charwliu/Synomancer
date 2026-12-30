@@ -162,7 +162,7 @@
     "shapes/reftests/pathlength-004a.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "struct/reftests/conditional-processing-never-rendered-resources.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "struct/reftests/gradient-in-symbol.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
-    "struct/reftests/inner-svg-css-transform.svg": {"status": "match", "absolute": 4787500, "outliers": 12500, "different": 12500, "alpha": 3187500, "peak": 255},
+    "struct/reftests/inner-svg-css-transform.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "struct/reftests/inner-svg-rotate-transform.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "struct/reftests/inner-svg-transform-and-viewbox.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "struct/reftests/inner-svg-transform.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
@@ -199,6 +199,6 @@
     "styling/rect-sizing-viewport-units.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "styling/render/transform-box.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "styling/render/transform-origin.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
-    "styling/render/transform.svg": {"status": "match", "absolute": 612000, "outliers": 800, "different": 800, "alpha": 204000, "peak": 255}
+    "styling/render/transform.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0}
   }
 }

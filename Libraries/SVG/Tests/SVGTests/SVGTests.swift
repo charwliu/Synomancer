@@ -1199,3 +1199,39 @@ extension SVGTests {
         XCTAssertEqual(drawing.hitTest(.init(x: 8, y: 8))?.instance.node, "back")
     }
 }
+
+extension SVGTests {
+    func testPixelTranslationInNestedViewportAndStylesheet() throws {
+        let scene = try document("""
+        <svg width="300" height="200">
+          <style>#moved { transform: translate(29px, 11px) }</style>
+          <svg width="50" height="50" overflow="hidden" style="transform:translate(100px,50px) scale(2)">
+            <rect id="nested" width="70" height="70"/>
+          </svg>
+          <rect id="moved" x="140" y="130" width="40" height="10" transform="translate(0 0)"/>
+        </svg>
+        """).scene()
+        XCTAssertNil(scene.hitTest(.init(x: 25, y: 25)))
+        XCTAssertEqual(scene.hitTest(.init(x: 101, y: 51))?.instance.node, "nested")
+        XCTAssertEqual(scene.hitTest(.init(x: 199, y: 139))?.instance.node, "nested")
+        XCTAssertNil(scene.hitTest(.init(x: 201, y: 139)))
+        XCTAssertEqual(scene.hitTest(.init(x: 208, y: 150))?.instance.node, "moved")
+        XCTAssertNil(scene.hitTest(.init(x: 210, y: 150)))
+    }
+
+    func testPixelTranslationSyntaxAndTransformOrder() throws {
+        let scene = try document("""
+        <svg width="100" height="60">
+          <rect id="one" width="2" height="2" style="transform:scale(2) translate(10.5PX)"/>
+          <rect id="two" y="10" width="2" height="2" style="transform:translate(3e1px,-2px)"/>
+          <rect id="legacy" y="20" width="2" height="2" transform="translate(40 0)"/>
+          <rect id="invalid" y="30" width="2" height="2" style="transform:translate(10px) scale(2px)"/>
+          <rect id="joined" y="40" width="2" height="2" style="transform:translate(20px-5px)"/>
+        </svg>
+        """).scene()
+        for (x, y, id) in [(22, 1, "one"), (31, 9, "two"), (41, 21, "legacy"),
+                           (1, 31, "invalid"), (1, 41, "joined")] {
+            XCTAssertEqual(scene.hitTest(.init(x: Double(x), y: Double(y)))?.instance.node, id)
+        }
+    }
+}
