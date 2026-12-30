@@ -86,10 +86,13 @@ public actor PDFMetalDocument {
     }
     private struct Window {
         let key: Key
-        let scene: CompiledScene
+        let scene: CompiledScene?
         let coverage: CGRect
         let sceneBytes: Int?
         let work: PreparedScene
+        var compactFullPage: Bool {
+            scene == nil && coverage == CGRect(origin: .zero, size: key.pixels)
+        }
         var bytes: Int? { sceneBytes.map { $0 + work.pdfWindowBytes } }
     }
 
@@ -106,6 +109,14 @@ public actor PDFMetalDocument {
             // The active request still benefits from exact repeats.
             windows = [item]
             return
+        }
+        // Two fitted pages cover a spread. Keep four slots for scrolling
+        // where each page may need both the outgoing and returning strip.
+        if item.compactFullPage {
+            while let oldest = windows.firstIndex(where: \.compactFullPage),
+                  oldest != windows.lastIndex(where: \.compactFullPage) {
+                windows.remove(at: oldest)
+            }
         }
         while windows.count >= 4 || windows.reduce(bytes, { $0 + ($1.bytes ?? 0) }) > windowLimit {
             windows.removeFirst()
@@ -249,8 +260,9 @@ public actor PDFMetalDocument {
 
         let scene: CompiledScene
         let sceneBytes: Int?
-        if let hit = windows.last(where: { $0.key == key && $0.coverage.contains(window) }) {
-            scene = hit.scene
+        if let hit = windows.last(where: { $0.key == key && $0.scene != nil && $0.coverage.contains(window) }),
+           let cached = hit.scene {
+            scene = cached
             sceneBytes = hit.sceneBytes
             window = hit.coverage
         } else {
@@ -284,7 +296,14 @@ public actor PDFMetalDocument {
         }
         try Task.checkCancellation()
         if generation == current {
-            remember(Window(key: key, scene: scene, coverage: window, sceneBytes: sceneBytes, work: work))
+            // A single-tile viewport already owns the prepared drawing for the
+            // entire requested window. Keep the index for sibling grid tiles
+            // and explicit region renders. Charge the full estimate even when
+            // dropping the plan, as prepared work can still share its storage.
+            let compact = coverage == rect && window == rect && (sceneBytes ?? 0) >= 1 << 20
+                && work.pdfWindowBytes >= 512 << 10
+            remember(Window(key: key, scene: compact ? nil : scene, coverage: window,
+                            sceneBytes: sceneBytes, work: work))
         }
         return work
     }

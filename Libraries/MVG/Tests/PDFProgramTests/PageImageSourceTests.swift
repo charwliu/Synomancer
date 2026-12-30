@@ -1,6 +1,6 @@
 import Metal
 @_spi(PDFReplay) import MVG
-@_spi(Startup) import PDFRenderer
+@_spi(Startup) @_spi(PDFReplay) import PDFRenderer
 import QuartzCore
 @_spi(PDFRendering) import GraphicsCore
 import CoreGraphics
@@ -552,6 +552,28 @@ extension PageImageSourceTests {
             #endif
             output.texture.getBytes(&firstPage, bytesPerRow: 8192,
                                     from: MTLRegionMake2D(0, 0, 2048, 1024), mipmapLevel: 0)
+        }
+        // A fitted viewport should keep its prepared glyphs without the
+        // compiled outlines. An explicit region still needs the full index.
+        do {
+            let fitted = try PDFMetalDocument(data: data)
+            let bounds = CGRect(origin: .zero, size: size)
+            let trace = MVGFrameTrace()
+            for _ in 0..<2 {
+                let view = try await MVGFrameTrace.$current.withValue(trace) {
+                    try await fitted.renderViewport(page: 1, box: .cropBox, rotation: 0,
+                                                    pixels: size, visible: bounds)
+                }
+                XCTAssertEqual(view.tiles.count, 1)
+                let tile = try XCTUnwrap(view.tiles.first)
+                var pixels = [UInt32](repeating: 0, count: firstPage.count)
+                tile.texture.getBytes(&pixels, bytesPerRow: 8192,
+                                      from: MTLRegionMake2D(0, 0, 2048, 1024), mipmapLevel: 0)
+                XCTAssertNil(pixels.indices.first { pixels[$0] != firstPage[$0] })
+            }
+            XCTAssertEqual(trace.reuseCounters.compiled, 1)
+            let usage = await fitted.usage()
+            XCTAssertLessThan(usage.cpuBytes + (1 << 20), usage.peakCPUBytes)
         }
         let source = try openReadingSource(data, password: nil)
         let page = try XCTUnwrap(source.page(at: 1))
