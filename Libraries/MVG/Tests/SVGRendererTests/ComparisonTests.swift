@@ -9501,6 +9501,32 @@ extension ComparisonTests {
         XCTAssertEqual(peak[3], 0)
     }
 
+    func testTransferRectangleCoverage() async throws {
+        let s = try scene("""
+        <svg width="96" height="64">
+          <filter id="f" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+            <feComponentTransfer><feFuncG type="linear" slope="0" intercept="1"/></feComponentTransfer>
+          </filter>
+          <rect x="10.25" y="8.5" width="60.5" height="45.75" fill="red" fill-opacity=".8" filter="url(#f)"/>
+        </svg>
+        """)
+        let pixels = try await compare(s, label: "transfer-rectangle", replayRegions: [
+            try PixelRegion(x: 7, y: 5, width: 71, height: 53)
+        ])
+        var peak = 0
+        for y in 0..<64 {
+            let h = max(0, min(Double(y + 1), 54.25) - max(Double(y), 8.5))
+            for x in 0..<96 {
+                let w = max(0, min(Double(x + 1), 70.75) - max(Double(x), 10.25))
+                let alpha = Int((204 * w * h).rounded())
+                for (c, value) in [alpha, alpha, 0, alpha].enumerated() {
+                    peak = max(peak, abs(Int(pixels[4 * (96 * y + x) + c]) - value))
+                }
+            }
+        }
+        XCTAssertLessThanOrEqual(peak, 1)
+    }
+
     func testComponentTransferStraightChannels() async throws {
         let s = try scene("""
         <svg width="96" height="64">

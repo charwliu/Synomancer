@@ -597,8 +597,21 @@ extension SceneBuilder {
                 return
             }
         }
+        var options = group.filterOptions
+        // An unstroked rectangle already rasterizes the exact filter boundary.
+        // A pointwise RGB transfer with identity alpha preserves that coverage.
+        // Clipping on both input and output would cube it at fractional edges.
+        if group.filters.count == 1, let channels = options.transfers[0],
+           case .identity = channels[3], options.inputDefinitions.isEmpty,
+           options.sourceClip(in: group.region) == group.region,
+           output.commands.count == index + 2,
+           case .path(let path, let paint, _) = output.commands[index + 1],
+           paint.stroke == nil, path == group.region.outline {
+            options.inputsWithDeferredCrop.insert(0)
+            options.outputIsCropped = true
+        }
         output.commands[index] = .beginGroup(.init(opacity: placeholder.opacity, clip: clip, mask: mask,
-                                                   maskMode: mode, filterOptions: group.filterOptions,
+                                                   maskMode: mode, filterOptions: options,
                                                    linearLuminance: linear,
                                                    blend: placeholder.blend,
                                                    filters: group.filters, region: group.region))

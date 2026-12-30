@@ -40,11 +40,11 @@
     ]
   },
   "filters-comptran-01-b.svg": {
-    "category": "reference",
-    "review": "四组分量函数对照通过，不能用局部采样代替条款要求的完整非标签图像。",
-    "verdict": "pending",
+    "category": "filter",
+    "review": "四条色带含分数像素边缘和角点共 48555 点，逐点计算覆盖率与分量传递。Alpha 全部一致，RGB 最大误差 1，整页通过原 PNG 阈值。",
+    "verdict": "match",
     "reviewedRGBA": [
-      "00f5f07a7a22c740a4e196ee52472826f45506d1ce8797dc52b03df1e899fc43"
+      "5488a316eeced77577f9a1955c8c4ec9ab96fd291b3371021dd87460eb6b98cc"
     ]
   },
   "filters-displace-01-f.svg": {

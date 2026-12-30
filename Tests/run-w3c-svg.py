@@ -400,7 +400,7 @@ def acceptance_rows(rows, lines, folder, reviews=None):
 
 
 # Protect the remaining named-font PNG matches from the previous survey.
-REQUESTED_MATCHES = {"filters-overview-01-b.svg", "pservers-grad-21-b.svg", "coords-units-03-b.svg", "filters-composite-02-b.svg",
+REQUESTED_MATCHES = {"filters-comptran-01-b.svg", "filters-overview-01-b.svg", "pservers-grad-21-b.svg", "coords-units-03-b.svg", "filters-composite-02-b.svg",
                      "filters-example-01-b.svg", "painting-fill-02-t.svg",
                      "text-fonts-02-t.svg"}
 

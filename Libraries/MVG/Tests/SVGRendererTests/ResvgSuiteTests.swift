@@ -2875,17 +2875,19 @@ extension ResvgSuiteTests {
         func encoded(_ v: Double) -> Double {
             v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055
         }
-        // Only fully covered unit pixels. Keep the full-image PNG verdict separate.
+        // All four alpha functions are identity. Integrate each pixel once, including corners.
         for band in 0..<4 {
             let top = 5 + Double(10 + 100 * band) * 5 / 7
-            let rows = Int(ceil(top))..<Int(floor(top + 40 * 5.0 / 7))
+            let bottom = 5 + Double(50 + 100 * band) * 5 / 7
+            let rows = Int(floor(top))..<Int(ceil(bottom))
             var peak = 0, count = 0
-            for x in 23...435 {
+            for x in 22...436 {
+                let width = min(Double(x + 1), 15 + 2950.0 / 7) - max(Double(x), 15 + 50.0 / 7)
                 let t = ((Double(x) + 0.5 - 15) * 1.4 - 10) / 580
                 let red = max(0, 1 - t / 0.33)
                 let green = max(0, min(t / 0.33, (0.67 - t) / 0.34))
                 let blue = max(0, min((t - 0.33) / 0.34, (1 - t) / 0.33))
-                var expected = [Int]()
+                var expected = [Double]()
                 for (c, value) in [red, green, blue].enumerated() {
                     let v = linear(value)
                     let result: Double
@@ -2897,13 +2899,15 @@ extension ResvgSuiteTests {
                     case 3: result = min(1, 2 * pow(v, Double(5 - 2 * c)))
                     default: result = v
                     }
-                    expected.append(Int((encoded(result) * 255).rounded()))
+                    expected.append(encoded(result) * 255)
                 }
                 expected.append(255)
                 for y in rows {
+                    let height = min(Double(y + 1), bottom) - max(Double(y), top)
+                    let area = width * height
                     let i = 4 * (y * 480 + x)
                     for c in 0..<4 {
-                        let error = abs(Int(pixels[i+c]) - expected[c])
+                        let error = abs(Int(pixels[i+c]) - Int((expected[c] * area).rounded()))
                         peak = max(peak, error)
                         if error > 1 { count += 1 }
                     }
