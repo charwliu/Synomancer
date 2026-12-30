@@ -2565,6 +2565,48 @@ extension ResvgSuiteTests {
         XCTAssertEqual(checked, 24204)
     }
 
+    private func checkRadialText(_ bytes: [UInt8], mask: [UInt8]) {
+        guard bytes.count == 480 * 360 * 4, mask.count == bytes.count else {
+            return XCTFail("Unexpected gradient page size")
+        }
+        for fill in [true, false] {
+            let rows = fill ? 170..<212 : 231..<273
+            var ink = 0, interior = 0
+            for y in rows {
+                for x in 3..<477 {
+                    let i = (480 * y + x) * 4
+                    let alpha = mask[i + 3]
+                    XCTAssertEqual(bytes[i + 3], alpha, "coverage at \(x),\(y)")
+                    if alpha == 0 {
+                        XCTAssertTrue(bytes[i..<(i + 4)].allSatisfy { $0 == 0 })
+                        continue
+                    }
+                    ink += 1
+                    let dx = Double(x) + 0.5 - 225
+                    let dy = Double(y) + 0.5 - (fill ? 180 : 245)
+                    let t = min(1, hypot(dx, dy) / 90)
+                    let rgb = fill ? [255 * t, 102 + 153 * t, 0] : [221 * t, 102 * t, 221 * t]
+                    // Alpha and premultiplied RGB are independently rounded.
+                    // Recover the interval of coverage consistent with the mask.
+                    for (k, color) in rgb.enumerated() {
+                        let lo = max(0, Double(alpha) - 0.5) * color / 255
+                        let hi = min(255, Double(alpha) + 0.5) * color / 255
+                        let actual = Double(bytes[i + k])
+                        XCTAssertTrue(actual >= lo - 0.5 && actual <= hi + 0.5, "radial text \(x),\(y) channel \(k)")
+                    }
+                    if (y - 1 ... y + 1).allSatisfy({ row in
+                        (x - 1 ... x + 1).allSatisfy { mask[4 * (row * 480 + $0) + 3] == 255 }
+                    }) {
+                        XCTAssertTrue(bytes[i..<(i + 3)].elementsEqual(rgb.map { UInt8($0.rounded()) }))
+                        interior += 1
+                    }
+                }
+            }
+            XCTAssertGreaterThan(ink, 0)
+            if fill { XCTAssertGreaterThan(interior, 0) }
+        }
+    }
+
     private func checkW3CGeometry(_ name: String, _ rgba: [UInt8]) {
         func offset(_ x: Int, _ y: Int) -> Int { (480 * y + x) * 4 }
         func same(_ x: Int, _ y: Int, _ width: Int, _ height: Int, dx: Int, dy: Int) -> Bool {
@@ -3899,6 +3941,20 @@ extension ResvgSuiteTests {
                 try await checkTextOpacityPixels(bytes, scene: scene, text: text, renderer: renderer)
             }
             if name == "text-intro-01-t.svg" { print("W3C_LANGUAGE_LINES 7") }
+            if name == "pservers-grad-11-b.svg" {
+                let control = """
+                <svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 480 360">
+                  <text font-family="Arial" font-size="50" fill="white" x="10" y="210">Gradient on text fill</text>
+                  <text font-family="Arial" font-size="45" fill="none" stroke="white" stroke-width="2"
+                        x="10" y="270">Gradient on text stroke</text>
+                </svg>
+                """
+                let page = try SVGDocument(data: Data(control.utf8), source: source, limits: SVGLimits(), defaultSVG11: true)
+                    .scene(viewport: .init(width: 480, height: 360), resources: resources,
+                           text: text, preferredLanguages: ["en"])
+                let mask = try await metalPixels(page, width: w, height: h, renderer: renderer, stage: &stage)
+                checkRadialText(bytes, mask: mask)
+            }
             if let xml = try positioningControl(data, name: name, suite: suite) {
                 let control = try SVGDocument(data: xml, source: source, limits: SVGLimits(), defaultSVG11: true)
                     .scene(viewport: .init(width: Double(w), height: Double(h)), resources: resources,
@@ -3918,7 +3974,8 @@ extension ResvgSuiteTests {
             case "pservers-grad-06-b.svg": replay = (127, 93, 189)
             default: replay = nil
             }
-            let regions = name == "pservers-grad-08-b.svg" ? [(13, 23, 441), (13, 165, 441)] : [replay].compactMap { $0 }
+            var regions = name == "pservers-grad-08-b.svg" ? [(13, 23, 441), (13, 165, 441)] : [replay].compactMap { $0 }
+            if name == "pservers-grad-11-b.svg" { regions += [(5, 167, 469), (5, 211, 469)] }
             for (left, top, width) in regions {
                 let pitch = width * 4
                 let compiled = try await renderer.compile(SVGRecorder.record(scene))
