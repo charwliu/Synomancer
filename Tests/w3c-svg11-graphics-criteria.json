@@ -81,10 +81,10 @@
   },
   "filters-turb-01-f.svg": {
     "category": "reference",
-    "review": "六个噪声块已显示，独立倍频检查通过，纹理仍有差异。",
+    "review": "六块噪声共 45,000 个像素与双精度对照仅一个绿色通道相差一级，Alpha 全部一致。官方 PNG 纹理仍有差异，保留待核查。",
     "verdict": "pending",
     "reviewedRGBA": [
-      "ab718deab2c97c22410367277b911e5c71e1fc2244c26173feed82484f6859c3"
+      "84154331e2630dbfd485faf5e3e79918ac9a3459e97533f5d90e19fdfc49f67b"
     ]
   },
   "filters-turb-02-f.svg": {

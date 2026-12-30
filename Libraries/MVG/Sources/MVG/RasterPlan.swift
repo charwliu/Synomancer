@@ -559,11 +559,27 @@ extension RasterPlan {
                 let start = (SIMD2(info.area.origin.x, info.area.origin.y) - info.origin) * info.frequency
                 let distance = SIMD2(info.area.size.width, info.area.size.height) * info.frequency
                 let box = pixelBounds(info.area)
-                let values: [Float] = [
+                var values: [Float] = [
                     -transfer(linear), Float(start.x), Float(start.y), Float(distance.x), Float(distance.y),
                     Float(info.stitchOrigin.x), Float(info.stitchOrigin.y), Float(info.period.x), Float(info.period.y),
                     Float(info.octaves), info.fractal ? 1 : 0, box.x, box.y, box.z, box.w
                 ]
+                // Keep lattice phase separate from large integer coordinates.
+                // Encode the first full pixel center and increment in signed Q40.
+                // Very small subregions may have no full pixel or an unrepresentable
+                // step. Their clipped centers use the original normalized mapping.
+                let increment = info.frequency / layer.scale
+                let center = (layer.origin - info.origin) * info.frequency + increment * 0.5
+                // The effect buffer accepts only finite floats. Four 16-bit
+                // limbs per coordinate preserve every bit, including the sign.
+                values.append(1)
+                for value in [center.x, center.y, increment.x, increment.y] {
+                    let word = Int64(exactly: (value * Double(1 << 40)).rounded())
+                    if word == nil { values[15] = 0 }
+                    for shift in stride(from: 0, to: 64, by: 16) {
+                        values.append(Float(UInt16(truncatingIfNeeded: (word ?? 0) >> shift)))
+                    }
+                }
                 try step(&self, values, preciseOutput: preciseInputs.contains(index), turbulence: info)
             case .convolve(let info, let linear):
                 let distance = info.unitLength.map { SIMD2($0.width, $0.height) * layer.scale } ?? .init(1, 1)

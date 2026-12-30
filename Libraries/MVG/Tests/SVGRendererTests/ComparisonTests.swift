@@ -3846,6 +3846,35 @@ extension ComparisonTests {
         }
     }
 
+    func testTurbulenceLargeLatticeCoordinates() async throws {
+        let reference = TurbulenceReference(seed: 1)
+        for offset in [60000, -60000] {
+            let drawing = try scene("""
+            <svg width="48" height="48">
+              <filter id="f" filterUnits="userSpaceOnUse" x="\(offset)" y="0" width="48" height="48">
+                <feTurbulence baseFrequency="0.4" type="fractalNoise" numOctaves="2"/>
+              </filter>
+              <g transform="translate(\(-offset) 0)">
+                <rect x="\(offset)" width="48" height="48" filter="url(#f)"/>
+              </g>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "noise lattice \(offset)", replayRegions: [
+                PixelRegion(x: 7, y: 11, width: 31, height: 29)
+            ])
+            var differences = [0, 0, 0, 0]
+            for i in 0..<(48 * 48) {
+                let rgba = reference.rgba(x: (Double(offset + i % 48) + 0.5) * 0.4,
+                                          y: (Double(i / 48) + 0.5) * 0.4,
+                                          linear: true, octaves: 2, fractal: true)
+                for c in 0..<4 where Int(pixels[4 * i + c]) != Int((255 * rgba[c]).rounded()) {
+                    differences[c] += 1
+                }
+            }
+            XCTAssertEqual(differences, [0, 0, 0, 0], "noise lattice \(offset)")
+        }
+    }
+
     func testTurbulenceIntermediatePrecision() async throws {
         let reference = TurbulenceReference(seed: 2)
         for space in ["linearRGB", "sRGB"] {

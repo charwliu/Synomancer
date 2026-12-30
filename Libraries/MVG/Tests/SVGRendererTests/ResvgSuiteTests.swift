@@ -2242,6 +2242,7 @@ extension ResvgSuiteTests {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C turbulence size") }
         let reference = TurbulenceReference(seed: 1)
         let settings = [(0.05, 2), (0.1, 2), (0.05, 8), (0.1, 4), (0.4, 4), (0.1, 1)]
+        var differences = [0, 0, 0, 0]
         for (block, setting) in settings.enumerated() {
             let (frequency, octaves) = setting
             let left = 25 + 150 * (block % 3), top = block < 3 ? 25 : 180
@@ -2252,13 +2253,18 @@ extension ResvgSuiteTests {
                                               linear: true, octaves: octaves, fractal: block >= 3)
                     for c in 0..<4 {
                         let value = pixels[4 * (480 * y + x) + c]
-                        peak[c] = max(peak[c], abs(Int(value) - Int((255 * rgba[c]).rounded())))
+                        let error = abs(Int(value) - Int((255 * rgba[c]).rounded()))
+                        if error != 0 { differences[c] += 1 }
+                        peak[c] = max(peak[c], error)
                     }
                 }
             }
             print("W3C turbulence block=\(block) octaves=\(octaves) RGBA peak=\(peak)")
             XCTAssertLessThanOrEqual(peak.max()!, 1, "turbulence block \(block)")
         }
+        print("W3C turbulence RGBA differing samples \(differences)")
+        XCTAssertEqual(differences[3], 0)
+        XCTAssertLessThanOrEqual(differences.reduce(0, +), 1)
     }
 
     private func checkW3CTurbulenceSeeds(_ pixels: [UInt8]) {
@@ -4256,6 +4262,9 @@ extension ResvgSuiteTests {
             if name == "filters-morph-01-f.svg" {
                 regions += [(73, 153, 31), (327, 151, 31)]
                 for x in [135, 390] { regions += [(x, 59, 44), (x, 199, 44)] }
+            }
+            if name == "filters-turb-01-f.svg" {
+                regions += [(17, 16, 419), (19, 173, 413)]
             }
             if name == "masking-path-04-b.svg" {
                 regions += [(23, 13, 422), (23, 77, 422), (15, 181, 423), (15, 223, 423)]

@@ -454,10 +454,8 @@ inline float4 turbulence_gradient(uint a, uint b, float2 t, constant uint *table
     return gx[index] * t.x + gy[index] * t.y;
 }
 
-inline float4 turbulence_noise(float2 point, int2 wrap, int2 period, constant uint *table,
+inline float4 turbulence_noise(int2 cell, float2 t, int2 wrap, int2 period, constant uint *table,
                                constant float4 *gx, constant float4 *gy) {
-    int2 cell = int2(floor(point));
-    float2 t = fract(point);
     uint a = table[turbulence_lattice(cell.x, wrap.x, period.x)];
     uint b = table[turbulence_lattice(cell.x + 1, wrap.x, period.x)];
     uint y0 = turbulence_lattice(cell.y, wrap.y, period.y);
@@ -468,6 +466,10 @@ inline float4 turbulence_noise(float2 point, int2 wrap, int2 period, constant ui
     float4 bottom = mix(turbulence_gradient(a, y1, t - float2(0, 1), table, gx, gy),
                         turbulence_gradient(b, y1, t - 1, table, gx, gy), w.x);
     return mix(top, bottom, w.y);
+}
+
+inline ulong turbulence_q40(constant float *p) {
+    return ulong(p[0]) | (ulong(p[1]) << 16u) | (ulong(p[2]) << 32u) | (ulong(p[3]) << 48u);
 }
 
 kernel void turbulence_effect(texture2d<float, access::write> dst [[texture(0)]],
@@ -486,13 +488,25 @@ kernel void turbulence_effect(texture2d<float, access::write> dst [[texture(0)]]
 
     float2 fraction = saturate(((lo + hi) * 0.5f - lower) / (upper - lower));
     float2 point = float2(p[1], p[2]) + fraction * float2(p[3], p[4]);
+    // A full pixel advances on the device grid. Keep the low 40 bits
+    // through every octave, including for negative lattice coordinates.
+    bool fixed = p[15] != 0 && all(coverage == 1.0f);
+    ulong2 phase = 0;
+    if (fixed) {
+        ulong2 center = ulong2(turbulence_q40(p + 16), turbulence_q40(p + 20));
+        ulong2 step = ulong2(turbulence_q40(p + 24), turbulence_q40(p + 28));
+        phase = center + ulong2(xy) * step;
+    }
     int2 wrap = int2(p[5], p[6]);
     int2 period = int2(p[7], p[8]);
     float amplitude = 1;
     float4 sum = float4(0);
     bool fractal = p[10] != 0;
     for (int octave = 0; octave < int(p[9]); ++octave) {
-        float4 value = turbulence_noise(point, wrap, period, table, gx, gy);
+        int2 cell = fixed ? int2(as_type<long2>(phase) >> 40u) : int2(floor(point));
+        float2 t = fixed ? float2(phase & ((1ul << 40u) - 1ul)) * 0x1p-40f : fract(point);
+        float4 value = turbulence_noise(cell, t, wrap, period, table, gx, gy);
+        phase <<= 1u;
         sum += amplitude * (fractal ? value : abs(value));
         point *= 2;
         wrap *= 2;
