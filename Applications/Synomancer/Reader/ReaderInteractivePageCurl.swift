@@ -48,6 +48,7 @@ struct ReaderCurlRegionMarker: UIViewRepresentable {
 struct ReaderInteractivePageCurl: UIViewRepresentable {
     let scene: ReaderMetalTurnScene?
     @Environment(\.readerCurlRegion) private var region
+    @Environment(\.readerControls) private var controls
     let wholeWindow: Bool
     let canTurn: (Bool) -> Bool
     let configureCommands: (((Bool, EBookSession.TurnSource) -> Bool)?) -> Void
@@ -56,6 +57,7 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
     func makeUIView(context: Context) -> Surface { Surface(frame: .zero) }
 
     func updateUIView(_ surface: Surface, context: Context) {
+        surface.controls = controls
         surface.configure(scene, wholeWindow: wholeWindow, region: region, canTurn: canTurn, destination: destination)
         configureCommands(scene == nil ? nil : { [weak surface] right, source in
             surface?.turn(right, source: source) ?? false
@@ -86,6 +88,8 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
         private var destination: ((Bool) async -> ReaderPageTurnDestination?)?
         private var candidate: Grab?
         private var grab: Grab?
+        weak var controls: ReaderControls?
+        private var restoreStatusBar: (() -> Void)?
         private var wholeWindow = false
         private var region: ReaderCurlRegion?
         private var hostBounds = CGRect.zero
@@ -207,6 +211,17 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
             if wholeWindow {
                 guard view.prepareWindow(window, area: area, body: body) else { reset(); return false }
             }
+            if wholeWindow, UIDevice.current.userInterfaceIdiom == .pad, let controls {
+                let token = UUID()
+                controls.activeEPUBCurl = token
+                restoreStatusBar = { [weak controls] in
+                    // reset() can run during updateUIView. A newer turn may already own the bar.
+                    Task { @MainActor in
+                        guard controls?.activeEPUBCurl == token else { return }
+                        controls?.activeEPUBCurl = nil
+                    }
+                }
+            }
             host.addSubview(view)
             hostBounds = host.bounds
             turnBounds = area
@@ -311,6 +326,8 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
         }
 
         fileprivate func reset() {
+            restoreStatusBar?()
+            restoreStatusBar = nil
             clock?.invalidate()
             clock = nil
             preparing?.cancel()

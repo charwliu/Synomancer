@@ -10,6 +10,10 @@ import UIKit
 @Observable
 final class ReaderControls {
     private(set) var hidden = false
+    #if os(iOS)
+    // Keep the reader controls visible on the turning sheet. Only hide system chrome.
+    var activeEPUBCurl: UUID?
+    #endif
     #if os(macOS)
     @ObservationIgnored private(set) var lastActivity = ContinuousClock.now
     #else

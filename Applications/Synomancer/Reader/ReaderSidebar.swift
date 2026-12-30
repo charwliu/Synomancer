@@ -191,6 +191,8 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     private var width: CGFloat { size.width }
     #if os(iOS)
     @State private var portraitViewport: Bool?
+    @State private var lastTopInset: CGFloat = 0
+    @State private var currentTopInset: CGFloat = 0
     @State private var curlRegion = ReaderCurlRegion()
     #endif
 
@@ -200,6 +202,17 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             && (portraitViewport ?? (size.height > size.width))
         #else
         false
+        #endif
+    }
+
+    private var bottomChatHeight: CGFloat? {
+        #if os(iOS)
+        guard docksAIBelowReader else { return nil }
+        // Keep the divider fixed while the status bar disappears and returns.
+        let reserved = isEPUB && currentTopInset == 0 ? lastTopInset : 0
+        return max(0, size.height - reserved) / 3
+        #else
+        nil
         #endif
     }
 
@@ -367,6 +380,10 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         .environment(\.layoutDirection, .leftToRight)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         #if os(iOS)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { top in
+            currentTopInset = top
+            if top > 0 { lastTopInset = top }
+        }
         // Measure orientation without the keyboard, but divide the space above it.
         .background {
             Color.clear
@@ -895,7 +912,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             panelView(current, close: { section = nil },
                       showsSections: showsPanelSections(current), compact: docksAIBelowReader ? false : nil)
                 .frame(width: docksAIBelowReader ? nil : sidebarWidth,
-                       height: docksAIBelowReader ? size.height / 3 : nil)
+                       height: bottomChatHeight)
                 .overlay(alignment: .top) {
                     if docksAIBelowReader { Divider() }
                 }

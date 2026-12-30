@@ -1220,7 +1220,8 @@ struct ReaderLibraryView: View {
             }
         }
         #elseif os(iOS)
-        .toolbarVisibility(isImmersive ? .hidden : .automatic, for: .statusBar)
+        .toolbarVisibility(isImmersive || (!selection.showsWorkspace && controls.activeEPUBCurl != nil)
+                           ? .hidden : .automatic, for: .statusBar)
         .persistentSystemOverlays(isImmersive ? .hidden : .automatic)
         #endif
         #if os(macOS)
