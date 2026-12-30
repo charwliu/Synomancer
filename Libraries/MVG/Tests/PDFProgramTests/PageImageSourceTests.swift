@@ -435,6 +435,59 @@ extension PageImageSourceTests {
 }
 
 extension PageImageSourceTests {
+    @MainActor func testAlternatingPageWindowsAndEviction() async throws {
+        let pair = fixture("0 g 8 0 32 80 re f", second: "0 g 56 0 32 80 re f",
+                           pageBoxes: "/MediaBox [0 0 96 80]")
+        let doc = try PDFMetalDocument(data: pair)
+        func draw(_ page: Int, _ width: Int = 96, compiled: Int) async throws {
+            let trace = MVGFrameTrace()
+            let result = try await MVGFrameTrace.$current.withValue(trace) {
+                try await doc.render(page: page, box: .mediaBox, pixels: CGSize(width: width, height: 80))
+            }
+            XCTAssertEqual(trace.reuseCounters.compiled, compiled)
+            var row = [UInt32](repeating: 0, count: width)
+            result.texture.getBytes(&row, bytesPerRow: width * 4,
+                                    from: MTLRegionMake2D(0, 17, width, 1), mipmapLevel: 0)
+            let x = (page == 1 ? 8 : 56) * width / 96
+            let end = x + 32 * width / 96
+            XCTAssertEqual(row, (0..<width).map { (x..<end).contains($0) ? UInt32(0xff000000) : UInt32.max })
+        }
+        try await draw(1, compiled: 1)
+        try await draw(2, compiled: 1)
+        try await draw(1, compiled: 0)
+        try await draw(2, compiled: 0)
+        try await draw(1, 192, compiled: 1)
+        try await draw(2, compiled: 0)
+        try await draw(1, compiled: 1)
+
+        // A page too large for the cache can still be displayed and
+        // repeated, but it must not remain pinned behind another page.
+        let tight = try PDFMetalDocument(viewerData: pair, password: nil, windowLimit: 1)
+        for (page, compiled) in [(1, 1), (1, 0), (2, 1), (1, 1)] {
+            let trace = MVGFrameTrace()
+            _ = try await MVGFrameTrace.$current.withValue(trace) {
+                try await tight.render(page: page, box: .mediaBox, pixels: CGSize(width: 96, height: 80))
+            }
+            XCTAssertEqual(trace.reuseCounters.compiled, compiled)
+        }
+
+        // Each window omits other shapes. Touch the oldest, then insert
+        // a fifth and check that the least recently used window is gone.
+        let strips = (0..<5).map { "\($0 * 16) 0 8 80 re f" }.joined(separator: "\n")
+        let windows = try PDFMetalDocument(data: fixture(strips, pageBoxes: "/MediaBox [0 0 96 80]"))
+        for (index, compiled) in [(0, 1), (1, 1), (2, 1), (3, 1), (0, 0), (4, 1), (0, 0), (1, 1)] {
+            let trace = MVGFrameTrace()
+            let tile = try await MVGFrameTrace.$current.withValue(trace) {
+                try await windows.render(page: 1, box: .mediaBox, pixels: CGSize(width: 96, height: 80),
+                    region: CGRect(x: 16 * index, y: 0, width: 12, height: 80))
+            }
+            XCTAssertEqual(trace.reuseCounters.compiled, compiled, "window \(index)")
+            var row = [UInt32](repeating: 0, count: 12)
+            tile.texture.getBytes(&row, bytesPerRow: 48, from: MTLRegionMake2D(0, 10, 12, 1), mipmapLevel: 0)
+            XCTAssertEqual(row, (0..<12).map { $0 < 8 ? UInt32(0xff000000) : UInt32.max })
+        }
+    }
+
     @MainActor func testChineseCIDWindow() async throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { root.deleteLastPathComponent() }

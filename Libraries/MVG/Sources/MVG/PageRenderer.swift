@@ -117,6 +117,13 @@ public actor MVGRenderer {
         try compileList(list, pageLocal: true)
     }
 
+    // PDFMetalDocument owns the window LRU. A fresh display list has a
+    // unique ID, so a second compiler cache would pin evicted recordings.
+    package func compilePDFWindow(_ list: DisplayList) throws -> CompiledScene {
+        var local = Compiler(pool: backend.pool)
+        return try local.compile(list, pageLocal: true)
+    }
+
     @_spi(PDFReplay) public func waitForPDFPipelines() throws {
         _ = try Pipelines.pdf(device: backend.device, glyphOnly: false)
     }

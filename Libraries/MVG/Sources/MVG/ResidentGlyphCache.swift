@@ -73,6 +73,8 @@ final class ResidentGlyphSheet {
     private var slots = [UInt64: SIMD2<Int>]()
     private var shelf = Shelf()
     private let localID: UUID?
+    private weak var lifetime: AtlasPage.Lifetime?
+    var retired: Bool { localID != nil && lifetime == nil }
     private var localPositions: [SIMD2<Int>]?
     private let metadata: CPULease
 
@@ -80,6 +82,7 @@ final class ResidentGlyphSheet {
         // A page-local atlas can reuse this sheet only for the same prepared
         // page. Match the transient shelf dimensions without reserving slack.
         localID = page.pageLocal ? page.id : nil
+        lifetime = page.lifetime
         let width = page.pageLocal ? page.width : 1024
         let height = page.pageLocal ? page.height : (page.color && page.height <= 512 ? 512 : 1024)
         let d = Surface(width: width, height: height, coverageOnly: !page.color).descriptor
@@ -201,9 +204,10 @@ final class ResidentGlyphCache: @unchecked Sendable {
 
     func bind(_ page: AtlasPage, device: any MTLDevice, pool: ResourcePool) -> AtlasBinding? {
         lock.withLock {
-            // Failed or abandoned producers never publish. Once the last
-            // work reference drops, retire their sheets without reading them.
-            for i in sheets.indices.reversed() where isKnownUniquelyReferenced(&sheets[i]) && !sheets[i].ready {
+            // Retire abandoned producers and page-local sheets whose last
+            // prepared window has gone away. In-flight work pins its sheet.
+            for i in sheets.indices.reversed() where isKnownUniquelyReferenced(&sheets[i]) &&
+                (!sheets[i].ready || sheets[i].retired) {
                 sheets.remove(at: i)
             }
             // Prefer an existing complete match before duplicating any stamps.

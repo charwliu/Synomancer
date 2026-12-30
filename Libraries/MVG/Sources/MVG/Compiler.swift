@@ -27,7 +27,7 @@ func resolveOutlines(_ commands: [Command]) throws -> [GlyphKey: RecordedPath] {
 /// Compiled sublists retain their own resource domains. Repeated placements
 /// share the same plan without flattening a potentially exponential tree.
 final class PagePlan: Sendable {
-    private let lease: CPULease
+    fileprivate let lease: CPULease
     let id: UUID
     let commandCount: Int
     let chartWeight: Int
@@ -132,5 +132,33 @@ struct Compiler {
         cache[list.id] = plan
         recent.append(list.id)
         return plan
+    }
+}
+
+extension CompiledScene {
+    // The pool charges the spatial index and outlines. Include the retained
+    // recording as well when deciding whether to keep a window across pages.
+    // Leave nested lists and complex paints on the single-window path.
+    package var pdfWindowBytes: Int? {
+        guard let plan = storage as? PagePlan, plan.children.isEmpty else { return nil }
+        let recording = plan.recording
+        var bytes = plan.lease.bytes + recording.commands.storageBytes
+        bytes += recording.sourceRanges?.storageBytes ?? 0
+        for image in recording.images.values {
+            bytes += image.bytesPerRow * image.height
+        }
+        for command in recording.commands {
+            switch command {
+            case .shape(let path, .solid, _, let stroke, _):
+                bytes += path.path.storageBytes + (stroke?.dash.storageBytes ?? 0)
+            case .text(let run, .solid, _):
+                bytes += run.glyphs.storageBytes + (run.stroke?.dash.storageBytes ?? 0)
+            case .clip(let path, _, _, _, _):
+                bytes += path.path.storageBytes
+            case .end, .image: break
+            default: return nil
+            }
+        }
+        return bytes
     }
 }

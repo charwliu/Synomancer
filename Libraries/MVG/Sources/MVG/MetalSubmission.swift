@@ -4,12 +4,16 @@ import Metal
 final class PreparedWork: Sendable {
     let plan: RasterPlan
     let hint: GrowthHint
-    private let lease: CPULease
+    fileprivate let lease: CPULease
     init(_ plan: RasterPlan, hint: GrowthHint, lease: CPULease) {
         self.lease = lease
         self.plan = plan
         self.hint = hint
     }
+}
+
+extension PreparedScene {
+    package var pdfWindowBytes: Int { work.lease.bytes }
 }
 
 /// Only pipeline lookup and synchronous CPU encoding need serialization.

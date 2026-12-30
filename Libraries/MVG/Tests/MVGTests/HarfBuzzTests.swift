@@ -204,6 +204,31 @@ final class HarfBuzzTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try pageAlignedAllocation(Int.max))
     }
 
+    func testEvictedWindowRetiresOnlyUnreferencedLocalSheets() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let pool = try ResourcePool(MVGBudget(cpuBytes: 4 << 20, gpuBytes: 16 << 20, inFlight: 2))
+        let cache = ResidentGlyphCache()
+        let box = Rect2D(x: 0, y: 0, width: 32, height: 32)
+        func page() -> AtlasPage {
+            AtlasPage(id: UUID(), generation: 0, width: 32, height: 32,
+                      stamps: [Stamp(box: box, pixels: [], color: false)],
+                      indices: [], instances: [], bounds: box, color: false, pageLocal: true)
+        }
+        let kept = page()
+        let first = try XCTUnwrap(cache.bind(kept, device: device, pool: pool))
+        first.owner?.publish()
+        let one = pool.usage.pinned
+        XCTAssertGreaterThan(one, 0)
+        var inFlight = cache.bind(page(), device: device, pool: pool)
+        inFlight?.owner?.publish()
+        XCTAssertTrue(cache.bind(kept, device: device, pool: pool)?.texture === first.texture)
+        XCTAssertEqual(pool.usage.pinned, 2 * one)
+        withExtendedLifetime(inFlight) {}
+        inFlight = nil
+        XCTAssertTrue(cache.bind(kept, device: device, pool: pool)?.texture === first.texture)
+        XCTAssertEqual(pool.usage.pinned, one)
+    }
+
     func testPageLocalAtlasChargesStandaloneTailTexture() throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         // Last sheet of the sheared CID page, a viewport, and a tiny glyph.

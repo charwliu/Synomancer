@@ -138,7 +138,11 @@ struct AtlasPage: Sendable {
     let instances: [GlyphInstance]
     let bounds: Rect2D
     let color: Bool
-    var pageLocal: Bool
+    // All copies of a prepared page share this token. A GPU sheet may
+    // observe it without retaining the page's CPU geometry.
+    final class Lifetime: Sendable {}
+    let lifetime: Lifetime?
+    var pageLocal: Bool { lifetime != nil }
     let computeLength: Int
     let storageBytes: Int
 
@@ -153,7 +157,7 @@ struct AtlasPage: Sendable {
         self.instances = instances
         self.bounds = bounds
         self.color = color
-        self.pageLocal = pageLocal
+        lifetime = pageLocal ? Lifetime() : nil
         // Freeze both costs after subdivision. Admission and retries reuse
         // the full upload size even when some slots are already resident.
         var storage = stamps.storageBytes + indices.storageBytes + instances.storageBytes

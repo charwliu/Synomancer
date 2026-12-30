@@ -84,8 +84,35 @@ public actor PDFMetalDocument {
         let displayZoom: CGFloat?
         let excluding: Int?
     }
-    private var last: (Key, CompiledScene, coverage: CGRect)?
-    private var prepared: PreparedScene?
+    private struct Window {
+        let key: Key
+        let scene: CompiledScene
+        let coverage: CGRect
+        let sceneBytes: Int?
+        let work: PreparedScene
+        var bytes: Int? { sceneBytes.map { $0 + work.pdfWindowBytes } }
+    }
+
+    // One working window plus recent neighbours. Keep separate regions of
+    // a page for backtracking, but do not pin obsolete zooms or revisions.
+    private var windows = [Window]()
+    private var windowLimit = 32 << 20
+    private func remember(_ item: Window) {
+        windows.removeAll {
+            $0.bytes == nil || ($0.key.page == item.key.page &&
+                ($0.key != item.key || $0.work.request.region == item.work.request.region))
+        }
+        guard let bytes = item.bytes, bytes <= windowLimit else {
+            // The active request still benefits from exact repeats.
+            windows = [item]
+            return
+        }
+        while windows.count >= 4 || windows.reduce(bytes, { $0 + ($1.bytes ?? 0) }) > windowLimit {
+            windows.removeFirst()
+        }
+        windows.append(item)
+    }
+
     private var generation: UInt64 = 0
 
     // Actor isolation ends at each await. Bound the number of live screen
@@ -134,7 +161,8 @@ public actor PDFMetalDocument {
         startup = Self.acquireDriver()
     }
 
-    package init(viewerData: Data, password: String?) throws {
+    package init(viewerData: Data, password: String?, windowLimit: Int = 32 << 20) throws {
+        self.windowLimit = max(0, windowLimit)
         document = try openReadingSource(viewerData, password: password)
         imageSource = PageImageSource(document: document, data: viewerData)
     }
@@ -211,20 +239,25 @@ public actor PDFMetalDocument {
             region: PixelRegion(x: Int(rect.minX), y: Int(rect.minY), width: Int(rect.width), height: Int(rect.height)))
         generation &+= 1
         let current = generation
-        if last?.0 == key, let prepared, prepared.request.region == request.region {
-            return prepared
-        }
-        prepared = nil
-        let scene: CompiledScene
         var window = coverage ?? rect
         guard bounds.contains(window), window.contains(rect) else { throw PDFUnsupported("viewport coverage") }
-        if let last, last.0 == key, last.coverage.contains(window) {
-            scene = last.1
-            window = last.coverage
+        if let i = windows.lastIndex(where: { $0.key == key && $0.work.request.region == request.region }) {
+            let hit = windows.remove(at: i)
+            windows.append(hit)
+            return hit.work
+        }
+
+        let scene: CompiledScene
+        let sceneBytes: Int?
+        if let hit = windows.last(where: { $0.key == key && $0.coverage.contains(window) }) {
+            scene = hit.scene
+            sceneBytes = hit.sceneBytes
+            window = hit.coverage
         } else {
-            last = nil
-            if current != 1 { try await driverTask.value.releasePageResources() }
-            try Task.checkCancellation()
+            windows.removeAll { $0.bytes == nil || ($0.bytes ?? 0) > windowLimit ||
+                ($0.key.page == key.page && $0.key != key) }
+            // Drop the least recent slot before allocating a fifth scene.
+            if windows.count == 4 { windows.removeFirst() }
             let list = try autoreleasepool {
                 let program = try PageProgram(page: page, geometry: geometry, cache: fonts, pixels: pixels,
                                               annotations: annotations, displayZoom: zoom, excludingAnnotation: excluding,
@@ -233,16 +266,33 @@ public actor PDFMetalDocument {
                 return try Self.record(program, pixels: pixels)
             }
             try Task.checkCancellation()
-            scene = try await driverTask.value.compilePDF(list)
+            do {
+                scene = try await driverTask.value.compilePDFWindow(list)
+            } catch MVGError.busy {
+                try await discardWindows()
+                scene = try await driverTask.value.compilePDFWindow(list)
+            }
             try Task.checkCancellation()
+            sceneBytes = scene.pdfWindowBytes
         }
-        let work = try await driverTask.value.prepare(scene, request: request)
+        let work: PreparedScene
+        do {
+            work = try await driverTask.value.prepare(scene, request: request)
+        } catch MVGError.busy {
+            try await discardWindows()
+            work = try await driverTask.value.prepare(scene, request: request)
+        }
         try Task.checkCancellation()
         if generation == current {
-            last = (key, scene, window)
-            prepared = work
+            remember(Window(key: key, scene: scene, coverage: window, sceneBytes: sceneBytes, work: work))
         }
         return work
+    }
+
+    private func discardWindows() async throws {
+        try Task.checkCancellation()
+        windows.removeAll()
+        try await driverTask.value.releasePageResources()
     }
 
     func submit(_ work: PreparedScene) async throws -> PDFReplayTile {
