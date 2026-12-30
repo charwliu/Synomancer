@@ -343,11 +343,11 @@ final class PDFMetalSurface: MVGMetalHost {
                 }
             }
             #if os(macOS)
-            // A presentation returned a drawable. Submit the newest covered
-            // zoom preview before AppKit coalesces another display cycle.
-            if let next = self.pending, next.isZoomPreview, self.continuing,
-               self.canPresent, !self.awaitingRefresh, next.coversPreview(self.requested),
-               self.submissions.allows(generation: self.generation, preview: true, stream: true) {
+            // A presentation returned a drawable. Submit the newest
+            // covered frame before AppKit coalesces another display cycle.
+            if let next = self.pending, self.continuing, self.canPresent, !self.awaitingRefresh,
+               self.cachedPan || (next.isZoomPreview && next.coversPreview(self.requested)),
+               self.submissions.allows(generation: self.generation, preview: next.isPreview, stream: true) {
                 self.draw()
                 return
             }

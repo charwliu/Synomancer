@@ -58,3 +58,20 @@ final class FrameSchedulerTests: XCTestCase {
         XCTAssertEqual(queue.retire(next, presentedTime: 0), .retry)
     }
 }
+
+extension FrameSchedulerTests {
+    func testStreamingFinalAfterDrawableReturn() {
+        for newestFirst in [false, true] {
+            var queue = MVGFrameScheduler()
+            let first = queue.begin(previewGeneration: nil)
+            let second = queue.begin(previewGeneration: nil)
+            XCTAssertFalse(queue.allows(generation: 3, preview: false, drawableCount: 3, stream: true))
+            _ = queue.retire(newestFirst ? second : first, presentedTime: 1)
+            XCTAssertEqual(queue.allows(generation: 3, preview: false, drawableCount: 3, stream: true),
+                           !newestFirst)
+            XCTAssertFalse(queue.allows(generation: 3, preview: false, drawableCount: 2, stream: true))
+            _ = queue.retire(newestFirst ? first : second, presentedTime: 2)
+            XCTAssertTrue(queue.allows(generation: 3, preview: false, drawableCount: 3, stream: true))
+        }
+    }
+}

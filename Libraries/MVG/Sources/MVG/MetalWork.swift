@@ -109,7 +109,11 @@ struct AllocationPlan {
         self.request = request
         // The sRGB resolve is an identity copy. Metal maps RGBA writes to
         // BGRA storage, so the final fine pass can own the published texture.
-        directPDF = (!external || writableTarget) && request?.pageAtlas == .pageLocal && request?.output == .sRGB
+        // Mixed EPUB pages also end with an opaque or premultiplied sRGB
+        // surface. Keep externally supplied targets on their original path.
+        let outlinePage = !external && (request?.pageAtlas == .outlines || request?.pageAtlas == .quarterPixelOutlines)
+        let pdfPage = (!external || writableTarget) && request?.pageAtlas == .pageLocal
+        directPDF = (pdfPage || outlinePage) && request?.output == .sRGB
             && request?.format == .bgra8Unorm && plan.textPass == nil
         monoTile = !external && request?.pageAtlas == .pageLocal && request?.format == .bgra8Unorm
             && request?.output == .sRGB && plan.monoTileEligible

@@ -491,3 +491,32 @@ extension HarfBuzzTests {
         }
     }
 }
+
+extension HarfBuzzTests {
+    func testOutlinePageDirectOutputPreservesPremultipliedPixels() async throws {
+        let renderer = try MVGRenderer()
+        let recorder = try MVGRecorder(bounds: bounds, resources: testResources())
+        try recorder.draw(path: Rect2D(x: 13, y: 17, width: 201, height: 41).mvgPath,
+                          paint: .init(fill: .solid(.init(1, 0, 0, 0.5))))
+        let scene = try await renderer.compile(recorder.finish())
+        for quantize in [false, true] {
+            for region in [try PixelRegion(x: 0, y: 0, width: 384, height: 80),
+                           try PixelRegion(x: 7, y: 19, width: 229, height: 47)] {
+                let request = try RenderRequest.outlinePage(pageToPixels: .identity,
+                    region: region, quantize: quantize)
+                let result = try await renderer.render(scene, request: request)
+                XCTAssertTrue(result.texture.usage.contains(.shaderWrite))
+                let actual = pixels(result.texture)
+                var expected = [UInt8](repeating: 0, count: region.width * region.height * 4)
+                for y in 0..<region.height where (17..<58).contains(y + region.y) {
+                    for x in 0..<region.width where (13..<214).contains(x + region.x) {
+                        let offset = (y * region.width + x) * 4
+                        expected[offset + 2] = 128
+                        expected[offset + 3] = 128
+                    }
+                }
+                XCTAssertTrue(actual == expected, "Unexpected BGRA or alpha in \(region)")
+            }
+        }
+    }
+}

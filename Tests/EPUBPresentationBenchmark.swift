@@ -85,6 +85,7 @@ private struct EBookMetalPatch {
 }
 
 @MainActor private func runView(_ view: QAView) async throws {
+    let memory = CommandLine.arguments.contains("memory")
     let chinese = CommandLine.arguments.contains("zh")
     let burst = CommandLine.arguments.contains("burst")
     let remount = CommandLine.arguments.contains("remount")
@@ -103,7 +104,14 @@ private struct EBookMetalPatch {
     let indices = layout.pages.indices.filter { !layout.pages[$0].columns.flatMap(\.lines).isEmpty }
     guard indices.count >= 3 else { print("pages", indices.count); throw CocoaError(.fileReadCorruptFile) }
     print("LAYOUT", name, indices.count, (CACurrentMediaTime() - started) * 1000, footprint(), resident())
-    let window = EBookMetalSurface()
+    let engine = memory ? try EBookMetalPageRenderer.makeDefault() : nil
+    let window = EBookMetalSurface(renderer: engine)
+    func sample(_ stage: String, _ index: Int) async {
+        guard let engine else { return }
+        let usage = await engine.usage()
+        print("MEMORY", stage, index, footprint(), resident(), EBookDrawable.Surface.gpu?.currentAllocatedSize ?? 0,
+              window.cachedBytes, usage.cpuBytes, usage.gpuBytes, usage.peakGPUBytes)
+    }
     // Compare presentations on an attached surface, separately from cold window activation.
     let surface = EBookDrawable.makeSurface()
     surface.frame = view.bounds
@@ -127,13 +135,19 @@ private struct EBookMetalPatch {
     CATransaction.flush()
     print("ATTACHED", (CACurrentMediaTime() - started) * 1000, footprint(), resident())
     for i in (check ? [1] : [0, 1, 2, 1, 0]) {
+        if memory { await sample("before", i) }
         let start = CACurrentMediaTime()
         let page = EBookNativePage(layout: layout, index: indices[i])
         guard let snapshot = try EBookTextPageSnapshot(page, pixelsPerPoint: 2) else {
             throw CocoaError(.featureUnsupported)
         }
+        if memory {
+            await sample("captured", i)
+            print("BITMAP", i, snapshot.surface.artwork.resources.imageBytes)
+        }
         let captured = CACurrentMediaTime()
         let frame = try await window.displayFrame(.page(snapshot))
+        if memory { await sample("raster", i) }
         let raster = CACurrentMediaTime()
         guard let texture = frame.texture, frame.width == 1280, frame.height == 1024 else {
             print("unexpected size", frame.width, frame.height); throw CocoaError(.featureUnsupported)
@@ -180,6 +194,7 @@ private struct EBookMetalPatch {
             precondition(surface.scheduler.submitted == 2 && surface.scheduler.busy)
         }
         let shown = try await Probe.present(display, on: surface)
+        if memory { await sample("presented", i) }
         if burst {
             precondition(surface.scheduler.submitted >= 3)
             print("BURST PASS", surface.scheduler.submitted)
