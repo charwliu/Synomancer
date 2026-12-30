@@ -842,7 +842,23 @@ final class SceneBuilder {
                 }
             }
         } else {
-            style = try cascade.svgStyle(for: id, in: tree, inheriting: parent)
+            let computed = try cascade.svgStyle(for: id, in: tree, inheriting: parent)
+            // Like nested svg, explicit use/symbol viewport dimensions are
+            // attributes. Keep CSS-only sizing for an unspecified axis.
+            if node.name == "use" || node.name == "symbol" {
+                var dimensions = [String: String]()
+                for key in ["width", "height"] {
+                    if let value = node.attributes[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       value != computed[key]?.tokens,
+                       value == "auto" || Double(value)?.isFinite == true ||
+                        CSSNumeric(value, allowsViewportUnits: true) != nil {
+                        dimensions[key] = value
+                    }
+                }
+                style = dimensions.isEmpty ? computed : computed.replacingTokens(dimensions)
+            } else {
+                style = computed
+            }
         }
         let maskDefinition = node.name == "mask"
         // display on a definition does not hide its referenced content.

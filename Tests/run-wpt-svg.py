@@ -32,6 +32,15 @@ def dimension(value, default):
     return None
 
 
+# The pinned WPT template declares this face even on graphics-only pages.
+# Ignore just this declaration during inventory, never edit the rendered input.
+OPTIONAL_FACE = """@font-face {
+      font-family: FreeSans;
+      src: url("../fonts/FreeSans.woff") format("woff");
+    }"""
+FONT_UNIT = re.compile(rb"[0-9.](?:r?(?:em|ex|ch|cap|ic|lh))\b", re.I)
+
+
 def exclusion(root, raw):
     if root.tag != SVG + "svg":
         return "non-svg"
@@ -55,8 +64,13 @@ def exclusion(root, raw):
                 return "external-resource"
         css = " ".join(node.attrib.values())
         if tag == "style":
-            css += " " + "".join(node.itertext())
-        if re.search(r"@import|@font-face|@keyframes|animation\s*:|transition\s*:|:hover|:active|:focus", css, re.I):
+            rules = "".join(node.itertext())
+            if node.get("id") == "test-font" and not FONT_UNIT.search(raw):
+                rules = rules.replace(OPTIONAL_FACE, "")
+            css += " " + rules
+        if re.search(r"@font-face", css, re.I):
+            return "font-face"
+        if re.search(r"@import|@keyframes|animation\s*:|transition\s*:|:hover|:active|:focus", css, re.I):
             return "dynamic-css"
         if any(not url.strip().strip("'\"").startswith("#")
                for url in re.findall(r"url\s*\((.*?)\)", css, re.I | re.S)):
@@ -104,11 +118,9 @@ def select(folder):
             if ref not in docs:
                 reason = "missing-or-non-svg-reference"
             else:
-                chain, ref_size, problem = docs[ref]
+                chain, _, problem = docs[ref]
                 if problem or chain:
                     reason = "reference-" + (problem or "chain")
-                elif ref_size != size:
-                    reason = "different-viewport"
         if reason:
             excluded[name] = reason
         else:
@@ -123,6 +135,10 @@ def prepare(folder, run):
             for name in names]
     print(run, len(docs), "SVG files", len(pairs), "pairs", len(jobs), "jobs", digest, flush=True)
     print(Counter(excluded.values()), flush=True)
+    unpaired = {name: reason or "no-link" for name, (_, _, reason) in docs.items()
+                if name not in pairs and name not in excluded}
+    print("Without comparison link (includes references)", Counter(unpaired.values()), flush=True)
+    (run / "unpaired.json").write_text(json.dumps(unpaired, indent=2))
     for key, value in (("jobs", jobs), ("pairs", pairs), ("excluded", excluded)):
         (run / (key + ".json")).write_text(json.dumps(value, indent=2))
     return digest, pairs, {name: (run / str(i), docs[name][1]) for i, name in enumerate(names)}
@@ -154,6 +170,44 @@ def within_limits(metrics, pixels):
     return metrics["absolute"] / (4 * pixels) < 3 and metrics["outliers"] / pixels < .055
 
 
+def compare_images(a, b):
+    if a.shape == b.shape:
+        metrics = measure(a, b)
+        return within_limits(metrics, a.shape[0] * a.shape[1]), metrics
+    # Compare on the union canvas at the original pixel scale and origin.
+    # Never dilute an error by counting extra transparent pixels in the denominator.
+    height, width = max(a.shape[0], b.shape[0]), max(a.shape[1], b.shape[1])
+
+    def extend(image):
+        return np.pad(image, ((0, height - image.shape[0]), (0, width - image.shape[1]), (0, 0)))
+
+    metrics = measure(extend(a), extend(b))
+    return metrics["different"] == 0, metrics
+
+
+def verify_geometry(name, image):
+    # Independent checks on native readbacks. Identical blank pages must not pass.
+    if name in ("geometry/reftests/ellipse-005.svg", "geometry/reftests/ellipse-006.svg"):
+        y, x = np.ogrid[:image.shape[0], :image.shape[1]]
+        dx, dy = np.abs(x + .5 - 204), np.abs(y + .5 - 56)
+        inside = (dx + .5)**2 + (dy + .5)**2 <= 65**2
+        outside = np.maximum(dx - .5, 0)**2 + np.maximum(dy - .5, 0)**2 >= 65**2
+        # Edge coverage is compared byte-for-byte against the original circle.
+        if (not inside.any() or np.any(image[inside] != [0, 0, 255, 255]) or
+                np.any(image[outside]) or np.any(image[:, :, :2]) or
+                not np.array_equal(image[:, :, 2], image[:, :, 3])):
+            raise ValueError("Unexpected blue disk coverage: " + name)
+    elif name in ("struct/reftests/nested-svg-through-display-contents.svg",
+                  "struct/reftests/use-svg-inline-css.svg",
+                  "struct/reftests/use-symbol-inline-css-001.svg",
+                  "struct/reftests/use-symbol-inline-css-002.svg",
+                  "struct/reftests/use-symbol-inline-css-003.svg"):
+        expected = np.zeros_like(image)
+        expected[:100, :100] = [0, 128, 0, 255]
+        if min(image.shape[:2]) < 100 or not np.array_equal(image, expected):
+            raise ValueError("Unexpected green rectangle coverage: " + name)
+
+
 def compare(pairs, jobs):
     results = {}
     for name, ref in pairs.items():
@@ -168,8 +222,10 @@ def compare(pairs, jobs):
         if errors:
             results[name] = dict(status="error", errors=errors)
             continue
-        metrics = measure(*images)
-        ok = within_limits(metrics, w * h)
+        ok, metrics = compare_images(*images)
+        if ok and images[0].shape != images[1].shape:
+            for image in images:
+                verify_geometry(name, image)
         results[name] = dict(status="match" if ok else "difference", **metrics)
     return results
 
@@ -236,6 +292,11 @@ def regressions(before, after):
     return failures
 
 
+def selection_digest(pairs, jobs):
+    records = [(name, ref, jobs[name][1], jobs[ref][1]) for name, ref in pairs.items()]
+    return hashlib.sha256(json.dumps(records).encode()).hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--svg", type=Path, help="Pinned WPT svg directory. Defaults to a local cache.")
@@ -257,8 +318,7 @@ def main():
     digest, pairs, jobs = prepare(folder, run)
     if digest != DIGEST:
         raise SystemExit("WPT svg inventory or source bytes differ from " + REVISION)
-    selection = hashlib.sha256(json.dumps(
-        [(name, ref, jobs[name][1]) for name, ref in pairs.items()]).encode()).hexdigest()
+    selection = selection_digest(pairs, jobs)
     header = dict(revision=REVISION, digest=digest, selection=selection)
     baseline = json.loads(BASELINE.read_text())
     if any(baseline[k] != v for k, v in header.items()) or set(pairs) != set(baseline["cases"]):

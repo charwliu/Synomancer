@@ -431,3 +431,42 @@ extension GradientTests {
         XCTAssertEqual(fallback.channels, SIMD4(1, 0, 0, 1))
     }
 }
+
+extension GradientTests {
+    func testExplicitUseAndSymbolViewportDimensionsBeatCSSPerAxis() throws {
+        let result = try scene("""
+        <style>use, symbol { width: 45px !important; height: 35px }</style>
+        <defs>
+          <symbol id="s" width="12" height="18"><rect width="70" height="70"/></symbol>
+          <svg id="v" width="50" height="50"><rect width="70" height="70"/></svg>
+        </defs>
+        <use href="#s" width="20" height="10" style="height: 60px"/>
+        <use href="#v" x="50" width="10%"/>
+        <use href="#s" x="110" width="0"/>
+        """)
+        XCTAssertNotNil(result.hitTest(.init(x: 19, y: 9)))
+        XCTAssertNil(result.hitTest(.init(x: 20.5, y: 9)))
+        XCTAssertNil(result.hitTest(.init(x: 19, y: 10.5)))
+        XCTAssertNotNil(result.hitTest(.init(x: 69, y: 34)))
+        XCTAssertNil(result.hitTest(.init(x: 70.5, y: 34)))
+        XCTAssertNil(result.hitTest(.init(x: 69, y: 35.5)))
+        XCTAssertNil(result.hitTest(.init(x: 111, y: 1)))
+
+        let variable = try scene("""
+        <symbol id="box"><rect width="100%" height="100%"/></symbol>
+        <use href="#box" style="--w: 25px" width="var(--w)" height="15"/>
+        """)
+        XCTAssertNotNil(variable.hitTest(.init(x: 24.5, y: 10)))
+        XCTAssertNil(variable.hitTest(.init(x: 25.5, y: 10)))
+
+        let symbol = try scene("""
+        <symbol id="s" width="12" height="18" style="width: 40px; height: 40px">
+          <rect width="70" height="70"/>
+        </symbol>
+        <use href="#s"/>
+        """)
+        XCTAssertNotNil(symbol.hitTest(.init(x: 11, y: 17)))
+        XCTAssertNil(symbol.hitTest(.init(x: 12.5, y: 17)))
+        XCTAssertNil(symbol.hitTest(.init(x: 11, y: 18.5)))
+    }
+}

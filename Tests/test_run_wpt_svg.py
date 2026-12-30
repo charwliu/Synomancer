@@ -57,9 +57,56 @@ class WPTTests(unittest.TestCase):
             for link, width in ((LINK.replace("h:link", "link"), "100%"),
                                 (LINK * 2, "100%"), (LINK.replace("match", "mismatch"), "100%"),
                                 (LINK.replace("ref.svg", "../ref.svg"), "100%"),
-                                (LINK, "300px"), (LINK, "4096"), (LINK, "50%")):
+                                (LINK, "0"), (LINK, "4096"), (LINK, "50%")):
                 (folder / "test.svg").write_bytes(svg(link, width))
                 self.assertFalse(self.runner["select"](folder)[1])
+
+    def test_different_viewports_keep_native_extents_and_pin_both_sizes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "test.svg").write_bytes(svg(LINK, "300px"))
+            (folder / "ref.svg").write_bytes(svg())
+            _, pairs, _, docs = self.runner["select"](folder)
+            self.assertEqual(pairs, {"test.svg": "ref.svg"})
+            jobs = {name: (folder / name, doc[1]) for name, doc in docs.items()}
+            digest = self.runner["selection_digest"]
+            before = digest(pairs, jobs)
+            jobs["ref.svg"] = (folder / "ref.svg", (799, 600))
+            self.assertNotEqual(before, digest(pairs, jobs))
+
+        compare = self.runner["compare_images"]
+        a, b = np.zeros((3, 40, 4), np.uint8), np.zeros((30, 4, 4), np.uint8)
+        a[2, 3] = b[2, 3] = [0, 128, 0, 255]
+        self.assertTrue(compare(a, b)[0])
+        a[2, 39, 3] = 1
+        b[29, 3, 3] = 1
+        for left, right in ((a, b), (b, a)):
+            ok, row = compare(left, right)
+            self.assertFalse(ok)
+            self.assertEqual(row, dict(absolute=2, alpha=2, outliers=0, different=2, peak=1))
+
+    def test_new_geometry_rejects_matching_blank_and_overdraw(self):
+        verify = self.runner["verify_geometry"]
+        a = np.zeros((140, 340, 4), np.uint8)
+        for name in ("struct/reftests/use-svg-inline-css.svg", "geometry/reftests/ellipse-005.svg"):
+            with self.assertRaises(ValueError):
+                verify(name, a)
+        a[:100, :100] = [0, 128, 0, 255]
+        verify("struct/reftests/use-svg-inline-css.svg", a)
+        a[100, 0, 3] = 1
+        with self.assertRaises(ValueError):
+            verify("struct/reftests/use-svg-inline-css.svg", a)
+
+    def test_unused_wpt_font_is_only_ignored_for_pure_graphics(self):
+        face = self.runner["OPTIONAL_FACE"]
+        style = f'<style id="test-font">{face}</style>'
+        inspect = self.runner["inspect"]
+        self.assertIsNone(inspect(svg(LINK + style + '<rect width="10"/>'))[2])
+        for body in ('<text>x</text>', '<rect width="1ex"/>', '<script/>',
+                     '<style>g{fill:url(other.svg#g)}</style>', '<image href="external.png"/>'):
+            with self.subTest(body=body):
+                self.assertIsNotNone(inspect(svg(LINK + style + body))[2])
+        self.assertEqual(inspect(svg(LINK + style.replace("FreeSans.woff", "other.woff")))[2], "font-face")
 
     def test_strict_thresholds_and_alpha(self):
         actual = np.zeros((1, 2, 4), np.uint8)
@@ -97,7 +144,7 @@ class WPTTests(unittest.TestCase):
         report = json.loads(self.runner["BASELINE"].read_text())
         self.assertEqual(report["revision"], self.runner["REVISION"])
         self.assertEqual(report["digest"], self.runner["DIGEST"])
-        self.assertEqual(len(report["cases"]), 197)
+        self.assertEqual(len(report["cases"]), 209)
         for name, row in report["cases"].items():
             if row.get("different") != 0:
                 self.assertNotEqual(self.runner["diagnosis"](name), "unclassified", name)
