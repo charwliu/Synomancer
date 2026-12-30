@@ -257,6 +257,72 @@ class GCMParams(core.Sequence):
     _fields = [("nonce", core.OctetString), ("icv_length", core.Integer)]
 
 
+def gm_chain(directory):
+    """Disposable SM2 root, shared intermediate, two signing leaves and full CRLs."""
+    def run(*args):
+        subprocess.run([OPENSSL, *args], cwd=directory, check=True, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.PIPE)
+
+    run("genpkey", "-algorithm", "SM2", "-out", "root.pem")
+    run("req", "-x509", "-new", "-sm3", "-key", "root.pem", "-subj", "/CN=GM root",
+        "-addext", "basicConstraints=critical,CA:true,pathlen:1", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+        "-out", "root.crt")
+    run("x509", "-in", "root.crt", "-outform", "DER", "-out", "root.cer")
+    for issuer in ("root", "issuer"):
+        (directory / f"{issuer}.index").write_text("")
+        (directory / f"{issuer}.serial").write_text("1000\n")
+        (directory / f"{issuer}.cnf").write_text(f"""
+[ca]
+default_ca = authority
+[authority]
+database = {issuer}.index
+serial = {issuer}.serial
+new_certs_dir = .
+certificate = {issuer}.crt
+private_key = {issuer}.pem
+default_md = sm3
+default_days = 30
+default_crl_days = 7
+policy = subjects
+crl_extensions = list
+[subjects]
+commonName = supplied
+[list]
+authorityKeyIdentifier = keyid:always
+[intermediate]
+basicConstraints = critical,CA:true,pathlen:0
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always
+[leaf]
+basicConstraints = critical,CA:false
+keyUsage = critical,digitalSignature
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always
+""")
+
+    def issue(issuer, label, key, profile):
+        run("req", "-new", "-sm3", "-key", key + ".pem", "-subj", "/CN=GM " + label, "-out", label + ".csr")
+        run("ca", "-batch", "-config", issuer + ".cnf", "-extensions", profile, "-in", label + ".csr",
+            "-notext", "-out", label + ".crt")
+        run("x509", "-in", label + ".crt", "-outform", "DER", "-out", label + ".cer")
+
+    def crl(issuer, name):
+        run("ca", "-config", issuer + ".cnf", "-gencrl", "-out", name + ".list")
+        run("crl", "-in", name + ".list", "-outform", "DER", "-out", name + ".crl")
+
+    run("genpkey", "-algorithm", "SM2", "-out", "issuer.pem")
+    issue("root", "issuer", "issuer", "intermediate")
+    issue("issuer", "first", "s", "leaf")
+    issue("issuer", "second", "t", "leaf")
+    crl("root", "root")
+    crl("issuer", "issuer")
+    run("ca", "-config", "issuer.cnf", "-revoke", "second.crt")
+    crl("issuer", "revoked")
+    run("ca", "-config", "root.cnf", "-revoke", "issuer.crt")
+    crl("root", "revoked-issuer")
+
+
 def gm_fixture(directory, data):
     secret, nonce = secrets.token_bytes(16), secrets.token_bytes(12)
     wrapped = subprocess.check_output([OPENSSL, "pkeyutl", "-encrypt", "-pubin", "-inkey", "s.pub"],
@@ -343,6 +409,7 @@ def main():
         certificate(directory, "c")
         curves = [certificate(directory, label) for label in ("e", "f", "g")]
         x, y, _, _ = extended_certificates(directory)
+        gm_chain(directory)
         (directory / "external-gm.der").write_bytes(gm_fixture(directory, source.read_bytes()))
         inputs = dict.fromkeys(["pw", "pw4", "ef", "pub", "aes128", "oaep", "limited",
                                 "mac", "standardmac", "multi", "named", "s3", "s4", "ec", "curves"], source)

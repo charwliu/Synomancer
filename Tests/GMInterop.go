@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/asn1"
 	"os"
 
 	"github.com/emmansun/gmsm/pkcs"
@@ -32,6 +33,16 @@ func main() {
 	ciphers := map[string]pkcs.Cipher{"cbc": pkcs.SM4CBC, "gcm": pkcs.SM4GCM}
 	if os.Args[1] == "generate" {
 		key := must(smx509.ParsePKCS8PrivateKey(read("s.der")))
+		first := must(smx509.ParseCertificate(read("first.cer")))
+		second := must(smx509.ParseCertificate(read("second.cer")))
+		multi := must(pkcs7.NewSMSignedData(data))
+		config := pkcs7.SignerInfoConfig{ExtraUnsignedAttributes: []pkcs7.Attribute{{
+			Type: asn1.ObjectIdentifier{1, 2, 156, 10197, 6, 1, 4, 2, 100}, Value: []byte{1, 2},
+		}}}
+		check(multi.AddSigner(first, key, config))
+		check(multi.AddSigner(second, must(smx509.ParsePKCS8PrivateKey(read("t.der"))), pkcs7.SignerInfoConfig{}))
+		multi.AddCertificate(must(smx509.ParseCertificate(read("issuer.cer"))))
+		write("multi", must(multi.Finish()))
 		for _, name := range []string{"signed", "direct", "detached"} {
 			signed := must(pkcs7.NewSMSignedData(data))
 			if name == "direct" {
@@ -73,5 +84,22 @@ func main() {
 		combined := parse("combined-" + name)
 		compare(must(combined.DecryptAndVerify(recipient, key, combined.Verify)))
 	}
+	roots := smx509.NewCertPool()
+	roots.AddCert(must(smx509.ParseCertificate(read("root.cer"))))
+	for _, name := range []string{"multi", "multi-combined"} {
+		signed := parse(name)
+		if len(signed.CRLs) != 2 || len(signed.Signers) != 2 ||
+			len(signed.Signers[0].UnauthenticatedAttributes)+len(signed.Signers[1].UnauthenticatedAttributes) != 1 {
+			panic("unexpected signer, CRL or unsigned attribute count")
+		}
+		verify := func() error { return signed.VerifyWithChain(roots) }
+		if name == "multi" {
+			check(verify())
+			compare(signed.Content)
+		} else {
+			compare(must(signed.DecryptAndVerify(recipient, key, verify)))
+		}
+	}
+	println("Verified both Swift SM2 signatures, chains, CRL and attribute counts with gmsm")
 	println("Verified Swift SignedData, SignedAndEnvelopedData and SM4-CBC/GCM with gmsm")
 }

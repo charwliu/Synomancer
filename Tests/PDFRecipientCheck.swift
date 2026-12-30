@@ -100,6 +100,103 @@ import Security
         print("Verified GM SignedData, SignedAndEnvelopedData, SM4-CBC and SM4-GCM")
     }
 
+    struct Chain {
+        typealias GM = PDFGMEnvelope
+        let options: GM.SigningOptions
+        let policy: GM.VerificationPolicy
+        let revoked: GM.VerificationPolicy
+        let oid = "1.2.156.10197.6.1.4.2.100"
+        let attrs = [Data([4, 2, 1, 2]), Data([12, 2, 65, 66])]
+
+        init(directory: URL, bytes: Data, recipient: SecCertificate, receiver: PDFRecipientIdentity) throws {
+            func read(_ name: String) throws -> Data { try Data(contentsOf: directory.appendingPathComponent(name)) }
+            func cert(_ label: String) throws -> SecCertificate {
+                SecCertificateCreateWithData(nil, try read(label + ".cer") as CFData)!
+            }
+            let root = try cert("root"), issuer = try cert("issuer")
+            let a = try cert("first"), b = try cert("second")
+            let one = PDFSM2Signer(certificate: a, privateKeyPKCS8: try read("s.der"))!
+            let two = PDFSM2Signer(certificate: b, privateKeyPKCS8: try read("t.der"))!
+            let signers = [GM.Signer(one, unsignedAttributes: [oid: attrs]), GM.Signer(two)]
+            let rootList = try read("root.crl"), issuerList = try read("issuer.crl")
+            let lists = [rootList, issuerList]
+            options = GM.SigningOptions(signers: signers, certificates: [issuer], crls: lists)
+            policy = .trusted(signers: [b, a], anchors: [root])
+            revoked = .trusted(signers: [a, b], anchors: [root], crls: [rootList, try read("revoked.crl")])
+            let multi = try GM.sign(bytes, options: options)
+            try multi.write(to: directory.appendingPathComponent("swift-multi.der"))
+            let verified = try GM.verify(multi, policy: policy)
+            precondition(verified.data == bytes && verified.signers.count == 2)
+            for info in verified.signers {
+                precondition(info.verifiedChain.count == 3 && CFEqual(info.verifiedChain.last!, root))
+                precondition(CFEqual(info.verifiedChain[1], issuer))
+                if CFEqual(info.certificate, a) { precondition(info.unsignedAttributes[oid] == attrs) }
+                else { precondition(CFEqual(info.certificate, b) && info.unsignedAttributes.isEmpty) }
+            }
+            // The same set of certificates must sign, regardless of DER order.
+            let single = try GM.sign(bytes, options: .init(signers: [signers[0]], certificates: [issuer], crls: lists))
+            precondition((try? GM.verify(single, policy: policy)) == nil)
+            let marker = Data([6, 9, 42, 129, 28, 207, 85, 1, 130, 45, 1, 5, 0, 4])
+            for order in [Data.SearchOptions(), .backwards] {
+                var altered = multi
+                altered[altered.range(of: marker, options: order)!.upperBound + 12] ^= 1
+                precondition((try? GM.verify(altered, policy: policy)) == nil)
+            }
+            // Unsigned attributes are reported as supplied, never as signed claims.
+            var annotated = multi
+            annotated[annotated.range(of: attrs[0] + attrs[1], options: .backwards)!.upperBound - 1] = 67
+            let changed = try GM.verify(annotated, policy: policy)
+            precondition(changed.data == bytes && changed.signers.contains {
+                $0.unsignedAttributes[oid]?.last == Data([12, 2, 65, 67])
+            })
+            let pinned = try GM.verify(multi, policy: .pinned([a, b]))
+            precondition(pinned.signers.allSatisfy { $0.verifiedChain.isEmpty })
+            precondition((try? GM.verify(multi, certificate: a)) == nil)
+            let detached = try GM.sign(bytes, options: options, detached: true)
+            let matched = try GM.verify(detached, policy: policy, detachedContent: bytes)
+            precondition(matched.data == bytes)
+            var damaged = issuerList
+            damaged[damaged.count - 1] ^= 1
+            let failures: [GM.VerificationPolicy] = [
+                revoked, .pinned([a, a]), .pinned([]), .pinned([a, recipient]), .trusted(signers: [a, b], anchors: []),
+                .trusted(signers: [a, b], anchors: [recipient]),
+                .trusted(signers: [a, b], anchors: [root], crls: [issuerList]),
+                .trusted(signers: [a, b], anchors: [root], crls: [rootList, damaged]),
+                .trusted(signers: [a, b], anchors: [root], crls: [try read("revoked-issuer.crl"), issuerList]),
+                .trusted(signers: [a, b], anchors: [root], date: Date().addingTimeInterval(9 * 86400))
+            ]
+            for test in failures { precondition((try? GM.verify(multi, policy: test)) == nil) }
+            for bad in [GM.SigningOptions(signers: []), .init(signers: [signers[0], signers[0]]),
+                        .init(signers: signers, crls: [Data([0])]),
+                        .init(signers: [.init(one, unsignedAttributes: ["bad": attrs])]),
+                        .init(signers: [.init(one, unsignedAttributes: [oid: [Data([4, 1])]])])] {
+                precondition((try? GM.sign(bytes, options: bad)) == nil)
+            }
+            let invalid = try GM.sign(bytes, options: .init(signers: signers, certificates: [issuer],
+                                                            crls: [rootList, try read("revoked.crl")]))
+            precondition((try? GM.verify(invalid, policy: policy)) == nil)
+            let missing = try GM.sign(bytes, options: .init(signers: signers, certificates: [issuer]))
+            precondition((try? GM.verify(missing, policy: policy)) == nil)
+            let external = try GM.verify(missing, policy: .trusted(signers: [a, b], anchors: [root], crls: lists))
+            precondition(external.data == bytes)
+            let noIssuer = try GM.sign(bytes, options: .init(signers: signers, certificates: [root], crls: lists))
+            precondition((try? GM.verify(noIssuer, policy: policy)) == nil)
+            if ProcessInfo.processInfo.environment["PDF_GM_INTEROP"]?.isEmpty == false {
+                let imported = try GM.verify(read("go-multi.der"),
+                    policy: .trusted(signers: [a, b], anchors: [root], crls: lists))
+                precondition(imported.signers.count == 2 && imported.data == bytes)
+                precondition(imported.signers.contains { $0.unsignedAttributes[oid] == [attrs[0]] })
+            }
+            let combined = try GM.signAndSeal(bytes, options: options, for: [recipient])
+            try combined.write(to: directory.appendingPathComponent("swift-multi-combined.der"))
+            precondition((try? GM.openAndVerify(combined, with: receiver, policy: revoked)) == nil)
+            let result = try GM.openAndVerify(combined, with: receiver, policy: policy)
+            precondition(result.signers.count == 2 && result.data == bytes)
+            precondition(result.signers.contains { $0.unsignedAttributes[oid] == attrs })
+            print("Verified SM2 signer sets, shared chains, leaf and issuer revocation, CRL freshness and unsigned attributes")
+        }
+    }
+
     @MainActor static func main() throws {
         let dir = URL(fileURLWithPath: CommandLine.arguments[1])
         func read(_ name: String) throws -> Data { try Data(contentsOf: dir.appendingPathComponent(name)) }
@@ -169,6 +266,7 @@ import Security
         try detached.write(to: dir.appendingPathComponent("sm2.pdf"))
         try checkContainers(original, directory: dir, signer: signer, certificate: cert,
                             recipient: second, receiver: other, sender: identity)
+        let chain = try Chain(directory: dir, bytes: original, recipient: second, receiver: other)
         let external = try PDFGMEnvelope.open(read("external-gm.der"), with: identity)
         precondition(external == original)
         let empty = try PDFGMEnvelope.seal(Data(), for: [cert])
@@ -386,12 +484,12 @@ import Security
                 precondition(reopenedGM.unlock(withRecipientIdentities: [identity]) && reopenedGM.pageCount == doc.pageCount)
                 let signedBook = reopenedGM.dataRepresentation(options: [sign: signer])!
                 precondition(PDFSM2Signer.verify(signedBook, certificate: cert))
-                let signedContainer = try PDFGMEnvelope.sign(signedBook, using: signer)
-                let verified = try PDFGMEnvelope.verify(signedContainer, certificate: cert)
+                let signedContainer = try PDFGMEnvelope.sign(signedBook, options: chain.options)
+                let verified = try PDFGMEnvelope.verify(signedContainer, policy: chain.policy).data
                 precondition(verified == signedBook)
                 for mode in [PDFGMEnvelope.Cipher.sm4CBC, .sm4GCM] {
-                    let combined = try PDFGMEnvelope.signAndSeal(verified, using: signer, for: [second], cipher: mode)
-                    let restored = try PDFGMEnvelope.openAndVerify(combined, with: other, certificate: cert, cipher: mode)
+                    let combined = try PDFGMEnvelope.signAndSeal(verified, options: chain.options, for: [second], cipher: mode)
+                    let restored = try PDFGMEnvelope.openAndVerify(combined, with: other, policy: chain.policy, cipher: mode).data
                     precondition(restored == signedBook)
                 }
                 print("Verified signed and combined GM containers", name, doc.pageCount)

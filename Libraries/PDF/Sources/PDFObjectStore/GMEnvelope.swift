@@ -82,7 +82,7 @@ package enum GMEnvelope {
     }
 
     package static func seal(_ data: Data, for certificates: [SecCertificate],
-                             cipher: Cipher = .sm4GCM, signer: PDFSM2Key? = nil) throws -> Data {
+                             cipher: Cipher = .sm4GCM, signing: Signing? = nil) throws -> Data {
         guard (1...128).contains(certificates.count) else { throw PDFObjectError.limit }
         let secret = try PDFProtection.random(16)
         var ids = Set<Data>()
@@ -111,16 +111,20 @@ package enum GMEnvelope {
             payload = try cryptCBC(data, key: secret, iv: iv, decrypt: false)
         }
         let content = DER.seq(DER.oid(prefix + [1]) + algorithm + DER.field(128, payload))
-        if let signer {
-            let tail = try signature(data, signer: signer, attributes: false)
+        if let signing {
+            let tail = try signature(data, signing: signing, attributes: false)
             return wrap(recipients + digests + content + tail, as: .combined)
         }
         return wrap(recipients + content, as: .enveloped)
     }
 
-    package static func open(_ data: Data, with credential: PDFRecipient, cipher: Cipher = .sm4GCM,
-                             certificate: SecCertificate? = nil) throws -> Data? {
-        var body = try unwrap(data, as: certificate == nil ? .enveloped : .combined)
+    static func open(_ data: Data, with credential: PDFRecipient) throws -> Data? {
+        try read(data, with: credential, cipher: .sm4GCM, policy: nil)?.data
+    }
+
+    package static func read(_ data: Data, with credential: PDFRecipient, cipher: Cipher,
+                             policy: Policy?) throws -> Result? {
+        var body = try unwrap(data, as: policy == nil ? .enveloped : .combined)
         var entries = try body.sequence(49)
         guard entries.bytes.count <= 2 << 20 else { throw PDFObjectError.limit }
         var ids = Set<Data>()
@@ -138,12 +142,12 @@ package enum GMEnvelope {
             }
         }
         guard !ids.isEmpty else { throw PDFObjectError.invalid }
-        if certificate != nil { try checkDigests(&body) }
+        if policy != nil { try checkDigests(&body) }
         var content = try body.sequence()
         try content.expect(6, prefix + [1])
         var algorithm = try content.sequence()
         let payload = try content.take(128)
-        guard content.bytes.isEmpty, certificate != nil || body.bytes.isEmpty else { throw PDFObjectError.invalid }
+        guard content.bytes.isEmpty, policy != nil || body.bytes.isEmpty else { throw PDFObjectError.invalid }
         let plain: Data
         switch cipher {
         case .sm4GCM:
@@ -163,9 +167,7 @@ package enum GMEnvelope {
             guard let secret else { return nil }
             plain = try cryptCBC(payload, key: secret, iv: iv, decrypt: true)
         }
-        if let certificate {
-            try checkSignature(&body, data: plain, pinned: certificate, allowAttributes: false)
-        }
-        return plain
+        let infos = try policy.map { try checkSignature(&body, data: plain, policy: $0, allowAttributes: false) }
+        return (plain, infos ?? [])
     }
 }

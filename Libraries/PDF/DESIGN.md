@@ -943,11 +943,37 @@ func saveReview(_ document: PDFDocument, identity: SecIdentity, to url: URL) -> 
 | EnvelopedData | `seal(_:for:cipher:)` | `open(_:with:cipher:)` |
 | SignedAndEnvelopedData | `signAndSeal(_:using:for:cipher:)` | `openAndVerify(_:with:certificate:cipher:)` |
 
-- [签名容器](Sources/PDFObjectStore/GMSignedData.swift) 支持版本 1，单一 SM2 签名者，SM3 摘要和签发者加序列号标识。生成 SignedData 时签署内容类型及消息摘要属性，读取时也接受直接签名。默认内嵌原文，只有分离签名允许传入外部原文。验签必须指定预期证书，证书信任和吊销检查由调用者负责。
+- [签名容器](Sources/PDFObjectStore/GMSignedData.swift) 支持版本 1、1 至 16 个 SM2 签名者、SM3 摘要和签发者加序列号标识。生成 SignedData 时签署内容类型及消息摘要属性，读取时也接受直接签名。默认内嵌原文，只有分离签名允许传入外部原文。单证书入口仅验证指定证书的签名。要验证证书链与吊销状态，需明确使用下述 `.trusted` 策略。
 - [数字信封](Sources/PDFObjectStore/GMEnvelope.swift) 采用 SM2 密钥传输，支持 1 至 128 个收件人、2 MiB 收件人信息、512 MiB 原文。保留原有两参数接口，默认 SM4-GCM，使用 12 字节 nonce 与 16 字节认证标签。收发双方都须显式选择 `.sm4CBC` 才能使用 CBC，采用随机 16 字节 IV 和 PKCS#7 填充。普通 CBC 信封不验证完整性，建议优先选择 GCM 或签名联合容器。PDF 文档处理器仍只接受 GCM。
-- 联合容器使用独立的 SignedAndEnvelopedData 结构，直接签署明文。解密后必须验证签名才能返回内容。普通解封入口拒绝联合容器。签名不覆盖外层收件人名单。当前 DER 子集不支持多签名者、CRL、未签名属性和 BER 不定长编码。
+- 联合容器使用独立的 SignedAndEnvelopedData 结构，直接签署明文。解密后必须验证签名才能返回内容。普通解封入口拒绝联合容器。签名不覆盖外层收件人名单。当前 DER 子集不支持 BER 不定长编码。
 - 样书回归对每本书执行 SM4 导出、解锁、签名、封装、解封及批注重开，比较两种联合容器还原后的原始字节。独立脚本用 OpenSSL 验证 PDF 内嵌签名，用 Python cryptography 和 ASN.1 解密 CBC、GCM 信封与 PDF 批注。
-- 可选的 [Go 互操作测试](../../Tests/GMInterop.go) 使用 [gmsm v0.45.7](https://pkg.go.dev/github.com/emmansun/gmsm@v0.45.7/pkcs7) 双向验证内嵌签名、分离签名及两种加密模式。在临时 Go 模块中固定该版本，编译该单文件，将可执行文件的绝对路径传给 `PDF_GM_INTEROP`，与下文的 `PDF_RECIPIENT_PYTHON` 一同运行。没有设置该变量时只运行 Swift 与 Python 测试。Go 不参与产品构建。
+- 可选的 [Go 互操作测试](../../Tests/GMInterop.go) 使用 [gmsm v0.45.7](https://pkg.go.dev/github.com/emmansun/gmsm@v0.45.7/pkcs7) 双向验证内嵌签名、分离签名、双签名及两种加密模式。Go 还检查 Swift 输出的链和 CRL、未签名属性的数量。在临时 Go 模块中固定该版本，编译该单文件，将可执行文件的绝对路径传给 `PDF_GM_INTEROP`，与下文的 `PDF_RECIPIENT_PYTHON` 一同运行。没有设置该变量时只运行 Swift 与 Python 测试。Go 不参与产品构建。
+
+#### 多签名与离线验证
+
+`SigningOptions` 同时用于 `sign(_:options:detached:)` 和 `signAndSeal(_:options:for:cipher:)`。所有签名者签署同一份内容。证书集合按签发者和序列号去重，重复签名者或同一标识对应不同证书时拒绝写入。证书最多 32 张，合计 2 MiB。多签名只作用于独立国密容器，PDF 内嵌签名域仍沿用单签名流程。
+
+```swift
+let options = PDFGMEnvelope.SigningOptions(
+    signers: [.init(author), .init(reviewer)],
+    certificates: [intermediate],
+    crls: [issuerCRL, rootCRL]
+)
+let container = try PDFGMEnvelope.sign(pdfBytes, options: options)
+let policy = PDFGMEnvelope.VerificationPolicy.trusted(
+    signers: [authorCertificate, reviewerCertificate], anchors: [root]
+)
+let verified = try PDFGMEnvelope.verify(container, policy: policy)
+let document = PDFDocument(data: verified.data)
+```
+
+- `verify(_:policy:detachedContent:)` 和 `openAndVerify(_:with:policy:cipher:)` 都要求签名者集合与预期证书完全一致。缺失、重复、额外或无效签名均使整份验证失败。返回的 `VerifiedContent.signers` 按容器中的 DER 顺序排列，按证书识别各签名者。
+- `.pinned` 仅核对证书和签名，返回空的 `verifiedChain`。原有 `certificate:` 重载继续使用此模式。`.trusted` 使用 [OpenSSL 路径验证](Sources/PDFObjectStore/GMTrust.swift)，只信任调用方指定的根。验证时间默认为调用时刻，允许指定 `date`。每位签名者的 `verifiedChain` 从叶证书到信任锚。系统证书库和网络均不参与。
+- [完整 CRL 检查](https://docs.openssl.org/master/man3/X509_VERIFY_PARAM_set_flags/) 覆盖叶证书和中间证书。传入非空 `crls` 会整体替代内嵌清单，便于使用本地最新数据。每个签发者只接受一份有效期内的完整 DER 清单，最多 32 份，合计 8 MiB。缺少所需清单、过期、签名无效或发生吊销时拒绝验证。没有在线更新、增量 CRL 或 OCSP，需由调用方管理清单的新鲜度。
+- [未签名属性](Sources/PDFObjectStore/GMAttributes.swift) 使用 `[String: [Data]]`，键为点分 OID，值为完整 ASN.1 DER 编码的集合。每人最多 128 个属性，每个属性最多 128 个值，合计不超过 256 KiB。读取结果位于 `SignerInfo.unsignedAttributes`。属性不受当前签名保护，不参与身份、信任、时间或吊销判定，也不自动验证时间戳或会签。
+- 样书回归使用共享中间证书的两位签名者和两份 CRL，检查 SignedData 与两种联合容器。合成用例覆盖分离签名、签名者集合不符、缺失中间证书、缺失或损坏清单、过期清单、叶证书与中间证书吊销。
+
+#### PDF 收件人选项
 
 收件人选项沿用 PDFKit 的 `write(to:withOptions:)` 和 `dataRepresentation(options:)`。选项名及多身份解锁是 PDFCore 扩展。它们只影响导出副本。
 
