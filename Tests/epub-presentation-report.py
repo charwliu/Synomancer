@@ -33,6 +33,19 @@ def read(path, check=False):
     skips = [int(row[1]) for row in lines if row[0] == "SKIPPED"]
     if len(skips) != int(one("PASS")[2]):
         raise ValueError(f"{path}: unmatched presentation callbacks")
+    # Original phase-one logs have no attempt numbers or FIRST record.
+    if any(row[0] == "FIRST" or (row[0] == "SKIPPED" and len(row) > 2) for row in lines):
+        first = one("FIRST")
+        missed = [row for row in lines if row[0] == "SKIPPED" and row[1] == "1"]
+        if not (0 <= int(first[1]) <= 3 and float(first[3]) >= float(first[2]) > 0):
+            raise ValueError(f"{path}: invalid first presentation")
+        if sorted(int(row[2]) for row in missed) != list(range(int(first[1]))):
+            raise ValueError(f"{path}: incomplete retry sequence")
+        if path.name.endswith("-recover"):
+            if int(first[1]) < 2:
+                raise ValueError(f"{path}: missing forced recovery")
+        elif any(float(row[4]) != 0 for row in missed):
+            raise ValueError(f"{path}: positive timestamp counted as a miss")
     return {
         "font_ms": float(one("FONTS")[1]),
         "font_peak_MiB": int(one("FONTS")[2]) / 2**20,
@@ -51,6 +64,10 @@ def read(path, check=False):
 
 def report(folder):
     for platform in ("mac", "pad"):
+        recovery = folder / f"{platform}-recover"
+        if recovery.exists():
+            read(recovery, check=True)
+            print(platform, "recovery BGRA PASS")
         for book in ("en", "zh"):
             prefix = f"{platform}-{book}"
             read(folder / f"{prefix}-check", check=True)

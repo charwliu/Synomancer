@@ -1,3 +1,4 @@
+@_spi(Reader) import MVGPresentation
 import MetalKit
 @_spi(PDFRendering) import PDFCore
 @_spi(PDFReplay) import PDFRenderer
@@ -428,53 +429,35 @@ final class ScreenCompositor: Sendable {
     }
 }
 
-// Two tickets at most on the ordered queue. A three-drawable layer can
-// accept the next motion sample while the last presentation is pending.
+// The adapter decides which motion is covered and how long to protect
+// the first frame after idle. Admission and retirement are surface-local.
 struct ScreenSubmissions {
-    private var outstanding = Set<Int>()
-    private var zoomGeneration: Int?
-    private var lastCommit: Double?
-    private var resuming: (id: Int, panRate: Int)?
-    private(set) var submitted = 0
-    var busy: Bool { !outstanding.isEmpty }
+    private var scheduler = MVGFrameScheduler()
+    var submitted: Int { scheduler.submitted }
+    var busy: Bool { scheduler.busy }
 
-    func allows(generation: Int, preview: Bool, stream: Bool = false,
+    func allows(generation: Int, preview: Bool, stream: Bool = false, drawableCount: Int = 3,
                 panTime: @autoclosure () -> Double? = nil) -> Bool {
-        guard outstanding.count < 2 else { return false }
-        if let resuming {
-            // Keep the first refresh protected after idle. A second complete
-            // cached pan can use the spare drawable on the next input tick.
-            // Split the first and second intervals midway to tolerate jitter.
-            guard stream, !preview, resuming.id == submitted, resuming.panRate > 0,
-                  let lastCommit, let now = panTime(),
-                  now - lastCommit >= 1.5 / Double(resuming.panRate) else { return false }
-        }
-        return !busy || (!preview && zoomGeneration == generation) ||
-            (stream && outstanding.count == 1 && outstanding.contains(submitted))
+        scheduler.allows(generation: generation, preview: preview, drawableCount: drawableCount,
+                         stream: stream, coveredTime: panTime())
     }
 
     mutating func begin(zoomPreview: Int?, time: Double? = nil, continuous: Bool = false,
                         panRate: @autoclosure () -> Int = 0) -> Int {
-        submitted += 1
-        // A compositor waking from idle can skip the first drawable if the
-        // next replaces it too soon. Only cached pans can overlap recovery.
-        if let time {
-            if continuous, outstanding.isEmpty, let lastCommit, time - lastCommit > 0.25 {
-                resuming = (submitted, zoomPreview == nil ? panRate() : 0)
-            }
-            lastCommit = time
+        func delay() -> Double? {
+            let rate = zoomPreview == nil ? panRate() : 0
+            return rate > 0 ? 1.5 / Double(rate) : nil
         }
-        outstanding.insert(submitted)
-        zoomGeneration = zoomPreview
-        return submitted
+        return scheduler.begin(previewGeneration: zoomPreview, time: time, continuous: continuous,
+                               recoveryDelay: delay())
     }
 
-    // A delayed zero-time preview callback must not requeue stale pixels.
+    mutating func retire(_ id: Int, time: Double?) -> MVGFrameScheduler.Outcome {
+        scheduler.retire(id, presentedTime: time)
+    }
+
     mutating func finish(_ id: Int) -> Bool {
-        if resuming?.id == id { resuming = nil }
-        guard outstanding.remove(id) != nil, id == submitted else { return false }
-        zoomGeneration = nil
-        return true
+        retire(id, time: nil) == .retry
     }
 }
 
@@ -812,7 +795,7 @@ final class PDFMetalSurface: MTKView {
     override func draw(_ rect: CGRect) {
         guard refreshLink == nil, let frame = pending, let compositor, window != nil,
               submissions.allows(generation: generation, preview: frame.isPreview,
-                                 stream: continuing && (layer as? CAMetalLayer)?.maximumDrawableCount == 3,
+                                 stream: continuing, drawableCount: (layer as? CAMetalLayer)?.maximumDrawableCount ?? 2,
                                  panTime: cachedPan ? CACurrentMediaTime() : nil) else { return }
         let drawTime = observe == nil ? 0 : CACurrentMediaTime()
         guard let drawable = currentDrawable,
@@ -847,42 +830,28 @@ final class PDFMetalSurface: MTKView {
                               start: command.gpuStartTime, end: command.gpuEndTime, completed: CACurrentMediaTime()))
             }
         }
-        // A command error can prevent presentation altogether. Retire the
-        // ticket exactly once even if a zero-time callback also arrives.
-        buffer.addCompletedHandler { [weak self] command in
-            guard command.status == .error else { return }
-            Task { @MainActor in
-                guard let self else { return }
-                let latest = self.submissions.finish(id)
-                if latest, self.generation == token, self.pending == nil {
-                    self.retry(frame)
-                } else if self.pending != nil, !self.submissions.busy || self.continuing {
-                    self.requestDisplay()
-                }
-            }
-        }
-        drawable.addPresentedHandler { [weak self] item in
-            let time = item.presentedTime
-            let callback = observer == nil ? 0 : CACurrentMediaTime()
-            Task { @MainActor in
-                guard let self else { return }
+        MVGFrameScheduler.submit(buffer, drawable: drawable, measure: observer != nil) { [weak self] time, callback in
+            guard let self else { return }
+            if let time {
                 observer?(.display(id: id, presented: time, callback: callback, main: CACurrentMediaTime()))
-                guard self.submissions.finish(id) else {
-                    if self.pending != nil, !self.submissions.busy || self.continuing { self.requestDisplay() }
+            }
+            switch self.submissions.retire(id, time: time) {
+            case .duplicate:
+                return
+            case .superseded:
+                guard !self.submissions.busy || self.continuing else { return }
+            case .retry:
+                if self.generation == token, self.pending == nil {
+                    self.retry(frame)
                     return
                 }
-                if self.generation == token, time > 0, !frame.isPreview {
-                    self.lastPresentationTime = time
+            case .displayed(let stamp):
+                if self.generation == token, !frame.isPreview {
+                    self.lastPresentationTime = stamp
                     self.presented += 1
                 }
-                if self.pending == nil, self.generation == token, time == 0 {
-                    self.retry(frame)
-                    return
-                }
-                if self.pending != nil { self.requestDisplay() }
             }
+            if self.pending != nil { self.requestDisplay() }
         }
-        buffer.present(drawable)
-        buffer.commit()
     }
 }

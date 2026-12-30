@@ -175,7 +175,8 @@ def check_graph():
             products["PDFCore"] = ("PDF", "GraphicsCore GraphicsCoreCG GraphicsCoreHB")
         elif name == "MVG":
             products["PDFRenderer"] = ("MVG", "MVG PDFCore GraphicsCore GraphicsCoreCG")
-            products["PDFViewer"] = ("MVG", "PDFRenderer PDFCore")
+            products["MVGPresentation"] = ("MVG", "MVG")
+            products["PDFViewer"] = ("MVG", "MVGPresentation PDFRenderer PDFCore")
     owners = {name: entry[0] for name, entry in products.items()}
     graph = {package: set() for package in owners.values()}
     seen = set()

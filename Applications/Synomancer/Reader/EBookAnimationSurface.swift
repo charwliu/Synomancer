@@ -273,7 +273,7 @@ struct EBookTextureSlice: View {
         var last = [UUID]()
         var pending: EBookDrawable?
         var submission: UInt64 = 0
-        var retry = false
+        var retryCount = 0
 
         #if os(iOS)
         override func didMoveToWindow() { super.didMoveToWindow(); invalidatePage() }
@@ -358,18 +358,21 @@ struct EBookTextureSlice: View {
         }
         view.submission &+= 1
         #if !targetEnvironment(simulator)
-        if view.rect.isNull && !view.retry {
+        if view.rect.isNull {
             // A newly attached layer may miss the first compositor transaction.
             // Retry only while this is still the newest submission.
-            let token = view.submission
+            let token = view.submission, attempt = view.retryCount
             drawable.addPresentedHandler { [weak view] drawable in
                 guard drawable.presentedTime == 0 else { return }
                 Task { @MainActor in
                     guard let view, view.submission == token, view.pending?.frame === frame,
                           view.window != nil, !view.bounds.isEmpty else { return }
-                    view.retry = true
+                    // A newly attached layer can discard more than one drawable.
+                    // Bound recovery to this submission chain, then use the existing fallback.
+                    guard attempt < 3 else { failed(); return }
+                    view.retryCount = attempt + 1
+                    defer { view.retryCount = 0 }
                     view.invalidatePage()
-                    view.retry = false
                 }
             }
         }

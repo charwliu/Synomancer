@@ -22,8 +22,13 @@ private struct EBookMetalPatch {
     static var serial = 0
     static var skips = 0
 
+    nonisolated static let forceRecovery = CommandLine.arguments.contains("recover")
+    nonisolated static func missed(_ time: Double, _ attempt: Int) -> Bool {
+        time == 0 || (forceRecovery && attempt < 2)
+    }
+
     // Only the independent verification pass reads the drawable.
-    static func observe(_ command: MTLCommandBuffer, _ drawable: CAMetalDrawable) {
+    static func observe(_ command: MTLCommandBuffer, _ drawable: CAMetalDrawable, _ attempt: Int) {
         if let output {
             let texture = drawable.texture
             let blit = command.makeBlitCommandEncoder()!
@@ -33,12 +38,18 @@ private struct EBookMetalPatch {
                       destinationBytesPerImage: output.length)
             blit.endEncoding()
         }
-        let token = serial
+        let token = serial, submitted = CACurrentMediaTime()
         drawable.addPresentedHandler { item in
             let stamp = item.presentedTime
             Task { @MainActor in
                 guard token == serial else { return }
-                if stamp > 0 { result = stamp } else { skips += 1; print("SKIPPED", token) }
+                if !missed(stamp, attempt) {
+                    if token == 1 { print("FIRST", attempt, submitted, stamp) }
+                    result = stamp
+                } else {
+                    skips += 1
+                    print("SKIPPED", token, attempt, submitted, stamp)
+                }
             }
         }
     }
@@ -61,7 +72,7 @@ private struct EBookMetalPatch {
 
 @MainActor private func runView(_ view: QAView) async throws {
     let chinese = CommandLine.arguments.contains("zh")
-    let check = CommandLine.arguments.contains("check")
+    let check = CommandLine.arguments.contains("check") || Probe.forceRecovery
     let name = chinese ? "Chinese" : "FlowMoney"
     let url = Bundle.main.bundleURL.appendingPathComponent(name + ".epub")
     let path = chinese ? "OEBPS/Text/part0011.xhtml" : "e9781982185169/xhtml/ch07.xhtml"
@@ -124,6 +135,7 @@ private struct EBookMetalPatch {
                                     visible: CGRect(x: 0, y: 0, width: frame.width, height: frame.height),
                                     failed: { print("FAIL drawable"); exit(2) })
         let shown = try await Probe.present(display, on: surface)
+        if Probe.forceRecovery { precondition(surface.submission >= 3) }
         guard shown >= raster else { throw CocoaError(.fileReadCorruptFile) }
         print("FRAME", i, (captured-start)*1000, (raster-captured)*1000,
               (shown-raster)*1000, (shown-start)*1000, window.pageHits, footprint(), resident())

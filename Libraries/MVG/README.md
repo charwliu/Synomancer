@@ -1,9 +1,10 @@
 # MVG
 
-本地包同时提供 MVG、MVGCG、SVGRenderer、PDFRenderer 和 PDFViewer。SwiftPM 解析本地依赖时需要相邻的 GraphicsCore、SVG、CSS 和 PDF 目录。MVG 核心目标只依赖 GraphicsCore 和 GraphicsCoreHB。
+本地包同时提供 MVG、MVGCG、MVGPresentation、SVGRenderer、PDFRenderer 和 PDFViewer。SwiftPM 解析本地依赖时需要相邻的 GraphicsCore、SVG、CSS 和 PDF 目录。MVG 核心目标只依赖 GraphicsCore 和 GraphicsCoreHB。
 
 - `import SVGRenderer` 录制 SVG 场景。
 - `import PDFRenderer` 使用 `PDFMetalDocument` 绘制 PDF 页面，不必链接 SwiftUI 阅读器。
+- [MVGPresentation](Presentation.md) 通过 Reader SPI 提供帧调度和实际呈现回调。
 - `import PDFViewer` 使用 SwiftUI 阅读器。文档读写可单独使用 PDF 包的 `PDFCore`。
 
 MVG 代表 Metal Vector Graphics。

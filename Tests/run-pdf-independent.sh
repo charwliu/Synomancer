@@ -9,7 +9,7 @@ if (( ${#files[@]} == 0 )); then
     exit 1
 fi
 pkg=Libraries/MVG
-python3 - Libraries/PDF/{Sources,Tests} "$pkg"/Sources/{MVG,PDFRenderer,PDFViewer} <<'PYTHON'
+python3 - Libraries/PDF/{Sources,Tests} "$pkg"/Sources/{MVG,MVGPresentation,PDFRenderer,PDFViewer} <<'PYTHON'
 import pathlib, re, sys
 for root in sys.argv[1:]:
     for path in pathlib.Path(root).rglob("*.swift"):
@@ -39,7 +39,7 @@ bin=$build/release
 # Compile the client independently of the Quartz/PDFKit comparison executable.
 # Link only current targets, even when SwiftPM leaves objects from a renamed module.
 core=("$bin"/{CHarfBuzz,CImageCodec,CTextBoundary,GraphicsCore,GraphicsCoreCG,GraphicsCoreHB,PDFCatalogCore,PDFLabelCore,PDFObjectStore,PDFCore}.o)
-viewer=("${core[@]}" "$bin"/{MVG,PDFRenderer,PDFViewer}.o)
+viewer=("${core[@]}" "$bin"/{MVG,MVGPresentation,PDFRenderer,PDFViewer}.o)
 flags=(-F "$bin" -Xlinker -rpath -Xlinker "$bin")
 for path in "$build"/out/Intermediates.noindex/GeneratedModuleMaps/*.modulemap; do
     case "$(basename "$path")" in

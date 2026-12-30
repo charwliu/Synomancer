@@ -15,7 +15,10 @@ end = drawable.index("        return view", body)
 drawable = drawable[:start] + "    static func configure(_ view: Surface) {\n" + drawable[body:end] + drawable[end + len("        return view"):]
 if drawable.count("command.present(drawable)") != 1:
     raise ValueError("review EBookDrawable submission probe")
-drawable = drawable.replace("command.present(drawable)", "Probe.observe(command, drawable)\n        command.present(drawable)")
+if drawable.count("guard drawable.presentedTime == 0") != 1:
+    raise ValueError("review EBookDrawable recovery probe")
+drawable = drawable.replace("guard drawable.presentedTime == 0", "guard Probe.missed(drawable.presentedTime, attempt)")
+drawable = drawable.replace("command.present(drawable)", "Probe.observe(command, drawable, view.retryCount)\n        command.present(drawable)")
 host = (root / "Tests/PDFSurfaceBenchmark.swift").read_text()
 memory = host[host.index("func footprint()"):host.index("\n}", host.index("func footprint()")) + 2]
 memory += "\n" + memory.replace("func footprint()", "func resident()").replace("ledger_phys_footprint_peak", "phys_footprint")
