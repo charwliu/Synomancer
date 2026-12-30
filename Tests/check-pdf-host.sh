@@ -67,7 +67,6 @@ for filelist in sys.argv[2:]:
     if missing:
         sys.exit(f"Missing Reader sources in {filelist}: {', '.join(sorted(missing))}")
     reader = False
-    copy_reader = False
     viewer = False
     metal_pages = False
     errors = []
@@ -85,15 +84,14 @@ for filelist in sys.argv[2:]:
             errors.append(f"Duplicate SwiftUI PDF viewer in {path}")
         if path.name == "ReaderBookView.swift":
             reader = (len(re.findall(r"\bReaderPDFView\s*\(", source)) == 1
-                      and "readOnly: translationSource != nil" in source and "independent: independentPDF" in source)
+                      and "readOnly: translationSource != nil" in source)
         if path.name == "ReaderPDFView.swift":
-            copy_reader = "ReaderBookView(" in source and "independentPDF: true" in source
+            if re.search(r"\bReaderBookView\s*\(", source):
+                errors.append(f"Recursive PDF reader presentation in {path}")
         if path.name == "ReaderPDFNavigation.swift" and re.search(r"class\s+ReaderPDFNavigationView\s*:\s*PDFView\b", source):
             viewer = bool(re.search(r"\bimport\s+PDFViewer\b", source))
     if not reader:
         errors.append(f"Classic ReaderPDFView entry point missing in {filelist}")
-    if not copy_reader:
-        errors.append(f"Missing independent PDF copy route in {filelist}")
     if not viewer:
         errors.append(f"Native PDFViewer navigation view missing in {filelist}")
     if not metal_pages:

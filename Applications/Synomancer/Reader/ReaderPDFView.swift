@@ -711,8 +711,6 @@ struct ReaderPDFView: View {
     var onResume: ((UUID, ReaderLocation?, Bool) -> Void)? = nil
     var onAddBookmark: ((ReaderLocation, String?, Bool) -> Void)? = nil
     var readOnly = false
-    var independent = false
-    @Environment(\.dismiss) private var dismissReader
     @Environment(\.readerTabIsActive) private var isTabActive
     @Environment(\.readerBookToolbar) private var bookToolbar
     @Environment(\.readerReadingPositionWriter) private var positionWriter
@@ -761,87 +759,6 @@ struct ReaderPDFView: View {
     @AppStorage("reader.pdf.gridShowsPageSize") private var gridShowsPageSize = false
     @AppStorage("reader.pdf.pinsToolbar") private var pinsToolbar = true
     #endif
-    @State private var independentCopy: IndependentCopy?
-    @State private var preparingCopy = false
-    @State private var confirmDiscardCopy = false
-
-    // A direct reading catalog owns the copy's marks, revisions and undo history.
-    // Never register the original URL as this catalog's writable file.
-    private final class IndependentCopy: Identifiable, Sendable {
-        let id = UUID()
-        let directory: URL
-        let direct: ReaderDirectBook
-        let page: Int
-
-        init(data: Data, page: Int) async throws {
-            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
-            do {
-                let url = root.appending(path: "Copy.pdf")
-                try data.write(to: url, options: .atomic)
-                try Task.checkCancellation()
-                direct = try await ReaderLibrary.openDirect(ReaderImportSource(url), storage: root.appending(path: "Library"))
-                directory = root
-                self.page = page
-            } catch {
-                try? FileManager.default.removeItem(at: root)
-                throw error
-            }
-        }
-
-        deinit {
-            let url = directory
-            Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: url) }
-        }
-    }
-
-    @ViewBuilder private var independentEditorButton: some View {
-        if !readOnly && !independent {
-            Button("Edit File Copy in Independent PDF Viewer") {
-                let page = pageIndex
-                preparingCopy = true
-                Task {
-                    defer { preparingCopy = false }
-                    guard let bytes = await pdfCopyData() else { return }
-                    do {
-                        let copy = try await IndependentCopy(data: bytes, page: page)
-                        if !Task.isCancelled, isTabActive { independentCopy = copy }
-                    } catch { operationError = error.localizedDescription }
-                }
-            }
-            .disabled(locked || document == nil || editorBusy || pendingEdit != nil || protection != nil)
-            #if os(macOS)
-            .disabled(formModified || pendingPDFDraft)
-            #endif
-        }
-    }
-
-    private struct CopyWindow: View {
-        let copy: IndependentCopy
-        @State private var writer = ReaderReadingPositionWriter()
-
-        var body: some View {
-            ReaderBookView(bookID: copy.direct.book.id, positionWriter: writer,
-                           initialLocation: ReaderLocation(pageIndex: copy.page,
-                               pdfPageID: ReaderPDFAnchor.originalID(at: copy.page)),
-                           canWritePosition: { false }, direct: copy.direct, independentPDF: true)
-                .readerDocumentScope(direct: copy.direct)
-                .environment(\.readerPDFPane, nil)
-                .environment(\.readerPDFComparisonMenu, nil)
-                .environment(\.readerTabBar, nil)
-                .environment(\.readerBookToolbar, nil)
-                .environment(\.readerControls, nil)
-                .environment(\.readerReadingPositionWriter, writer)
-                .environment(\.readerTabIsActive, true)
-                .environment(\.readerPDFTabID, nil)
-                #if os(macOS)
-                .environment(\.readerPDFUsesSharedToolbar, false)
-                .environment(\.readerPDFSplitOptions, nil)
-                .frame(minWidth: 720, idealWidth: 980, minHeight: 540, idealHeight: 820)
-                #endif
-        }
-    }
-
     #if os(macOS)
     @AppStorage("reader.pdf.theme") private var readerTheme = "system"
     @State private var pdfSidebarInsets = PDFSidebarInsets()
@@ -1348,7 +1265,7 @@ struct ReaderPDFView: View {
     private func requestPDFSave(asCopy: Bool) {
         guard canWritePDF else { return }
         var destination: URL?
-        if asCopy || independent {
+        if asCopy {
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
             panel.nameFieldStringValue = String(book.title.prefix(100)).replacingOccurrences(of: "/", with: "–") + ".pdf"
@@ -1418,7 +1335,7 @@ struct ReaderPDFView: View {
         #if os(macOS)
         if savingFile || pdfSaveRequest != nil { return true }
         #endif
-        return preparingCopy || revisionIsBusy || writingMarks || !canStartPDFExport
+        return revisionIsBusy || writingMarks || !canStartPDFExport
     }
 
     private var editors: [ReaderPDFEditorHandle] {
@@ -1448,7 +1365,7 @@ struct ReaderPDFView: View {
     }
 
     private var bookCommands: ReaderCommandActions? {
-        guard independentCopy == nil, isTabActive, document != nil, !locked else { return nil }
+        guard isTabActive, document != nil, !locked else { return nil }
         let exportOriginalOnly = !ReaderPDFEditing.allowsFormSaving(protection)
         var actions = ReaderCommandActions(owner: commandOwner,
                                            exportTitle: exportOriginalOnly ? "Export Original PDF" : "Export PDF Copy")
@@ -1729,9 +1646,6 @@ struct ReaderPDFView: View {
     }
 
     private var printCommand: ReaderPrintKey.Value? {
-        #if canImport(PDFViewer)
-        guard independentCopy == nil else { return nil }
-        #endif
         guard canPrint else { return nil }
         return { printPDF() }
     }
@@ -1986,27 +1900,6 @@ struct ReaderPDFView: View {
 
     var body: some View {
         presentedDocument
-        .sheet(item: $independentCopy) { copy in
-            // Erase only the recursive sheet boundary, never the page surface.
-            AnyView(CopyWindow(copy: copy))
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if independent {
-                HStack {
-                    Button("Done") { confirmDiscardCopy = true }
-                        .disabled(editorBusy)
-                    Spacer()
-                    Button("Export PDF Copy") { prepareExport() }
-                        .disabled(editorBusy || document == nil || locked)
-                }
-                .padding(8)
-                .confirmationDialog("Discard Changes?", isPresented: $confirmDiscardCopy) {
-                    Button("Discard Changes", role: .destructive) { dismissReader() }
-                    Button("Cancel", role: .cancel) {}
-                }
-            }
-        }
-        .interactiveDismissDisabled(independent && document != nil)
         .environment(\.readerBookToolbar, bookmarkToolbar)
         .task {
             let opening = document == nil
@@ -5286,9 +5179,6 @@ struct ReaderPDFView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Layout Options").font(.headline)
-                #if canImport(PDFViewer)
-                independentEditorButton
-                #endif
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Page Layout").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
                     Picker("Page Layout", selection: Binding(
@@ -5666,7 +5556,7 @@ struct ReaderPDFView: View {
 
     private var canOpenAI: Bool {
         #if os(macOS)
-        !independent && !readOnly
+        !readOnly
         #else
         !readOnly && !library.opensExternalFile
         #endif
@@ -5799,9 +5689,6 @@ struct ReaderPDFView: View {
 
     @ViewBuilder
     private var displayOptionsActions: some View {
-        #if canImport(PDFViewer)
-        independentEditorButton
-        #endif
         pageLayoutActions
         #if os(iOS)
         if mode.readerShowsSpread { Toggle("Show first page alone", isOn: $showsFirstPageAlone) }

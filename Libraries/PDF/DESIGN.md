@@ -34,9 +34,9 @@
 
 ### 正式阅读器已有功能与复用边界
 
-[ReaderBookView](../../Applications/Synomancer/Reader/ReaderBookView.swift) 将普通 PDF、翻译原文预览和独立副本交给同一个 [ReaderPDFView](../../Applications/Synomancer/Reader/ReaderPDFView.swift)。导航视图继承 PDFViewer 的[原生 PDFView](../MVG/Sources/PDFViewer/NativePDFView.swift)，由 PDFCore 管理文档与批注，PDFRenderer 使用 Metal 绘制。三个入口共用选区、查词、朗读、缩放和导航交互。
+[ReaderBookView](../../Applications/Synomancer/Reader/ReaderBookView.swift) 将普通 PDF 和翻译原文预览交给同一个 [ReaderPDFView](../../Applications/Synomancer/Reader/ReaderPDFView.swift)。导航视图继承 PDFViewer 的[原生 PDFView](../MVG/Sources/PDFViewer/NativePDFView.swift)，由 PDFCore 管理文档与批注，PDFRenderer 使用 Metal 绘制。两个入口共用选区、查词、朗读、缩放和导航交互。
 
-翻译原文预览只读，按翻译时指定的版本核验文件，不叠加书库后来产生的编辑。独立副本使用临时目录和独立书库，起始页沿用当前页，导出后才能在关闭副本后保留修改。副本不回写来源文件或原书的阅读进度。
+翻译原文预览只读，按翻译时指定的版本核验文件，不叠加书库后来产生的编辑。macOS 的“保存”写回当前文件，“另存为”选择新路径并打开保存后的文件。“导出副本”输出 PDF 并保留当前阅读上下文。
 
 13 份文件均已移除系统 PDFKit 导入。打印复用 ReaderPDFPrinting 的协议实现。核对正式构建时，分别检查 macOS 与 iPad 的 SwiftFileList、主程序及嵌套可执行文件。书库测试目标仍包含对照适配器，不能用它的链接结果代替正式应用审计。
 

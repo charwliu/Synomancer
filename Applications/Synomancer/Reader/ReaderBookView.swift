@@ -64,7 +64,6 @@ struct ReaderBookView: View {
     var onViewportLocation: ((ReaderLocation) -> Void)? = nil
     var editionSwitch: UUID? = nil
     var direct: ReaderDirectBook? = nil
-    var independentPDF = false
     @Environment(\.readerTabIsActive) private var isActive
     @Environment(\.readerTabBar) private var tabBar
     @Environment(\.readerControls) private var controls
@@ -166,7 +165,7 @@ struct ReaderBookView: View {
                         resumeRequest: pendingResume?.request, onPositionRestored: didRestorePDFPosition,
                         onResume: didResumePosition,
                         onAddBookmark: { addBookmark(at: $0, chapterTitle: $1, renameAfterAdding: $2) },
-                        readOnly: translationSource != nil, independent: independentPDF
+                        readOnly: translationSource != nil
                     )
                     .id(book.generation)
                 } else {
