@@ -101,14 +101,20 @@ struct ReaderBookFolderView: View {
                     } else if thumbnails {
                         ReaderShelfGrid {
                             ForEach(visible) { entry in
-                                InspectedEntry(library: library, entry: entry, revision: listingRevision) { folderCard($0, in: listing) }
+                                InspectedEntry(library: library, entry: entry, revision: listingRevision) { current, cover in
+                                    folderCard(current, cover: cover, in: listing)
+                                }
+                                .id(CoverSource(library: ObjectIdentifier(library), root: listing.root,
+                                                inbox: listing.siblingInbox, entry: entry))
                             }
                         }
                         .disabled(work != nil)
                     } else {
                         List(visible) { entry in
-                            InspectedEntry(library: library, entry: entry, revision: listingRevision) { folderRow($0, in: listing) }
-                                .disabled(work != nil)
+                            InspectedEntry(library: library, entry: entry, revision: listingRevision) { current, _ in
+                                folderRow(current, in: listing)
+                            }
+                            .disabled(work != nil)
                         }
                     }
                 }
@@ -202,32 +208,43 @@ struct ReaderBookFolderView: View {
         }
     }
 
+    private struct CoverSource: Hashable {
+        let library: ObjectIdentifier
+        let root: URL?
+        let inbox: URL?
+        let entry: ReaderBookFolder.Entry
+    }
+
     // SwiftUI starts these tasks only for visible rows and the grid's prefetch window.
     private struct InspectedEntry<Content: View>: View {
         let library: ReaderLibrary
         let entry: ReaderBookFolder.Entry
         let revision: UUID
-        let content: (ReaderBookFolder.Entry) -> Content
+        let content: (ReaderBookFolder.Entry, ReaderBookFolder.Entry) -> Content
         @State private var inspected: (revision: UUID, entry: ReaderBookFolder.Entry)?
 
         var body: some View {
             let current = inspected.flatMap { $0.revision == revision ? $0.entry : nil }
-            content(current ?? entry)
+            // A directory refresh must invalidate the action target immediately.
+            // Only the cover may retain the last inspection of the same source.
+            content(current ?? entry, inspected?.entry ?? entry)
                 .task(id: revision) {
-                    guard entry.needsInspection, current == nil,
-                          let updated = try? await library.inspectBookFolderEntry(entry),
-                          !Task.isCancelled else { return }
-                    inspected = (revision, updated)
+                    guard entry.needsInspection, current == nil else { return }
+                    let updated = try? await library.inspectBookFolderEntry(entry)
+                    guard !Task.isCancelled else { return }
+                    inspected = updated.map { (revision, $0) }
                 }
         }
     }
 
-    private func folderCard(_ entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) -> some View {
-        let book = entry.fingerprint.flatMap { snapshot.book(id: $0) }
+    private func folderCard(_ entry: ReaderBookFolder.Entry, cover: ReaderBookFolder.Entry,
+                            in listing: ReaderBookFolder.Listing) -> some View {
+        let book = cover.fingerprint.flatMap { snapshot.book(id: $0) }
         return VStack(alignment: .leading, spacing: 7) {
             Button { openEntry(entry, in: listing) } label: {
-                ReaderShelfCover(entry: entry, listing: listing, library: library, book: book)
-                    .id(listingRevision)
+                ReaderShelfCover(entry: cover, listing: listing, library: library, book: book,
+                                 revision: listingRevision)
+                    .equatable()
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)

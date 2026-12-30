@@ -2400,6 +2400,7 @@ struct ReaderLibraryView: View {
         VStack(alignment: .leading, spacing: 7) {
             Button { choose(book) } label: {
                 ReaderShelfCover(book: book, library: snapshotLibrary)
+                    .equatable()
                     .overlay(alignment: .topTrailing) {
                         if selectingBooks { selectionIcon(book).padding(8) }
                     }
@@ -2481,6 +2482,7 @@ struct ReaderLibraryView: View {
     @ViewBuilder
     private func cover(for book: ReaderBook) -> some View {
         ReaderShelfCover(book: book, library: snapshotLibrary, compact: true)
+            .equatable()
     }
 
     private func inspectorProgress(_ book: ReaderBook) -> some View {
@@ -3882,7 +3884,7 @@ struct ReaderShelfGrid<Content: View>: View {
     }
 }
 
-struct ReaderShelfCover: View {
+struct ReaderShelfCover: View, Equatable {
     let title: String
     let author: String
     let format: ReaderFormat
@@ -3890,7 +3892,14 @@ struct ReaderShelfCover: View {
 
     private let request: Request?
     private let compact: Bool
-    @State private var loaded: (Key, CGImage)?
+    @State private var loaded: (LoadID, CGImage)?
+
+    // A reading-position update changes the book, but not its artwork.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.request?.id == rhs.request?.id && lhs.compact == rhs.compact &&
+            lhs.format == rhs.format && lhs.title == rhs.title && lhs.author == rhs.author &&
+            lhs.coverPreview == rhs.coverPreview
+    }
 
     private struct Key: Equatable {
         let library: ObjectIdentifier
@@ -3899,8 +3908,13 @@ struct ReaderShelfCover: View {
         let tier: ReaderCoverTier
     }
 
-    private struct Request {
+    private struct LoadID: Equatable {
         let key: Key
+        var revision: UUID?
+    }
+
+    private struct Request {
+        let id: LoadID
         let load: @Sendable (Bool) async throws -> CGImage?
     }
 
@@ -3911,27 +3925,32 @@ struct ReaderShelfCover: View {
         coverPreview = book.coverPreview
         self.compact = compact
         if let library, !book.requiresPassword, book.pdfEncrypted != true {
-            request = Request(key: Key(library: ObjectIdentifier(library), generation: book.generation, entry: nil, tier: tier)) { cached in
+            let key = Key(library: ObjectIdentifier(library), generation: book.generation, entry: nil, tier: tier)
+            request = Request(id: LoadID(key: key)) { cached in
                 try await library.coverImage(for: book, tier: cached ? .shelf : tier, cachedOnly: cached)
             }
         } else { request = nil }
     }
 
-    init(entry: ReaderBookFolder.Entry, listing: ReaderBookFolder.Listing, library: ReaderLibrary, book: ReaderBook?) {
+    init(entry: ReaderBookFolder.Entry, listing: ReaderBookFolder.Listing, library: ReaderLibrary,
+         book: ReaderBook?, revision: UUID) {
         title = book?.title ?? entry.title
         author = book?.author ?? ""
         format = entry.format
         coverPreview = book?.coverPreview
         compact = false
         if !entry.needsInspection, !entry.requiresDownload, book?.pdfEncrypted != true, book?.requiresPassword != true {
-            request = Request(key: Key(library: ObjectIdentifier(library), generation: book?.generation, entry: entry, tier: .shelf)) { cached in
+            let key = Key(library: ObjectIdentifier(library), generation: book?.generation, entry: entry, tier: .shelf)
+            // Unregistered entries may have no file stamp. Recheck the cache on
+            // refresh without discarding the displayed image while awaiting it.
+            request = Request(id: LoadID(key: key, revision: entry.identity == nil ? revision : nil)) { cached in
                 try await library.shelfImage(for: entry, in: listing, cachedOnly: cached)
             }
         } else { request = nil }
     }
 
     private var image: Image? {
-        if let loaded, loaded.0 == request?.key {
+        if let loaded, loaded.0.key == request?.id.key {
             return Image(decorative: loaded.1, scale: 1)
         }
         return coverPreview.flatMap(Self.coverImage)
@@ -3960,22 +3979,25 @@ struct ReaderShelfCover: View {
                     .background(Color.accentColor.opacity(0.12), in: .rect(cornerRadius: 6))
                 }
             }
-            .task(id: request?.key, priority: .utility) {
+            .task(id: request?.id, priority: .utility) {
                 guard let request else { loaded = nil; return }
-                if loaded?.0 == request.key { return }
-                loaded = nil
+                if loaded?.0 == request.id { return }
+                if loaded?.0.key != request.id.key { loaded = nil }
                 // A remounted card should not spend the cold-load delay showing
                 // a placeholder when its shelf image is already cached.
                 if let shelf = try? await request.load(true), !Task.isCancelled {
-                    loaded = (request.key, shelf)
-                    if request.key.tier == .shelf { return }
+                    loaded = (request.id, shelf)
+                    if request.id.key.tier == .shelf { return }
                 }
-                if request.key.tier != .opening {
+                if request.id.key.tier != .opening {
                     // Do not start file coordination for cards scrolled past in a fling.
                     try? await Task.sleep(for: .milliseconds(90))
                 }
-                guard !Task.isCancelled, let image = try? await request.load(false), !Task.isCancelled else { return }
-                loaded = (request.key, image)
+                guard !Task.isCancelled else { return }
+                let image = try? await request.load(false)
+                guard !Task.isCancelled else { return }
+                if let image { loaded = (request.id, image) }
+                else if request.id.key.tier == .shelf { loaded = nil }
             }
 
     }
