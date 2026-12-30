@@ -2445,6 +2445,28 @@ extension ResvgSuiteTests {
         }
     }
 
+    private func checkW3CClipImage(_ pixels: [UInt8], resources: [String: SVGResource]) throws {
+        let data = try XCTUnwrap(resources["images/bluesquidj.png"]?.bytes)
+        let source = try XCTUnwrap(ImageDecoder.decode(data, maxSize: 410)?.pixels)
+        let bytes = Array(source.bytes)
+        guard bytes.count == 410 * 160 * 4, pixels.count == 480 * 360 * 4 else {
+            return XCTFail("Unexpected clip image dimensions")
+        }
+        // Exclude the yellow lettering. At 160:140 the source coordinate
+        // relative to texel centers is (y + 1/2) * 8/7 - 1/2.
+        for y in 0..<140 where y < 28 || y >= 122 {
+            let (row, r) = (16 * y + 1).quotientAndRemainder(dividingBy: 14)
+            for k in 0..<(410 * 4) {
+                let index = row * 410 * 4 + k
+                let sum = (14 - r) * Int(bytes[index]) + r * Int(bytes[index + 410 * 4])
+                let actual = pixels[((20 + y) * 480 + 30) * 4 + k]
+                if Int(actual) != (sum + 7) / 14 {
+                    return XCTFail("Clip image sample at \(k / 4),\(y) channel \(k % 4): \(actual) vs \((sum + 7) / 14)")
+                }
+            }
+        }
+    }
+
     private func checkW3CDisplacement(_ pixels: [UInt8], resources: [String: SVGResource]) throws {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C displacement size") }
         func checker(_ x: Int, _ y: Int) -> SIMD4<Double> {
@@ -4235,6 +4257,9 @@ extension ResvgSuiteTests {
                 regions += [(73, 153, 31), (327, 151, 31)]
                 for x in [135, 390] { regions += [(x, 59, 44), (x, 199, 44)] }
             }
+            if name == "masking-path-04-b.svg" {
+                regions += [(23, 13, 422), (23, 77, 422), (15, 181, 423), (15, 223, 423)]
+            }
             if name == "painting-render-01-b.svg" { regions += [(35, 61, 312), (35, 141, 312)] }
             if name == "pservers-grad-11-b.svg" { regions += [(5, 167, 469), (5, 211, 469)] }
             for (left, top, width) in regions {
@@ -4276,6 +4301,7 @@ extension ResvgSuiteTests {
             if name == "filters-turb-01-f.svg" { checkW3CTurbulenceOctaves(bytes) }
             if name == "filters-turb-02-f.svg" { checkW3CTurbulenceSeeds(bytes) }
             if name == "filters-morph-01-f.svg" { checkW3CMorphology(bytes) }
+            if name == "masking-path-04-b.svg" { try checkW3CClipImage(bytes, resources: resources) }
             if name == "filters-displace-01-f.svg" {
                 try checkW3CDisplacement(bytes, resources: resources)
             }

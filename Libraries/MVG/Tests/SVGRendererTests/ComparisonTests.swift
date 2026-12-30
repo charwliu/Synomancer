@@ -1690,6 +1690,26 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testSingleAxisImageReductionByteTies() async throws {
+        // Eight magenta texels, alpha 40 + 21*i. At 8:7 each output
+        // center falls exactly halfway between two premultiplied bytes.
+        for horizontal in [true, false] {
+            let png = horizontal
+                ? "iVBORw0KGgoAAAANSUhEUgAAAAgAAAABCAYAAADjAO9DAAAAH0lEQVR4nGP4z/BfA4htgTgIiNOBuAaIJwLxMiDeDQA2jBN9hwKo1QAAAABJRU5ErkJggg=="
+                : "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAICAYAAAA4GpVBAAAAIUlEQVR4nGP4z/BfgwFI2IKIIBCRDiJqQMREELEMROwGAHdTE32dUrWuAAAAAElFTkSuQmCC"
+            let frame = horizontal ? "x='8' y='9' width='7' height='1'" : "x='9' y='8' width='1' height='7'"
+            var expected = [UInt8](repeating: 0, count: 48 * 48 * 4)
+            for i in 0..<7 {
+                let value = UInt8(42 + 24 * i)
+                let index = 4 * (horizontal ? 9 * 48 + 8 + i : (8 + i) * 48 + 9)
+                expected[index] = value
+                expected[index + 2] = value
+                expected[index + 3] = value
+            }
+            try await checkImagePlacement(frame, bitmap: "data:image/png;base64," + png, expected: expected)
+        }
+    }
+
     func testThreeToOneImageReduction() async throws {
         // A single destination center on a reduced axis maps exactly to
         // the middle texel of the three. The central texel is transparent.

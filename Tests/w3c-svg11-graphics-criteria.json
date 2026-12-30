@@ -97,10 +97,10 @@
   },
   "masking-path-04-b.svg": {
     "category": "reference",
-    "review": "标题和文字裁剪使用 Impact，图片填充与裁剪轮廓仍有差异。",
+    "review": "上图无文字区的 18,860 个像素符合 160 到 140 行的整数插值对照。Impact 文字与下图裁剪轮廓仍待核查。",
     "verdict": "pending",
     "reviewedRGBA": [
-      "3767377a0c426470f8abe0e8c44255f5a25c05549de052f598c8073845b6f1d6"
+      "740a6386c896a0ed8d90131cef63c504eb250ed30d2b607ee3cb1a1e60b7a735"
     ]
   },
   "masking-path-07-b.svg": {
