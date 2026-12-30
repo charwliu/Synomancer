@@ -9501,6 +9501,34 @@ extension ComparisonTests {
         XCTAssertEqual(peak[3], 0)
     }
 
+    func testColorMatrixAlphaFromStraightRGB() async throws {
+        // The alpha row reads straight red. All three sources have identical
+        // straight color even though their premultiplied channels differ.
+        let s = try scene("""
+        <svg width="96" height="64">
+          <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="96" height="64"
+                  color-interpolation-filters="sRGB">
+            <feColorMatrix values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  1 0 0 0 0"/>
+          </filter>
+          <g filter="url(#f)" fill="#4080c0">
+            <rect width="32" height="64" fill-opacity=".01"/>
+            <rect x="32" width="32" height="64" fill-opacity=".1"/>
+            <rect x="64" width="32" height="64"/>
+          </g>
+        </svg>
+        """)
+        let pixels = try await compare(s, label: "matrix-alpha-from-rgb", replayRegions: [
+            try PixelRegion(x: 7, y: 5, width: 81, height: 53)
+        ])
+        let expected = [64, 128, 192, 255].map { Int((Double($0) * 64 / 255).rounded()) }
+        var peak = [0, 0, 0, 0]
+        for i in pixels.indices {
+            let c = i % 4
+            peak[c] = max(peak[c], abs(Int(pixels[i]) - expected[c]))
+        }
+        XCTAssertEqual(peak, [0, 0, 0, 0])
+    }
+
     func testTransferRectangleCoverage() async throws {
         let s = try scene("""
         <svg width="96" height="64">

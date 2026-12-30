@@ -25,10 +25,10 @@
   },
   "filters-color-01-b.svg": {
     "category": "reference",
-    "review": "颜色矩阵独立计算通过，色带仍有舍入差，无法确认除标签外完全相同。",
+    "review": "五条色带连同分数边缘共 53040 点与双精度 RGBA 对照最大误差为 1。外框的 3344 个像素符合独立面积计算，但与固定图的像素对齐不同，整页仍未通过原 PNG 阈值。",
     "verdict": "pending",
     "reviewedRGBA": [
-      "ff1f90dc70819bd32fcd16376d614062468ab0f8eb9e185523c7dafaf7adb007"
+      "045664199ed482e2a88dd804e467653b7c95926f9103636de2e817a43a4518a4"
     ]
   },
   "filters-composite-03-f.svg": {

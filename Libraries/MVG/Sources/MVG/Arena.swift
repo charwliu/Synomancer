@@ -120,11 +120,13 @@ struct Arena {
         }
         offsets = table
         length = cursor
-        let color: UInt32 = e.wide ? 0 : try background.packed()
+        // With a palette the background lives in slot zero, leaving the
+        // packed background word available to distinguish sRGB from linear.
+        let color: UInt32 = e.colors.isEmpty ? try background.packed() : (e.wide ? 0 : 1)
         config = [
             w, h, width, height, Int(color), paths, paths, clips, e.info, 0, pathData, drawTags, drawData,
             transforms, styles, lines, bins, tiles, segments, segments, blend, commands, continuation ? 1 : 0, x, y,
-            e.wide ? colorBase : 0, knotBase, gridOffset.x, gridOffset.y,
+            e.colors.isEmpty ? 0 : colorBase, knotBase, gridOffset.x, gridOffset.y,
         ].map(UInt32.init)
         var steps = [Pass("pathtag_reduce", tags)]
         if large {

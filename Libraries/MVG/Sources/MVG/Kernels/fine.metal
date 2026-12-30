@@ -213,9 +213,10 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
     xy -= float2(config.grid_x & 15u, config.grid_y & 15u);
     // 初始化像素颜色为背景色。
     float4 rgba[PIXELS_PER_THREAD] = {};
-    bool wide = config.color_base != 0;
+    bool palette = config.color_base != 0;
+    bool wide = palette && config.base_color == 0;
     const device packed_float4* colors = reinterpret_cast<const device packed_float4*>(scene + config.color_base);
-    float4 base_color = wide ? float4(colors[0]) : unpack_unorm4x8_to_float(config.base_color);
+    float4 base_color = palette ? float4(colors[0]) : unpack_unorm4x8_to_float(config.base_color);
     for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
         // External images use slots 3...66. Slot 2 carries the previous
         // batch in full precision when the Swift renderer resumes a tile.
@@ -260,7 +261,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
         {
             // 使用纯色进行混合。
             CmdColor color = read_color(cmd_ix, ptcl);
-            float4 fg = wide ? float4(colors[color.rgba_color]) : unpack_unorm4x8_to_float(color.rgba_color);
+            float4 fg = palette ? float4(colors[color.rgba_color]) : unpack_unorm4x8_to_float(color.rgba_color);
             for (auto i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
                 // Use 8.8 coverage in byte units for affine straight edges.
                 // Stabilize half-byte ties before blending, without quantizing
@@ -372,7 +373,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             float height = blur.height - max(delta, 0.0f);
 
             float scale = 0.5f * erf7((inv_std_dev * 0.5f) * (max(width, height) - (0.5f * blur.radius)));
-            float4 blur_rgba = wide ? float4(colors[blur.rgba_color]) : unpack_unorm4x8_to_float(blur.rgba_color);
+            float4 blur_rgba = palette ? float4(colors[blur.rgba_color]) : unpack_unorm4x8_to_float(blur.rgba_color);
             for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
                 float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y);
                 float2 local_xy = ((blur.matrx.xy * my_xy.x) + (blur.matrx.zw * my_xy.y)) + blur.xlat;

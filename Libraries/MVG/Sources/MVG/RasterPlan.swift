@@ -137,9 +137,9 @@ struct RasterPlan: Sendable {
 
     private var remainingStreamBytes: Int
 
-    private mutating func encode(_ scene: Scene, images: [SIMD2<UInt32>], precise: Bool) throws -> Encoding {
+    private mutating func encode(_ scene: Scene, images: [SIMD2<UInt32>], precise: Encoding.PaintPrecision) throws -> Encoding {
         let encoding = try Encoding(scene, images: images, wide: wide,
-                                    preciseGradients: precise && !wide, byteLimit: remainingStreamBytes)
+                                    precision: wide ? .standard : precise, byteLimit: remainingStreamBytes)
         remainingStreamBytes -= encoding.storageBytes
         return encoding
     }
@@ -202,7 +202,7 @@ struct RasterPlan: Sendable {
     }
 
     private mutating func append(_ scene: Scene, sources: [RasterSource], aa: Antialiasing,
-                                 target: Int, rect: PixelRect, preciseInput: Bool = false) throws {
+                                 target: Int, rect: PixelRect, preciseInput: Encoding.PaintPrecision = .standard) throws {
         let local = PixelRect(x: 0, y: 0, width: rect.width, height: rect.height)
         var ids = [Int]()
         // Both sides of source-over need unrounded coverage, even for plain
@@ -226,12 +226,12 @@ struct RasterPlan: Sendable {
                 // A periodic texture is part of the vector input. Do not round
                 // its opacity to bytes before a precision-sensitive filter reads it.
                 surfaces.append(.init(width: size.width, height: size.height,
-                                      floating: wide || preciseInput))
+                                      floating: wide || preciseInput != .standard))
                 try append(tile.scene, sources: tile.inputs, aa: aa == .singleSample ? aa : .area, target: id, rect: size, preciseInput: preciseInput)
             case .bitmap(let image, let tint):
                 // Keep the requested working space. Rounding linear map samples
                 // through sRGB8 before the filter decodes them shifts coordinates.
-                let floatingSRGB = !wide && preciseInput && image.space == .linearSRGB
+                let floatingSRGB = !wide && preciseInput != .standard && image.space == .linearSRGB
                 let upload = BitmapUpload(image: image, tint: tint, floatingSRGB: floatingSRGB)
                 surfaces.append(.init(width: image.width, height: image.height,
                                       upload: upload, floating: wide || floatingSRGB))
@@ -249,7 +249,7 @@ struct RasterPlan: Sendable {
     }
 
     private mutating func emit(_ scene: Scene, ids: [Int], aa: Antialiasing,
-                               target: Int, rect: PixelRect, depth: Int, precise: Bool) throws {
+                               target: Int, rect: PixelRect, depth: Int, precise: Encoding.PaintPrecision) throws {
         guard depth < 255 else { throw MVGError.capacityExceeded }
         let local = PixelRect(x: 0, y: 0, width: rect.width, height: rect.height)
         // No texture indices to remap or batches to split. Encoding already
@@ -352,10 +352,10 @@ extension RasterPlan {
         let floatOffset = preserveCoverage && layer.clip == nil && layer.mask == nil &&
             layer.filters.isOffsetChain
         let rect = PixelRect(x: 0, y: 0, width: layer.width, height: layer.height)
-        func raster(_ input: LayerRaster, _ plan: inout RasterPlan, precise: Bool = false) throws -> Int {
+        func raster(_ input: LayerRaster, _ plan: inout RasterPlan, precise: Encoding.PaintPrecision = .standard) throws -> Int {
             let id = plan.surfaces.count
             plan.surfaces.append(Surface(width: rect.width, height: rect.height,
-                                         floating: plan.wide || floatOffset || precise))
+                                         floating: plan.wide || floatOffset || precise != .standard))
             try plan.append(input.scene, sources: input.inputs, aa: aa, target: id, rect: rect, preciseInput: precise)
             return id
         }
@@ -364,21 +364,32 @@ extension RasterPlan {
         // Walk aliases backwards so unrelated branches keep their original
         // storage. Index -1 is the initial content before primitive zero.
         var preciseInputs = Set<Int>()
+        var straightInputs = Set<Int>()
+        func precision(_ index: Int) -> Encoding.PaintPrecision {
+            if straightInputs.contains(index) { return .straightRGB }
+            return preciseInputs.contains(index) ? .gradients : .standard
+        }
         for index in layer.filters.indices.reversed() where layer.filterInputs[index] == nil {
+            // Keep unrounded solids only upstream of RGB-derived alpha.
+            // Other precise inputs keep their established packed paint values.
+            func requireInput(_ source: Int) {
+                preciseInputs.insert(source)
+                if straightInputs.contains(index) { straightInputs.insert(source) }
+            }
             switch layer.filters[index] {
             // Shadows always retain both inputs. For ordinary blends,
             // propagate a downstream precision request through both the
             // saved operand and the current one, including named aliases.
             case .blend(let saved, _, _, let savedIsFront) where savedIsFront || preciseInputs.contains(index):
-                preciseInputs.insert(saved)
-                preciseInputs.insert(index - 1)
+                requireInput(saved)
+                requireInput(index - 1)
             case .displace(let pass, _):
                 // Map values are coordinates. Even a half-LSB rounding error
                 // is magnified by scale before the source is sampled.
-                preciseInputs.insert(pass.map)
+                requireInput(pass.map)
                 // A reduced source texel can contain fractional coverage.
                 // Preserve it until the displacement's four taps are mixed.
-                preciseInputs.insert(pass.source)
+                requireInput(pass.source)
             case .componentTransfer(let channels, _):
                 // Byte rounding before a lookup can change its interval. Gamma
                 // and steep linear ramps also amplify input rounding.
@@ -389,7 +400,7 @@ extension RasterPlan {
                     case .table, .gamma: return true
                     }
                 }
-                if sensitive || preciseInputs.contains(index) { preciseInputs.insert(index - 1) }
+                if sensitive || preciseInputs.contains(index) { requireInput(index - 1) }
             case .matrix(let values, _, _):
                 guard values.count == 20 else { throw MVGError.invalidGeometry }
                 // The row's absolute coefficient sum bounds amplification of
@@ -397,11 +408,18 @@ extension RasterPlan {
                 let amplifies = stride(from: 0, to: 20, by: 5).contains { row in
                     values[row..<(row + 4)].reduce(0.0) { $0 + abs($1) } > 1
                 }
-                if amplifies || preciseInputs.contains(index) { preciseInputs.insert(index - 1) }
+                // RGB in the alpha row is read after unpremultiplication.
+                // At low coverage even a unit coefficient can amplify byte
+                // rounding, since the new alpha need not scale with the input.
+                let alphaReadsRGB = values[15...17].contains { $0 != 0 }
+                if alphaReadsRGB { straightInputs.insert(index - 1) }
+                if amplifies || alphaReadsRGB || preciseInputs.contains(index) {
+                    requireInput(index - 1)
+                }
             case .gaussian, .morphology, .lighting:
-                if preciseInputs.contains(index) { preciseInputs.insert(index - 1) }
+                if preciseInputs.contains(index) { requireInput(index - 1) }
             case .convolve(let info, _) where info.bias < 0 && !info.preserveAlpha:
-                preciseInputs.insert(index - 1)
+                requireInput(index - 1)
             case .composite(let pass, _) where pass.operation == .arithmetic:
                 // For k1*a*b + k2*a + k3*b + k4, each partial derivative
                 // is affine in the other channel. Bound it at 0 and 1.
@@ -409,25 +427,25 @@ extension RasterPlan {
                 let sourceGain = max(abs(k.y), abs(k.x + k.y))
                 let backdropGain = max(abs(k.z), abs(k.x + k.z))
                 if preciseInputs.contains(index) || sourceGain + backdropGain > 1 {
-                    if sourceGain > 0 { preciseInputs.insert(pass.source) }
-                    if backdropGain > 0 { preciseInputs.insert(pass.backdrop) }
+                    if sourceGain > 0 { requireInput(pass.source) }
+                    if backdropGain > 0 { requireInput(pass.backdrop) }
                 } else if let input = pass.scaledInput, input.weight < 1 {
-                    preciseInputs.insert(input.index)
+                    requireInput(input.index)
                 }
             case .composite(let pass, _) where preciseInputs.contains(index):
                 // Porter-Duff factors depend on both coverages, even when
                 // only the source contributes color (in/out).
-                preciseInputs.insert(pass.source)
-                preciseInputs.insert(pass.backdrop)
+                requireInput(pass.source)
+                requireInput(pass.backdrop)
             case .reference(let source) where preciseInputs.contains(index):
-                preciseInputs.insert(source)
+                requireInput(source)
             // Translating a precise intermediate must not quantize either side.
             case .offset where preciseInputs.contains(index):
-                preciseInputs.insert(index - 1)
+                requireInput(index - 1)
             default: break
             }
         }
-        var output = try raster(layer.content, &self, precise: preciseInputs.contains(-1))
+        var output = try raster(layer.content, &self, precise: precision(-1))
         var results: [Int] = []
         // Compute jobs execute immediately before the next vector batch. Every
         // intermediate is an ordinary budgeted surface retained by MetalWork.
@@ -459,7 +477,7 @@ extension RasterPlan {
         }
         for (index, filter) in layer.filters.enumerated() {
             if let input = layer.filterInputs[index] {
-                output = try raster(input, &self, precise: preciseInputs.contains(index))
+                output = try raster(input, &self, precise: precision(index))
                 results.append(output)
                 continue
             }

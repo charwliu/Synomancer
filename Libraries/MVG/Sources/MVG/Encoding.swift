@@ -27,10 +27,12 @@ struct Encoding {
     var data: [UInt32] = []
     var transforms: [UInt32] = []
     var styles: [UInt32] = []
-    // Wide requests keep the command ABI: the single paint word indexes
-    // a premultiplied float4 in the scene tail. Ramps use four words per texel.
+    // Both wide and straight RGB inputs index premultiplied float4 colors.
+    // Only wide requests change the working space and ramp stride.
     private(set) var wide: Bool
-    private var preciseGradients: Bool
+    enum PaintPrecision { case standard, gradients, straightRGB }
+    private var precision: PaintPrecision
+    private var preciseGradients: Bool { precision != .standard }
     var colors: [SIMD4<Float>] = []
     var ramps: [UInt32] = []
     // Gradient knots and fixed affine image tables.
@@ -39,13 +41,16 @@ struct Encoding {
     var rampRows: Int { ramps.count / (512 * (rampStride / 4)) }
 
     private mutating func colorWord(_ color: RGBA) throws -> UInt32 {
-        if !wide {
+        let c: SIMD4<Float>
+        if wide {
+            c = try InputConversion.linear(color.value)
+        } else {
             let v = color.value
             guard color.validMVGColor else { throw VectorError.invalidPaint }
-            return try RGBA(max(0, min(1, v.x)), max(0, min(1, v.y)), max(0, min(1, v.z)), v.w).packed()
+            c = SIMD4(max(0, min(1, v.x)), max(0, min(1, v.y)), max(0, min(1, v.z)), v.w)
+            if precision != .straightRGB { return try RGBA(c.x, c.y, c.z, c.w).packed() }
         }
         let id = UInt32(colors.count)
-        let c = try InputConversion.linear(color.value)
         colors.append(c * SIMD4(c.w, c.w, c.w, 1))
         return id
     }
@@ -108,11 +113,11 @@ struct Encoding {
     }
 
     init(_ scene: Scene, images: [SIMD2<UInt32>], wide: Bool = false,
-         preciseGradients: Bool = false, byteLimit: Int = .max) throws {
+         precision: PaintPrecision = .standard, byteLimit: Int = .max) throws {
         self.byteLimit = byteLimit
         self.wide = wide
-        self.preciseGradients = preciseGradients
-        if wide { _ = try colorWord(scene.background) }
+        self.precision = precision
+        if wide || precision == .straightRGB { _ = try colorWord(scene.background) }
         var depth = 0
         for (index, draw) in scene.draws.enumerated() {
             if index.isMultiple(of: 256) {
@@ -215,7 +220,7 @@ struct Encoding {
         }
         guard depth == 0 else { throw VectorError.invalidClip }
         if draws.isEmpty {
-            self = try Encoding.backgroundOnly(scene.background, wide: wide, byteLimit: byteLimit)
+            self = try Encoding.backgroundOnly(scene.background, wide: wide, precision: precision, byteLimit: byteLimit)
             return
         }
         rampIDs.removeAll() // Only needed while building the palette.
@@ -225,10 +230,10 @@ struct Encoding {
         try checkCapacity()
     }
 
-    private static func backgroundOnly(_ background: RGBA, wide: Bool, byteLimit: Int) throws -> Encoding {
+    private static func backgroundOnly(_ background: RGBA, wide: Bool, precision: PaintPrecision, byteLimit: Int) throws -> Encoding {
         var scene = Scene(background: background)
         scene.fill(.rect(0, 0, 1, 1), with: .solid(.clear))
-        return try Encoding(scene, images: [], wide: wide, byteLimit: byteLimit)
+        return try Encoding(scene, images: [], wide: wide, precision: precision, byteLimit: byteLimit)
     }
 
     private mutating func path(_ path: VectorPath, stroke: Bool) throws {

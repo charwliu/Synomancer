@@ -9,7 +9,7 @@ struct Config {
     uint height_in_tiles;
     uint target_width;
     uint target_height;
-    uint base_color;
+    uint base_color; // packed background, or palette space (0 linear, 1 sRGB)
     uint n_drawobj;
     uint n_path;
     uint n_clip;
