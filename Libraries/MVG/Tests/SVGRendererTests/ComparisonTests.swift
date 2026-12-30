@@ -3871,6 +3871,42 @@ extension ComparisonTests {
         }
     }
 
+    func testTurbulenceClippedLatticeCoordinates() async throws {
+        let reference = TurbulenceReference(seed: 1)
+        for offset in [60000, -60000] {
+            let drawing = try scene("""
+            <svg width="48" height="48">
+              <filter id="f" filterUnits="userSpaceOnUse" x="\(offset)" y="\(-offset)" width="48" height="48">
+                <feTurbulence x="\(Double(offset) + 3.25)" y="\(Double(-offset) + 4.5)" width="41.5" height="38.25"
+                              baseFrequency="0.4" type="fractalNoise" numOctaves="2"/>
+              </filter>
+              <g transform="translate(\(-offset) \(offset))">
+                <rect x="\(offset)" y="\(-offset)" width="48" height="48" filter="url(#f)"/>
+              </g>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "clipped lattice \(offset)", replayRegions: [
+                PixelRegion(x: 2, y: 3, width: 21, height: 20),
+                PixelRegion(x: 29, y: 31, width: 18, height: 14)
+            ])
+            var differences = [0, 0, 0, 0]
+            for y in 0..<48 {
+                for x in 0..<48 {
+                    let left = max(Double(x), 3.25), right = min(Double(x + 1), 44.75)
+                    let top = max(Double(y), 4.5), bottom = min(Double(y + 1), 42.75)
+                    let area = max(0, right - left) * max(0, bottom - top)
+                    let rgba = reference.rgba(x: (Double(offset) + (left + right) / 2) * 0.4,
+                                              y: (Double(-offset) + (top + bottom) / 2) * 0.4,
+                                              linear: true, octaves: 2, fractal: true)
+                    for c in 0..<4 where Int(pixels[4 * (48 * y + x) + c]) != Int((255 * area * rgba[c]).rounded()) {
+                        differences[c] += 1
+                    }
+                }
+            }
+            XCTAssertEqual(differences, [0, 0, 0, 0], "clipped lattice \(offset)")
+        }
+    }
+
     func testTurbulenceLargeLatticeCoordinates() async throws {
         let reference = TurbulenceReference(seed: 1)
         for offset in [60000, -60000] {

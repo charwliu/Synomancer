@@ -166,6 +166,8 @@ SCENE_PROBES = {
     "styling-css-04-f": "18 cascaded cell colors",
 }
 PIXEL_PROBES = {
+    "pservers-grad-13-b": "16 radial gradients over fractional stripe fills and outlines, cropped replay",
+    "masking-path-04-b": "bitmap sampling and translated text clip coverage",
     "coords-viewattr-03-b": "six equal RGBA figures, analytic even-odd interiors and cropped replay",
     "filters-overview-01-b": "both paint panels against separable Gaussian RGBA coverage",
     "painting-marker-03-f": "26 royalblue centers per row, identical RGBA rows, analytic sloped edges and cropped replay",

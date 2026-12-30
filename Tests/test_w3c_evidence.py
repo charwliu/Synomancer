@@ -16,6 +16,19 @@ class W3CEvidenceTests(unittest.TestCase):
         self.assertEqual(probes, dict(zip(cases, [(True, True), (False, True), (False, False)])))
         self.assertEqual(len(RUNNER["check_baseline"](cases, rows, {"match": cases})), 3)
 
+    def test_pending_reviews_have_pixel_probes_without_png_exemptions(self):
+        import json
+        for group in ("graphics", "text"):
+            notes = json.loads(Path(__file__).with_name(f"w3c-svg11-{group}-criteria.json").read_text())
+            for name, note in notes.items():
+                if note["verdict"] != "pending":
+                    continue
+                case = dict(name=name, status="difference", backend="metal", mean=4, alphaMean=3,
+                            meanOnWhite=2, outliers=0.1)
+                self.assertTrue(RUNNER["difference_evidence"]([case])[0]["pixelProbe"], name)
+                accepted = RUNNER["acceptance_rows"]([case], ["W3C_LANGUAGE_LINES 7"], None, notes)
+                self.assertEqual(accepted[0]["status"], "difference", name)
+
     def test_matte_precedes_text_and_missing_diagnostics_stay_unknown(self):
         row = dict(name="text-intro-03-b.svg", status="difference", mean=240, alphaMean=245,
                    meanOnWhite=10, outliers=0.95)

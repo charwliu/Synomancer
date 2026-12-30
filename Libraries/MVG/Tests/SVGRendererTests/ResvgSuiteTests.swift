@@ -2937,7 +2937,7 @@ extension ResvgSuiteTests {
         let stripes = [(255, 215, 0), (255, 165, 0), (160, 82, 45), (255, 215, 0), (160, 82, 45), (255, 165, 0), (255, 215, 0)]
         let origins = [17.5, 130, 242.5, 355]
         let focus = [0.0, 0.1666, 0.5, 0.8333]
-        var checked = 0
+        var checked = 0, additional = 0, peak = 0
         for row in 0..<4 {
             for col in 0..<4 {
                 // Normalize the 100 x 60 box and project exterior foci onto the SVG 1.1 rim.
@@ -2947,15 +2947,23 @@ extension ResvgSuiteTests {
                 let dx = fx * scale, dy = fy * scale
                 let a = 0.75 * 0.75 - dx * dx - dy * dy
                 // Scan the rightmost column (near-tangent and tangent) and every projected focus.
-                let lines = (col == 3 || distance >= 0.75) ? Array(1..<59) : [14, 29, 44]
+                let scanAll = col == 3 || distance >= 0.75
                 for column in 2..<98 {
                     let x = Int(origins[col]) + column
                     let u = Double(x) + 0.5 - origins[col]
                     let local = u.truncatingRemainder(dividingBy: 15)
-                    // Avoid the half-unit black stroke on each stripe.
-                    if min(local, abs(local - 10), 15 - local) < 1 { continue }
-                    let (red, green, bgBlue) = local < 10 ? stripes[Int(u / 15)] : (255, 255, 0)
-                    for line in lines {
+                    // A pixel can touch at most one stripe. Integrate the fill
+                    // interval first, then the half-unit black outline over it.
+                    let stripe = stripes[Int((u + 1) / 15)]
+                    let center = (u + 1).truncatingRemainder(dividingBy: 15) - 1
+                    func coverage(_ outset: Double) -> Double {
+                        max(0, min(center + 0.5, 10 + outset) - max(center - 0.5, -outset))
+                    }
+                    let fill = coverage(0), stroke = coverage(0.25) - coverage(-0.25)
+                    let red = (255 + Double(stripe.0 - 255) * fill) * (1 - stroke)
+                    let green = (255 + Double(stripe.1 - 255) * fill) * (1 - stroke)
+                    let bgBlue = Double(stripe.2) * fill * (1 - stroke)
+                    for line in 1..<59 {
                         let y = 45 + 65 * row + line
                         let px = u / 100 - 0.1 - dx
                         let py = (Double(line) + 0.5) / 60 - 0.1 - dy
@@ -2965,17 +2973,27 @@ extension ResvgSuiteTests {
                             : (b + sqrt(b * b + a * c)) / a
                         // Transparent black -> darkblue -> transparent black over opaque stripes.
                         let alpha = max(0, 1 - abs(2 * t - 1))
-                        let r = UInt8((Double(red) * (1 - alpha)).rounded())
-                        let g = UInt8((Double(green) * (1 - alpha)).rounded())
-                        let blue = UInt8((Double(bgBlue) * (1 - alpha) + 139 * alpha * alpha).rounded())
+                        let r = UInt8((red * (1 - alpha)).rounded())
+                        let g = UInt8((green * (1 - alpha)).rounded())
+                        let blue = UInt8((bgBlue * (1 - alpha) + 139 * alpha * alpha).rounded())
                         let i = (480 * y + x) * 4
-                        XCTAssertTrue(rgba[i..<(i + 4)].elementsEqual([r, g, blue, 255]), "focus (\(x),\(y))")
-                        checked += 1
+                        if min(local, abs(local - 10), 15 - local) >= 1 &&
+                            (scanAll || line == 14 || line == 29 || line == 44) {
+                            XCTAssertTrue(rgba[i..<(i + 4)].elementsEqual([r, g, blue, 255]), "focus (\(x),\(y))")
+                            checked += 1
+                        } else {
+                            XCTAssertEqual(rgba[i + 3], 255)
+                            peak = max(peak, abs(Int(rgba[i]) - Int(r)), abs(Int(rgba[i+1]) - Int(g)),
+                                       abs(Int(rgba[i+2]) - Int(blue)))
+                            additional += 1
+                        }
                     }
                 }
             }
         }
         XCTAssertEqual(checked, 24204)
+        XCTAssertEqual(additional, 64884)
+        XCTAssertLessThanOrEqual(peak, 1)
     }
 
     private func checkRadialText(_ bytes: [UInt8], mask: [UInt8]) {

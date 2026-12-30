@@ -490,12 +490,18 @@ kernel void turbulence_effect(texture2d<float, access::write> dst [[texture(0)]]
     float2 point = float2(p[1], p[2]) + fraction * float2(p[3], p[4]);
     // A full pixel advances on the device grid. Keep the low 40 bits
     // through every octave, including for negative lattice coordinates.
-    bool fixed = p[15] != 0 && all(coverage == 1.0f);
+    bool fixed = p[15] != 0;
     ulong2 phase = 0;
     if (fixed) {
         ulong2 center = ulong2(turbulence_q40(p + 16), turbulence_q40(p + 20));
         ulong2 step = ulong2(turbulence_q40(p + 24), turbulence_q40(p + 28));
         phase = center + ulong2(xy) * step;
+        // Match the clipped midpoint used by the normalized fallback, without
+        // adding a fractional displacement to a large floating-point origin.
+        if (lo.x > float(xy.x)) phase.x += turbulence_q40(p + 32);
+        if (lo.y > float(xy.y)) phase.y += turbulence_q40(p + 36);
+        if (hi.x < float(xy.x) + 1) phase.x += turbulence_q40(p + 40);
+        if (hi.y < float(xy.y) + 1) phase.y += turbulence_q40(p + 44);
     }
     int2 wrap = int2(p[5], p[6]);
     int2 period = int2(p[7], p[8]);
