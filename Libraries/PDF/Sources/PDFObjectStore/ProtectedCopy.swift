@@ -36,10 +36,10 @@ extension PDFProtection {
         return try ProtectedCopy(store: store, protection: store.prepare(recipient: nil)).write()
     }
 
-    package static func open(_ data: Data, credentials: [(SecCertificate, SecKey)]) throws -> (Self, Data) {
+    package static func open(_ data: Data, credentials: [PDFRecipient]) throws -> (Self, Data) {
         let store = try PDFObjectStore(data, permissionsOnly: true)
         guard (1...16).contains(credentials.count) else { throw PDFObjectError.limit }
-        let security = try store.prepare(recipient: credentials.map { try PDFRecipient(certificate: $0, privateKey: $1) })
+        let security = try store.prepare(recipient: credentials)
         return try security.session(store)
     }
 

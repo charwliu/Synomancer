@@ -29,6 +29,17 @@ import Security
         }
         let a = try credential("a"), b = try credential("b"), outsider = try credential("c")
         let e = try credential("e"), f = try credential("f"), g = try credential("g")
+        let modern = try ["x", "y", "s"].map { label in
+            let certificate = SecCertificateCreateWithData(nil, try read(label + ".cer") as CFData)!
+            let key = try read(label + ".der")
+            let identity = PDFRecipientIdentity(certificate: certificate, privateKeyPKCS8: key)!
+            precondition(PDFRecipientIdentity(certificate: certificate, privateKeyPKCS8: key + Data([0])) == nil)
+            return (certificate, key, identity)
+        }
+        for index in modern.indices {
+            precondition(PDFRecipientIdentity(certificate: modern[index].0,
+                                              privateKeyPKCS8: modern[(index + 1) % 3].1) == nil)
+        }
         let both = [a, b].map { SecIdentityCreate(nil, $0.0, $0.1)! }
         let ecIDs = [e, f, g].map { SecIdentityCreate(nil, $0.0, $0.1)! }
         let all = both + [ecIDs[0]]
@@ -76,7 +87,9 @@ import Security
                 print("Verified damaged attachment rejected without replacing preview")
                 continue
             }
-            if name == "named" {
+            if name == "curves" {
+                precondition(doc.unlock(withRecipientIdentities: [modern[0].2]))
+            } else if name == "named" {
                 precondition(!doc.unlock(withIdentities: both) && doc.isLocked)
                 precondition(doc.unlock(withIdentities: all))
                 precondition(doc.encryptionFilterNames == ["Review", "Streams", "Strings"])
@@ -84,8 +97,12 @@ import Security
                 precondition(!doc.unlock(withIdentity: both[0]) && !doc.unlock(withIdentity: both[1]) && doc.isLocked)
                 precondition(doc.unlock(withIdentities: both))
             } else if name.hasPrefix("book"), let index = Int(name.dropFirst(4)) {
-                let pair = [e, f, g][index % 3]
-                precondition(doc.unlock(withCertificate: pair.0, privateKey: pair.1))
+                for (_, _, identity) in modern {
+                    let probe = PDFDocument(data: input)!
+                    precondition(probe.unlock(withRecipientIdentities: [identity]) && probe.permissionsStatus == .owner)
+                }
+                let pair = modern[index % 3]
+                precondition(doc.unlock(withCertificate: pair.0, privateKeyPKCS8: pair.1))
             } else if name == "ec" {
                 precondition(doc.unlock(withCertificate: e.0, privateKey: e.1))
             } else if name == "standardmac" {
@@ -120,6 +137,16 @@ import Security
                 let replace = PDFDocumentWriteOption.filterRecipientsOption
                 let add = PDFDocumentWriteOption.additionalFilterRecipientsOption
                 let owners = [e, f, g].map { PDFEncryptionRecipient(certificate: $0.0) }
+                let modernList = modern.map { PDFEncryptionRecipient(certificate: $0.0) }
+                let review = doc.dataRepresentation(options: [replace: ["Review": modernList]])!
+                let base = [a, b].map { PDFRecipientIdentity(certificate: $0.0, privateKey: $0.1)! }
+                precondition(!PDFDocument(data: review)!.unlock(withIdentities: all))
+                for (_, _, identity) in modern {
+                    let check = PDFDocument(data: review)!
+                    precondition(!check.unlock(withRecipientIdentities: [identity]) && check.isLocked)
+                    precondition(check.unlock(withRecipientIdentities: base + [identity]))
+                }
+                try review.write(to: dir.appendingPathComponent("out-reviewcurves.pdf"))
                 let changes = ["Streams": [owners[0]], "Review": [owners[1], owners[2]]]
                 precondition(doc.dataRepresentation(options: [replace: ["Unknown": owners]]) == nil)
                 precondition(doc.dataRepresentation(options: [add: ["Review": [owners[0]]]]) == nil)
@@ -164,6 +191,27 @@ import Security
                 let signed = plain.dataRepresentation(options: signing)!
                 try signed.write(to: dir.appendingPathComponent("out-signed.pdf"))
                 checkSignature(signed, password: "next")
+                let targets = modern.map { PDFEncryptionRecipient(certificate: $0.0) }
+                let restricted = modern.map { PDFEncryptionRecipient(certificate: $0.0, permissions: .init(rawValue: 0)) }
+                let locked = doc.dataRepresentation(options: [replace: [owner] + restricted])!
+                for (_, _, identity) in modern {
+                    let check = PDFDocument(data: locked)!
+                    precondition(check.unlock(withRecipientIdentities: [identity]))
+                    precondition(!check.allowsCopying && !check.allowsDocumentChanges && check.dataRepresentation() == locked)
+                    precondition(check.dataRepresentation(options: [replace: targets]) == nil)
+                }
+                let newPolicy = plain.dataRepresentation(options: [replace: targets])!
+                let extraPolicy = doc.dataRepresentation(options: [add: targets])!
+                let newList = doc.dataRepresentation(options: [replace: targets])!
+                for (label, data) in [("newcurves", newPolicy), ("addcurves", extraPolicy), ("replacecurves", newList)] {
+                    try data.write(to: dir.appendingPathComponent("out-" + label + ".pdf"))
+                    precondition(PDFDocument(data: data)!.unlock(withIdentity: both[0]) == (label == "addcurves"))
+                    for (cert, key, _) in modern {
+                        let probe = PDFDocument(data: data)!
+                        precondition(probe.unlock(withCertificate: cert, privateKeyPKCS8: key))
+                        precondition(probe.page(at: 0)!.annotations.contains { $0.contents == "Recipient edit" })
+                    }
+                }
                 let created = plain.dataRepresentation(options: [replace: [owner, extra]])!
                 let added = doc.dataRepresentation(options: [add: [extra]])!
                 let replaced = doc.dataRepresentation(options: [replace: [limited, PDFEncryptionRecipient(certificate: g.0)]])!
@@ -208,7 +256,8 @@ import Security
             for data in try [saved, copy.serialized()] {
                 let result = PDFDocument(data: data)!
                 precondition(result.isEncrypted && result.isLocked != embedded)
-                if name == "named" { precondition(result.unlock(withIdentities: all)) }
+                if name == "curves" { precondition(result.unlock(withRecipientIdentities: [modern[2].2])) }
+                else if name == "named" { precondition(result.unlock(withIdentities: all)) }
                 else if name == "multi" { precondition(result.unlock(withIdentities: both)) }
                 else if name == "ec" { precondition(result.unlock(withCertificate: f.0, privateKey: f.1)) }
                 else if password || name == "standardmac" { precondition(result.unlock(withPassword: "owner")) }

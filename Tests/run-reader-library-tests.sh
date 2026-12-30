@@ -56,6 +56,10 @@ ebook_flags+=("$module_dir/libPDFCatalogCore.a")
 build_reader_module "$module_dir" PDF PDFLabelCore "${module_flags[@]}"
 ebook_flags+=("$module_dir/libPDFLabelCore.a")
 # PDFCore is linked even for EPUB session tests. Mirror its SwiftPM CMap bundle.
+swift package --package-path Libraries/PDF resolve
+pdf_ssl="$PWD/Libraries/PDF/.build/artifacts/pdf/OpenSSL/OpenSSL.xcframework/macos-arm64_x86_64"
+module_flags+=(-F "$pdf_ssl")
+ebook_flags+=(-F "$pdf_ssl" -Xlinker -rpath -Xlinker "$pdf_ssl")
 build_reader_module "$module_dir" PDF PDFObjectStore "${module_flags[@]}"
 /usr/bin/ditto Libraries/PDF/Sources/PDFCore/CMaps "$app/Resources/CMaps"
 cat > "$module_dir/PDFResources.swift" <<'SWIFT'

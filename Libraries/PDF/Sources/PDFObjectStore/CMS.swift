@@ -37,8 +37,11 @@ extension DER {
     }
 
     private static func recipientInfo(_ certificate: SecCertificate, secret: Data) throws -> Data {
-        guard let key = SecCertificateCopyKey(certificate) else { throw PDFObjectError.invalid }
         let id = try identifier(certificate)
+        if let extended = try ExtendedKey.publicKey(certificate) {
+            return try extended.recipientInfo(secret, id: id)
+        }
+        guard let key = SecCertificateCopyKey(certificate) else { throw PDFObjectError.invalid }
         let info: Data
         if SecKeyIsAlgorithmSupported(key, .encrypt, .rsaEncryptionOAEPSHA256) {
             guard SecKeyGetBlockSize(key) >= 256,
@@ -103,19 +106,25 @@ enum Agreement {
         return bits
     }
 
-    static func exchange(_ key: SecKey, _ peer: SecKey, algorithm: Data, ukm: Data) throws -> SymmetricKey {
+    static func parameters(algorithm: Data, ukm: Data) throws -> (UInt8, Int, Data) {
         var der = DER(bytes: algorithm)
         let oid = try der.take(6), wrap = try der.take(48)
-        let modes: [UInt8: SecKeyAlgorithm] = [1: .ecdhKeyExchangeStandardX963SHA256,
-                                               2: .ecdhKeyExchangeStandardX963SHA384,
-                                               3: .ecdhKeyExchangeStandardX963SHA512]
         guard der.bytes.isEmpty, oid.dropLast().elementsEqual(scheme), let code = oid.last,
-              let mode = modes[code], let length = [16, 24, 32].first(where: {
+              (1...3).contains(code), let length = [16, 24, 32].first(where: {
                   DER.oid(DER.aes + [UInt8(($0 - 16) / 8 * 20 + 5)]) == wrap
               }) else { throw PDFObjectError.unsupported }
         var bits = UInt32(length * 8).bigEndian
         let count = withUnsafeBytes(of: &bits) { Data($0) }
         let shared = DER.seq(DER.seq(wrap) + ukm + DER.field(162, DER.octets(count)))
+        return (code, length, shared)
+    }
+
+    static func exchange(_ key: SecKey, _ peer: SecKey, algorithm: Data, ukm: Data) throws -> SymmetricKey {
+        let (code, length, shared) = try parameters(algorithm: algorithm, ukm: ukm)
+        let modes: [UInt8: SecKeyAlgorithm] = [1: .ecdhKeyExchangeStandardX963SHA256,
+                                               2: .ecdhKeyExchangeStandardX963SHA384,
+                                               3: .ecdhKeyExchangeStandardX963SHA512]
+        guard let mode = modes[code] else { throw PDFObjectError.unsupported }
         let options: [CFString: Any] = [SecKeyKeyExchangeParameter.requestedSize.rawValue: length,
                                         SecKeyKeyExchangeParameter.sharedInfo.rawValue: shared]
         guard let kek = SecKeyCopyKeyExchangeResult(key, mode, peer, options as CFDictionary, nil) as Data?,
@@ -132,12 +141,17 @@ enum Agreement {
         let ukm = try DER.octets(PDFProtection.random(16))
         let algorithm = DER.oid(scheme + [bits == 256 ? 1 : bits == 384 ? 2 : 3]) + DER.seq(DER.oid(DER.aes + [45]))
         let kek = try exchange(key, peer, algorithm: algorithm, ukm: DER.field(160, ukm))
+        return try recipientInfo(bytes, id: id, origin: origin, algorithm: algorithm, ukm: ukm, kek: kek)
+    }
+
+    static func recipientInfo(_ bytes: Data, id: Data, origin: Data, algorithm: Data, ukm: Data,
+                              kek: SymmetricKey) throws -> Data {
         let wrapped = try AES.KeyWrap.wrap(SymmetricKey(data: bytes), using: kek)
         let prefix = Data([2, 1, 3]) + DER.field(160, DER.field(161, origin))
         return DER.field(161, prefix + DER.field(161, ukm) + DER.seq(algorithm) + DER.seq(DER.seq(id + DER.octets(wrapped))))
     }
 
-    static func open(_ entry: inout DER, id: Data, key: SecKey) throws -> Data? {
+    static func open(_ entry: inout DER, id: Data, key: SecKey?, extended: ExtendedKey?) throws -> Data? {
         try entry.expect(2, [3])
         var origin = try entry.sequence(160)
         var pub = try origin.sequence(161)
@@ -162,11 +176,16 @@ enum Agreement {
             guard recipient.bytes.isEmpty else { throw PDFObjectError.invalid }
         }
         guard let wrapped else { return nil }
+        guard origin.bytes.isEmpty, pub.bytes.isEmpty, entry.bytes.isEmpty, [24, 32, 40].contains(wrapped.count)
+        else { throw PDFObjectError.invalid }
+        if let extended {
+            return try extended.unwrap(wrapped, curve: curve, point: point, algorithm: algorithm, ukm: ukm)
+        }
+        guard let key else { throw PDFObjectError.invalid }
         let bits = try size(key)
         let attrs = [kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeyClass: kSecAttrKeyClassPublic]
-        guard origin.bytes.isEmpty, pub.bytes.isEmpty, entry.bytes.isEmpty,
-              curve == ec || curve == ec + curves[bits]!, point.first == 0, point.dropFirst().first == 4,
-              point.count == 2 + 2 * ((bits + 7) / 8), [24, 32, 40].contains(wrapped.count),
+        guard curve == ec || curve == ec + curves[bits]!, point.first == 0, point.dropFirst().first == 4,
+              point.count == 2 + 2 * ((bits + 7) / 8),
               let peer = SecKeyCreateWithData(Data(point.dropFirst()) as CFData, attrs as CFDictionary, nil)
         else { throw PDFObjectError.invalid }
         let kek = try exchange(key, peer, algorithm: algorithm, ukm: ukm)

@@ -40,7 +40,7 @@ bin=$build/release
 # Link only current targets, even when SwiftPM leaves objects from a renamed module.
 core=("$bin"/{CHarfBuzz,CImageCodec,CTextBoundary,GraphicsCore,GraphicsCoreCG,GraphicsCoreHB,PDFCatalogCore,PDFLabelCore,PDFObjectStore,PDFCore}.o)
 viewer=("${core[@]}" "$bin"/{MVG,PDFRenderer,PDFViewer}.o)
-flags=()
+flags=(-F "$bin" -Xlinker -rpath -Xlinker "$bin")
 for path in "$build"/out/Intermediates.noindex/GeneratedModuleMaps/*.modulemap; do
     case "$(basename "$path")" in
         CImageCodec.modulemap|CHarfBuzz.modulemap|CTextBoundary.modulemap)

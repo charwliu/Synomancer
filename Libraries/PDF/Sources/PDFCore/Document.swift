@@ -15,6 +15,22 @@ extension Notification.Name {
     public static let PDFDocumentDidEndPageWrite = Self("PDFDidEndPageWrite")
 }
 
+/// A matching certificate and private key for one PDF public-key recipient.
+/// PKCS#8 input is unencrypted DER for X25519, X448 or SM2.
+public struct PDFRecipientIdentity {
+    fileprivate let credential: PDFRecipient
+
+    public init?(certificate: SecCertificate, privateKeyPKCS8: Data) {
+        guard let value = try? PDFRecipient(certificate: certificate, privateKeyPKCS8: privateKeyPKCS8) else { return nil }
+        credential = value
+    }
+
+    public init?(certificate: SecCertificate, privateKey: SecKey) {
+        guard let value = try? PDFRecipient(certificate: certificate, privateKey: privateKey) else { return nil }
+        credential = value
+    }
+}
+
 public enum PDFDocumentPermissions: Int, Sendable {
     case none, user, owner
 }
@@ -386,25 +402,32 @@ public final class PDFDocument: NSObject, NSCopying {
 
     @discardableResult public func unlock(withIdentities identities: [SecIdentity]) -> Bool {
         guard (1...16).contains(identities.count) else { return false }
-        var credentials = [(SecCertificate, SecKey)]()
+        var credentials = [PDFRecipientIdentity]()
         for identity in identities {
             var certificate: SecCertificate?
             var key: SecKey?
             guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess,
                   SecIdentityCopyPrivateKey(identity, &key) == errSecSuccess,
-                  let certificate, let key else { return false }
-            credentials.append((certificate, key))
+                  let certificate, let key, let credential = PDFRecipientIdentity(certificate: certificate, privateKey: key)
+            else { return false }
+            credentials.append(credential)
         }
-        return unlock(credentials)
+        return unlock(withRecipientIdentities: credentials)
     }
 
     @discardableResult public func unlock(withCertificate certificate: SecCertificate, privateKey: SecKey) -> Bool {
-        unlock([(certificate, privateKey)])
+        guard let identity = PDFRecipientIdentity(certificate: certificate, privateKey: privateKey) else { return false }
+        return unlock(withRecipientIdentities: [identity])
     }
 
-    private func unlock(_ credentials: [(SecCertificate, SecKey)]) -> Bool {
-        guard securityMode == .certificate || securityMode == .embeddedCertificate,
-              protection == nil, let session = try? PDFProtection.open(source, credentials: credentials)
+    @discardableResult public func unlock(withCertificate certificate: SecCertificate, privateKeyPKCS8: Data) -> Bool {
+        guard let identity = PDFRecipientIdentity(certificate: certificate, privateKeyPKCS8: privateKeyPKCS8) else { return false }
+        return unlock(withRecipientIdentities: [identity])
+    }
+
+    @discardableResult public func unlock(withRecipientIdentities credentials: [PDFRecipientIdentity]) -> Bool {
+        guard (1...16).contains(credentials.count), securityMode == .certificate || securityMode == .embeddedCertificate,
+              protection == nil, let session = try? PDFProtection.open(source, credentials: credentials.map(\.credential))
         else { return false }
         return install(session)
     }

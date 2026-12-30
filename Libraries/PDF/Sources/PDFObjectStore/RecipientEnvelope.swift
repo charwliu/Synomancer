@@ -60,16 +60,24 @@ struct DER {
     }
 }
 
-struct PDFRecipient {
+package struct PDFRecipient {
     let id: Data
-    private let key: SecKey
+    private let key: SecKey?
+    private let extended: ExtendedKey?
 
-    init(certificate: SecCertificate, privateKey: SecKey) throws {
+    package init(certificate: SecCertificate, privateKeyPKCS8: Data) throws {
+        id = try DER.identifier(certificate)
+        extended = try ExtendedKey.privateKey(privateKeyPKCS8, certificate: certificate)
+        key = nil
+    }
+
+    package init(certificate: SecCertificate, privateKey: SecKey) throws {
         guard let certKey = SecCertificateCopyKey(certificate), let publicKey = SecKeyCopyPublicKey(privateKey),
               let expected = SecKeyCopyExternalRepresentation(certKey, nil),
               let supplied = SecKeyCopyExternalRepresentation(publicKey, nil), CFEqual(expected, supplied)
         else { throw PDFObjectError.protectedDocument }
         id = try DER.identifier(certificate)
+        extended = nil
         key = privateKey
     }
 
@@ -89,7 +97,7 @@ struct PDFRecipient {
             guard count <= 256 else { throw PDFObjectError.limit }
             if recipients.bytes.first == 161 {
                 var entry = try recipients.sequence(161)
-                if let value = try Agreement.open(&entry, id: id, key: key) {
+                if let value = try Agreement.open(&entry, id: id, key: key, extended: extended) {
                     guard match == nil else { throw PDFObjectError.invalid }
                     match = value
                 }
@@ -99,6 +107,13 @@ struct PDFRecipient {
             try entry.expect(2, [0])
             guard try DER.seq(entry.take(48)) == id else { continue }
             var transport = try entry.sequence()
+            if let extended {
+                let wrapped = try entry.take(4)
+                guard match == nil, entry.bytes.isEmpty else { throw PDFObjectError.invalid }
+                match = try extended.decrypt(wrapped, algorithm: transport.bytes)
+                continue
+            }
+            guard let key else { throw PDFObjectError.invalid }
             let algorithm = try transport.keyTransport()
             let wrapped = try entry.take(4)
             guard transport.bytes.isEmpty, entry.bytes.isEmpty, match == nil,

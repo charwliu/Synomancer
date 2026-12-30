@@ -1,12 +1,14 @@
 """Independent interoperability probes using pyHanko 0.38.2 and disposable identities."""
 import datetime
+import os
 from pathlib import Path
 import secrets
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from asn1crypto import x509 as asn1
+from asn1crypto import cms, x509 as asn1
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
@@ -15,8 +17,62 @@ from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
 from pyhanko.sign import signers
 from pyhanko.pdf_utils.crypt.pdfmac import validate_pdf_mac
 from pyhanko.pdf_utils.crypt.permissions import PubKeyPermissions
-from pyhanko.pdf_utils.crypt.pubkey import (PubKeyAdbeSubFilter, PubKeyAESCryptFilter,
+from pyhanko.pdf_utils.crypt.pubkey import (EnvelopeKeyDecrypter, PubKeyAdbeSubFilter, PubKeyAESCryptFilter,
                                             RecipientEncryptionPolicy, SimpleEnvelopeKeyDecrypter)
+
+
+OPENSSL = os.getenv("PDF_OPENSSL", "openssl")
+SM2_OID = "1.2.156.10197.1.301.3"
+
+
+def extended_certificates(directory):
+    # Issue key-agreement certificates with the disposable RSA authority.
+    for label, algorithm in (("x", "X25519"), ("y", "X448"), ("s", "SM2")):
+        def run(*args):
+            return subprocess.check_output([OPENSSL, *args], cwd=directory)
+
+        run("genpkey", "-algorithm", algorithm, "-out", label + ".pem")
+        run("pkcs8", "-topk8", "-nocrypt", "-in", label + ".pem", "-outform", "DER", "-out", label + ".der")
+        run("pkey", "-in", label + ".pem", "-pubout", "-out", label + ".pub")
+        cert = run("x509", "-new", "-force_pubkey", label + ".pub", "-CA", "a.cer", "-CAkey", "a.der",
+                   "-subj", "/CN=PDF " + algorithm, "-outform", "DER")
+        (directory / (label + ".cer")).write_bytes(cert)
+        yield asn1.Certificate.load(cert)
+
+
+class SM2Credential(EnvelopeKeyDecrypter):
+    def __init__(self, directory):
+        self.directory = directory
+
+    @property
+    def cert(self):
+        return asn1.Certificate.load((self.directory / "s.cer").read_bytes())
+
+    def decrypt(self, encrypted_key, algo_params):
+        assert algo_params["algorithm"].dotted == SM2_OID
+        return subprocess.check_output([OPENSSL, "pkeyutl", "-decrypt", "-inkey", "s.pem"],
+                                       input=encrypted_key, cwd=self.directory)
+
+
+def sm2_envelope(directory, seed):
+    # pyHanko does not emit SM2. Use the CLI for KeyTrans and independent
+    # ASN.1 and AES encoders for the 24-byte PDF permission grant.
+    cert = SM2Credential(directory).cert
+    secret, iv = secrets.token_bytes(32), secrets.token_bytes(16)
+    wrapped = subprocess.check_output([OPENSSL, "pkeyutl", "-encrypt", "-pubin", "-inkey", "s.pub"],
+                                      input=secret, cwd=directory)
+    rights = PubKeyPermissions.allow_everything() & ~PubKeyPermissions.TOLERATE_MISSING_PDF_MAC
+    cipher = Cipher(algorithms.AES(secret), modes.CBC(iv)).encryptor()
+    ciphertext = cipher.update(seed + rights.as_bytes() + bytes([8]) * 8) + cipher.finalize()
+    recipient = cms.RecipientInfo({"ktri": {
+        "version": 0, "key_encryption_algorithm": {"algorithm": SM2_OID}, "encrypted_key": wrapped,
+        "rid": {"issuer_and_serial_number": {"issuer": cert.issuer, "serial_number": cert.serial_number}}
+    }})
+    content = {"content_type": "data", "encrypted_content": ciphertext,
+               "content_encryption_algorithm": {"algorithm": "aes256_cbc", "parameters": iv}}
+    return cms.ContentInfo({"content_type": "enveloped_data", "content": {
+        "version": 0, "recipient_infos": [recipient], "encrypted_content_info": content
+    }})
 
 
 class EmbeddedAES128(crypt.StandardAESCryptFilter):
@@ -109,6 +165,13 @@ def create(directory, label, source, recipients):
                 payload.compress()
                 payload.add_crypt_filter(generic.pdf_name("/Review"), handler=handler)
                 doc.root[generic.pdf_name("/ReviewStream")] = doc.add_object(payload)
+        elif label.startswith("book") or label == "curves":
+            handler = crypt.PubKeySecurityHandler.build_from_certs(
+                recipients, pdf_mac=True, policy=RecipientEncryptionPolicy(ignore_key_usage=True))
+            cf = handler.get_stream_filter()
+            cf.recipients.append(sm2_envelope(directory, cf._recp_key_seed))
+            doc.output_version = (2, 0)
+            doc._assign_security_handler(handler)
         elif label == "standardmac":
             doc.encrypt("owner", "reader", pdf_mac=True)
         else:
@@ -134,7 +197,7 @@ def verify(directory, name, credential, source):
             assert encryption["/SubFilter"] == "/adbe.pkcs7.s5" and encryption["/V"] == 5
         if name == "ef":
             auth = pdf.security_handler.crypt_filter_config.get_for_embedded_file().authenticate(credential)
-        elif name in ("multi", "named", "changed", "extended"):
+        elif name in ("multi", "named", "changed", "extended", "reviewcurves"):
             config = pdf.security_handler.crypt_filter_config
             labels = ("e", "b") if name == "changed" else ("a", "b")
             for cf, label in zip((config.get_for_stream(), config.get_for_string()), labels):
@@ -143,7 +206,9 @@ def verify(directory, name, credential, source):
                 assert auth.status != crypt.AuthStatus.FAILED
             if name != "multi":
                 cf = config["/Review"]
-                for label in {"changed": "fg", "extended": "ef", "named": "e"}[name]:
+                if name == "reviewcurves":
+                    assert cf.authenticate(credential).status != crypt.AuthStatus.FAILED
+                for label in {"changed": "fg", "extended": "ef", "named": "e", "reviewcurves": ""}[name]:
                     key = SimpleEnvelopeKeyDecrypter.load(directory / f"{label}.der", directory / f"{label}.cer")
                     assert cf.authenticate(key).status != crypt.AuthStatus.FAILED
                 validate_pdf_mac(pdf)
@@ -167,7 +232,7 @@ def verify(directory, name, credential, source):
             cert = x509.load_der_x509_certificate((directory / f"{label}.cer").read_bytes())
             args = (padding.PKCS1v15(), hashes.SHA256()) if label == "a" else (ec.ECDSA(hashes.SHA256()),)
             cert.public_key().verify(info["signature"].native, attrs.untag().dump(), *args)
-        if name in ("mac", "standardmac", "created", "added", "replaced", "rotated", "passwordmac") or name.startswith("book"):
+        if (name.endswith("curves") and name != "reviewcurves") or name in ("mac", "standardmac", "created", "added", "replaced", "rotated", "passwordmac") or name.startswith("book"):
             assert auth.mac_status.name == "SUCCESSFUL", auth
         if name in ("ef", "pw", "pw4"):
             file = pdf.root["/Names"]["/EmbeddedFiles"]["/Names"][1]["/EF"]["/F"]
@@ -184,15 +249,18 @@ def main():
         recipients = [certificate(directory, label) for label in ("a", "b")]
         certificate(directory, "c")
         curves = [certificate(directory, label) for label in ("e", "f", "g")]
+        x, y, _ = extended_certificates(directory)
         inputs = dict.fromkeys(["pw", "pw4", "ef", "pub", "aes128", "oaep", "limited",
-                                "mac", "standardmac", "multi", "named", "s3", "s4", "ec"], source)
+                                "mac", "standardmac", "multi", "named", "s3", "s4", "ec", "curves"], source)
         inputs.update({f"book{i}": book for i, book in enumerate(books)})
         for name, path in inputs.items():
             targets = curves if name == "ec" else recipients
+            if name == "curves":
+                targets = [x, y]
             if name == "named":
                 targets = recipients + [curves[0]]
             if name.startswith("book"):
-                targets = recipients + [curves[int(name[4:]) % len(curves)]]
+                targets = recipients + [curves[int(name[4:]) % len(curves)], x, y]
             create(directory, name, path, targets)
         signer = signers.SimpleSigner.load(directory / "a.der", directory / "a.cer")
         with (directory / "standardmac.pdf").open("rb") as src, (directory / "external.pdf").open("wb") as out:
@@ -220,7 +288,7 @@ def main():
             credential = SimpleEnvelopeKeyDecrypter.load(directory / f"{label}.der", directory / f"{label}.cer")
             assert credential
             for name, path in inputs.items():
-                if name not in ("limited", "ec"):
+                if name not in ("limited", "ec", "curves"):
                     verify(directory, name, credential, path)
         for label in ("e", "f", "g"):
             credential = SimpleEnvelopeKeyDecrypter.load(directory / f"{label}.der", directory / f"{label}.cer")
@@ -229,6 +297,14 @@ def main():
                 if "efg"[index % 3] == label:
                     verify(directory, f"book{index}", credential, book)
                     verify(directory, f"signed-book{index}", credential, book)
+        for label in "xys":
+            key = SM2Credential(directory) if label == "s" else SimpleEnvelopeKeyDecrypter.load(
+                directory / f"{label}.der", directory / f"{label}.cer")
+            for name in ["curves", "newcurves", "addcurves", "replacecurves", "reviewcurves"]:
+                verify(directory, name, key, source)
+            for index, book in enumerate(books):
+                verify(directory, f"book{index}", key, book)
+        print("Verified X25519, X448 and SM2 recipient changes and sample books")
         for name in ("rotated", "passwordmac", "signed", "changed", "extended"):
             verify(directory, name, None, source)
         for name, labels in [("created", "ae"), ("added", "abe"), ("replaced", "cg")]:
