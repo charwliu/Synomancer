@@ -521,6 +521,31 @@ def pipe_checks(directory, client):
     assert not run("read-error", small)[0]
     run("stall", small)
     run("short", small)
+    for mode, restore in [("seal", "open"), ("seal-cbc", "open-cbc"), ("unknown", "open"),
+                          ("sign", "verify"), ("combined", "restore"), ("combined-cbc", "restore-cbc")]:
+        value, peak = run("async-" + mode, data)
+        output, restored = run("async-" + restore, value)
+        spill = len(data) - (1 << 20)
+        assert output == data and restored == spill and peak == (0 if mode.startswith("seal") else spill)
+        if mode in {"sign", "combined"}:
+            assert run("async-verify-only" if mode == "sign" else "async-check-only", value) == (b"", 0)
+        print("Async pipe", mode, "scratch bytes", peak, restored)
+    signature, peak = run("async-detached", data)
+    (directory / "pipe.sig").write_bytes(signature)
+    assert peak == 0 and run("check", data)[0] == data
+    for bad in (sealed + b"x", sealed[:-1], sealed[:-1] + bytes([sealed[-1] ^ 1])):
+        assert not run("async-reject", bad)[0]
+    assert not run("async-bad-signature", signed[:-1] + bytes([signed[-1] ^ 1]))[0]
+    for mode in ("sink-failure", "cancel-read", "oversize", "read-error"):
+        assert not run("async-" + mode, small)[0]
+    for mode, restore in [("seal", "open"), ("combined", "restore"), ("combined-cbc", "restore-cbc")]:
+        value, peak = run("async-" + mode, b"")
+        assert peak == 0 and run("async-" + restore, value) == (b"", 0)
+    for count in [1 << 20, (1 << 20) + 1]:
+        value, peak = run("async-unknown", data[:count])
+        restored, staged = run("async-open", value)
+        assert restored == data[:count] and peak == staged == count - (1 << 20)
+    assert not run("async-cancel", data)[0]
     print("Verified nonseekable pipes, short transfers, EOF, output failure and authentication gating")
 
 

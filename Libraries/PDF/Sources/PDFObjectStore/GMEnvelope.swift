@@ -35,25 +35,42 @@ package enum GMEnvelope {
     // requested signature and revocation checks have completed.
     private static func transform(_ input: GMStream, key: Data, iv: Data, cipher: Cipher, decrypt: Bool,
                                   write: (Data) throws -> Void) throws {
-        let gcm = cipher == .sm4GCM
-        guard key.count == 16, iv.count == (gcm ? 12 : 16),
-              let algorithm = EVP_CIPHER_fetch(nil, gcm ? "SM4-GCM" : "SM4-CBC", nil)
-        else { throw PDFObjectError.unsupported }
-        defer { EVP_CIPHER_free(algorithm) }
-        guard let ctx = EVP_CIPHER_CTX_new() else { throw PDFObjectError.limit }
-        defer { EVP_CIPHER_CTX_free(ctx) }
-        guard EVP_CipherInit_ex(ctx, algorithm, nil, Array(key), Array(iv), decrypt ? 0 : 1) == 1
-        else { throw PDFObjectError.unsupported }
+        let state = try Transform(key: key, iv: iv, cipher: cipher, decrypt: decrypt)
         var body = input, cursor = input
-        var tag = [UInt8](repeating: 0, count: 16)
-        if decrypt && gcm {
+        if decrypt && cipher == .sm4GCM {
             body = try cursor.take(input.count - 16)
         } else if decrypt && (input.count == 0 || !input.count.isMultiple(of: 16)) {
             throw PDFObjectError.invalid
         }
-        var buffer = Data(count: min(body.count, GMStream.block) + 16)
         try body.chunks { chunk in
-            if chunk.isEmpty { return }
+            try write(state.update(chunk))
+        }
+        try write(state.finish(tag: decrypt && cipher == .sm4GCM ? cursor.bytes(maximum: 16) : nil))
+    }
+
+    final class Transform {
+        private let ctx: OpaquePointer
+        private let gcm: Bool
+        private let decrypt: Bool
+
+        init(key: Data, iv: Data, cipher: Cipher, decrypt: Bool) throws {
+            self.decrypt = decrypt
+            gcm = cipher == .sm4GCM
+            guard key.count == 16, iv.count == (gcm ? 12 : 16),
+                  let algorithm = EVP_CIPHER_fetch(nil, gcm ? "SM4-GCM" : "SM4-CBC", nil)
+            else { throw PDFObjectError.unsupported }
+            defer { EVP_CIPHER_free(algorithm) }
+            guard let ctx = EVP_CIPHER_CTX_new() else { throw PDFObjectError.limit }
+            guard EVP_CipherInit_ex(ctx, algorithm, nil, Array(key), Array(iv), decrypt ? 0 : 1) == 1
+            else { EVP_CIPHER_CTX_free(ctx); throw PDFObjectError.unsupported }
+            self.ctx = ctx
+        }
+
+        deinit { EVP_CIPHER_CTX_free(ctx) }
+
+        func update(_ chunk: Data) throws -> Data {
+            if chunk.isEmpty { return Data() }
+            var buffer = Data(count: chunk.count + 16)
             var length: Int32 = 0
             let ok = buffer.withUnsafeMutableBytes { dst in
                 chunk.withUnsafeBytes { src in
@@ -62,22 +79,29 @@ package enum GMEnvelope {
                 }
             }
             guard ok == 1, length >= 0, length <= buffer.count else { throw PDFObjectError.protectedDocument }
-            try write(buffer.prefix(Int(length)))
+            return buffer.prefix(Int(length))
         }
-        if decrypt && gcm {
-            tag = try Array(cursor.bytes(maximum: 16))
-            guard EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16, &tag) == 1
-            else { throw PDFObjectError.protectedDocument }
-        }
-        var tail: Int32 = 0
-        let ok = buffer.withUnsafeMutableBytes {
-            EVP_CipherFinal_ex(ctx, $0.bindMemory(to: UInt8.self).baseAddress, &tail)
-        }
-        guard ok == 1, tail >= 0, tail <= buffer.count else { throw PDFObjectError.protectedDocument }
-        if tail > 0 { try write(buffer.prefix(Int(tail))) }
-        if gcm && !decrypt {
-            guard EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 16, &tag) == 1 else { throw PDFObjectError.invalid }
-            try write(Data(tag))
+
+        func finish(tag expected: Data?) throws -> Data {
+            var tag = [UInt8](repeating: 0, count: 16)
+            if decrypt && gcm {
+                guard let expected, expected.count == 16 else { throw PDFObjectError.invalid }
+                tag = Array(expected)
+                guard EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16, &tag) == 1
+                else { throw PDFObjectError.protectedDocument }
+            }
+            var buffer = Data(count: 16)
+            var tail: Int32 = 0
+            let ok = buffer.withUnsafeMutableBytes {
+                EVP_CipherFinal_ex(ctx, $0.bindMemory(to: UInt8.self).baseAddress, &tail)
+            }
+            guard ok == 1, tail >= 0, tail <= buffer.count else { throw PDFObjectError.protectedDocument }
+            buffer.count = Int(tail)
+            if gcm && !decrypt {
+                guard EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 16, &tag) == 1 else { throw PDFObjectError.invalid }
+                buffer.append(contentsOf: tag)
+            }
+            return buffer
         }
     }
 
@@ -90,6 +114,16 @@ package enum GMEnvelope {
 
     static func seal(_ data: GMStream, for certificates: [SecCertificate], cipher: Cipher,
                      signing: Signing?, write: (Data) throws -> Void) throws {
+        let tail = try signing.map { try signature(data, signing: $0, attributes: false) } ?? Data()
+        let (header, state) = try prepareSeal(data.count, for: certificates, cipher: cipher, tail: tail)
+        try write(header)
+        try data.chunks { try write(state.update($0)) }
+        try write(state.finish(tag: nil))
+        try write(tail)
+    }
+
+    static func prepareSeal(_ count: Int, for certificates: [SecCertificate], cipher: Cipher,
+                            tail: Data) throws -> (Data, Transform) {
         guard (1...128).contains(certificates.count) else { throw PDFObjectError.limit }
         let secret = try PDFProtection.random(16)
         var ids = Set<Data>()
@@ -109,15 +143,13 @@ package enum GMEnvelope {
         let algorithm = cipher == .sm4GCM
             ? DER.seq(DER.oid(gcm) + DER.seq(DER.octets(iv) + tagSize))
             : DER.seq(DER.oid(cbc) + DER.octets(iv))
-        let tail = try signing.map { try signature(data, signing: $0, attributes: false) } ?? Data()
-        let extra = cipher == .sm4GCM ? 16 : 16 - data.count % 16
-        guard data.count <= Int.max - extra - tail.count else { throw PDFObjectError.limit }
-        let size = data.count + extra
+        let extra = cipher == .sm4GCM ? 16 : 16 - count % 16
+        guard count <= Int.max - extra - tail.count else { throw PDFObjectError.limit }
+        let size = count + extra
         let content = try header(48, DER.oid(prefix + [1]) + algorithm + DER.header(128, count: size), remaining: size)
-        let fields = recipients + (signing == nil ? Data() : digests) + content
-        try write(wrap(fields, as: signing == nil ? .enveloped : .combined, remaining: size + tail.count))
-        try transform(data, key: secret, iv: iv, cipher: cipher, decrypt: false, write: write)
-        try write(tail)
+        let fields = recipients + (tail.isEmpty ? Data() : digests) + content
+        let header = try wrap(fields, as: tail.isEmpty ? .enveloped : .combined, remaining: size + tail.count)
+        return (header, try Transform(key: secret, iv: iv, cipher: cipher, decrypt: false))
     }
 
     static func open(_ data: Data, with credential: PDFRecipient) throws -> Data? {
@@ -136,7 +168,20 @@ package enum GMEnvelope {
     static func decrypt(_ data: GMStream, with credential: PDFRecipient, cipher: Cipher, signed: Bool,
                         write: (Data) throws -> Void) throws -> GMStream? {
         var body = try unwrap(data, as: signed ? .combined : .enveloped)
-        var entries = try DER(bytes: body.field(49).bytes(maximum: 2 << 20))
+        let secret = try recipientSecret(body.field(49).bytes(maximum: 2 << 20), credential)
+        if signed { try checkDigests(&body) }
+        var content = try body.field(48)
+        try content.expect(6, prefix + [1])
+        let iv = try initializationVector(content.field(48).bytes(maximum: 128), cipher)
+        let payload = try content.field(128)
+        guard content.count == 0, signed || body.count == 0 else { throw PDFObjectError.invalid }
+        guard let secret else { return nil }
+        try transform(payload, key: secret, iv: iv, cipher: cipher, decrypt: true, write: write)
+        return body
+    }
+
+    static func recipientSecret(_ bytes: Data, _ credential: PDFRecipient) throws -> Data? {
+        var entries = DER(bytes: bytes)
         var ids = Set<Data>()
         var secret: Data?
         while !entries.bytes.isEmpty {
@@ -152,12 +197,11 @@ package enum GMEnvelope {
             }
         }
         guard !ids.isEmpty else { throw PDFObjectError.invalid }
-        if signed { try checkDigests(&body) }
-        var content = try body.field(48)
-        try content.expect(6, prefix + [1])
-        var algorithm = try DER(bytes: content.field(48).bytes(maximum: 128))
-        let payload = try content.field(128)
-        guard content.count == 0, signed || body.count == 0 else { throw PDFObjectError.invalid }
+        return secret
+    }
+
+    static func initializationVector(_ bytes: Data, _ cipher: Cipher) throws -> Data {
+        var algorithm = DER(bytes: bytes)
         let iv: Data
         switch cipher {
         case .sm4GCM:
@@ -171,8 +215,6 @@ package enum GMEnvelope {
             iv = try algorithm.take(4)
         }
         guard algorithm.bytes.isEmpty else { throw PDFObjectError.invalid }
-        guard let secret else { return nil }
-        try transform(payload, key: secret, iv: iv, cipher: cipher, decrypt: true, write: write)
-        return body
+        return iv
     }
 }

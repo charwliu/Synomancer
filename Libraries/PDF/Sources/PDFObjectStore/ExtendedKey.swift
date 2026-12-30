@@ -183,31 +183,64 @@ extension ExtendedKey {
     }
 
     func sm2(_ message: GMStream, verifying signature: Data? = nil) throws -> Data {
-        guard isSM2, let context = EVP_MD_CTX_new() else { throw PDFObjectError.unsupported }
-        defer { EVP_MD_CTX_free(context) }
-        var keyContext: OpaquePointer?
-        let start = signature == nil ? EVP_DigestSignInit : EVP_DigestVerifyInit
-        guard start(context, &keyContext, EVP_sm3(), nil, handle) == 1, let keyContext,
-              EVP_PKEY_CTX_set1_id(keyContext, "1234567812345678", 16) == 1 else {
-            throw PDFObjectError.protectedDocument
+        if let signature {
+            let verifier = try Verifier(self)
+            try message.chunks(verifier.update)
+            try verifier.finish(signature)
+            return signature
         }
-        let update = signature == nil ? EVP_DigestSignUpdate : EVP_DigestVerifyUpdate
-        try message.chunks { chunk in
-            guard chunk.withUnsafeBytes({ update(context, $0.baseAddress, $0.count) }) == 1
+        let signer = try Signer(self)
+        try message.chunks(signer.update)
+        return try signer.finish()
+    }
+
+    final class Signer {
+        private let context: OpaquePointer
+        init(_ key: ExtendedKey) throws { context = try key.sm2Context(verifying: false) }
+        deinit { EVP_MD_CTX_free(context) }
+
+        func update(_ chunk: Data) throws {
+            guard chunk.withUnsafeBytes({ EVP_DigestSignUpdate(context, $0.baseAddress, $0.count) }) == 1
             else { throw PDFObjectError.protectedDocument }
         }
-        if let signature {
+
+        func finish() throws -> Data {
+            var size = 80
+            var output = [UInt8](repeating: 0, count: size)
+            guard EVP_DigestSignFinal(context, &output, &size) == 1,
+                  (1...output.count).contains(size) else { throw PDFObjectError.protectedDocument }
+            return Data(output.prefix(size))
+        }
+    }
+
+    private func sm2Context(verifying: Bool) throws -> OpaquePointer {
+        guard isSM2, let context = EVP_MD_CTX_new() else { throw PDFObjectError.unsupported }
+        var keyContext: OpaquePointer?
+        let start = verifying ? EVP_DigestVerifyInit : EVP_DigestSignInit
+        guard start(context, &keyContext, EVP_sm3(), nil, handle) == 1, let keyContext,
+              EVP_PKEY_CTX_set1_id(keyContext, "1234567812345678", 16) == 1 else {
+            EVP_MD_CTX_free(context)
+            throw PDFObjectError.protectedDocument
+        }
+        return context
+    }
+
+    final class Verifier {
+        private let context: OpaquePointer
+        init(_ key: ExtendedKey) throws { context = try key.sm2Context(verifying: true) }
+        deinit { EVP_MD_CTX_free(context) }
+
+        func update(_ chunk: Data) throws {
+            guard chunk.withUnsafeBytes({ EVP_DigestVerifyUpdate(context, $0.baseAddress, $0.count) }) == 1
+            else { throw PDFObjectError.protectedDocument }
+        }
+
+        func finish(_ signature: Data) throws {
             let valid = signature.withUnsafeBytes {
                 EVP_DigestVerifyFinal(context, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
             }
             guard valid == 1 else { throw PDFObjectError.protectedDocument }
-            return signature
         }
-        var size = 80
-        var output = [UInt8](repeating: 0, count: size)
-        guard EVP_DigestSignFinal(context, &output, &size) == 1,
-              (1...output.count).contains(size) else { throw PDFObjectError.protectedDocument }
-        return Data(output.prefix(size))
     }
 }
 

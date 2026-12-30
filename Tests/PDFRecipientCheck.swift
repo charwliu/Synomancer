@@ -530,7 +530,54 @@ import Security
         }
     }
 
-    static func pipeCheck(_ dir: URL, mode: String, size: Int) throws {
+    private actor AsyncPipe {
+        var peak = 0
+        var sent = 0
+        var received = 0
+        var writing = false
+
+        init() {
+            for fd in [STDIN_FILENO, STDOUT_FILENO] {
+                precondition(fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) == 0)
+            }
+        }
+
+        func read(_ maximum: Int) async throws -> Data {
+            precondition(!writing && maximum > 0 && maximum <= 256 << 10)
+            peak = max(peak, scratchBytes())
+            var data = Data(count: min(maximum, received < 100 ? 1 : 8191))
+            while true {
+                let n = data.withUnsafeMutableBytes { Darwin.read(STDIN_FILENO, $0.baseAddress, $0.count) }
+                if n >= 0 {
+                    received += n
+                    return data.prefix(n)
+                }
+                guard errno == EAGAIN || errno == EINTR else { throw POSIXError(.EIO) }
+                try await Task.sleep(for: .milliseconds(1))
+            }
+        }
+
+        func write(_ bytes: Data) async throws {
+            precondition(!writing && !bytes.isEmpty && bytes.count <= 256 << 10)
+            writing = true
+            defer { writing = false }
+            peak = max(peak, scratchBytes())
+            var left = bytes
+            while !left.isEmpty {
+                let n = left.withUnsafeBytes { Darwin.write(STDOUT_FILENO, $0.baseAddress, min(2039, $0.count)) }
+                if n > 0 {
+                    sent += n
+                    left = left.dropFirst(n)
+                    await Task.yield()
+                } else {
+                    guard n < 0 && (errno == EAGAIN || errno == EINTR) else { throw POSIXError(.EIO) }
+                    try await Task.sleep(for: .milliseconds(1))
+                }
+            }
+        }
+    }
+
+    @MainActor static func pipeCheck(_ dir: URL, mode: String, size: Int) async throws {
         typealias GM = PDFGMEnvelope
         for fd in [STDIN_FILENO, STDOUT_FILENO] {
             var info = stat()
@@ -543,6 +590,68 @@ import Security
         let signer = PDFSM2Signer(certificate: cert, privateKeyPKCS8: key)!
         let input = PipeInput(), output = PipeOutput(toMemory: ())
         let cipher: GM.Cipher = mode.hasSuffix("-cbc") ? .sm4CBC : .sm4GCM
+        if mode.hasPrefix("async-") {
+            let pipe = AsyncPipe()
+            let read: GM.AsyncRead = { try await pipe.read($0) }
+            let write: GM.AsyncWrite = { try await pipe.write($0) }
+            switch String(mode.dropFirst(6)) {
+            case "seal", "seal-cbc":
+                try await GM.seal(read, to: write, for: [cert], cipher: cipher, contentLength: size)
+            case "unknown": try await GM.seal(read, to: write, for: [cert])
+            case "open", "open-cbc": try await GM.open(read, to: write, with: identity, cipher: cipher)
+            case "sign", "detached": try await GM.sign(read, to: write, using: signer, detached: mode == "async-detached")
+            case "verify": try await GM.verify(read, to: write, certificate: cert)
+            case "verify-only": try await GM.verify(read, certificate: cert)
+            case "combined", "combined-cbc":
+                try await GM.signAndSeal(read, to: write, using: signer, for: [cert], cipher: cipher)
+            case "restore", "restore-cbc":
+                try await GM.openAndVerify(read, to: write, with: identity, certificate: cert, cipher: cipher)
+            case "check-only": try await GM.openAndVerify(read, with: identity, certificate: cert)
+            case "reject":
+                let result: Void? = try? await GM.open(read, to: write, with: identity)
+                precondition(result == nil)
+            case "bad-signature":
+                let result = try? await GM.verify(read, to: write, certificate: cert)
+                precondition(result == nil)
+            case "read-error":
+                do {
+                    try await GM.sign({ _ in throw POSIXError(.EIO) }, to: write, using: signer)
+                    fatalError("lost input error")
+                } catch let error as POSIXError where error.code == .EIO {}
+            case "oversize":
+                let result: Void? = try? await GM.sign({ Data(count: $0 + 1) }, to: write, using: signer)
+                precondition(result == nil)
+            case "cancel-read":
+                let operation = Task { @MainActor in
+                    try await GM.sign({ _ in
+                        try await Task.sleep(for: .seconds(30))
+                        return Data()
+                    }, to: write, using: signer)
+                }
+                try await Task.sleep(for: .milliseconds(20))
+                operation.cancel()
+                do { try await operation.value; fatalError("lost cancellation") } catch is CancellationError {}
+            case "sink-failure":
+                do {
+                    try await GM.seal(read, to: { _ in throw POSIXError(.ENOSPC) }, for: [cert], contentLength: size)
+                    fatalError("lost output error")
+                } catch let error as POSIXError where error.code == .ENOSPC {}
+                let consumed = await pipe.received
+                precondition(consumed == 0)
+            case "cancel":
+                let operation = Task { @MainActor in
+                    try await GM.seal(read, to: { _ in try await Task.sleep(for: .seconds(30)) }, for: [cert])
+                }
+                while await pipe.received < size { await Task.yield() }
+                try await Task.sleep(for: .milliseconds(20))
+                operation.cancel()
+                do { try await operation.value; fatalError("lost cancellation") } catch is CancellationError {}
+                precondition(scratchBytes() == 0)
+            default: fatalError(mode)
+            }
+            FileHandle.standardError.write(Data("scratch=\(await pipe.peak)".utf8))
+            return
+        }
         switch mode {
         case "seal", "seal-cbc":
             input.open()
@@ -584,7 +693,7 @@ import Security
         FileHandle.standardError.write(Data("scratch=\(peak)".utf8))
     }
 
-    static func largeFile(_ dir: URL, wide: Bool) throws {
+    @MainActor static func largeFile(_ dir: URL, wide: Bool) async throws {
         typealias GM = PDFGMEnvelope
         func file(_ name: String) -> URL { dir.appendingPathComponent(name) }
         let cert = SecCertificateCreateWithData(nil, try Data(contentsOf: file("s.cer")) as CFData)!
@@ -620,11 +729,43 @@ import Security
         let end = try reader.read(upToCount: 18)
         precondition(end == Data(repeating: 73, count: 17))
         try reader.close()
+        let incoming = try FileHandle(forReadingFrom: container)
+        let read: GM.AsyncRead = { limit in
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global().async {
+                    continuation.resume(with: Result {
+                        precondition(scratchBytes() == 0, "unexpected plaintext spool")
+                        return try incoming.read(upToCount: limit) ?? Data()
+                    })
+                }
+            }
+        }
+        let verified = try await GM.openAndVerify(read, with: identity, certificate: cert)
+        precondition(verified.count == 1 && scratchBytes() == 0)
+        try incoming.close()
+        print("Verified large combined container asynchronously without plaintext scratch")
         var usage = rusage()
         precondition(getrusage(RUSAGE_SELF, &usage) == 0)
         print("Streamed SM2 + SM4-GCM", size, "bytes, peak RSS", usage.ru_maxrss, "bytes")
         precondition(usage.ru_maxrss < size, "streaming retained the full payload")
         for url in [source, container, output] { try FileManager.default.removeItem(at: url) }
+    }
+
+    private actor Channel {
+        var bytes: Data
+        init(_ bytes: Data = Data()) { self.bytes = bytes }
+
+        nonisolated var read: PDFGMEnvelope.AsyncRead { { try await self.take($0) } }
+        nonisolated var write: PDFGMEnvelope.AsyncWrite { { await self.append($0) } }
+
+        private func take(_ limit: Int) async throws -> Data {
+            await Task.yield()
+            let result = bytes.prefix(min(limit, 32767))
+            bytes = bytes.dropFirst(result.count)
+            return result
+        }
+
+        private func append(_ data: Data) { bytes.append(data) }
     }
 
     @MainActor static func streamFiles(_ dir: URL, data: Data, cert: SecCertificate, signer: PDFSM2Signer,
@@ -656,6 +797,12 @@ import Security
                 signers: online.signers, anchors: [online.root], revocation: online.service,
                 detachedContent: detached ? InputStream(data: data) : nil)
             precondition(verified.count == 2 && bytes(recovered) == data)
+            let signature = Channel(), resultBytes = Channel()
+            try await GM.sign(Channel(data).read, to: signature.write, options: chain.options, detached: detached)
+            let infos = try await GM.verify(signature.read, to: resultBytes.write, signers: online.signers,
+                anchors: [online.root], revocation: online.service, detachedContent: detached ? Channel(data).read : nil)
+            let actual = await resultBytes.bytes
+            precondition(infos.count == 2 && actual == data)
         }
         let marker = Data("keep destination".utf8)
         for cipher in [GM.Cipher.sm4GCM, .sm4CBC] {
@@ -673,6 +820,17 @@ import Security
             let verified = try await GM.openAndVerify(InputStream(data: bytes(sealed)), to: restored,
                 with: identity, signers: online.signers, anchors: [online.root], revocation: online.service, cipher: cipher)
             precondition(verified.count == 2 && bytes(restored) == data)
+            let container = Channel(), resultBytes = Channel()
+            try await GM.signAndSeal(Channel(data).read, to: container.write, options: chain.options,
+                                     for: [recipient], cipher: cipher)
+            let rejected = try? await GM.openAndVerify(Channel(await container.bytes).read, to: resultBytes.write,
+                with: identity, policy: chain.revoked, cipher: cipher)
+            let empty = await resultBytes.bytes.isEmpty
+            precondition(rejected == nil && empty)
+            let infos = try await GM.openAndVerify(container.read, to: resultBytes.write, with: identity,
+                signers: online.signers, anchors: [online.root], revocation: online.service, cipher: cipher)
+            let actual = await resultBytes.bytes
+            precondition(infos.count == 2 && actual == data)
             try marker.write(to: output)
             precondition((try? GM.openAndVerify(envelope, to: output, with: identity, policy: chain.revoked,
                                                  cipher: cipher)) == nil)
@@ -712,18 +870,18 @@ import Security
         try GM.seal(framed, to: OutputStream.toMemory(), for: [recipient], contentLength: 2)
         var last: UInt8 = 0
         precondition(framed.read(&last, maxLength: 1) == 1 && last == 3)
-        print("Verified Foundation streams, two signers, online verification and framed input")
+        print("Verified asynchronous and Foundation streams, two signers, online verification and framed input")
         print("Verified streaming signed, detached, sealed and combined files, chunk boundaries and atomic failure")
     }
 
     @MainActor static func main() async throws {
         let dir = URL(fileURLWithPath: CommandLine.arguments[1])
         if CommandLine.arguments[2] == "--pipe" {
-            try pipeCheck(dir, mode: CommandLine.arguments[3], size: Int(CommandLine.arguments[4])!)
+            try await pipeCheck(dir, mode: CommandLine.arguments[3], size: Int(CommandLine.arguments[4])!)
             return
         }
         if CommandLine.arguments.last == "--large-file" {
-            try largeFile(dir, wide: ProcessInfo.processInfo.environment["PDF_GM_WIDE_DER"] == "1")
+            try await largeFile(dir, wide: ProcessInfo.processInfo.environment["PDF_GM_WIDE_DER"] == "1")
             return
         }
         if CommandLine.arguments.last == "--reopen" {

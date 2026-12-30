@@ -956,6 +956,24 @@ let signers = try PDFGMEnvelope.openAndVerify(
 - [文件输出](Sources/PDFObjectStore/GMFile.swift) 对内嵌签名和联合容器先固定原文快照，防止计算签名和写出过程中原文变化。未知长度的普通信封也需暂存原文。已知长度的普通加密和分离签名无需暂存。原文快照或待验证明文在 1 MiB 以内使用内存，超出后转入一个已取消目录链接的私有临时文件。即使省略验签输出，也可能需要回读原文。URL 解封或验签通过后，在目标目录从尾部逐块写出，同时截短暂存文件，最后原子替换，支持原地转换。实际磁盘峰值受文件系统稀疏文件支持和空间回收影响。生成附带内容的签名文件仍需同时容纳快照和目标文件。单独使用 CBC 解封仍不能证明内容真实性。
 - 独立进程默认对 531 MiB 加 17 字节的合成内容执行联合容器往返，逐块比对并记录峰值 RSS。设置 `PDF_GM_WIDE_DER=1` 改测 4 GiB 加 17 字节，覆盖五个长度字节。三本样书覆盖内嵌、分离、联合签名，两种 SM4 模式、吊销失败、损坏标签、截断、原地写入及失败时保留旧文件。
 
+#### 异步读写与背压
+
+[异步接口](Sources/PDFCore/GMAsyncAPI.swift) 继续使用 `PDFGMEnvelope` 的 `seal`、`open`、`sign`、`verify`、`signAndSeal` 和 `openAndVerify`，保留证书、离线策略和在线吊销检查重载。容器属于 PDFCore 扩展，Swift 参数标签沿用文件接口。已有的 `Data`、URL 和阻塞式 Foundation 流调用保持兼容。
+
+```swift
+func transmit(_ read: @escaping PDFGMEnvelope.AsyncRead,
+              to write: PDFGMEnvelope.AsyncWrite,
+              length: Int, recipient: SecCertificate) async throws {
+    try await PDFGMEnvelope.seal(read, to: write, for: [recipient], contentLength: length)
+}
+```
+
+- `AsyncRead` 是 `@Sendable (Int) async throws -> Data`。每次最多请求 256 KiB，允许短读。上游暂时无数据时应挂起，空块表示 EOF。提供长度的普通加密只消费对应帧。其余操作读至 EOF，每条容器流只允许一个完整值。
+- `AsyncWrite` 是 `@Sendable (Data) async throws -> Void`。下游接收完整块后返回，库再发送下一块。调用方负责传输层的就绪通知、部分写入重试、取消和关闭。等待期间应响应任务取消。抛错后已交付的字节无法撤回。加解密与验证计算沿用调用方的隔离上下文，大负载可从非 UI 隔离上下文调用。
+- [顺序解码](Sources/PDFObjectStore/GMAsyncInput.swift) 检查 DER 边界、长度及尾随数据。已知长度加密、分离签名和省略输出的验签无需暂存正文。签名者信息位于正文之后，因此按指定证书提前建立 SM2 校验上下文并同步计算 SM3 摘要。只有完成全部配置的检查才交付明文。单独的 CBC 解封仍不提供真实性保证。
+- [暂存](Sources/PDFObjectStore/GMReplay.swift) 在独立串行队列中读写匿名文件，保留前 1 MiB 在内存中。未知长度加密、内嵌签名、联合签名和需要输出的解封或验签，临时文件的正文逻辑大小为 `max(0, 原文字节数 - 1 MiB)`。证书、CRL 等元数据另占内存。测试按文件描述符采样逻辑大小，文件系统实际分配量可能不同。
+- 外部 Swift 客户端在 `O_NONBLOCK` 管道上测试短读、短写、取消、背压、空内容、暂存阈值和异常退出。样书对比双签名者和两种 SM4 模式下还原的字节，大文件另做无输出异步验签。
+
 #### 多签名与离线验证
 
 `SigningOptions` 同时用于 `sign(_:options:detached:)` 和 `signAndSeal(_:options:for:cipher:)`。所有签名者签署同一份内容。证书集合按签发者和序列号去重，重复签名者或同一标识对应不同证书时拒绝写入。证书最多 32 张，合计 2 MiB。多签名只作用于独立国密容器，PDF 内嵌签名域仍沿用单签名流程。

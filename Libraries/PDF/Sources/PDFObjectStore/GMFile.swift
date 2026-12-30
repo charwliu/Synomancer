@@ -14,7 +14,7 @@ extension GMEnvelope {
 
     // Anonymous, owner-only scratch storage. The descriptor is the only
     // reference, including while awaiting online certificate status.
-    private static func scratch() throws -> FileHandle {
+    static func scratch() throws -> FileHandle {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("gm-XXXXXX")
         var path = Array(url.path.utf8CString)
         let fd = mkstemp(&path)

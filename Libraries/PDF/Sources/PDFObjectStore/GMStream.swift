@@ -130,17 +130,34 @@ struct GMStream {
     }
 
     func digest() throws -> Data {
-        guard let ctx = EVP_MD_CTX_new() else { throw PDFObjectError.limit }
-        defer { EVP_MD_CTX_free(ctx) }
-        guard EVP_DigestInit_ex(ctx, EVP_sm3(), nil) == 1 else { throw PDFObjectError.unsupported }
-        try chunks { chunk in
+        let digest = try Digest()
+        try chunks(digest.update)
+        return try digest.finish()
+    }
+
+    final class Digest {
+        private let ctx: OpaquePointer
+        init() throws {
+            guard let ctx = EVP_MD_CTX_new() else { throw PDFObjectError.limit }
+            guard EVP_DigestInit_ex(ctx, EVP_sm3(), nil) == 1 else {
+                EVP_MD_CTX_free(ctx)
+                throw PDFObjectError.unsupported
+            }
+            self.ctx = ctx
+        }
+        deinit { EVP_MD_CTX_free(ctx) }
+
+        func update(_ chunk: Data) throws {
             guard chunk.withUnsafeBytes({ EVP_DigestUpdate(ctx, $0.baseAddress, $0.count) }) == 1
             else { throw PDFObjectError.invalid }
         }
-        var output = [UInt8](repeating: 0, count: 32)
-        var length: UInt32 = 0
-        guard EVP_DigestFinal_ex(ctx, &output, &length) == 1, length == 32 else { throw PDFObjectError.invalid }
-        return Data(output)
+
+        func finish() throws -> Data {
+            var output = [UInt8](repeating: 0, count: 32)
+            var length: UInt32 = 0
+            guard EVP_DigestFinal_ex(ctx, &output, &length) == 1, length == 32 else { throw PDFObjectError.invalid }
+            return Data(output)
+        }
     }
 }
 
