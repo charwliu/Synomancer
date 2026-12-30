@@ -366,6 +366,29 @@ func prepare() throws -> Data {
     guard view.draws == 0 else { exit(35) }
 }
 
+// Shared by both Release hosts via prepare-epub-presentation.py.
+// No page texture cache, prefetch, readback, host composition or drawable.
+@MainActor func measureTextures<Input, Output>(
+    prepare: (Int) throws -> Input,
+    render: (Input) async throws -> Output,
+    texture: (Output) -> MTLTexture?
+) async throws {
+    var samples = [(Int, Int, Double)]()
+    for pass in 0..<2 {
+        for index in 0..<10 {
+            let input = try prepare(index)
+            let start = CACurrentMediaTime()
+            let output = try await render(input)
+            let elapsed = (CACurrentMediaTime() - start) * 1000
+            guard let image = texture(output), image.width == 1280, image.height == 1024,
+                  image.pixelFormat == .bgra8Unorm else { throw CocoaError(.featureUnsupported) }
+            samples.append((pass, index, elapsed))
+        }
+    }
+    for (pass, index, elapsed) in samples { print("TEXTURE", pass, index, elapsed) }
+    print("PASS", samples.count)
+}
+
 @MainActor func runView(_ view: QAView) async throws {
     let tracing = CommandLine.arguments.contains("trace")
     #if os(macOS)
@@ -394,6 +417,22 @@ func prepare() throws -> Data {
             try await Task.sleep(for: .milliseconds(1))
         }
     #endif
+    if CommandLine.arguments.contains("textureOnly") {
+        let renderer = try PDFMetalDocument(data: bytes)
+        try await measureTextures { index -> (Int, CGSize, CGRect) in
+            let number = 25 + index
+            guard let page = doc.page(at: number - 1) else { throw CocoaError(.fileReadCorruptFile) }
+            let size = page.bounds(for: .cropBox).size
+            // Preserve aspect ratio and sample a centered window of the page.
+            let scale = max(1280 / size.width, 1024 / size.height)
+            let pixels = CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
+            return (number, pixels, CGRect(x: floor((pixels.width - 1280) / 2),
+                                           y: floor((pixels.height - 1024) / 2), width: 1280, height: 1024))
+        } render: { input in
+            try await renderer.render(page: input.0, pixels: input.1, region: input.2)
+        } texture: { $0.texture }
+        return
+    }
     do {
         let marker = TransactionMarker(view)
         // Establish the layer before measurement. Core Animation may drop

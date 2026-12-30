@@ -18,6 +18,7 @@ drawable = drawable.replace(completion, "view?.complete(id, time: time.map { Pro
 host = (root / "Tests/PDFSurfaceBenchmark.swift").read_text()
 memory = host[host.index("func footprint()"):host.index("\n}", host.index("func footprint()")) + 2]
 memory += "\n" + memory.replace("func footprint()", "func resident()").replace("ledger_phys_footprint_peak", "phys_footprint")
+timing = host[host.index("@MainActor func measureTextures"):host.index("@MainActor func runView")]
 app = host[host.index("#if os(macOS)\n    @main struct Host"):]
 probe = (root / "Tests/EPUBPresentationBenchmark.swift").read_text()
-Path(sys.argv[1]).write_text("\n".join([fixture, memory, probe, drawable, app]))
+Path(sys.argv[1]).write_text("\n".join([fixture, memory, probe, drawable, timing, app]))

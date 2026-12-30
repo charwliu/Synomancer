@@ -104,6 +104,26 @@ private struct EBookMetalPatch {
     let indices = layout.pages.indices.filter { !layout.pages[$0].columns.flatMap(\.lines).isEmpty }
     guard indices.count >= 3 else { print("pages", indices.count); throw CocoaError(.fileReadCorruptFile) }
     print("LAYOUT", name, indices.count, (CACurrentMediaTime() - started) * 1000, footprint(), resident())
+    if CommandLine.arguments.contains("textureOnly") {
+        #if os(iOS)
+        while view.window?.windowScene?.activationState != .foregroundActive {
+            guard CACurrentMediaTime() - started < 10 else { throw CocoaError(.featureUnsupported) }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #endif
+        let renderer = try EBookMetalPageRenderer.makeDefault()
+        try await measureTextures { index in
+            guard indices.indices.contains(index),
+                  let snapshot = try EBookTextPageSnapshot(EBookNativePage(layout: layout, index: indices[index]),
+                                                           pixelsPerPoint: 2) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return snapshot
+        } render: { snapshot in
+            try await renderer.frame(snapshot)
+        } texture: { $0.texture }
+        return
+    }
     let engine = memory ? try EBookMetalPageRenderer.makeDefault() : nil
     let window = EBookMetalSurface(renderer: engine)
     func sample(_ stage: String, _ index: Int) async {

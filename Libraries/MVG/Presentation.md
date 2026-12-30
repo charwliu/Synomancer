@@ -30,6 +30,31 @@ EPUB 与 PDF 各自解释内容，向同一套屏幕呈现服务提供页面。�
 
 **第十阶段实现**　两端共用 MVGTextureCache 和 MVGMetalHost。PDFMetalWindow 是 PDFMetalSurface 内部的页面准备对象。EBookDrawable 负责对接 SwiftUI 更新。格式侧选择具体预取页面，管理文档与交互，共享层统一缓存准入、淘汰、窗口挂载通知和可见性。Reader SPI 的冻结范围与双端结果见下文。
 
+## MVG 核心暂时冻结与纯渲染基线
+
+以 `2c6220cc` 的核心为基准，暂时保持场景编译、GPU 管线、图集与缓冲预算、共享呈现接口不变。后续先在格式适配和交互层定位问题。若实书出现可复现的性能回退、错误像素或内存异常，再用独立对照评估核心改动。本次没有变更 Reader SPI 或像素阈值。
+
+### 纹理生成时间
+
+两个独立 Release 宿主共用 `Tests/PDFSurfaceBenchmark.swift` 中的 `measureTextures`。用 `Tests/prepare-epub-presentation.py` 组装 EPUB 宿主。EPUB 参数为 `textureOnly en` 或 `textureOnly zh`，取英文第七章或中文 part0011 前十个有正文的页面。PDF 参数为 `textureOnly book=<文件>`，取第 25～34 页，按裁剪框等比缩放后取居中区域。两端输出均校验 1280 × 1024 BGRA8Unorm。
+
+以 CACurrentMediaTime 在调用 EBookMetalPageRenderer.frame 或 PDFMetalDocument.render 前开始计时，异步返回可用纹理时结束。含入口内的记录、编译、调度、GPU 执行和调用方恢复，PDF 含入口内的页面解释。排除开书、EPUB 排版与 Snapshot 构建、预取、成品页面纹理缓存、读回、窗口合成和等待上屏。允许内部资源复用。此口径不代表纯 GPU 时间或输入到显示的延迟。
+
+每台设备每本书独立启动 5 次，每次同序绘制两遍，每遍 10 页。核对每次 20 条有序的 `TEXTURE pass index ms` 和 `PASS 20`，合计 800 条。首次为第一遍首张（5），新页为第一遍其余页（45），重绘为第二遍全部页（50）。表中单位为 ms，新页 P95 取升序第 43 项，其余列取中位数。
+
+| 设备 | 格式与实书 | 首次 | 新页 | 新页 P95 | 重绘 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Mac | EPUB Where the Money Is | 24.34 | 2.10 | 5.19 | 1.33 |
+| Mac | EPUB 财务自由之路 | 24.41 | 3.14 | 3.92 | 1.65 |
+| Mac | PDF 如何阅读一本书 | 28.83 | 5.78 | 6.76 | 5.04 |
+| Mac | PDF 缠浪分析 | 33.65 | 9.09 | 17.40 | 9.20 |
+| iPad Pro M5 | EPUB Where the Money Is | 5.76 | 3.85 | 5.35 | 1.48 |
+| iPad Pro M5 | EPUB 财务自由之路 | 8.13 | 3.47 | 6.72 | 1.22 |
+| iPad Pro M5 | PDF 如何阅读一本书 | 26.99 | 7.27 | 9.42 | 5.26 |
+| iPad Pro M5 | PDF 缠浪分析 | 37.38 | 8.13 | 19.44 | 7.32 |
+
+实书内容与页面复杂度不同，数据仅用于同书同设备回归。先前 EPUB 的约 20～22 ms 呈现等待不计入表内。交互诊断另行关联操作、页面快照、纹理命中、提交和有效的 presentedTime，零时间戳单列。
+
 ## 第十一阶段 · 连续滚动与混排页峰值
 
 ### Mac 呈现调度
