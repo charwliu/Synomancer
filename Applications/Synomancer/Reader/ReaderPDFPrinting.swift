@@ -15,14 +15,14 @@ typealias ReaderPrintAnchorView = UIView
     var allowsPrinting: Bool { get }
     var printDPI: CGFloat { get }
     func printRepresentation() throws -> Data
-    func printPage(at index: Int) -> CGPDFPage?
+    func printPage(at index: Int) -> PDFPageRef?
     func drawPrintAnnotations(at index: Int, in context: CGContext) throws
 }
 
 extension PDFDocument: ReaderPrintSource {
-    var printDPI: CGFloat { protectedPrintDPI((try? serialized()) ?? Data(), matching: renderingDocument) }
+    var printDPI: CGFloat { protectedPrintDPI((try? serialized()) ?? Data(), matching: documentRef) }
     func printRepresentation() throws -> Data { try serialized() }
-    func printPage(at index: Int) -> CGPDFPage? { page(at: index)?.renderingPage }
+    func printPage(at index: Int) -> PDFPageRef? { documentRef?.page(at: index + 1) }
     func drawPrintAnnotations(at index: Int, in context: CGContext) throws {
         try validatePrintBody(at: index)
     }
@@ -80,12 +80,12 @@ final class ReaderPDFPrintJob: NSObject {
             try await writeBitmaps(document, dpi: document.printDPI)
         }
         try Task.checkCancellation()
-        guard CGPDFDocument(url as CFURL)?.numberOfPages == document.pageCount else { throw Self.preparationError }
+        guard try PDFDocumentRef(data: Data(contentsOf: url, options: .mappedIfSafe)).numberOfPages == document.pageCount else { throw Self.preparationError }
     }
 
     @concurrent
     private static func writeVector(_ data: Data, to url: URL) async throws {
-        let pages = try PDFPrintPages(vectorPrintSource(data))
+        let pages = try PDFPrintPages(data)
         try pages.write(to: url)
     }
 

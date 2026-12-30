@@ -718,4 +718,8 @@ GraphicsCoreHB 的 FontTables SPI 提供 `shapeWithVerticalEmFallback`。SVGHBTe
 
 ### PDF 双值图像
 
-`ImageDecoder.faxSamples` 和 `ImageDecoder.jbig2Samples` 通过 PDFRendering SPI 输出一位样本。两者直接读取数据流，不依赖 TIFF 容器、ImageIO 或 JavaScript。CCITT 码表取自仓库内 CImageCodec/tiff/t4.h，许可保留在 Fax.swift。JBIG2 由 Swift 解析嵌入段、维护每张图独立的字典并合成位图。算术解码、模板与区域合成参考并改编自 [Mozilla PDF.js v4.10.38](https://github.com/mozilla/pdf.js/tree/v4.10.38/src/core) 的 arithmetic_decoder.js 和 jbig2.js，见 [Apache 2.0 许可](PDFjs-LICENSE.txt)。测试使用合成位流，期望值经独立解码核对。
+`ImageDecoder.faxSamples` 和 `ImageDecoder.jbig2Samples` 通过 PDFRendering SPI 输出一位样本。两者直接读取数据流，不依赖 TIFF 容器、ImageIO 或 JavaScript。CCITT 码表取自仓库内 CImageCodec/tiff/t4.h，许可保留在 Fax.swift。JBIG2 由 Swift 解析嵌入段、维护每张图独立的字典并合成位图。算术解码、Huffman 表、模板与区域合成参考并改编自 [Mozilla PDF.js v4.10.38](https://github.com/mozilla/pdf.js/tree/v4.10.38/src/core) 的 arithmetic_decoder.js 和 jbig2.js，见 [Apache 2.0 许可](PDFjs-LICENSE.txt)。测试使用合成位流，期望值经独立解码核对。
+
+传真解码器在允许恢复时搜索下一条 EOL，用前一行替代坏行，首行失败时使用白行。无法定位下一行或超额时抛出错误。纯二维 MMR 不启用此路径。
+
+JBIG2 按段号解析全局和页面资源，支持 T.88 附录 B 的 15 张标准表、自定义表、集合位图、符号聚合与细化、图案字典和灰码半色调。未知长度段按 MMR 或算术终止标记和行数确定边界。当前接口接收 PDF 内嵌顺序段，仍拒绝跨字典复用概率上下文的编码。测试包括损坏数据、缺失引用和合成样本。附录 H 的三页样本另行拆为全局段和页段后与 jbig2dec 比较。

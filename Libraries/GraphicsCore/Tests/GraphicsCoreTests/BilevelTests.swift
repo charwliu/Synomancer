@@ -52,3 +52,48 @@ final class BilevelTests: XCTestCase {
         XCTAssertThrowsError(try ImageDecoder.jbig2Samples(stream, globals: globals, width: 9, height: 3))
     }
 }
+
+extension BilevelTests {
+    func testDamagedFaxRowRequiresBoundaryAndBudget() throws {
+        let sample = try bytes("0013514004e00330")
+        func decode(_ data: Data, _ budget: Int, _ eol: Bool = true) throws -> Data {
+            try ImageDecoder.faxSamples(data, width: 8, height: 3, k: 0, endOfLine: eol,
+                                        byteAlign: false, blackIsOne: true, damagedRowsBeforeError: budget)
+        }
+        XCTAssertEqual(try decode(sample, 1), Data([255, 255, 0]))
+        XCTAssertThrowsError(try decode(sample, 0))
+        XCTAssertThrowsError(try decode(sample, 1, false))
+        XCTAssertThrowsError(try decode(sample.prefix(6), 1))
+    }
+
+    func testHuffmanRefinementAndHalftone() throws {
+        let page = "000000013000010000001300000008000000010000000000000000000000"
+        let region = "0000000800000001000000000000000000"
+        func decode(_ hex: String) throws -> Data {
+            try ImageDecoder.jbig2Samples(bytes(page + hex + "0000000631000100000000"),
+                                          globals: Data(), width: 8, height: 1)
+        }
+        // Synthetic embedded streams. Reference pixels independently verified with jbig2dec.
+        let dictionary = "00000002000001000000100001000000010000000175fc00a50040"
+        let text = "00000003062002010000002d" + region + "00110000000000010100000000000000000000000000000000000004"
+        XCTAssertEqual(try decode(dictionary + text), Data([0x5a]))
+        XCTAssertThrowsError(try decode(text))
+        let table = "000000023500010000000a00000000010000000280"
+        let custom = "000000030020020100000010000d000000010000000175fc00a50040"
+        let label = "00000004062003010000002d" + region + "00110000000000010100000000000000000000000000000000000004"
+        XCTAssertEqual(try decode(table + custom + label), Data([0x5a]))
+        XCTAssertThrowsError(try decode(custom + label))
+        let pattern = "00000002100001000000090101010000000123a0"
+        let grid = "00000003162002010000002c" + region + "01000000080000000100000000000000000100000026a280080080"
+        XCTAssertEqual(try decode(pattern + grid), Data([0]))
+        XCTAssertThrowsError(try decode(pattern + grid.dropLast(4)))
+        let refine = "000000032a000100000021" + region + "014fe78c200e1dc7cf0111c4b26fffac"
+        XCTAssertEqual(try decode(refine), Data([0xf0]))
+        let generic = "00000002260001ffffffff" + region
+        XCTAssertEqual(try decode(generic + "0126a280000000000001"), Data([0]))
+        XCTAssertThrowsError(try decode(generic + "0126a280000000000002"))
+        let arithmetic = "0602ff38c370f07e8d3b583bad38c275f34aed056affac"
+        XCTAssertEqual(try decode(generic + arithmetic + "00000001"),
+                       try decode("0000000226000100000028" + region + arithmetic))
+    }
+}

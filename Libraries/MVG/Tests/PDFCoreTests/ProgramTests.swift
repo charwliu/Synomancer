@@ -1070,10 +1070,13 @@ final class ProgramTests: XCTestCase {
             process.waitUntilExit()
             XCTAssertEqual(process.terminationStatus, 0)
             let data = try Data(contentsOf: url)
-            let doc = try openReadingSource(data, password: "user")
+            let snapshot = try PDFReadingSnapshot(data: data, password: "user")
+            let doc = try XCTUnwrap(snapshot.documentRef)
             let page = try XCTUnwrap(doc.page(at: 1))
-            XCTAssertTrue(doc.isEncrypted)
-            XCTAssertFalse(doc.allowsCopying)
+            defer { XCTAssertNil(snapshot.rendered) }
+            XCTAssertTrue(snapshot.isEncrypted)
+            XCTAssertFalse(snapshot.allowsCopying)
+            XCTAssertThrowsError(try PDFPrintPages.raster(page, dpi: 300) { _ in })
             XCTAssertThrowsError(try vectorPrintSource(data))
             if permission == "none" {
                 XCTAssertThrowsError(try PDFPrintPages.raster(page, dpi: 150) { _ in })
@@ -13464,6 +13467,19 @@ extension ProgramTests {
         }
     }
 
+    func testPrintCopyKeepsTextWithoutDocumentHistory() throws {
+        let data = fixture("BT /F 10 Tf 12 45 Td (AB) Tj ET",
+            annotation: "/Annots [<< /Subtype /Text /Rect [12 12 24 24] /Contents (PRIVATE_NOTE) /F 0 >>]",
+            catalog: "/OpenAction << /S /URI /URI (PRIVATE_ACTION) >>",
+            baseFont: "Helvetica", extraObjects: ["(PRIVATE_UNUSED)"])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try PDFPrintPages(data).write(to: url)
+        let bytes = try Data(contentsOf: url)
+        XCTAssertNil(bytes.range(of: Data("PRIVATE_".utf8)))
+        XCTAssertEqual(try PDFReadingSnapshot(data: bytes).text(1).text, "AB")
+    }
+
     @MainActor func testPrintFlagsAndUnsavedRevision() async throws {
         let data = fixture("BT /F 10 Tf 10 48 Td (AB) Tj ET", rotation: 90,
             form: "1 0 0 rg 0 0 10 10 re f", annotation: """
@@ -13557,9 +13573,9 @@ extension ProgramTests {
             XCTAssertFalse(client.allowsCommenting)
             XCTAssertFalse(client.allowsFormFieldEntry)
             XCTAssertNil(revision.editor)
-            XCTAssertEqual(protectedPrintDPI(original, matching: unlocked), CGFloat(dpi))
-            XCTAssertEqual(protectedPrintDPI(original, matching: try XCTUnwrap(client.renderingDocument)), CGFloat(dpi))
-            XCTAssertEqual(protectedPrintDPI(Data(), matching: unlocked), 150)
+            XCTAssertEqual(protectedPrintDPI(original), CGFloat(dpi))
+            XCTAssertEqual(protectedPrintDPI(original, matching: try XCTUnwrap(client.documentRef)), CGFloat(dpi))
+            XCTAssertEqual(protectedPrintDPI(Data(), matching: try XCTUnwrap(client.documentRef)), 150)
             XCTAssertEqual(revision.reader.allowsPrinting, allowed)
             XCTAssertFalse(revision.reader.allowsCopying)
             if allowed {

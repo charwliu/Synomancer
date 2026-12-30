@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import PDFObjectStore
 
 public enum PDFPrintScalingMode: Int, Sendable {
     case pageScaleNone = 0
@@ -9,15 +10,13 @@ public enum PDFPrintScalingMode: Int, Sendable {
 
 @_spi(PDFRendering) public final class PDFPrintPages {
     private let lock = NSLock()
-    // Keep the original vector stream until CGContext needs to replay it.
-    // Page discovery and output validation use the object store.
-    private var document: CGPDFDocument?
-    private var vectorData: Data?
+    private let document: PDFDocumentRef
+    private let fonts = PageFontCache()
     public let sizes: [CGSize]
     private let protectedDPI: CGFloat?
 
     fileprivate init(protected source: PDFDocument) throws {
-        guard source.isEncrypted, source.allowsPrinting, !source.isLocked, let pdf = source.renderingDocument else {
+        guard source.isEncrypted, source.allowsPrinting, !source.isLocked, let pdf = source.documentRef else {
             throw PDFUnsupported("printing denied")
         }
         var sizes = [CGSize]()
@@ -28,14 +27,19 @@ public enum PDFPrintScalingMode: Int, Sendable {
         }
         self.sizes = sizes
         document = pdf
-        protectedDPI = protectedPrintDPI(try source.serialized(), matching: pdf)
+        protectedDPI = protectedPrintDPI(pdf.catalog.store.source, matching: pdf)
     }
 
     /// The overlay receives upright, cropped paper coordinates.
-    public static func raster(_ page: CGPDFPage, dpi: CGFloat,
+    public static func raster(_ page: PDFPageRef, dpi: CGFloat,
                               overlay: (CGContext) throws -> Void) throws -> CGImage {
-        guard let document = page.document, document.isUnlocked, document.allowsPrinting,
-              dpi == 150 || dpi == 300 else { throw PDFUnsupported("printing denied") }
+        guard dpi == 150 || dpi == 300 else { throw PDFUnsupported("printing denied") }
+        let store = page.document.catalog.store
+        if let security = store.authenticatedProtection {
+            guard PDFAccessPermissions(protection: security).includes(.allowsLowQualityPrinting),
+                  dpi <= protectedPrintDPI(store.source, matching: page.document)
+            else { throw PDFUnsupported("printing denied") }
+        }
         let geometry = try PageGeometry(page)
         let size = geometry.size
         let scale = min(dpi / 72, 4096 / max(size.width, size.height))
@@ -49,17 +53,8 @@ public enum PDFPrintScalingMode: Int, Sendable {
         context.saveGState()
         context.translateBy(x: 0, y: size.height)
         context.scaleBy(x: 1, y: -1)
-        if let draw = PDFPageDrawing.current {
-            context.concatenate(geometry.userToPage)
-            context.clip(to: geometry.userBounds)
-            try draw(page, .cropBox, .print, context)
-        } else {
-            // Keep protected pages in the permission-limited bitmap. Never
-            // create an unencrypted PDF as an intermediate print source.
-            let program = try PageProgram(page: page, geometry: geometry, cache: PageFontCache(), annotations: .print)
-            var ramps = RedactionRamps()
-            _ = try program.writeRedacted(to: context, masks: [], style: .erase, ramps: &ramps, bitmap: true)
-        }
+        // Replay directly into the restricted bitmap. No plaintext PDF or text layer.
+        try replay(page, geometry: geometry, cache: PageFontCache(), in: context)
         context.restoreGState()
         try overlay(context)
         return try require(context.makeImage(), "print image")
@@ -80,7 +75,8 @@ public enum PDFPrintScalingMode: Int, Sendable {
             }
             sizes.append(actual)
         }
-        vectorData = try source.catalog.value.dictionary?["OCProperties"] == nil ? data : vectorPrintSource(data)
+        let flattened = try vectorPrintSource(data)
+        document = flattened == data ? source : try PDFDocumentRef(data: flattened)
         protectedDPI = nil
         self.sizes = sizes
     }
@@ -121,20 +117,59 @@ public enum PDFPrintScalingMode: Int, Sendable {
     }
 
     private func render(to url: URL) throws {
-        guard let output = CGContext(url as CFURL, mediaBox: nil, nil) else {
-            throw PDFUnsupported("print destination")
-        }
-        defer { output.closePDF() }
-        for (index, size) in sizes.enumerated() {
+        guard protectedDPI == nil else { throw PDFUnsupported("protected vector job") }
+        lock.lock()
+        defer { lock.unlock() }
+        let sheets = try sizes.enumerated().map { index, size in
             try Task.checkCancellation()
-            try autoreleasepool {
-                var paper = CGRect(origin: .zero, size: size)
-                let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
-                output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
-                defer { output.endPDFPage() }
-                try render(index, in: paper, context: output, scalingMode: .pageScaleNone, autoRotate: false)
+            let page = try require(document.page(at: index + 1))
+            let geometry = try PageGeometry(page)
+            let t = geometry.userToPage.concatenating(
+                CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: size.height))
+            let matrix = try [t.a, t.b, t.c, t.d, t.tx, t.ty].map(numberString).joined(separator: " ")
+            let box = try "[0 0 \(numberString(size.width)) \(numberString(size.height))]"
+            // A path-only stream with no name operands cannot invoke any
+            // named resources. Keep defaults when decoding is unavailable.
+            let named = (try? page.dictionary.pageContent().contains(0x2f)) ?? true
+            return (page: try require(page.dictionary.reference), box: box, transform: matrix, named: named)
+        }
+        do {
+            let bytes = try document.catalog.store.printCopy(sheets)
+            try bytes.write(to: url)
+            return
+        } catch PDFObjectError.unsupported {
+            // Unsafe cross-links cannot be transferred to the spool file.
+        }
+        // Produce a fresh page graph containing only printed artwork. Keep
+        // searchable text in the upright coordinate system of the new sheets.
+        let artwork = try PDFRedactedCopy.resolvedLayers(document, pages: 1...sizes.count, annotations: .print)
+        var lines = [Int: [PDFOCRLine]]()
+        let reader = PDFReadingSnapshot(reference: document)
+        for number in 1...sizes.count {
+            try Task.checkCancellation()
+            let geometry = try reader.geometry(number)
+            let toPaper = geometry.userToPage.concatenating(
+                CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: geometry.size.height))
+            let text = try reader.text(number)
+            let fragments = try text.lines(geometry: geometry)
+            if !fragments.isEmpty {
+                lines[number] = fragments.map { line in
+                    let box = line.bounds
+                    let baseline = box.minY + box.height * 0.2
+                    return PDFOCRLine(text: line.text, start: CGPoint(x: box.minX, y: baseline).applying(toPaper),
+                                      end: CGPoint(x: box.maxX, y: baseline).applying(toPaper), height: box.height)
+                }
             }
         }
+        let bytes = try lines.isEmpty ? artwork : PDFOCRTextLayer.write(into: artwork, pages: lines)
+        try bytes.write(to: url)
+    }
+
+    private static func replay(_ page: PDFPageRef, geometry: PageGeometry, cache: PageFontCache,
+                               in context: CGContext) throws {
+        let program = try PageProgram(source: .stored(page), geometry: geometry, cache: cache, annotations: .print, redactionCuts: [])
+        var ramps = RedactionRamps()
+        _ = try program.writeRedacted(to: context, masks: [], style: .erase, ramps: &ramps, bitmap: true)
     }
 
     public func draw(_ index: Int, in paper: CGRect, context: CGContext,
@@ -147,11 +182,7 @@ public enum PDFPrintScalingMode: Int, Sendable {
         // UIKit may call the page renderer off the main actor.
         lock.lock()
         defer { lock.unlock() }
-        if let vectorData {
-            document = try PDFEditingDocument.open(vectorData)
-            self.vectorData = nil
-        }
-        guard sizes.indices.contains(index), let page = document?.page(at: index + 1), !paper.isEmpty else {
+        guard sizes.indices.contains(index), let page = document.page(at: index + 1), !paper.isEmpty else {
             throw PDFUnsupported("print page")
         }
         let size = sizes[index]
@@ -177,9 +208,9 @@ public enum PDFPrintScalingMode: Int, Sendable {
             context.draw(image, in: rect)
             return
         }
-        context.concatenate(page.getDrawingTransform(.cropBox, rect: rect, rotate: 0, preserveAspectRatio: true))
-        // Replay the flattened vector page into the printer's graphics context.
-        context.drawPDFPage(page)
+        context.translateBy(x: rect.minX, y: rect.maxY)
+        context.scaleBy(x: 1, y: -1)
+        try Self.replay(page, geometry: PageGeometry(page), cache: fonts, in: context)
     }
 }
 
@@ -187,7 +218,7 @@ extension PDFDocument {
     /// Printable appearances are part of the protected bitmap. They never
     /// need a separate, unencrypted revision or a second overlay pass.
     @_spi(PDFRendering) public func validatePrintBody(at index: Int) throws {
-        guard allowsPrinting, isEncrypted, let page = page(at: index)?.renderingPage else {
+        guard allowsPrinting, isEncrypted, let page = documentRef?.page(at: index + 1) else {
             throw PDFUnsupported("printing denied")
         }
         _ = try PageGeometry(page)
@@ -203,7 +234,7 @@ extension PDFDocument {
     @MainActor public func printOperation(for printInfo: NSPrintInfo?, scalingMode: PDFPrintScalingMode,
                                           autoRotate: Bool) -> NSPrintOperation? {
         guard allowsPrinting,
-              let pages = try? (isEncrypted ? PDFPrintPages(protected: self) : PDFPrintPages(vectorPrintSource(serialized()))),
+              let pages = try? (isEncrypted ? PDFPrintPages(protected: self) : PDFPrintPages(serialized())),
               let info = (printInfo ?? NSPrintInfo.shared).copy() as? NSPrintInfo else { return nil }
         let sheet = PDFPrintSheet(pages, size: info.paperSize, scalingMode: scalingMode, autoRotate: autoRotate)
         return NSPrintOperation(view: sheet, printInfo: info)

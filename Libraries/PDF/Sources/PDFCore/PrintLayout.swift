@@ -2,25 +2,15 @@ import Foundation
 import CoreGraphics
 import PDFObjectStore
 
-/// The system may report both quality flags even when only low quality
-/// printing is granted. Call only after checking the unlocked document's
-/// printing permission. Match both file IDs when reopening a host URL.
-@_spi(PDFRendering) public func protectedPrintDPI(_ data: Data, matching source: CGPDFDocument? = nil) -> CGFloat {
-    var identifiers: [Data]?
+/// Bind the requested quality to this authenticated revision. An unrelated
+/// host file cannot upgrade a low-resolution print grant.
+@_spi(PDFRendering) public func protectedPrintDPI(_ data: Data, matching source: PDFDocumentRef? = nil) -> CGFloat {
     if let source {
-        guard source.isUnlocked, source.isEncrypted, source.allowsPrinting,
-              let ids = source.fileIdentifier, CGPDFArrayGetCount(ids) == 2 else { return 150 }
-        var values = [Data]()
-        for index in 0..<2 {
-            var value: CGPDFStringRef?
-            guard CGPDFArrayGetString(ids, index, &value), let value,
-                  (1...65536).contains(CGPDFStringGetLength(value)),
-                  let bytes = CGPDFStringGetBytePtr(value) else { return 150 }
-            values.append(Data(bytes: bytes, count: CGPDFStringGetLength(value)))
-        }
-        identifiers = values
+        let store = source.catalog.store
+        guard store.source == data, let security = store.authenticatedProtection,
+              security.permissions & 0x804 == 0x804 else { return 150 }
     }
-    return (try? PDFObjectStore.permitsHighQualityPrint(data, identifiers: identifiers)) == true ? 300 : 150
+    return (try? PDFObjectStore.permitsHighQualityPrint(data, identifiers: nil)) == true ? 300 : 150
 }
 
 /// Internal drawing source only. Incremental bytes retain previous revisions,

@@ -113,16 +113,78 @@ extension PDFObjectStore {
         for key in ["Root", "Info", "ID"] {
             if let value = trailer[key] { fields[key] = try copier.copy(value) }
         }
+        return try standaloneCopy(copier, trailer: fields)
+    }
+
+    /// Only paint streams and their resources cross this boundary. A fresh
+    /// root and flat page tree exclude history, annotations, actions and forms.
+    package func printCopy(_ sheets: [(page: PDFObjectReference, box: String, transform: String, named: Bool)]) throws -> Data {
+        guard trailer["Encrypt"] == nil, trailer["AuthCode"] == nil, !sheets.isEmpty,
+              sheets.count <= 100_000 else { throw PDFObjectError.unsupported }
+        let copier = PageImporter(source: self, destination: self, standalone: true)
+        copier.reserved = 2 + sheets.count * 2
+        var objects = [Data("<< /Type /Catalog /Pages 2 0 R >>".utf8)]
+        let kids = sheets.indices.map { "\(3 + $0 * 2) 0 R" }.joined(separator: " ")
+        objects.append(Data("<< /Type /Pages /Count \(sheets.count) /Kids [\(kids)] >>".utf8))
+        var budget = 128 << 20
+        for (i, sheet) in sheets.enumerated() {
+            try Task.checkCancellation()
+            guard let page = try object(sheet.page).dictionary else { throw PDFObjectError.invalid }
+            var ancestor = page
+            for _ in 0..<64 {
+                guard ancestor["Resources"] == nil, let parent = ancestor["Parent"] else { break }
+                ancestor = try dictionary(parent)
+            }
+            var fields = ["Type": Data("/Page".utf8), "Parent": Data("2 0 R".utf8),
+                          "MediaBox": Data(sheet.box.utf8)]
+            if let group = page["Group"] { fields["Group"] = try copier.copy(group) }
+            if let resources = ancestor["Resources"] {
+                let keys: Set<String> = ["Font", "XObject", "ExtGState", "ColorSpace", "Pattern", "Shading", "Properties", "ProcSet"]
+                // DefaultGray, DefaultRGB and DefaultCMYK may apply implicitly.
+                let drawing = try dictionary(resources).filter {
+                    sheet.named ? keys.contains($0.key) : $0.key == "ColorSpace"
+                }
+                fields["Resources"] = try copier.encode(drawing)
+            } else { fields["Resources"] = Data("<<>>".utf8) }
+            var sequence = Data("[\(4 + i * 2) 0 R".utf8)
+            if let content = page["Contents"] {
+                let resolved = try resolve(content)
+                let streams = resolved.array ?? (resolved.raw == Data("null".utf8) ? [] : [content])
+                guard streams.count < 4096 else { throw PDFObjectError.limit }
+                for stream in streams {
+                    guard let ref = stream.reference, try encodedStream(ref, value: object(ref)) != nil else {
+                        throw PDFObjectError.unsupported
+                    }
+                    sequence.append(32)
+                    sequence.append(try copier.copy(stream))
+                }
+            }
+            sequence.append(93)
+            fields["Contents"] = sequence
+            let body = try Self.encode([:], replacing: fields)
+            budget -= body.count
+            guard budget >= 0 else { throw PDFObjectError.limit }
+            objects.append(body)
+            let prefix = sheet.transform + " cm\n"
+            objects.append(Data("<< /Length \(prefix.utf8.count) >>\nstream\n\(prefix)endstream".utf8))
+        }
+        return try standaloneCopy(copier, trailer: ["Root": Data("1 0 R".utf8)], initial: objects)
+    }
+
+    private func standaloneCopy(_ copier: PageImporter, trailer: [String: Data], initial: [Data] = []) throws -> Data {
+        var fields = trailer
         var data = Data("%PDF-1.7\n%".utf8)
         data.append(contentsOf: [0xE2, 0xE3, 0xCF, 0xD3, 10])
         var offsets = [Int: Int]()
-        try copier.finish { ref, bytes in
+        func write(_ id: Int, _ bytes: Data) throws {
             guard bytes.count <= (1 << 30) - data.count - 64 else { throw PDFObjectError.limit }
-            offsets[ref.number] = data.count
-            data.append(Data("\(ref.number) 0 obj\n".utf8))
+            offsets[id] = data.count
+            data.append(Data("\(id) 0 obj\n".utf8))
             data.append(bytes)
             data.append(Data("\nendobj\n".utf8))
         }
+        for (index, bytes) in initial.enumerated() { try write(index + 1, bytes) }
+        try copier.finish { ref, bytes in try write(ref.number, bytes) }
         let start = data.count
         let size = offsets.count + 1
         data.append(Data("xref\n0 \(size)\n0000000000 65535 f \n".utf8))
@@ -217,6 +279,7 @@ private final class PageImporter {
     let source: PDFObjectStore
     let destination: PDFObjectStore
     let standalone: Bool
+    var reserved = 0
     var freshAnnotationNames = false
     var copyStructure = false
     var rewrittenIDs = [Ref: Data]()
@@ -244,7 +307,7 @@ private final class PageImporter {
     func assign(_ ref: Ref) throws -> Ref {
         if let known = mapping[ref] { return known }
         guard mapping.count < 250_000 else { throw PDFObjectError.limit }
-        let result = try standalone ? Ref(number: mapping.count + 1, generation: 0) : destination.allocate()
+        let result = try standalone ? Ref(number: reserved + mapping.count + 1, generation: 0) : destination.allocate()
         mapping[ref] = result
         return result
     }
@@ -343,6 +406,18 @@ private final class PageImporter {
     }
 
     func encode(_ fields: PDFDictionary, patch: [String: Data] = [:]) throws -> Data {
+        if reserved > 0 {
+            // Never follow back-references into a document or interactive graph.
+            let forbidden = ["Page", "Pages", "Catalog", "Annot", "Filespec", "EmbeddedFile", "Action", "StructElem"]
+            if let type = fields["Type"], let name = try source.resolve(type).name, forbidden.contains(name) {
+                throw PDFObjectError.unsupported
+            }
+            if fields["Annots"] != nil || fields["OpenAction"] != nil || fields["EF"] != nil ||
+                fields["JS"] != nil || fields["AA"] != nil || fields["AcroForm"] != nil ||
+                (fields["Rect"] != nil && fields["Subtype"] != nil) {
+                throw PDFObjectError.unsupported
+            }
+        }
         if let font = fields["FontFile2"]?.reference { trueTypeFonts.insert(font) }
         var updates = patch
         // /S also identifies actions and /C can be an annotation color.
@@ -392,6 +467,7 @@ private final class PageImporter {
             updates["A"] = action
         }
         for (key, value) in fields where updates[key] == nil {
+            if reserved > 0 && ["Metadata", "PieceInfo", "StructParents", "StructParent", "AF"].contains(key) { continue }
             if localLink && key == "Dest" { continue }
             // Orphan keys from an untagged source have no meaning in another document.
             if !standalone && !copyStructure && (key == "StructParent" || key == "StructParents") { continue }

@@ -22,9 +22,11 @@
 
 字体编码差异、横竖字宽、索引色表和软蒙版沿用同一套资源访问。图像先解密并按顺序移除传输过滤器，末端 DCT、JPX、CCITTFaxDecode 和 JBIG2Decode 交给 GraphicsCore 解码。符合条件的 Flate 图像逐行采样，嵌套图像直接使用已解析的流。缺失 AP 时，批注生成器从同一修订读取笔迹、边框、颜色、文本和控件继承属性。
 
-位图 XObject 和图像蒙版使用 [PDFBilevel](Sources/PDFCore/Bilevel.swift) 校验参数、解析 JBIG2Globals 并将数据交给 GraphicsCore。返回值逐行按字节对齐，最高位在前，之后按 PDF 的 Decode 数组处理。CCITT 支持一维、混合和二维编码，按图像高度停止，不修复损坏行。JBIG2 支持已知长度的嵌入段、MMR 和算术通用区域、算术符号字典、共享符号和无细化的算术文本区域。Huffman 字典、细化、半色调及未知长度段仍报不支持。位图上限 64 Mi 像素，共享段上限 16 MiB。
+位图 XObject 和图像蒙版使用 [PDFBilevel](Sources/PDFCore/Bilevel.swift) 校验参数、解析 JBIG2Globals 并将数据交给 GraphicsCore。返回值逐行按字节对齐，最高位在前，之后按 PDF 的 Decode 数组处理。CCITT 支持一维、混合和二维编码。仅在 K 非负且 EndOfLine 为真时使用 DamagedRowsBeforeError 指定的坏行预算。JBIG2 支持 MMR 和算术通用区域、Huffman 与算术符号字典、共享符号、细化和半色调。未知长度只用于类型 38 的即时通用区域。位图上限 64 Mi 像素，共享段上限 16 MiB。
 
-显式传入 CGPDFPage 的兼容入口仍可借用系统句柄。PDFRenderer 通过 PageImageSource 匹配修订后优先使用自研页面。普通批注和快照编辑、表单重置、页面重排、打印外观展开、打印尺寸检查和导出复核使用自研引用。加密对象流和带认证的密码文档使用已认证索引，独立附件认证的预览从受限副本建立索引。旧动作检查、受保护页面的打印回调、系统打印上下文的矢量回放和部分存量宿主适配仍使用 CGPDF。需要系统句柄的内部调用方通过 `PDFRendering` SPI 访问 `renderingDocument` 和 `renderingPage`。仅兼容路径能打开时，自研引用可能为空。
+显式传入 CGPDFPage 的兼容入口仍可借用系统句柄。PDFRenderer 通过 PageImageSource 匹配修订后优先使用自研页面。普通批注和快照编辑、表单重置、页面重排、打印外观展开、打印尺寸检查和导出复核使用自研引用。加密对象流和带认证的密码文档使用已认证索引，独立附件认证的预览从受限副本建立索引。旧动作检查、显式 Quartz 兼容入口和部分存量宿主适配仍使用 CGPDF。需要系统句柄的内部调用方通过 `PDFRendering` SPI 访问 `renderingDocument` 和 `renderingPage`。仅兼容路径能打开时，自研引用可能为空。
+
+[打印](Sources/PDFCore/PrintPages.swift) 从 PDFDocumentRef 和 PDFPageRef 构造页面程序，使用打印事件决定图层和批注可见性。页面程序将矢量路径、字形轮廓和图像写入打印上下文。普通打印文件重建文档根和页树，按裁切框及旋转变换内容流，复用原始文字和共享字体，排除历史修订、交互批注和文档动作。绘制资源反向引用页面等不能直接复制的对象时，改用页面程序重绘并从行框估算搜索文字的基线。受保护页面只在权限允许时绘入位图，核对认证修订和高质量打印权限，限制在 150 或 300 DPI，最长边不超过 4096 像素。打印 SPI 的页面参数使用 PDFPageRef，质量核对使用 PDFDocumentRef。PDFKit 风格的公开打印入口保持不变。
 
 本目标不要求替换或卸载系统框架、同名模块、二进制或 Objective-C 运行时兼容，也不要求重写 CGPDF、移除全部旧宿主代码或复刻阅读器交互。下文 P0 至 P4 和冻结接口记录原引擎演进方案，保留其历史含义。当前工作按本节排序。绘制质量、内存和宿主迁移分开跟踪。
 

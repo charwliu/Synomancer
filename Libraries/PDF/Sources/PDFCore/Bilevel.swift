@@ -13,7 +13,7 @@ enum PDFBilevel {
         else { throw PDFUnsupported("bilevel image dimensions or depth") }
         let count = ((width + 7) >> 3) * height
         let jbig = filter == "JBIG2Decode"
-        var k = 0
+        var k = 0, damaged = 0
         var settings = [String: Bool]()
         var globals = Data()
         if let options, options.value.raw != Data("null".utf8) {
@@ -29,8 +29,8 @@ enum PDFBilevel {
                     let n = try require(options[key]?.integer, key)
                     switch key {
                     case "K": k = n
-                    case "Columns" where n == width, "Rows" where n == 0 || n == height,
-                         "DamagedRowsBeforeError" where n == 0: break
+                    case "Columns" where n == width, "Rows" where n == 0 || n == height: break
+                    case "DamagedRowsBeforeError" where n >= 0: damaged = n
                     default: throw PDFUnsupported("fax parameter " + key)
                     }
                 }
@@ -48,7 +48,7 @@ enum PDFBilevel {
             } else {
                 pixels = try ImageDecoder.faxSamples(data, width: width, height: height, k: k,
                     endOfLine: settings["EndOfLine"] ?? false, byteAlign: settings["EncodedByteAlign"] ?? false,
-                    blackIsOne: settings["BlackIs1"] ?? false)
+                    blackIsOne: settings["BlackIs1"] ?? false, damagedRowsBeforeError: damaged)
             }
             guard pixels.count == count else { throw PDFUnsupported("bilevel row size") }
             return pixels

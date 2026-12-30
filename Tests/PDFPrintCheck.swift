@@ -18,8 +18,7 @@ extension PDFDocument: PDFRenderSource {}
         context.fill(paper.insetBy(dx: 300, dy: 300))
         context.endPDFPage()
         context.closePDF()
-        guard let provider = CGDataProvider(data: bytes as CFData),
-              let document = CGPDFDocument(provider), let page = document.page(at: 1) else {
+        guard let page = try PDFDocumentRef(data: bytes as Data).page(at: 1) else {
             throw PDFUnsupported("square print page")
         }
         let image = try PDFPrintPages.raster(page, dpi: 300) { _ in }

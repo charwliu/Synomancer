@@ -72,8 +72,9 @@ final class JBIGArithmetic {
     private var code: Int
     private var remaining = 0
     private var generic = [UInt8](repeating: 0, count: 65536)
+    private var refinement = [UInt8](repeating: 0, count: 8192)
     private var identifiers = [UInt8](repeating: 0, count: 65536)
-    private var contexts = [[UInt8]](repeating: [UInt8](repeating: 0, count: 512), count: 8)
+    private var contexts = [[UInt8]](repeating: [UInt8](repeating: 0, count: 512), count: 13)
 
     init(_ bytes: ArraySlice<UInt8>) throws {
         guard bytes.count >= 2, bytes.suffix(2).elementsEqual([0xff, 0xac]) else { throw BilevelError.malformed }
@@ -118,7 +119,7 @@ final class JBIGArithmetic {
         return Int(most) ^ (least ? 1 : 0)
     }
 
-    enum Procedure: Int { case dh, dw, ex, dt, fs, ds, it }
+    enum Procedure: Int { case dh, dw, ex, dt, fs, ds, it, ai, ri, rdw, rdh, rdx, rdy }
     func integer(_ procedure: Procedure) -> Int? {
         var index = 1
         func bits(_ count: Int) -> Int {
@@ -149,7 +150,7 @@ final class JBIGArithmetic {
         return index - (1 << length)
     }
 
-    func bitmap(_ w: Int, _ h: Int, template: Int, adaptive: [(Int, Int)], prediction: Bool) throws -> [UInt8] {
+    func bitmap(_ w: Int, _ h: Int, template: Int, adaptive: [(Int, Int)], prediction: Bool, skip: [Bool] = []) throws -> [UInt8] {
         var points = adaptive
         let ranges = [[-4 ... -1, -2 ... 2, -1 ... 1], [-3 ... -1, -2 ... 2, -1 ... 2],
                       [-2 ... -1, -2 ... 1, -1 ... 1], [-4 ... -1, -3 ... 1]][template]
@@ -163,6 +164,7 @@ final class JBIGArithmetic {
             try Task.checkCancellation()
             if prediction { duplicate ^= decision(&generic[[0x9b25,0x795,0xe5,0x195][template]]) }
             for x in 0..<w {
+                if !skip.isEmpty && skip[y*w+x] { continue }
                 if duplicate != 0 {
                     if y > 0 { output[y*w+x] = output[(y-1)*w+x] }
                     continue
@@ -178,5 +180,43 @@ final class JBIGArithmetic {
             }
         }
         return output
+    }
+    // T.88 6.3. Reference coordinates may extend outside the source bitmap.
+    func refine(_ source: JBIGSymbol, width: Int, height: Int, dx: Int, dy: Int,
+                adaptive: [(Int, Int)], prediction: Bool = false) throws -> [UInt8] {
+        let fixed = adaptive.isEmpty
+        let coding = fixed ? [(-1,-1),(0,-1),(1,-1),(-1,0)] : [(0,-1),(1,-1),(-1,0),adaptive[0]]
+        let reference = fixed ? [(0,-1),(-1,0),(0,0),(1,0),(0,1),(1,1)] :
+            [(0,-1),(1,-1),(-1,0),(0,0),(1,0),(-1,1),(0,1),(1,1),adaptive[1]]
+        func pixel(_ x: Int, _ y: Int) -> UInt8 {
+            guard x >= 0, y >= 0, x < source.width, y < source.height else { return 0 }
+            return source.pixels[y * source.width + x]
+        }
+        var bits = [UInt8](repeating: 0, count: width * height)
+        var typical = 0
+        for y in 0..<height {
+            try Task.checkCancellation()
+            if prediction { typical ^= decision(&refinement[fixed ? 8 : 32]) }
+            for x in 0..<width {
+                let u = x - dx, v = y - dy
+                if typical != 0 {
+                    let center = pixel(u, v)
+                    if (-1...1).allSatisfy({ row in (-1...1).allSatisfy { pixel(u+$0,v+row) == center } }) {
+                        bits[y*width+x] = center
+                        continue
+                    }
+                }
+                var index = 0
+                for (a,b) in coding {
+                    index <<= 1
+                    if x+a >= 0 && x+a < width && y+b >= 0 && y+b < height {
+                        index |= Int(bits[(y+b)*width+x+a])
+                    }
+                }
+                for (a,b) in reference { index = index * 2 + Int(pixel(u+a, v+b)) }
+                bits[y*width+x] = UInt8(decision(&refinement[index]))
+            }
+        }
+        return bits
     }
 }
