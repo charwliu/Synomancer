@@ -12,7 +12,7 @@ extension GMEnvelope {
     // The store is always private. No system roots, network fetches or
     // container-provided trust anchors. The untrusted stack borrows its keys.
     static func validate(_ leaf: SecCertificate, intermediates: [SecCertificate], anchors: [SecCertificate],
-                         crls: [Data], date: Date, online: Bool) throws -> [SecCertificate] {
+                         crls: [Data], date: Date, online: Bool, rechecking: Bool = false) throws -> [SecCertificate] {
         guard (1...32).contains(anchors.count), online || (1...32).contains(crls.count),
               let instant = Int(exactly: date.timeIntervalSince1970.rounded(.down)),
               (0...253402300799).contains(instant), let store = X509_STORE_new()
@@ -27,6 +27,7 @@ extension GMEnvelope {
             let key = try x509(SecCertificateCopyData(cert) as Data)
             keys.append(key)
             if index == 0 {
+                if rechecking { continue }
                 let signing = UInt32(X509v3_KU_DIGITAL_SIGNATURE | X509v3_KU_NON_REPUDIATION)
                 guard X509_check_ca(key) == 0, X509_get_key_usage(key) & signing != 0 else {
                     throw PDFObjectError.protectedDocument
@@ -44,16 +45,27 @@ extension GMEnvelope {
         defer { lists.forEach { X509_CRL_free($0) } }
         guard let time = ASN1_TIME_set(nil, instant) else { throw PDFObjectError.invalid }
         defer { ASN1_TIME_free(time) }
+        var scopes = [Data]()
         for der in online ? [] : crls {
             budget -= der.count
             guard budget >= 0 else { throw PDFObjectError.limit }
             let list = try parseCRL(der)
             lists.append(list)
+            let scope = try distributionScope(list)
             guard let last = X509_CRL_get0_lastUpdate(list), (-1...0).contains(ASN1_TIME_compare(last, time)),
                   let next = X509_CRL_get0_nextUpdate(list), ASN1_TIME_compare(next, time) == 1,
-                  !lists.dropLast().contains(where: {
+                  !zip(lists, scopes).contains(where: {
+                      $1 == scope &&
                       isDelta($0) == isDelta(list) && X509_NAME_cmp(X509_CRL_get_issuer($0), X509_CRL_get_issuer(list)) == 0
                   }), X509_STORE_add_crl(store, list) == 1 else { throw PDFObjectError.protectedDocument }
+            scopes.append(scope)
+        }
+        // Store lookup by subject name alone cannot discover an indirect
+        // issuer. Also expose the complete borrowed stack to the verifier.
+        guard let candidates = OPENSSL_sk_new_null() else { throw PDFObjectError.limit }
+        defer { OPENSSL_sk_free(candidates) }
+        for list in lists {
+            guard OPENSSL_sk_push(candidates, UnsafeRawPointer(list)) > 0 else { throw PDFObjectError.limit }
         }
         guard let ctx = X509_STORE_CTX_new() else { throw PDFObjectError.limit }
         defer { X509_STORE_CTX_free(ctx) }
@@ -64,6 +76,11 @@ extension GMEnvelope {
         X509_VERIFY_PARAM_set_auth_level(params, 2)
         let hasDelta = lists.contains(where: isDelta)
         var flags = X509_V_FLAG_X509_STRICT
+        if scopes.contains(where: { !$0.isEmpty }) {
+            guard !hasDelta else { throw PDFObjectError.unsupported }
+            X509_STORE_CTX_set0_crls(ctx, candidates)
+            flags |= X509_V_FLAG_EXTENDED_CRL_SUPPORT
+        }
         if !online && !hasDelta { flags |= X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL }
         guard X509_VERIFY_PARAM_set_flags(params, UInt(flags)) == 1, X509_verify_cert(ctx) == 1,
               let chain = X509_STORE_CTX_get0_chain(ctx) else { throw PDFObjectError.protectedDocument }
@@ -83,6 +100,21 @@ extension GMEnvelope {
             }
         }
         return path.map { certificates[$0] }
+    }
+
+    // Recheck only an already authenticated path, with its own anchor and
+    // caller-selected CRL signers. OpenSSL checks delegated paths, distribution
+    // points, certificateIssuer inheritance and combined reason coverage.
+    package static func checkScoped(path: [Data], delegates: [Data], lists: [Data]) throws {
+        func certificate(_ der: Data) throws -> SecCertificate {
+            guard let cert = SecCertificateCreateWithData(nil, der as CFData) else { throw PDFObjectError.invalid }
+            return cert
+        }
+        guard path.count >= 2 else { throw PDFObjectError.invalid }
+        let chain = try path.map(certificate)
+        let actual = try validate(chain[0], intermediates: Array(chain.dropFirst().dropLast()) + delegates.map(certificate),
+                                  anchors: [chain.last!], crls: lists, date: Date(), online: false, rechecking: true)
+        guard actual.map({ SecCertificateCopyData($0) as Data }) == path else { throw PDFObjectError.invalid }
     }
 
     static func parseCRL(_ bytes: Data) throws -> OpaquePointer {

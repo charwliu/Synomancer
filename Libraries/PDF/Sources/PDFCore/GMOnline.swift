@@ -10,19 +10,43 @@ private final class GMNoRedirect: NSObject, URLSessionTaskDelegate {
 }
 
 extension PDFGMEnvelope {
+    /// A full CRL with a critical issuingDistributionPoint. Supply the
+    /// delegated CRL signer only when it differs from the certificate issuer.
+    public struct CRLPartition: Sendable {
+        fileprivate let url: URL
+        fileprivate let signer: Data?
+
+        public init(url: URL, signer: SecCertificate? = nil) {
+            self.url = url
+            self.signer = signer.map { SecCertificateCopyData($0) as Data }
+        }
+    }
+
     /// Only caller-selected endpoints are contacted. If both OCSP and CRLs
     /// are configured, both must succeed for every certificate they cover.
     public struct RevocationSource: Sendable {
         fileprivate let issuer: Data
         fileprivate let ocsp: URL?
-        fileprivate let crl: URL?
+        fileprivate let partitions: [CRLPartition]
+        fileprivate let scoped: Bool
         fileprivate let delta: URL?
 
         public init(issuer: SecCertificate, ocsp: URL? = nil, crl: URL? = nil, deltaCRL: URL? = nil) throws {
             guard ocsp != nil || crl != nil, deltaCRL == nil || crl != nil else {
                 throw PDFUnsupported("revocation source")
             }
-            for url in [ocsp, crl, deltaCRL].compactMap({ $0 }) {
+            try self.init(issuer: issuer, ocsp: ocsp, lists: crl.map { [CRLPartition(url: $0)] } ?? [],
+                          delta: deltaCRL, scoped: false)
+        }
+
+        public init(issuer: SecCertificate, ocsp: URL? = nil, partitions: [CRLPartition]) throws {
+            guard (1...32).contains(partitions.count), Set(partitions.map(\.url)).count == partitions.count
+            else { throw PDFUnsupported("CRL partitions") }
+            try self.init(issuer: issuer, ocsp: ocsp, lists: partitions, delta: nil, scoped: true)
+        }
+
+        private init(issuer: SecCertificate, ocsp: URL?, lists: [CRLPartition], delta: URL?, scoped: Bool) throws {
+            for url in lists.map(\.url) + [ocsp, delta].compactMap({ $0 }) {
                 guard let host = url.host, !host.isEmpty, url.user == nil, url.password == nil, url.fragment == nil,
                       url.scheme == "https" || (url.scheme == "http" && host == "127.0.0.1") else {
                     throw PDFUnsupported("revocation URL")
@@ -30,31 +54,73 @@ extension PDFGMEnvelope {
             }
             self.issuer = SecCertificateCopyData(issuer) as Data
             self.ocsp = ocsp
-            self.crl = crl
-            delta = deltaCRL
+            self.partitions = lists
+            self.scoped = scoped
+            self.delta = delta
+        }
+
+        fileprivate func cacheKey() throws -> Data {
+            // Bind the snapshot to the endpoints and signer pins without
+            // writing URLs or certificates into the cache.
+            var fields = [issuer, Data([scoped ? 1 : 0]), Data((delta?.absoluteString ?? "").utf8)]
+            for part in partitions {
+                fields.append(Data(part.url.absoluteString.utf8))
+                fields.append(part.signer ?? Data())
+            }
+            return try JSONEncoder().encode(fields)
         }
     }
 
     /// Reuse one service for a trust domain. Updates run on demand or in
-    /// a caller-owned cancellable task. No persistent cache.
+    /// a caller-owned cancellable task. Pass a private directory to persist signed CRLs.
     public actor RevocationService {
         private struct Cached {
-            let base: Data
-            let delta: Data?
-            let status: GMEnvelope.CRLStatus
-            let fetched: Date
+            let record: GMCache.Snapshot
+            let statuses: [GMEnvelope.CRLStatus]
+
+            init(_ record: GMCache.Snapshot, source: RevocationSource) throws {
+                guard record.lists.count == source.partitions.count, record.fetched <= Date(),
+                      (record.delta != nil) == (source.delta != nil),
+                      record.lists.reduce(record.delta?.count ?? 0, { $0 + $1.count }) <= 8 << 20
+                else { throw PDFUnsupported("CRL snapshot") }
+                self.record = record
+                statuses = try zip(record.lists, source.partitions).map { list, part in
+                    let status = try GMEnvelope.checkLists(base: list, delta: record.delta, subject: nil,
+                        issuer: part.signer ?? source.issuer, date: record.fetched,
+                        scoped: source.scoped, delegated: part.signer != nil)
+                    guard status.number != nil else { throw PDFUnsupported("missing CRL number") }
+                    return status
+                }
+            }
+
+            func checkProgress(from old: Cached?) throws {
+                guard let old else { return }
+                for i in statuses.indices {
+                    let prior = old.statuses[i], current = statuses[i]
+                    guard prior.scope == current.scope, let previous = prior.number, let next = current.number,
+                          let oldBase = prior.baseNumber, let newBase = current.baseNumber,
+                          newBase >= oldBase, next >= previous,
+                          newBase != oldBase || record.lists[i] == old.record.lists[i],
+                          next != previous || record.delta == old.record.delta else {
+                        throw PDFUnsupported("CRL rollback or scope change")
+                    }
+                }
+            }
         }
 
+        private let disk: GMCache?
         private let sources: [Data: RevocationSource]
         private let interval: TimeInterval
         private let session: URLSession
         private var cache = [Data: Cached]()
         private var invalid = Set<Data>()
 
-        public init(sources: [RevocationSource], refreshInterval: TimeInterval = 3600) throws {
+        public init(sources: [RevocationSource], refreshInterval: TimeInterval = 3600,
+                    cacheDirectory: URL? = nil) throws {
             guard (1...32).contains(sources.count), (0...86400).contains(refreshInterval),
                   Set(sources.map(\.issuer)).count == sources.count else { throw PDFUnsupported("revocation policy") }
             self.sources = Dictionary(uniqueKeysWithValues: sources.map { ($0.issuer, $0) })
+            disk = try cacheDirectory.map(GMCache.init)
             interval = refreshInterval
             let config = URLSessionConfiguration.ephemeral
             config.httpShouldSetCookies = false
@@ -91,31 +157,47 @@ extension PDFGMEnvelope {
             return data
         }
 
-        private func update(_ source: RevocationSource, url: URL, force: Bool) async throws {
+        private func update(_ source: RevocationSource, force: Bool) async throws {
             let issuer = source.issuer
-            let now = Date()
-            if !force, !invalid.contains(issuer), let prior = cache[issuer], now >= prior.fetched,
-               now.timeIntervalSince(prior.fetched) < interval, prior.status.expires.timeIntervalSince(now) > 60 {
-                return
-            }
+            let key = try source.cacheKey()
             var accepted = false
             defer { if !accepted { invalid.insert(issuer) } }
-            let base = try await fetch(url)
-            var delta: Data?
-            if let endpoint = source.delta { delta = try await fetch(endpoint) }
-            guard base.count + (delta?.count ?? 0) <= 8 << 20 else { throw PDFUnsupported("CRL size") }
-            let status = try GMEnvelope.checkLists(base: base, delta: delta, subject: nil, issuer: issuer)
-            if let old = cache[issuer] {
-                guard let previous = old.status.number, let next = status.number,
-                      let oldBase = old.status.baseNumber, let newBase = status.baseNumber,
-                      newBase >= oldBase, next >= previous,
-                      newBase != oldBase || base == old.base,
-                      next != previous || delta == old.delta else { throw PDFUnsupported("CRL rollback") }
+            if let disk, let saved = try disk.transaction(key, { $0 }) {
+                let prior = try Cached(saved, source: source)
+                try prior.checkProgress(from: cache[issuer])
+                cache[issuer] = prior
+                if saved.invalid { invalid.insert(issuer) }
             }
-            guard status.number != nil else { throw PDFUnsupported("missing CRL number") }
-            cache[issuer] = Cached(base: base, delta: delta, status: status, fetched: Date())
-            invalid.remove(issuer)
-            accepted = true
+            let now = Date()
+            if !force, !invalid.contains(issuer), let prior = cache[issuer], now >= prior.record.fetched,
+               now.timeIntervalSince(prior.record.fetched) < interval,
+               prior.statuses.allSatisfy({ $0.expires.timeIntervalSince(now) > 60 }) {
+                accepted = true
+                return
+            }
+            do {
+                var lists = [Data](), budget = 8 << 20
+                for part in source.partitions {
+                    let data = try await fetch(part.url)
+                    budget -= data.count
+                    guard budget >= 0 else { throw PDFUnsupported("CRL size") }
+                    lists.append(data)
+                }
+                var delta: Data?
+                if let endpoint = source.delta { delta = try await fetch(endpoint) }
+                let fresh = try Cached(.init(lists: lists, delta: delta, fetched: Date()), source: source)
+                try fresh.checkProgress(from: cache[issuer])
+                try disk?.transaction(key) { saved in
+                    try fresh.checkProgress(from: saved.map { try Cached($0, source: source) })
+                    saved = fresh.record
+                }
+                cache[issuer] = fresh
+                invalid.remove(issuer)
+                accepted = true
+            } catch {
+                try disk?.transaction(key) { $0?.invalid = true }
+                throw error
+            }
         }
 
         /// Refresh configured lists now. Failed sources cannot serve their previous snapshot.
@@ -123,8 +205,8 @@ extension PDFGMEnvelope {
             var failure: Error?
             for source in sources.values {
                 try Task.checkCancellation()
-                guard let url = source.crl else { continue }
-                do { try await update(source, url: url, force: true) }
+                guard !source.partitions.isEmpty else { continue }
+                do { try await update(source, force: true) }
                 catch { failure = error }
             }
             if let failure { throw failure }
@@ -133,11 +215,11 @@ extension PDFGMEnvelope {
         /// Run in a task owned by the caller. Cancellation stops polling.
         /// OCSP is always queried with a fresh nonce at verification time.
         public func runAutomaticUpdates() async {
-            guard sources.values.contains(where: { $0.crl != nil }) else { return }
+            guard sources.values.contains(where: { !$0.partitions.isEmpty }) else { return }
             while !Task.isCancelled {
                 do { try await refresh() }
                 catch { if Task.isCancelled { return } }
-                let remaining = cache.values.map { $0.status.expires.timeIntervalSinceNow }.min() ?? interval
+                let remaining = cache.values.flatMap(\.statuses).map { $0.expires.timeIntervalSinceNow }.min() ?? interval
                 let delay = max(1, min(interval, remaining > 60 ? remaining - 60 : 60))
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             }
@@ -159,8 +241,8 @@ extension PDFGMEnvelope {
                         let reply = try await fetch(url, request: request)
                         responses.append((request, reply, chain))
                     }
-                    if let url = source.crl, updated.insert(issuer).inserted {
-                        try await update(source, url: url, force: false)
+                    if !source.partitions.isEmpty, updated.insert(issuer).inserted {
+                        try await update(source, force: false)
                     }
                 }
             }
@@ -171,10 +253,23 @@ extension PDFGMEnvelope {
                 try GMEnvelope.verifyOCSP(request: request, response: reply, path: chain)
             }
             for path in checked where updated.contains(path[1]) {
-                guard !invalid.contains(path[1]), let entry = cache[path[1]],
-                      try !GMEnvelope.checkLists(base: entry.base, delta: entry.delta,
-                                                 subject: path[0], issuer: path[1]).revoked
-                else { throw PDFUnsupported("revoked or unavailable certificate") }
+                guard !invalid.contains(path[1]), let entry = cache[path[1]]?.record else {
+                    throw PDFUnsupported("unavailable certificate status")
+                }
+                if sources[path[1]]?.scoped == true {
+                    var delegates = Set<Data>(), lists = [Data]()
+                    for issuer in path.dropFirst() {
+                        guard let source = sources[issuer], !source.partitions.isEmpty,
+                              let group = cache[issuer]?.record, group.delta == nil, !invalid.contains(issuer)
+                        else { throw PDFUnsupported("incomplete CRL path") }
+                        delegates.formUnion(source.partitions.compactMap(\.signer))
+                        lists += group.lists
+                    }
+                    try GMEnvelope.checkScoped(path: path, delegates: Array(delegates), lists: lists)
+                } else if try GMEnvelope.checkLists(base: entry.lists[0], delta: entry.delta,
+                                                    subject: path[0], issuer: path[1]).revoked {
+                    throw PDFUnsupported("revoked certificate")
+                }
             }
         }
     }

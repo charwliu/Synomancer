@@ -346,6 +346,87 @@ authorityKeyIdentifier = keyid:always
     crl("root", "revoked-issuer")
 
 
+def scoped_fixtures(directory):
+    from asn1crypto import crl
+
+    def cert(label):
+        return asn1.Certificate.load((directory / (label + ".cer")).read_bytes())
+
+    def sign(record, field, key, name):
+        sig = subprocess.check_output([OPENSSL, "dgst", "-sm3", "-sign", key + ".pem"],
+                                      cwd=directory, input=record[field].dump())
+        record["signature_value" if field == "tbs_certificate" else "signature"] = sig
+        (directory / name).write_bytes(record.dump())
+
+    delegate = cert("second")
+    body = delegate["tbs_certificate"]
+    body["subject"] = asn1.Name.build({"common_name": "GM CRL signer"})
+    body["serial_number"] = 6000
+    for ext in body["extensions"]:
+        if ext["extn_id"].native == "key_usage":
+            ext["extn_value"] = asn1.KeyUsage({"crl_sign"})
+
+    owner = cert("issuer").subject
+    other = cert("root").subject
+
+    def names(dn):
+        return asn1.GeneralNames([asn1.GeneralName(name="directory_name", value=dn)])
+
+    def point(name):
+        return asn1.DistributionPointName(name="full_name", value=asn1.GeneralNames([
+            asn1.GeneralName(name="uniform_resource_identifier", value="https://ca.invalid/" + name)]))
+
+    body["extensions"].append(asn1.Extension({
+        "extn_id": "crl_distribution_points", "extn_value": asn1.CRLDistributionPoints([
+            {"distribution_point": point("delegate")}])}))
+    sign(delegate, "tbs_certificate", "issuer", "delegate.cer")
+    for label in ("indirect", "partition"):
+        leaf = cert("first")
+        dp = {"distribution_point": point(label)}
+        if label == "indirect":
+            dp["crl_issuer"] = names(delegate.subject)
+        leaf["tbs_certificate"]["extensions"].append(asn1.Extension({
+            "extn_id": "crl_distribution_points", "extn_value": asn1.CRLDistributionPoints([dp])}))
+        sign(leaf, "tbs_certificate", "issuer", label + ".cer")
+
+    def issue(label, scope, indirect=False, reasons=None, entries=None):
+        obj = crl.CertificateList.load((directory / "issuer.crl").read_bytes())
+        tbs = obj["tbs_cert_list"]
+        idp = {"distribution_point": point(scope), "indirect_crl": indirect, "only_contains_user_certs": True}
+        if reasons:
+            idp["only_some_reasons"] = reasons
+        if indirect:
+            tbs["issuer"] = delegate.subject
+            for ext in tbs["crl_extensions"]:
+                if ext["extn_id"].native == "authority_key_identifier":
+                    ext["extn_value"] = asn1.AuthorityKeyIdentifier({"key_identifier": delegate.key_identifier})
+        tbs["crl_extensions"].append(crl.TBSCertListExtension({
+            "extn_id": "issuing_distribution_point", "critical": True,
+            "extn_value": crl.IssuingDistributionPoint(idp)}))
+        if entries:
+            revoked = crl.RevokedCertificates()
+            for serial, dn in entries:
+                entry = crl.RevokedCertificate({"user_certificate": serial, "revocation_date": tbs["this_update"]})
+                if dn:
+                    entry["crl_entry_extensions"] = crl.CRLEntryExtensions([crl.CRLEntryExtension({
+                        "extn_id": "certificate_issuer", "critical": True, "extn_value": names(dn)})])
+                revoked.append(entry)
+            tbs["revoked_certificates"] = revoked
+        sign(obj, "tbs_cert_list", "t" if indirect else "issuer", label + ".crl")
+
+    serial = cert("first").serial_number
+    issue("indirect", "indirect", True, entries=[(serial, other)])
+    issue("inherited", "indirect", True, entries=[(serial - 1, owner), (serial, None)])
+    issue("wrongpoint", "other", True)
+    issue("part1", "partition", reasons={"key_compromise"})
+    issue("part2", "partition", reasons=set(asn1.ReasonFlags._map.values()) - {"unused", "key_compromise"})
+    issue("fullpoint", "partition")
+    issue("conflict", "partition", entries=[(serial, None)])
+    issue("delegate", "delegate")
+    issue("blocked", "delegate", entries=[(6000, None)])
+    issue("partbad", "partition", reasons={"key_compromise"}, entries=[(serial, None)])
+
+
 def online_checks(directory, command):
     """Serve only synthetic signed CRLs and OCSP replies to the local test client."""
     counts = {}
@@ -366,7 +447,11 @@ def online_checks(directory, command):
         def do_GET(self):
             counts[self.path] = counts.get(self.path, 0) + 1
             name = {"/root": "root", "/issuer": "issuer", "/delta": "delta", "/cached": "issuer",
-                    "/revoked": "delta-revoked", "/rollback": "updated", "/refresh": "issuer", "/scheduled": "issuer"}.get(self.path)
+                    "/revoked": "delta-revoked", "/rollback": "updated", "/refresh": "issuer", "/scheduled": "issuer",
+                    "/persist": "updated"}.get(self.path)
+            if self.path in {"/indirect", "/inherited", "/delegate", "/wrongpoint", "/blocked",
+                             "/part1", "/part2", "/partbad", "/fullpoint", "/conflict"}:
+                name = self.path[1:]
             if self.path == "/redirect":
                 self.send_response(302)
                 self.send_header("Location", "/issuer")
@@ -375,7 +460,7 @@ def online_checks(directory, command):
             if not name or (self.path == "/refresh" and counts[self.path] > 1):
                 self.send_error(503)
                 return
-            if self.path == "/rollback" and counts[self.path] > 1:
+            if self.path in {"/rollback", "/persist"} and counts[self.path] > 1:
                 name = "issuer"
             if self.path == "/scheduled" and counts[self.path] > 1:
                 name = "revoked"
@@ -414,11 +499,14 @@ def online_checks(directory, command):
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            subprocess.run(command, check=True, env={**os.environ, "PDF_OCSP_TEST": str(server.server_port)})
+            env = {**os.environ, "PDF_OCSP_TEST": str(server.server_port)}
+            subprocess.run(command, check=True, env=env)
+            subprocess.run([*command[:2], "--reopen"], check=True, env=env)
         finally:
             server.shutdown()
             thread.join()
     assert not errors, errors
+    assert counts["/persist"] == 3 and counts["/part2"] == 2
     assert counts["/scheduled"] >= 2
     assert counts["/cached"] == 1 and counts["/refresh"] == counts["/rollback"] == 2
 
@@ -510,6 +598,7 @@ def main():
         curves = [certificate(directory, label) for label in ("e", "f", "g")]
         x, y, _, _ = extended_certificates(directory)
         gm_chain(directory)
+        scoped_fixtures(directory)
         (directory / "external-gm.der").write_bytes(gm_fixture(directory, source.read_bytes()))
         inputs = dict.fromkeys(["pw", "pw4", "ef", "pub", "aes128", "oaep", "limited",
                                 "mac", "standardmac", "multi", "named", "s3", "s4", "ec", "curves"], source)

@@ -276,8 +276,87 @@ import Security
         }
     }
 
+    @MainActor static func scoped(_ directory: URL, reopen: Bool, book: Data? = nil) async throws {
+        typealias GM = PDFGMEnvelope
+        func read(_ name: String) throws -> Data { try Data(contentsOf: directory.appendingPathComponent(name)) }
+        func cert(_ name: String) throws -> SecCertificate {
+            SecCertificateCreateWithData(nil, try read(name + ".cer") as CFData)!
+        }
+        let port = Int(ProcessInfo.processInfo.environment["PDF_OCSP_TEST"]!)!
+        func url(_ name: String) -> URL { URL(string: "http://127.0.0.1:\(port)/" + name)! }
+        let root = try cert("root"), issuer = try cert("issuer"), delegate = try cert("delegate")
+        let ca = try GM.RevocationSource(issuer: root, crl: url("root"))
+        let folder = directory.appendingPathComponent("crl-cache")
+        func persistent() throws -> GM.RevocationService {
+            try .init(sources: [ca, .init(issuer: issuer, crl: url("persist"))], cacheDirectory: folder)
+        }
+        let signed = try read("swift-multi.der")
+        let pins = try [cert("first"), cert("second")]
+        let service = try persistent()
+        _ = try await GM.verify(signed, signers: pins, anchors: [root], revocation: service)
+        if reopen {
+            // Only the first request gets the newest CRL. Reopening should
+            // make no request until refresh, then persist the failed state.
+            do { try await service.refresh(); fatalError("accepted stale CRL") } catch {}
+            let stale = try? await GM.verify(signed, signers: pins, anchors: [root], revocation: persistent())
+            precondition(stale == nil)
+            for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                where file.pathExtension == "crls" {
+                var bytes = try Data(contentsOf: file)
+                bytes[50] ^= 1
+                try bytes.write(to: file)
+            }
+            let damaged = try? await GM.verify(signed, signers: pins, anchors: [root], revocation: persistent())
+            precondition(damaged == nil)
+            print("Verified cross-process CRL reuse, rollback and cache corruption rejection")
+            return
+        }
+
+        for (label, names, valid) in [
+            ("partition", ["part1", "part2"], true), ("partition", ["part1"], false),
+            ("partition", ["partbad", "part2"], false), ("partition", ["fullpoint", "conflict"], false),
+            ("indirect", ["indirect", "delegate"], true), ("indirect", ["indirect"], false),
+            ("indirect", ["inherited", "delegate"], false), ("indirect", ["wrongpoint", "delegate"], false),
+            ("indirect", ["indirect", "blocked"], false)
+        ] {
+            if book != nil && !valid { continue }
+            let leaf = try cert(label)
+            let signer = PDFSM2Signer(certificate: leaf, privateKeyPKCS8: try read("s.der"))!
+            let payload = book ?? Data(label.utf8)
+            let lists = try (["root"] + names).map { try read($0 + ".crl") }
+            let message = try GM.sign(payload, options: .init(signers: [.init(signer)],
+                certificates: [issuer, delegate], crls: lists))
+            let offline = try? GM.verify(message, policy: .trusted(signers: [leaf], anchors: [root]))
+            precondition((offline?.data == payload) == valid, "offline \(names)")
+            let parts = names.enumerated().map { index, name in
+                GM.CRLPartition(url: url(name), signer: label == "indirect" && index == 0 ? delegate : nil)
+            }
+            if valid && book == nil {
+                let duplicate = try? GM.RevocationSource(issuer: issuer, partitions: parts + parts)
+                precondition(duplicate == nil)
+                let mixed = GM.VerificationPolicy.trusted(signers: [leaf], anchors: [root],
+                                                          crls: lists + [try read("delta.crl")])
+                precondition((try? GM.verify(message, policy: mixed)) == nil)
+                if label == "indirect" {
+                    let missingDelegate = try GM.sign(payload, options: .init(signers: [.init(signer)],
+                        certificates: [issuer], crls: lists))
+                    precondition((try? GM.verify(missingDelegate, policy: .trusted(signers: [leaf], anchors: [root]))) == nil)
+                }
+            }
+            let source = try GM.RevocationSource(issuer: issuer, partitions: parts)
+            let online = try GM.RevocationService(sources: [ca, source], cacheDirectory: valid ? folder : nil)
+            let result = try? await GM.verify(message, signers: [leaf], anchors: [root], revocation: online)
+            precondition((result?.data == payload) == valid, "online \(names)")
+        }
+        if book == nil { print("Verified indirect CRLs, delegated signer revocation, issuer inheritance and reason partitions") }
+    }
+
     @MainActor static func main() async throws {
         let dir = URL(fileURLWithPath: CommandLine.arguments[1])
+        if CommandLine.arguments.last == "--reopen" {
+            try await scoped(dir, reopen: true)
+            return
+        }
         func read(_ name: String) throws -> Data { try Data(contentsOf: dir.appendingPathComponent(name)) }
         func credential(_ name: String) throws -> (SecCertificate, SecKey) {
             let cert = SecCertificateCreateWithData(nil, try read(name + ".cer") as CFData)!
@@ -346,6 +425,7 @@ import Security
         try checkContainers(original, directory: dir, signer: signer, certificate: cert,
                             recipient: second, receiver: other, sender: identity)
         let chain = try Chain(directory: dir, bytes: original, recipient: second, receiver: other)
+        try await scoped(dir, reopen: false)
         let online = try await Online(directory: dir, receiver: other, bytes: original)
         let external = try PDFGMEnvelope.open(read("external-gm.der"), with: identity)
         precondition(external == original)
@@ -564,6 +644,8 @@ import Security
                 precondition(reopenedGM.unlock(withRecipientIdentities: [identity]) && reopenedGM.pageCount == doc.pageCount)
                 let signedBook = reopenedGM.dataRepresentation(options: [sign: signer])!
                 precondition(PDFSM2Signer.verify(signedBook, certificate: cert))
+                try await scoped(dir, reopen: false, book: signedBook)
+                print("Verified persisted indirect and partitioned CRLs", name, doc.pageCount)
                 let signedContainer = try PDFGMEnvelope.sign(signedBook, options: chain.options)
                 let verified = try PDFGMEnvelope.verify(signedContainer, policy: chain.policy).data
                 precondition(verified == signedBook)
