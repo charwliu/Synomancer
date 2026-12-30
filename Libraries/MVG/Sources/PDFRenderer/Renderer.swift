@@ -604,13 +604,20 @@ extension PDFMetalDocument {
         }
     }
 
+    // AppKit's CTM can omit the backing scale and flip. Size the Metal raster
+    // and place it back using the same device transform, including for clips.
+    static func bitmapViewport(_ bounds: CGRect, in context: CGContext) throws
+        -> (transform: CGAffineTransform, frame: CGRect) {
+        let transform = context.userSpaceToDeviceSpaceTransform
+        guard transform.a * transform.d != transform.b * transform.c else { throw PDFUnsupported("page transform") }
+        return (transform, bounds.applying(transform).integral)
+    }
+
     private static func drawBitmap(_ page: CGPDFPage, box: CGPDFBox, annotations: AnnotationMode,
                                    in context: CGContext, opaque: Bool) throws {
         try Task.checkCancellation()
         let geometry = try PageGeometry(page, box: box)
-        let transform = context.ctm
-        let frame = geometry.userBounds.applying(transform).integral
-        guard transform.a * transform.d != transform.b * transform.c else { throw PDFUnsupported("page transform") }
+        let (transform, frame) = try bitmapViewport(geometry.userBounds, in: context)
         context.saveGState()
         defer { context.restoreGState() }
         context.concatenate(transform.inverted())

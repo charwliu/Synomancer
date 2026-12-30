@@ -1,3 +1,6 @@
+#if os(macOS)
+import AppKit
+#endif
 import CoreGraphics
 import XCTest
 @testable import PDFRenderer
@@ -5,6 +8,40 @@ import XCTest
 @_spi(PDFRendering) import PDFCore
 
 final class ViewerCompatibilityTests: XCTestCase {
+    #if os(macOS)
+    @MainActor func testPageViewportUsesBackingPixelsAt150Percent() async throws {
+        final class Probe: NSView {
+            override var isFlipped: Bool { true }
+            var viewport: (transform: CGAffineTransform, frame: CGRect)?
+            override func draw(_ dirtyRect: CGRect) {
+                guard let context = NSGraphicsContext.current?.cgContext else { return }
+                context.translateBy(x: 12, y: 180)
+                context.scaleBy(x: 1.5, y: -1.5)
+                viewport = try? PDFMetalDocument.bitmapViewport(
+                    CGRect(x: 0, y: 0, width: 100, height: 80), in: context)
+            }
+        }
+        _ = NSApplication.shared
+        let view = Probe(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+        let window = NSWindow(contentRect: view.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = view
+        window.alphaValue = 0
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        window.display()
+        // Layer-backed views can defer drawing until the next AppKit update.
+        let deadline = ContinuousClock.now + .seconds(2)
+        while view.viewport == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let viewport = try XCTUnwrap(view.viewport)
+        let scale = window.backingScaleFactor
+        XCTAssertEqual(viewport.frame.size, CGSize(width: 150 * scale, height: 120 * scale))
+        XCTAssertEqual(viewport.transform.a, 1.5 * scale)
+        XCTAssertEqual(viewport.transform.d, 1.5 * scale)
+    }
+    #endif
+
     private final class SuppressedCircle: PDFAnnotation {
         override func draw(with box: PDFDisplayBox, in context: CGContext) {}
     }
@@ -156,7 +193,11 @@ final class ViewerCompatibilityTests: XCTestCase {
 
     func testMetalCoverAndOCRRespectClipAndRotation() async throws {
         for angle in [0, 90, 180, 270] {
-            let data = fixture("1 0 0 rg 12 20 9 14 re f 0 0 1 rg 46 24 20 35 re f", rotation: angle)
+            // At 150% on a 2x display each of these image columns spans one pixel.
+            let data = fixture("""
+                1 0 0 rg 12 20 9 14 re f 0 0 1 rg 46 24 20 35 re f
+                q 8 0 0 8 32 36 cm BI /W 24 /H 1 /CS /G /BPC 8 /F /AHx ID \(String(repeating: "00FF", count: 12))> EI Q
+                """, rotation: angle)
             let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
             let page = try XCTUnwrap(doc.page(at: 1))
             let size = try PageGeometry(page).size
@@ -176,6 +217,11 @@ final class ViewerCompatibilityTests: XCTestCase {
                 XCTAssertTrue(stride(from: 3, to: transparent.count, by: 4).contains { transparent[$0] == 255 })
                 try PDFMetalDocument.drawBody(page, in: context)
                 let actual = Data(bytes: context.data!, count: width * height * 4)
+                if angle == 0 {
+                    let row = (height / 2) * width * 4
+                    let samples = (72..<96).map { actual[row + $0 * 4] }
+                    XCTAssertEqual(samples, (0..<24).map { $0.isMultiple(of: 2) ? UInt8(0) : 255 })
+                }
                 var expected = Data(count: actual.count)
                 for y in Int(bounds.height - rect.maxY)..<Int(bounds.height - rect.minY) {
                     let span = (y * width + Int(rect.minX)) * 4..<(y * width + Int(rect.maxX)) * 4
