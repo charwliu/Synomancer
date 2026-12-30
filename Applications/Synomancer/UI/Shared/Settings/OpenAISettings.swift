@@ -3,6 +3,7 @@ import SwiftUI
 struct OpenAISettings: View {
     var refreshModels: () -> Void
     @Bindable var state: OpenAISettingsState
+    @Binding var modelList: OpenAIModelList?
     @State private var selectedID: String?
     @State private var status = ""
 
@@ -35,7 +36,10 @@ struct OpenAISettings: View {
                 }
             }.disabled(state.loadError != nil)
             if let selected {
-                OpenAIServiceEditor(state: state, editor: selected) { applyChanges(to: selected.id) }
+                OpenAIServiceEditor(editor: selected, present: { list in
+                    guard self.selected === selected else { return }
+                    modelList = list
+                }, applyChanges: { applyChanges(to: selected.id) })
                     .id(selected.id)
             }
             if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
@@ -57,13 +61,11 @@ struct OpenAISettings: View {
 }
 
 private struct OpenAIServiceEditor: View {
-    @Bindable var state: OpenAISettingsState
     @Bindable var editor: OpenAIServiceSettingsState
+    let present: (OpenAIModelList) -> Void
     let applyChanges: () -> Void
     @State private var status = ""
     @State private var fetching = false
-    @State private var availableIDs: [String] = []
-    @State private var showModels = false
     @FocusState private var focusedField: Field?
 
     private enum Field: Hashable {
@@ -122,25 +124,6 @@ private struct OpenAIServiceEditor: View {
             if previous != nil { applyChanges() }
         }
         .onDisappear(perform: applyChanges)
-        .sheet(isPresented: $showModels) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(editor.profile.name + " Models").font(.headline)
-                Text("Select text models supported by this service and API mode.").font(.caption)
-                ScrollView {
-                    LazyVStack(alignment: .leading) {
-                        ForEach(availableIDs, id: \.self) { id in
-                            Toggle(id, isOn: Binding(get: { editor.profile.modelIDs.contains(id) }, set: { selected in
-                                var ids = Set(editor.profile.modelIDs)
-                                if selected { ids.insert(id) } else { ids.remove(id) }
-                                editor.profile.models = ids.sorted().joined(separator: "\n")
-                                applyChanges()
-                            }))
-                        }
-                    }
-                }
-                Button("Done") { showModels = false }
-            }.padding().frame(minWidth: 400, minHeight: 400)
-        }
     }
 
     private func applying(_ binding: Binding<Bool>) -> Binding<Bool> {
@@ -159,12 +142,46 @@ private struct OpenAIServiceEditor: View {
                 let configuration = try OpenAIConfiguration.transport(apiKey: editor.apiKey, baseURL: editor.profile.baseURL,
                     useResponses: editor.profile.useResponses, sendTemperature: editor.profile.sendTemperature)
                 let ids = try await OpenAIChatService.shared.models(configuration: configuration)
-                guard state.services.contains(where: { $0.id == editor.id }),
+                guard editor.profile.enabled,
                       (try? OpenAIConfiguration.normalizedBaseURL(editor.profile.baseURL)) == configuration.baseURL else { return }
-                availableIDs = ids
-                showModels = true
+                present(OpenAIModelList(editor: editor, availableIDs: ids, applyChanges: applyChanges))
                 status = ""
             } catch { status = error.localizedDescription }
         }
+    }
+}
+
+struct OpenAIModelList: Identifiable {
+    let id = UUID()
+    let editor: OpenAIServiceSettingsState
+    let availableIDs: [String]
+    let applyChanges: () -> Void
+}
+
+struct OpenAIModelListView: View {
+    let list: OpenAIModelList
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(list.editor.profile.name + " Models").font(.headline)
+            Text("Select text models supported by this service and API mode.").font(.caption)
+            ScrollView {
+                LazyVStack(alignment: .leading) {
+                    ForEach(list.availableIDs, id: \.self) { id in
+                        Toggle(id, isOn: Binding(get: { list.editor.profile.modelIDs.contains(id) }, set: { selected in
+                            var ids = Set(list.editor.profile.modelIDs)
+                            if selected { ids.insert(id) } else { ids.remove(id) }
+                            list.editor.profile.models = ids.sorted().joined(separator: "\n")
+                            list.applyChanges()
+                        }))
+                    }
+                }
+            }
+            Button("Done") { dismiss() }
+        }.padding()
+        #if os(macOS)
+        .frame(minWidth: 400, minHeight: 400)
+        #endif
     }
 }

@@ -32,6 +32,7 @@ struct SettingsView: View {
     private let interfaceLanguage = AppInterfaceLanguageSettings.shared
     @State private var deleteConversationsDialog = false
     
+    @State private var modelList: OpenAIModelList?
     @State private var selectedTab = SettingsTab.general
     #if os(iOS)
     @State private var editingVoice: VoiceCloneReference.SavedVoice?
@@ -121,7 +122,7 @@ struct SettingsView: View {
 
     private var modelSettings: some View {
         Form {
-            OpenAISettings(refreshModels: refreshModels, state: openAISettings)
+            OpenAISettings(refreshModels: refreshModels, state: openAISettings, modelList: $modelList)
             #if os(macOS)
             HuggingFaceSettings(onDownloadComplete: refreshModels)
             Section("Chat Models") {
@@ -168,7 +169,10 @@ struct SettingsView: View {
                 TextEditor(text: $systemPrompt).font(.system(size: 13))
                     .frame(minHeight: 120).multilineTextAlignment(.leading)
             }
-        }.formStyle(.grouped)
+        }
+        .formStyle(.grouped)
+        // A Group inside a Form distributes its sheet modifier to the individual rows.
+        .sheet(item: $modelList) { OpenAIModelListView(list: $0) }
     }
 
     private var speechSettings: some View {
