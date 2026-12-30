@@ -14385,6 +14385,24 @@ struct ReaderLibraryTests {
         }
     }
 
+    // PDFCore rejects encryption options on export. Protect the actual saved
+    // bytes externally so rotation, annotation flags and appearances survive.
+    private static func encryptFixture(_ bytes: Data, to output: URL, lowResolutionPrintOnly: Bool = false) throws {
+        let input = output.deletingLastPathComponent().appending(path: UUID().uuidString + ".pdf")
+        try bytes.write(to: input)
+        defer { try? FileManager.default.removeItem(at: input) }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        let permissions = lowResolutionPrintOnly ? ["--print=low", "--modify=none", "--extract=n"] : []
+        process.arguments = ["qpdf", "--encrypt", "fixture-user", "fixture-owner", "256"]
+            + permissions + ["--", input.path, output.path]
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0, PDFDocument(url: output)?.isLocked == true else {
+            throw ReaderFailure.storage("Could not create a protected PDF test fixture with qpdf.")
+        }
+    }
+
     @MainActor
     private static func checkPrinting(original: URL, book: ReaderBook, in directory: URL) async throws {
         let sourceBytes = try Data(contentsOf: original)
@@ -14509,10 +14527,7 @@ struct ReaderLibraryTests {
         let vectorJob = try ReaderPDFPrintJob(title: book.title)
         try await vectorJob.prepare(draft)
         let rotatedURL = directory.appending(path: "Cropped and Rotated Printing.pdf")
-        precondition(draft.write(to: rotatedURL, withOptions: [
-            .ownerPasswordOption: "fixture-owner", .userPasswordOption: "fixture-user",
-            .accessPermissionsOption: NSNumber(value: CGPDFAccessPermissions.allowsLowQualityPrinting.rawValue),
-        ]))
+        try encryptFixture(draft.serialized(), to: rotatedURL, lowResolutionPrintOnly: true)
         let rotatedOriginal = try Data(contentsOf: rotatedURL)
         let rotated = PDFDocument(url: rotatedURL)!
         precondition(rotated.isLocked && rotated.unlock(withPassword: "fixture-user")
@@ -42722,9 +42737,7 @@ struct ReaderLibraryTests {
             preconditionFailure("Already registered file would steal another location")
         } catch ReaderFailure.storage {}
         let locked = root.appending(path: "Protected.pdf")
-        guard PDFDocument(data: oldBytes)!.write(to: locked, withOptions: [
-            .ownerPasswordOption: "fixture-owner", .userPasswordOption: "fixture-user"
-        ]) else { fatalError() }
+        try encryptFixture(oldBytes, to: locked)
         try Data(contentsOf: locked).write(to: recovered, options: .atomic)
         let protected = try await reopened.previewChangedBook(duplicate, revision: false)
         precondition(protected.candidate.requiresPassword && protected.candidate.coverPreview == nil && protected.pages == nil)
@@ -45094,9 +45107,7 @@ extension ReaderLibraryTests {
         let pdf = try makeSourcePDF(in: root, "book.pdf", text: "Only metadata")
         let book = try await library.importBook(from: pdf)
         let locked = root.appending(path: "encrypted.pdf")
-        guard PDFDocument(url: pdf)!.write(to: locked, withOptions: [
-            .ownerPasswordOption: "fixture-owner", .userPasswordOption: "fixture-user"
-        ]) else { fatalError() }
+        try encryptFixture(Data(contentsOf: pdf), to: locked)
         let disguised = root.appending(path: "restricted.bin")
         try fm.moveItem(at: locked, to: disguised)
         let stale = "[old](attachments/\(records[0].id.uuidString)/old.txt)"
@@ -45224,9 +45235,7 @@ extension ReaderLibraryTests {
         let third = try await library.importBook(from: makeSourcePDF(in: root, "third.pdf", text: "Third"))
         let absent = try await library.importBook(from: makeSourcePDF(in: root, "missing.pdf", text: "Missing"))
         let lockedURL = root.appending(path: "encrypted.pdf")
-        guard PDFDocument(url: source)!.write(to: lockedURL, withOptions: [
-            .ownerPasswordOption: "fixture-owner", .userPasswordOption: "fixture-user"
-        ]) else { fatalError() }
+        try encryptFixture(Data(contentsOf: source), to: lockedURL)
         let locked = try await library.importBook(from: lockedURL)
         let group = try await library.addCollection(name: "研究资料")
         let empty = try await library.addCollection(name: "空收藏")
@@ -45304,9 +45313,7 @@ extension ReaderLibraryTests {
         let doc = ReaderSearchDocument(bookID: book.id, fingerprint: book.id, format: .pdf)
         try await library.indexSearchUnit(0, passages: ["北区耗时增加 10%"], in: doc)
         let encrypted = root.appending(path: "locked.pdf")
-        guard PDFDocument(url: original)!.write(to: encrypted, withOptions: [
-            .ownerPasswordOption: "fixture-owner", .userPasswordOption: "fixture-user"
-        ]) else { fatalError() }
+        try encryptFixture(Data(contentsOf: original), to: encrypted)
         let locked = try await library.importBook(from: encrypted)
         let catalog = try await library.knowledgeCatalog(scope: scope)
         precondition(!catalog.1.contains { $0.id == .note(secret) || $0.id == .book(locked.id, 0) })
