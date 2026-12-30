@@ -6770,6 +6770,67 @@ final class ProgramTests: XCTestCase {
         XCTAssertNil(item.page)
     }
 
+    @MainActor func testFreeTextDefaultStyleDictionaryRoundTrip() throws {
+        let doc = try XCTUnwrap(PDFDocument(data: fixture("")))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        let key = PDFAnnotationKey(rawValue: "/DS")
+        let box = CGRect(x: 12, y: 20, width: 72, height: 30)
+        let text = PDFAnnotation(bounds: box, forType: .freeText, withProperties: nil)
+        text.contents = "Comment"
+        text.font = PDFAnnotationFont(name: "Helvetica", size: 10)
+        let css = "font-family: '宋体'; font-size: 10pt"
+        XCTAssertFalse(PDFAnnotation(bounds: box, forType: .text).setValue(css, forAnnotationKey: key))
+        XCTAssertTrue(text.setValue(css, forAnnotationKey: key))
+        XCTAssertFalse(text.setValue(String(repeating: "a", count: 4096), forAnnotationKey: key))
+        XCTAssertEqual(text.annotationKeyValues["/DS"] as? String, css)
+        page.addAnnotation(text)
+        let bytes = try doc.serialized()
+        let loaded = try XCTUnwrap(PDFDocument(data: bytes))
+        let mark = try XCTUnwrap(loaded.page(at: 0)?.annotations.first)
+        let identifier = try XCTUnwrap(mark.value(forAnnotationKey: .name) as? String)
+        XCTAssertEqual(mark.value(forAnnotationKey: key) as? String, css)
+        XCTAssertTrue(mark.setValue(css, forAnnotationKey: key))
+        XCTAssertEqual(try loaded.serialized(), bytes)
+        let next = "font-size: 11pt"
+        XCTAssertTrue(mark.setValue(next, forAnnotationKey: key))
+        let metadata = try loaded.serialized()
+        XCTAssertFalse(String(decoding: metadata.dropFirst(bytes.count), as: UTF8.self).contains("stream\n"))
+        let changed = try XCTUnwrap(PDFDocument(data: metadata))
+        let edited = try XCTUnwrap(changed.page(at: 0)?.annotations.first)
+        XCTAssertEqual(edited.value(forAnnotationKey: key) as? String, next)
+        edited.contents = "Edited"
+        let redrawn = try XCTUnwrap(PDFDocument(data: changed.serialized()))
+        let restored = try XCTUnwrap(redrawn.page(at: 0)?.annotations.first)
+        XCTAssertEqual(restored.value(forAnnotationKey: .name) as? String, identifier)
+        XCTAssertEqual(restored.value(forAnnotationKey: key) as? String, next)
+        restored.removeValue(forAnnotationKey: key)
+        restored.contents = "Again"
+        let cleared = try XCTUnwrap(PDFDocument(data: redrawn.serialized()))
+        XCTAssertNil(try XCTUnwrap(cleared.page(at: 0)?.annotations.first).value(forAnnotationKey: key))
+    }
+
+    @MainActor func testRepeatedExplicitAnnotationNamesAreNotLibraryIdentities() throws {
+        let data = fixture("")
+        let doc = try XCTUnwrap(PDFDocument(data: data))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        for i in 0..<2 {
+            let note = PDFAnnotation(bounds: CGRect(x: 15 + i * 25, y: 25, width: 20, height: 20), forType: .text)
+            note.contents = "note \(i)"
+            XCTAssertTrue(note.setValue("same", forAnnotationKey: .name))
+            page.addAnnotation(note)
+        }
+        let saved = try doc.serialized()
+        let reopened = try XCTUnwrap(PDFDocument(data: saved))
+        let marks = try XCTUnwrap(reopened.page(at: 0)).annotations
+        XCTAssertEqual(marks.compactMap { $0.value(forAnnotationKey: .name) as? String }, ["same", "same"])
+        XCTAssertEqual(marks.compactMap(\.contents), ["note 0", "note 1"])
+        let entry = PDFSnapshotAnnotation(page: 1, name: "same", bounds: marks[0].bounds, contents: "sample",
+            author: "A", modified: nil, opacity: 1, action: .note(at: CGPoint(x: 25, y: 35), text: "sample", color: .yellow))
+        XCTAssertThrowsError(try PDFEditingDocument.snapshotting(data, removing: [:], adding: [entry, entry]))
+        XCTAssertThrowsError(try PDFEditingDocument.snapshotting(saved, removing: [:], adding: [entry]))
+        XCTAssertThrowsError(try PDFEditingDocument.snapshotting(saved, removing: ["same": 1], adding: []))
+    }
+
     @MainActor func testCombSetterPersistsAndRegeneratesTextField() throws {
         let doc = try XCTUnwrap(PDFDocument(data: fixture("")))
         let page = try XCTUnwrap(doc.page(at: 0))

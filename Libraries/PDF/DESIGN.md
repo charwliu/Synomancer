@@ -229,7 +229,7 @@ public enum PDFAnnotationAppearance: Sendable, Equatable {
 
 - `.name` 是批注标识 `/NM`，图章和便笺图标名称使用 `.iconName`（`/Name`）。仅改标识、作者或删除普通评论时保留已有外观流。独立副本入页时生成新标识。
 - 键值接口中的 `/L` 和 `/QuadPoints` 使用未旋转 PDF 页面坐标。Swift 兼容属性继续相对批注左下角，原生几何扩展继续使用 GraphicsCore 类型。
-- FreeText 的 `/DA` 写入仅支持受限的字体与颜色操作符 Tf、g、rg、k，最多 4096 字节。原值回填保留外观。`/DS` 只读。保留旧签名标记和 `/ReaddleStampText`，通过 `isHandwrittenSignature` 判断手写签名。
+- FreeText 的 `/DA` 写入仅支持受限的字体与颜色操作符 Tf、g、rg、k，最多 4096 字节。原值回填保留外观。FreeText 的 `/DS` 支持字符串读写和删除，写入最多 4095 个 UTF-16 码元。单独修改样式字符串保留原外观，不执行 CSS。保留旧签名标记和 `/ReaddleStampText`，通过 `isHandwrittenSignature` 判断手写签名。
 
 #### 单条批注绘制
 
@@ -250,6 +250,8 @@ macOS 的 `removeAllAppearanceStreams()` 清除可重绘批注的普通、按下
 `PDFAnnotation.page` 是可写的弱引用。直接赋值只修改该引用。与系统 Swift 接口一致，调用 `PDFPage.addAnnotation(_:)` 和 `removeAnnotation(_:)` 才会修改页面的批注列表。PDFCore 用实际归属页面定位外观和表单，避免调用方改写反向引用后把编辑写到其他页面的同序号对象。
 
 `PDFAnnotation.type` 可直接赋值。新建批注按最终类型和相应字段写入。已有对象支持文字标记类型之间的转换，保存其他跨类型改动时会报错，避免沿用不相容的外观或表单结构。
+
+`PDFAnnotation` 直接保存时按对象区分批注，保留显式指定的同名 `/NM`，新建批注未指定名称时仍生成稳定标识。书库快照仍要求唯一标识，遇到冲突拒绝替换。主批注与审阅记录一起移除时，按主批注统一验证并删除关联的审阅链。单独删除审阅状态或删除包含锁定记录的链会被拒绝。
 
 `PDFAnnotation.hasComb` 控制文本框是否按 `maximumLength` 分格显示。新建时设置正的最大长度，不能同时使用多行或密码模式。对已有独立文本字段修改分格设置时保留其他标志和文本值，重建外观。恢复原值不会重写外观。只读或密码字段不接受修改，带父字段或子控件的共享结构暂不支持写出分格变更。
 

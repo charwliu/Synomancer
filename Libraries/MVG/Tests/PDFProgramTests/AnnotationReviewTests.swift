@@ -78,6 +78,34 @@ final class AnnotationReviewTests: XCTestCase {
         XCTAssertTrue(PDFCatalogAnnotation.reviewReplies(in: try XCTUnwrap(pdf.page(at: 1)?.dictionary)).parents.isEmpty)
     }
 
+    @MainActor func testRemovingReviewThreadWithItsRootKeepsOtherNotes() throws {
+        func source(flags: Int) -> Data {
+            fixture("", annotation: "/Annots [10 0 R 11 0 R 12 0 R 13 0 R]", extraObjects: [
+                "<< /Subtype /Square /Rect [20 20 40 40] /Contents (Root) >>",
+                "<< /Subtype /Text /Rect [0 0 1 1] /F 26 /IRT 10 0 R /StateModel (Review) /State (Completed) >>",
+                "<< /Subtype /Text /Rect [0 0 1 1] /F \(flags) /IRT 11 0 R /StateModel (Review) /State (None) >>",
+                "<< /Subtype /Text /Rect [45 20 60 35] /Contents (Other) >>"
+            ])
+        }
+        for flags in [26, 128] {
+            let doc = try XCTUnwrap(PDFDocument(data: source(flags: flags)))
+            let page = try XCTUnwrap(doc.page(at: 0))
+            let marks = page.annotations
+            XCTAssertEqual(marks.count, 4)
+            page.removeAnnotation(marks[2])
+            XCTAssertThrowsError(try doc.serialized())
+            page.removeAnnotation(marks[0])
+            page.removeAnnotation(marks[1])
+            if flags == 128 {
+                XCTAssertThrowsError(try doc.serialized())
+            } else {
+                let reopened = try XCTUnwrap(PDFDocument(data: doc.serialized()))
+                let saved = try XCTUnwrap(reopened.page(at: 0))
+                XCTAssertEqual(saved.annotations.map(\.contents), ["Other"])
+            }
+        }
+    }
+
     @MainActor func testImportedReviewChainsAndProtectedTargets() async throws {
         let data = fixture("", annotation: "/Annots [10 0 R 11 0 R 12 0 R 13 0 R 14 0 R]", extraObjects: [
             "<< /Subtype /Text /Rect [20 20 40 40] /Contents (Root) >>",

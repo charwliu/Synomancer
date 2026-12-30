@@ -23,7 +23,12 @@ public struct PDFSnapshotAnnotation: Sendable {
     var stampToken: String?
     var authoredStamp = false
     var importedStamp: PDFImportedAppearance?
+    // Direct PDFDocument edits use a private identity. An explicit /NM can
+    // repeat in the file, but never participates in library reconciliation.
+    var explicitName: String?
+    var storedName: String { explicitName ?? name }
     var defaultAppearance: String?
+    var defaultStyle: StyledText.DefaultStyle = .automatic
     var legacyKeys = [String: String]()
     var signatureFont: String?
     /// Handwritten appearance only. Unrelated to a cryptographic signature field.
@@ -404,7 +409,7 @@ extension PDFEditingDocument {
             for (offset, mark) in incoming.enumerated() {
                 var item: Dict?
                 guard CGPDFArrayGetDictionary(list, total - (replyCounts[n] ?? 0) - incoming.count + offset, &item), let item,
-                      string(item, "NM") == mark.name, string(item, "T") == (mark.omitAuthor ? nil : mark.author),
+                      string(item, "NM") == mark.storedName, string(item, "T") == (mark.omitAuthor ? nil : mark.author),
                       (string(item, "Contents") ?? "") == mark.contents, dict(item, "AP") != nil else {
                     throw PDFUnsupported("snapshot reopen")
                 }

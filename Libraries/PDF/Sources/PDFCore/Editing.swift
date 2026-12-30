@@ -551,7 +551,8 @@ struct AnnotationWriter {
         case .styledText(let box, let text, let style):
             let frame = try style.autoFit ? style.fitting(text, anchor: box, page: require(crop), topDown: snapshot == nil) : box
             let appearance = try StyledText(text, frame: frame, style: style, map: map, opacity: snapshot?.opacity ?? 1,
-                                            defaultAppearance: snapshot?.defaultAppearance)
+                                            defaultAppearance: snapshot?.defaultAppearance,
+                                            defaultStyle: snapshot?.defaultStyle ?? .automatic)
             styled = appearance
             bounds = appearance.bounds
             margin = 0
@@ -608,8 +609,11 @@ struct AnnotationWriter {
                 throw PDFUnsupported("snapshot style")
             }
             alpha = Double(snapshot.opacity)
-            identifier = try stringToken(snapshot.name)
+            identifier = try stringToken(snapshot.storedName)
             if !preserveMetadata {
+                if styled == nil, case .explicit(let css?) = snapshot.defaultStyle {
+                    extra += try " /DS " + stringToken(css)
+                }
                 for (key, value) in snapshot.legacyKeys.sorted(by: { $0.key < $1.key }) {
                     if key == "ReaddleStampText" { extra += try " /ReaddleStampText " + stringToken(value) }
                     else if ["ReaddleSignType", "SignType"].contains(key), value == "1" { extra += " /" + key + " 1" }
@@ -756,6 +760,8 @@ struct AnnotationWriter {
                             "SynomancerTextStyle", "SynomancerFont", "SynomancerBorderColor"] {
                     kept.removeValue(forKey: key)
                 }
+                // StyledText owns the complete set of style fields on redraw.
+                patch.removeValue(forKey: "DS")
                 patch["C"] = Data("[\(styled.background)]".utf8)
             }
             if let pen = snapshot.pen {

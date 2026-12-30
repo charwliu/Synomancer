@@ -93,6 +93,18 @@ struct StyledText {
     let attributes, body, states: String
     let background: String
 
+    enum DefaultStyle: Sendable {
+        case automatic
+        case explicit(String?)
+
+        func resolve(_ style: PDFTextBoxStyle) throws -> String? {
+            if case .explicit(let css) = self { return css }
+            let unsafe = CharacterSet(charactersIn: "';\\").union(.controlCharacters)
+            guard !style.font.isEmpty, style.font.rangeOfCharacter(from: unsafe) == nil else { return nil }
+            return try "font-family: '\(style.font)'; font-size: \(numberString(style.size))pt"
+        }
+    }
+
     static func calloutGeometry(_ box: Rect2D, points: [Point2D], width: Double,
                                 ending: PDFTextBoxStyle.Ending) -> (Rect2D, [Point2D]) {
         guard points.count >= 2 else { return (box, []) }
@@ -119,7 +131,8 @@ struct StyledText {
     }
 
     init(_ text: String, frame: CGRect, style: PDFTextBoxStyle, map: CGAffineTransform,
-         existing: CGRect? = nil, opacity: CGFloat = 1, defaultAppearance: String? = nil) throws {
+         existing: CGRect? = nil, opacity: CGFloat = 1, defaultAppearance: String? = nil,
+         defaultStyle: DefaultStyle = .automatic) throws {
         let box = frame.applying(map)
         let points = try style.points.map { try GraphicsCG.point($0).applying(map) }
         let angle = (style.rotation + Int((atan2(map.b, map.a) * 2 / .pi).rounded()) * 90 + 360) % 360
@@ -146,8 +159,7 @@ struct StyledText {
             fields += "(/Helv \(fontSize) Tf \(rgb) rg)"
         }
         fields += " /Q \(style.alignment)"
-        if !style.font.isEmpty, style.font.rangeOfCharacter(from: CharacterSet(charactersIn: "';\\").union(.controlCharacters)) == nil {
-            let css = "font-family: '\(style.font)'; font-size: \(fontSize)pt"
+        if let css = try defaultStyle.resolve(style) {
             fields += try " /DS \(stringToken(css))"
         }
         var output = paper.alpha > 0 ? "q /Paper gs \(background) rg \(rect) f Q\n" : ""

@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 @_spi(Rendering) import GraphicsCore
 import GraphicsCoreCG
+import PDFCatalogCore
 #if os(macOS)
 import AppKit
 public typealias PDFAnnotationFont = NSFont
@@ -617,6 +618,10 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
             }
             else { change.removing.insert("H") }
         }
+        if type == "FreeText", defaultStyle != originalDefaultStyle {
+            if let defaultStyle { change.fields["DS"] = try Data(stringToken(defaultStyle).utf8) }
+            else { change.removing.insert("DS") }
+        }
         if annotationName != originalName {
             if let annotationName { change.fields["NM"] = try Data(stringToken(annotationName).utf8) }
             else { change.removing.insert("NM") }
@@ -1078,6 +1083,8 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     private var originalName: String?
     fileprivate var defaultAppearance: String?
     fileprivate var defaultStyle: String?
+    fileprivate var originalDefaultStyle: String?
+    fileprivate var generatedDefaultStyle = false
     private var legacyKeys = [String: String]()
     private var originalKeys = [String: String]()
     var draft = WidgetDraft()
@@ -1385,6 +1392,8 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         originalName = documents == nil ? nil : item.originalName
         defaultAppearance = item.defaultAppearance
         defaultStyle = item.defaultStyle
+        originalDefaultStyle = documents == nil ? nil : item.originalDefaultStyle
+        generatedDefaultStyle = item.generatedDefaultStyle
         legacyKeys = item.legacyKeys
         originalKeys = item.originalKeys
         draft = item.draft
@@ -1582,9 +1591,13 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
             } else { alpha = originalOpacity }
         }
         if let explicitOpacity { alpha = explicitOpacity }
-        var result = PDFSnapshotAnnotation(page: number, name: annotationName ?? name, bounds: bounds, contents: contents ?? "",
+        var result = PDFSnapshotAnnotation(page: number, name: name, bounds: bounds, contents: contents ?? "",
                                            author: userName ?? "", modified: try checkedDate(), opacity: alpha, action: action)
+        result.explicitName = annotationName
         result.defaultAppearance = defaultAppearance
+        if type == "FreeText", defaultStyle != originalDefaultStyle || (defaultStyle != nil && !generatedDefaultStyle) {
+            result.defaultStyle = .explicit(defaultStyle)
+        }
         result.legacyKeys = legacyKeys
         result.noteStyle = noteStyle
         result.appearance = appearance
@@ -2029,9 +2042,14 @@ extension PDFPage {
                 if kind == "Link" { CGPDFDictionaryGetNumber(item, "CA", &alpha) }
                 mark.color = PDFAnnotationColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: alpha)
             }
+            mark.defaultStyle = PDFCore.string(item, "DS", limit: 8192)
+            mark.originalDefaultStyle = mark.defaultStyle
             if kind == "FreeText", let (frame, style, _) = try? StyledText.read(item) {
                 mark.bounds = frame
                 mark.textBoxStyle = style
+                if let css = mark.defaultStyle, css == (try? StyledText.DefaultStyle.automatic.resolve(style)) {
+                    mark.generatedDefaultStyle = true
+                }
                 mark.originalBorder = mark.border?.copy() as? PDFBorder
                 mark.textDirty = false
                 mark.supportsRedraw = has(item, "SynomancerTextStyle")
@@ -2042,7 +2060,6 @@ extension PDFPage {
                 try mark.navigation.load(reader.target(item), from: item, in: document)
             }
             mark.defaultAppearance = PDFCore.string(item, "DA", limit: 4096)
-            mark.defaultStyle = PDFCore.string(item, "DS", limit: 8192)
             mark.original = (i, kind, box, mark.contents, mark.color)
             if mark.opaqueStamp { mark.stampOrigin = (box, mark.color) }
             if kind == "Widget" {
@@ -2206,8 +2223,17 @@ extension PDFPage {
     func collect(edits: inout [PDFEdit], added: inout [PDFSnapshotAnnotation], only: PDFAnnotation? = nil,
                  before limit: Int? = nil) throws {
         // A single overlay keeps source slots stable and must not serialize unrelated drafts.
-        if only == nil {
-            for entry in removed { edits.append(.init(page: index + 1, action: .remove(index: entry.index))) }
+        if only == nil, !removed.isEmpty {
+            // AnnotationRelations validates and removes the entire review chain
+            // with its root. A separate removal of a state record is protected.
+            let deleted = Set(removed.map(\.index))
+            let parents = removed.count > 1 ? pageRef?.dictionary.map {
+                PDFCatalogAnnotation.reviewReplies(in: $0).parents
+            } : nil
+            for entry in removed {
+                if let root = parents?[entry.index], deleted.contains(root) { continue }
+                edits.append(.init(page: index + 1, action: .remove(index: entry.index)))
+            }
         }
         let candidates = only.map { [$0] } ?? (marks ?? []).prefix(limit ?? Int.max)
         for mark in candidates {
@@ -2602,6 +2628,12 @@ extension PDFAnnotation {
             textDirty = true
         default:
             switch key.rawValue {
+            case "/DS":
+                // The encoded UTF-16 string includes a two-byte BOM.
+                guard type == "FreeText", let style = value as? String else { return false }
+                if defaultStyle == style { return true }
+                guard style.utf16.count <= 4095 else { return false }
+                defaultStyle = style
             case "/ReaddleStampText":
                 guard type == "Stamp", let text = value as? String, text.utf8.count <= 8192 else { return false }
                 legacyKeys["ReaddleStampText"] = text
@@ -2632,6 +2664,7 @@ extension PDFAnnotation {
         case .border, .borderStyle: border = nil
         case .open: isOpen = false
         default:
+            if key.rawValue == "/DS", type == "FreeText" { defaultStyle = nil }
             if key.rawValue == "/ReaddleStampText" { legacyKeys.removeValue(forKey: "ReaddleStampText") }
         }
     }
