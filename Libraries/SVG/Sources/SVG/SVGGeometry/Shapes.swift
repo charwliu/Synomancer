@@ -229,7 +229,7 @@ extension Element {
     }
 
     /**
-     * @brief 解析 `path`、`polygon` 与 `polyline` 元素的静态路径几何，并在解析 `path` 时同步记录 `arcInteriors`。
+     * @brief 解析 `path`、`textPath`、`polygon` 与 `polyline` 元素的静态路径几何，并在解析 `path` 时同步记录 `arcInteriors`。
      *
      * @param limit 允许生成的最大路径段数预算。
      * @return 解析得到的 `PathElement2D` 数组；非静态路径元素返回 `nil`。
@@ -241,13 +241,24 @@ extension Element {
         case "textPath":
             guard let data = attributes["path"] else { return nil }
             var parser = SVGPathParser(bytes: Array(data.utf8))
+            var inline: [PathElement2D] = []
             do {
-                let inline = try parser.parse(limit: limit)
-                return inline.isEmpty ? nil : inline
-            } catch SVGError.invalidGeometry where href != nil {
-                // Syntax errors may use a local reference. Never swallow a limit error.
-                return nil
+                try parser.appendPath(to: &inline, limit: limit)
+            } catch SVGError.invalidGeometry {
+                // A drawable prefix still outranks href. A move alone does
+                // not provide a guide when the first segment is malformed.
+                guard inline.contains(where: {
+                    switch $0 {
+                    case .move, .close: return false
+                    default: return true
+                    }
+                }) else {
+                    if href != nil { return nil }
+                    throw SVGError.invalidGeometry
+                }
+                recovery.truncatedPaths += 1
             }
+            return inline.isEmpty ? nil : inline
         case "path":
             var parser = SVGPathParser(bytes: Array((attributes["d"] ?? "").utf8))
             var result: [PathElement2D] = []

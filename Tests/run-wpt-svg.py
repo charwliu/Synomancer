@@ -36,6 +36,132 @@ SIZING = {"styling/image-sizing-min-content.tentative.svg", "styling/image-sizin
 LARGE = {"embedded/image-large-bitmap.svg", "embedded/image-large-bitmap-ref.svg"}
 
 
+# Reviewed static documents with generic or unspecified families. Pin the
+# same single-face catalog on both sides without injecting styles into SVG.
+GENERIC_TESTS = {
+    "struct/reftests/use-no-tspan.svg",
+    *("path/distance/pathLength-" + suffix + ".svg" for suffix in
+      ("positive", "positive-percentage", "zero", "zero-percentage")),
+    *("text/reftests/" + suffix + ".svg" for suffix in (
+        "no-background", "no-margin-border-padding", "textpath-pathlength-css-display-none.tentative",
+        "textpath-pathlength-zero-offset-percentage", "textpath-pathlength-zero-offset-positive",
+        "textpath-pathlength-zero-offset-zero")),
+    *("text/reftests/textpath-path-attr" + suffix + ".svg" for suffix in (
+        "", "-ancestor-transform", "-dangling-href", "-empty-fallback", "-invalid-path-fallback",
+        "-multiple-subpaths", "-pathlength-ignored", "-precedence-over-href", "-side-right",
+        "-truncated-coordinate", "-two-textpaths", "-use-up-to-first-error", "-user-space",
+        "-whitespace-fallback")),
+}
+GENERIC_DOCS = GENERIC_TESTS | {
+    "path/distance/pathLength-positive-ref.svg", "path/distance/pathLength-zero-ref.svg",
+    *("text/reftests/" + suffix + ".svg" for suffix in (
+        "no-background-ref", "no-margin-border-padding-ref", "textpath-pathlength-css-display-none-ref.tentative",
+        "textpath-pathlength-zero-offset-percentage-ref", "textpath-pathlength-zero-offset-positive-ref",
+        "textpath-pathlength-zero-offset-zero-ref")),
+    *("text/reftests/textpath-path-attr" + suffix + "-ref.svg" for suffix in (
+        "", "-ancestor-transform", "-multiple-subpaths", "-pathlength-ignored", "-side-right",
+        "-two-textpaths", "-user-space")),
+}
+
+
+def verify_generic(name, image):
+    key = Path(name).stem
+    expected = np.zeros_like(image)
+
+    def row(text, x, baseline, size=16, start=0, end=np.inf):
+        # Ahem has square em cells, including the advance of a blank.
+        y = np.arange(len(image))
+        for i, char in enumerate(text):
+            left = x + size * i
+            if char != " " and start <= left + size / 2 <= end:
+                # Ahem lowercase p has only the 0.2em descender.
+                top = baseline if char == "p" else baseline - .8 * size
+                coverage = np.clip(np.minimum(y + 1, baseline + .2 * size) - np.maximum(y, top), 0, 1)
+                expected[:, left:left + size, 3] = np.maximum(
+                    expected[:, left:left + size, 3], np.rint(coverage * 255).astype(np.uint8)[:, None])
+
+    if key == "use-no-tspan":
+        expected[:100, :100] = (0, 128, 0, 255)
+    elif key.startswith("no-"):
+        row("foobarbaz", 0, 50, 32)
+    elif key.startswith("pathLength-"):
+        for baseline, x in ((50, 50), (100, 150), (150, -50)):
+            if baseline == 50 or key != "pathLength-zero":
+                row("The quick brown fox", x, baseline, 28, 50, 250)
+            # The one-pixel lightblue guide straddles two pixel rows.
+            band = expected[baseline-1:baseline+1, 50:250]
+            visible = band[..., 3] == 0
+            band[visible] = (86, 108, 115, 128)
+            # 173 * 0.5 is exactly halfway between two red codes.
+            # Check the half-integer tie independently of pairwise byte equality.
+            red = image[baseline-1:baseline+1, 50:250, 0][visible]
+            if not np.all((red == 86) | (red == 87)):
+                raise ValueError("Unexpected guide red channel: " + name)
+        if not np.array_equal(image[..., 1:], expected[..., 1:]) or np.any(image[..., 0][expected[..., 0] == 0]):
+            raise ValueError("Unexpected pathLength ink or guide coverage: " + name)
+        return
+    elif key.startswith("textpath-pathlength-css"):
+        row("X", 110, 60, 20)
+    elif key.endswith("offset-percentage"):
+        row("Percentage is not scaled", 200, 50, end=390)
+    elif key.endswith("offset-positive"):
+        row("This line must render", 10, 100, end=390)
+    elif key.endswith("offset-zero"):
+        row("Zero offset stays at the start", 10, 50, end=390)
+    elif key.endswith("pathlength-ignored"):
+        row("Offset along a straight line", 70, 50, end=390)
+    elif key.endswith("multiple-subpaths"):
+        text = "Text crossing a subpath boundary"
+        row(text, 10, 60, end=180)
+        row(text, 220 - 170, 140, start=220, end=390)
+    else:
+        verify_sloped_text(name, image)
+        return
+    if not np.array_equal(image, expected):
+        raise ValueError("Unexpected generic text RGBA: " + name)
+
+
+def verify_sloped_text(name, image):
+    # Independently integrate the centerline in double precision. Check
+    # interior ink, spaces and the transparent flanks of every visible cell.
+    def probe(points, text):
+        distances = np.r_[0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+        for i, char in enumerate(text):
+            mid = (i + .5) * 16
+            if mid > distances[-1]:
+                break
+            j = np.searchsorted(distances, mid)
+            tangent = (points[j] - points[j-1]) / (distances[j] - distances[j-1])
+            center = points[j-1] + tangent * (mid - distances[j-1])
+            normal = np.array([-tangent[1], tangent[0]])
+            for offset in (-18, -10, -5, 0, 9):
+                x, y = np.floor(center + normal * offset).astype(int)
+                if 0 <= y < len(image) and 0 <= x < image.shape[1]:
+                    alpha = 255 if char != " " and -12.8 < offset < 3.2 else 0
+                    if tuple(image[y, x]) != (0, 0, 0, alpha):
+                        raise ValueError(f"Unexpected Ahem sample {name} at {x},{y}")
+
+    def rotate(points, degrees):
+        angle = np.deg2rad(degrees)
+        c, s = np.cos(angle), np.sin(angle)
+        return np.array(points) @ np.array([[c, s], [-s, c]])
+
+    if name.endswith("-ancestor-transform.svg"):
+        probe(rotate([[10, 50], [350, 50]], 15) + [40, 30], "Text along a straight line")
+    elif name.endswith("-two-textpaths.svg"):
+        probe(np.array([[50, 100], [350, 50]]), "Some text.")
+        probe(np.array([[50, 150], [350, 190]]), "More text.")
+    elif name.endswith("-user-space.svg"):
+        probe(rotate([[0, 20], [80, 40], [160, 20]], 45), "Text on a path")
+    else:
+        t = np.linspace(0, 1, 4097)[:, None]
+        weights = np.hstack(((1-t)**2, 2*t*(1-t), t**2))
+        first = weights @ [[10, 50], [100, 10], [200, 50]]
+        second = weights @ [[200, 50], [300, 90], [390, 50]]
+        curve = np.vstack((first, second[1:]))
+        probe(curve[::-1] if name.endswith("-side-right.svg") else curve, "Text along a quadratic curve")
+
+
 def ahem_font(folder):
     pinned_assets(folder, "fonts", AHEM)
     return folder / "Ahem.ttf"
@@ -135,7 +261,7 @@ EXTERNAL_SVG = {
 }
 
 
-def exclusion(root, raw, resource=None, inline=True, bitmap=False):
+def exclusion(root, raw, resource=None, inline=True, bitmap=False, generic=False):
     def allowed(url):
         return url.startswith("#") or (resource is not None and url.partition("#")[0] == resource)
 
@@ -154,7 +280,7 @@ def exclusion(root, raw, resource=None, inline=True, bitmap=False):
         if (tag == "foreignObject" or (tag == "base" and not local_base) or
                 "reftest-wait" in node.get("class", "").split()):
             return "document-context"
-        if tag in ("font", "glyph") or (not ahem and tag in ("text", "tspan", "textPath", "tref")):
+        if tag in ("font", "glyph") or (not ahem and not generic and tag in ("text", "tspan", "textPath", "tref")):
             return "font"
         if node.tag == LINK:
             if node.get("rel") == "stylesheet" and not ahem_link(node):
@@ -197,7 +323,7 @@ def exclusion(root, raw, resource=None, inline=True, bitmap=False):
     return None
 
 
-def inspect(raw, resource=None, bitmap=False):
+def inspect(raw, resource=None, bitmap=False, generic=False):
     try:
         root = ET.fromstring(raw)
     except ET.ParseError:
@@ -207,7 +333,7 @@ def inspect(raw, resource=None, bitmap=False):
                          for node in root.iter()):
         return [], None, "non-xhtml-match"
     size = dimension(root.get("width"), 800), dimension(root.get("height"), 600)
-    reason = exclusion(root, raw, resource, bitmap=bitmap)
+    reason = exclusion(root, raw, resource, bitmap=bitmap, generic=generic)
     if any(n.get("rel") == "mismatch" for n in root.iter(LINK)):
         reason = "mismatch"
     return links, size, reason or ("viewport" if None in size else None)
@@ -223,7 +349,8 @@ def select(folder):
             continue
         raw = path.read_bytes()
         digest.update(name.encode() + b"\0" + hashlib.sha256(raw).digest())
-        docs[name] = inspect(raw, EXTERNAL_SVG.get(name), bitmap=name in SIZING | LARGE)
+        docs[name] = inspect(raw, EXTERNAL_SVG.get(name), bitmap=name in SIZING | LARGE,
+                             generic=name in GENERIC_DOCS)
     for name, resource in EXTERNAL_SVG.items():
         if name not in docs:
             continue
@@ -266,7 +393,7 @@ def prepare(folder, run, font=None, green=None):
             job["greenPNG"] = green.as_uri()
         if name in EXTERNAL_SVG:
             job["resources"] = [EXTERNAL_SVG[name]]
-        if font is not None and uses_ahem(ET.parse(folder / name).getroot()):
+        if font is not None and (name in GENERIC_DOCS or uses_ahem(ET.parse(folder / name).getroot())):
             job["ahem"] = font.as_uri()
     print(run, len(docs), "SVG files", len(pairs), "pairs", len(jobs), "jobs", digest, flush=True)
     print(Counter(excluded.values()), flush=True)
@@ -447,6 +574,9 @@ def compare(pairs, jobs, ahem_cases=()):
         if errors:
             results[name] = dict(status="error", errors=errors)
             continue
+        if name in GENERIC_TESTS:
+            for image in images:
+                verify_generic(name, image)
         if name in ahem_cases:
             for image in images:
                 verify_ahem(name, image)

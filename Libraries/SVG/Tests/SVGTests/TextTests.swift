@@ -2128,6 +2128,28 @@ extension TextTests {
         XCTAssertNil(result.hitTest(.init(x: 63, y: 194)))
     }
 
+    func testInlinePathKeepsCompleteSegmentsBeforeSyntaxError() throws {
+        let prefix = "M10 60H310"
+        for tail in [" INVALID H400", " L100", " Q20 10 30", " A10 10 0 1"] {
+            let data = prefix + tail
+            let xml = """
+            <defs><path id="other" d="M40 150H310"/></defs>
+            <text><textPath path="\(data)" href="#other">A</textPath></text>
+            """
+            let doc = try SVGDocument(data: Data("<svg>\(xml)</svg>".utf8), source: "a.svg", limits: SVGLimits())
+            XCTAssertEqual(doc.recovery.truncatedPaths, 1)
+            let run = try XCTUnwrap(layouts(scene(xml)).first?.text.runs.first)
+            XCTAssertEqual(run.runToUser.tx, 10, accuracy: 0.01)
+            XCTAssertEqual(run.runToUser.ty, 60, accuracy: 0.01)
+            XCTAssertThrowsError(try SVGDocument.pathData(data))
+        }
+        let fallback = try scene("""
+        <defs><path id="other" d="M40 150H310"/></defs>
+        <text><textPath path="M10 60L2" href="#other">A</textPath></text>
+        """)
+        XCTAssertEqual(layouts(fallback).first?.text.runs.first?.runToUser.ty, 150)
+    }
+
     func testInlinePathFallbackAndBudget() throws {
         let result = try scene("""
         <defs><path id="line" transform="translate(20 0)" d="M10 60H310"/></defs>

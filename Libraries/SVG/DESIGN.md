@@ -39,7 +39,7 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 - [文档](Sources/SVG/SVGCore/Document.swift) 和 [XML](Sources/SVG/SVGCore/XML.swift) 解析静态文档，保留元素次序、命名空间、ID、文本及相对资源引用。UTF-8、声明为 US-ASCII 的文本和声明为 Windows-1251 的文本统一进入 UTF-8 解析流程。引用以原始 source 为基址，按发现顺序去重。解析时不解码图像，不主动打开链接。拒绝外部实体、参数实体、脚本、动画、事件属性、处理指令和未授权的外部资源。XML 深度默认 96，显式配置最多 256。
 - [XML 子树隔离](Sources/SVG/SVGCore/XML.swift) 接受 SVG 命名空间及无命名空间的独立文档。拒绝外来根元素。外来子树及显式 SVG 根下重置为空命名空间的子树不产生节点、文字、ID、样式或资源引用。跳过时仍核算 XML 深度、节点访问和属性上限，并检查脚本、事件属性及处理指令。
 - 重复 ID 按文档顺序取首个定义解析引用。后续同名元素仍参与样式匹配和绘制，命中与无障碍实例改用其文档路径键。空 ID 和以斜线开头的 ID 仍报错。
-- 文档中的 path 在首个无效参数组前停止，保留此前完整段。若椭圆弧分解失败，撤销该弧已追加的曲线。polygon 和 polyline 逐对读取坐标，遇到残缺或非法数据时保留完整点对，polygon 仍闭合。独立 pathData 接口保持严格，textPath 沿用原有引用回退。配额超限和取消继续上抛。包内 SVGDocument.recovery 只记录截断几何、重复 ID 和跳过子树的次数，不保留原始错误内容。
+- 文档中的 path 在首个无效参数组前停止，保留此前完整段。若椭圆弧分解失败，撤销该弧已追加的曲线。polygon 和 polyline 逐对读取坐标，遇到残缺或非法数据时保留完整点对，polygon 仍闭合。独立 pathData 接口保持严格，textPath 在语法错误前已有完整绘制段时保留前缀，否则沿用引用回退。配额超限和取消继续上抛。包内 SVGDocument.recovery 只记录截断几何、重复 ID 和跳过子树的次数，不保留原始错误内容。
 - [双精度路径](Sources/SVG/SVGGeometry/Path.swift) 和 [变换](Sources/SVG/SVGGeometry/Transform.swift) 从 MVG 实现提取，改用 PathElement2D 和 Geometry64。支持相对和绝对命令、隐式重复、控制点反射和椭圆弧。每段弧最多 90°，以三次曲线表示。文档只解析一次 path、polygon 和 polyline。矩形、圆角、圆、椭圆及线段按用户视口解析百分比。长度采用 CSS 的严格求值入口，纯数值按 SVG 用户单位解释。独立文档优先使用指定视口，然后按绝对尺寸、viewBox 比例和 300×150 缺省值计算。嵌套 svg 支持坐标映射，按视口裁剪溢出内容并同步约束命中。
 - [基础形状容错](Sources/SVG/SVGGeometry/Shapes.swift)在宽高无效或非正时省略该矩形。非法或负圆角视为 auto，先借用有效的另一轴半径，再分别按矩形半宽、半高钳制。显式零半径生成直角矩形。椭圆缺失或非法的单轴半径借用另一轴，圆和椭圆没有正半径时省略。非法位置采用零，有限负坐标继续作为位置使用。省略形状时，在建立其滤镜等合成效果之前退出，场景遍历继续绘制其他图形。根视口和路径预算独立校验。[SVG 2 几何属性](https://www.w3.org/TR/SVG2/geometry.html) · [SVG 2 基本形状](https://www.w3.org/TR/SVG2/shapes.html)
 - [形状字体环境](Sources/SVG/SVGGeometry/ShapeLengths.swift)沿场景的继承链解析字号、字体与行高。em 和 lh 使用当前元素，rem 和 rlh 使用文档根元素。ex 和 cap 读取字体度量，ch 和 ic 分别使用 `0` 和 `水` 的字形推进。无塑形提供器或无法取得度量时采用字体相对回退。每个形状只解析一次字体环境，按需在同一形状内复用测量结果。形状和被 textPath 引用的基本图形使用相同的几何求值入口。[CSS Values 4 字体相对单位](https://www.w3.org/TR/css-values-4/#font-relative-lengths)
@@ -4843,3 +4843,9 @@ marker 属性、内联样式和文档样式表中的 SVG data URL 在绑定前�
 对于超过 16777216 像素、每轴不超过 16384 的不透明 8 位灰度或 RGB PNG，只有已知双轴显式尺寸、轴对齐且投影尺寸恰好对应等比整数缩小时，才走按行解码。最近邻、feImage、交错、透明色、动画和需要独立颜色转换的数据不走这条路径。验证块边界与 CRC、完整 zlib 流和行滤波类型，按行恢复样本，在整数累加后只舍入一次。节点缓存、资源缓存和图像版本区分缩小尺寸。
 
 编码字节仍计入 inputBytes，输出像素及两行暂存和列累加空间须同时容纳于剩余 decodedPixels，完成后只保留输出像素。另按场景累计限制最多 134217728 个流式源像素的处理工作，外部文档共享，逐行检查取消。没有提高默认解码、离屏或纹理预算。回归覆盖同图不同尺寸、半透明预乘、越界键、缺失资源、CRC 损坏、预算不足和禁止完整展开。
+
+### 第 443 阶段 · textPath 内联路径的局部错误恢复
+
+SVG 2 WPT 的 textpath-path-attr-truncated-coordinate 与 textpath-path-attr-use-up-to-first-error 在两段完整二次曲线后分别追加缺少纵坐标的 L 命令和未知命令。原实现严格解析整条字符串，均在建场景前报 invalidGeometry。
+
+文档解析改用按完整参数组追加的路径解析器。仅捕获 invalidGeometry，保留首错前已完成的绘制段，记录一次 truncatedPaths，不继续扫描后续命令。已恢复的内联路径仍优先于 href。若首个绘制段就失败，仅有移动或闭合命令，则仍可回退到 href。空串和纯空白沿用原处理。独立 pathData 与 CSS path() 继续严格解析，路径段预算和取消错误不被吞掉。回归用不同高度的参考线区分实际选用的路径，覆盖非法命令和残缺的直线、二次曲线、椭圆弧。

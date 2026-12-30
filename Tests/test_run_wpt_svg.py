@@ -279,11 +279,48 @@ class WPTTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.runner["verify_geometry"](name, wrong)
 
+    def test_generic_text_selection_is_scoped_to_reviewed_documents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "text/reftests"
+            folder.mkdir(parents=True)
+            name = "text/reftests/textpath-path-attr.svg"
+            ref = "text/reftests/textpath-path-attr-ref.svg"
+            body = '<text><textPath path="M0 10H50">abc</textPath></text>'
+            link = LINK.replace("ref.svg", Path(ref).name)
+            (root / name).write_bytes(svg(link + body))
+            (root / ref).write_bytes(svg(body))
+            (folder / "other.svg").write_bytes(svg(link + body))
+            font = root / "Ahem.ttf"
+            _, pairs, _ = self.runner["prepare"](root, root, font)
+            self.assertEqual(pairs, {name: ref})
+            self.assertEqual([job["ahem"] for job in json.loads((root / "jobs.json").read_text())],
+                             [font.as_uri(), font.as_uri()])
+            for invalid in ("<script/>", '<image href="outside.png"/>', "<style>@font-face{}</style>"):
+                (root / ref).write_bytes(svg(body + invalid))
+                self.assertFalse(self.runner["select"](root)[1])
+
+    def test_generic_text_ink_and_blank_probes(self):
+        verify = self.runner["verify_generic"]
+        self.assertEqual(len(self.runner["GENERIC_TESTS"]), 25)
+        for name in self.runner["GENERIC_TESTS"]:
+            with self.assertRaises(ValueError, msg=name):
+                verify(name, np.zeros((600, 800, 4), np.uint8))
+        name = "text/reftests/textpath-pathlength-css-display-none.tentative.svg"
+        image = np.zeros((600, 800, 4), np.uint8)
+        image[44:64, 110:130, 3] = 255
+        verify(name, image)
+        for point in ((44, 110, 3), (63, 129, 0), (64, 130, 3)):
+            wrong = image.copy()
+            wrong[point] ^= 1
+            with self.assertRaises(ValueError):
+                verify(name, wrong)
+
     def test_baseline_consistency(self):
         report = json.loads(self.runner["BASELINE"].read_text())
         self.assertEqual(report["revision"], self.runner["REVISION"])
         self.assertEqual(report["digest"], self.runner["DIGEST"])
-        self.assertEqual(len(report["cases"]), 251)
+        self.assertEqual(len(report["cases"]), 276)
         for name, row in report["cases"].items():
             if row.get("different") != 0:
                 self.assertNotEqual(self.runner["diagnosis"](name), "unclassified", name)

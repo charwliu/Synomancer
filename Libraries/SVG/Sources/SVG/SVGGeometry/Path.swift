@@ -279,7 +279,7 @@ struct SVGPathParser {
     }
 
     // Each complete argument group commits one segment. Document parsing can
-    // keep that prefix, while standalone pathData and textPath remain strict.
+    // keep that prefix, while standalone pathData and CSS path() remain strict.
     mutating func appendPath(to path: inout [PathElement2D], limit: Int) throws {
         var operations = 0
         var op: UInt8 = 0
