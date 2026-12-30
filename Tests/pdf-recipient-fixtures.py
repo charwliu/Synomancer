@@ -483,6 +483,47 @@ def scoped_fixtures(directory):
     version("key-revoked", "history-bad", 5, "t")
 
 
+def pipe_checks(directory, client):
+    def run(mode, content):
+        child = subprocess.run([client, directory, "--pipe", mode, str(len(content))], input=content,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45)
+        assert child.returncode == 0, (mode, child.stderr[:1500])
+        peak = int(child.stderr.split(b"scratch=")[-1])
+        if mode in {"seal", "seal-cbc", "detached"} or len(content) < (1 << 20):
+            assert peak == 0, (mode, peak)
+        else:
+            assert peak <= len(content), (mode, peak)
+        return child.stdout, peak
+
+    data = bytes(range(256)) * 12288 + b"tail"
+    for mode, restore in [("seal", "open"), ("seal-cbc", "open-cbc"), ("unknown", "open"),
+                          ("sign", "verify"), ("combined", "restore"), ("combined-cbc", "restore-cbc")]:
+        value, peak = run(mode, data)
+        output, restored = run(restore, value)
+        assert output == data
+        print("Pipe", mode, "scratch bytes", peak, restored)
+    signature, _ = run("detached", data)
+    (directory / "pipe.sig").write_bytes(signature)
+    assert run("check", data)[0] == data
+    for count in [0, 1 << 20, (1 << 20) + 1]:
+        plain = b"x" * count
+        value, peak = run("unknown", plain)
+        restored, staged = run("open", value)
+        assert restored == plain and peak == staged == (count if count > 1 << 20 else 0)
+    small = b"plain" * 19
+    sealed = run("unknown", small)[0]
+    assert run("open", sealed)[0] == small
+    for bad in (sealed + b"x", sealed[:-1], sealed[:-1] + bytes([sealed[-1] ^ 1])):
+        assert not run("reject", bad)[0]
+    signed = run("sign", small)[0]
+    assert not run("bad-signature", signed[:-1] + bytes([signed[-1] ^ 1]))[0]
+    assert not run("verify-only", signed)[0]
+    assert not run("read-error", small)[0]
+    run("stall", small)
+    run("short", small)
+    print("Verified nonseekable pipes, short transfers, EOF, output failure and authentication gating")
+
+
 def online_checks(directory, command):
     """Serve only synthetic signed CRLs and OCSP replies to the local test client."""
     counts = {}
@@ -663,6 +704,7 @@ def main():
         certificate(directory, "c")
         curves = [certificate(directory, label) for label in ("e", "f", "g")]
         x, y, _, _ = extended_certificates(directory)
+        pipe_checks(directory, client)
         gm_chain(directory)
         scoped_fixtures(directory)
         (directory / "external-gm.der").write_bytes(gm_fixture(directory, source.read_bytes()))

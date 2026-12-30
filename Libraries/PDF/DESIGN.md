@@ -937,7 +937,7 @@ func saveReview(_ document: PDFDocument, identity: SecIdentity, to url: URL) -> 
 - 样书回归对每本书执行 SM4 导出、解锁、签名、封装、解封及批注重开，比较两种联合容器还原后的原始字节。独立脚本用 OpenSSL 验证 PDF 内嵌签名，用 Python cryptography 和 ASN.1 解密 CBC、GCM 信封与 PDF 批注。
 - 可选的 [Go 互操作测试](../../Tests/GMInterop.go) 使用 [gmsm v0.45.7](https://pkg.go.dev/github.com/emmansun/gmsm@v0.45.7/pkcs7) 双向验证内嵌签名、分离签名、双签名及两种加密模式。Go 还检查 Swift 输出的链和 CRL、未签名属性的数量。在临时 Go 模块中固定该版本，编译该单文件，将可执行文件的绝对路径传给 `PDF_GM_INTEROP`，与下文的 `PDF_RECIPIENT_PYTHON` 一同运行。没有设置该变量时只运行 Swift 与 Python 测试。Go 不参与产品构建。
 
-#### 本地文件流式读写
+#### 本地文件与非可定位流
 
 [文件接口](Sources/PDFCore/GMFileAPI.swift) 沿用 Swift 的 URL 和 `to:` 参数。已有 `Data` 调用方式保持兼容。独立容器属于 PDFCore 扩展，使用 `PDFDocument.write(to:)` 保存的文件可直接作为输入。
 
@@ -950,8 +950,10 @@ let signers = try PDFGMEnvelope.openAndVerify(
 ```
 
 - `seal(_:to:for:cipher:)` 和 `open(_:to:with:cipher:)` 处理数字信封。签名接口接受 `using:` 或 `options:`。分离签名使用 `sign(_:to:using:detached:)`，验证时将原文 URL 传给 `detachedContent:`。两种验签接口都返回签名者信息数组，省略输出 URL 时只验证。异步重载会等待在线吊销检查成功才导出。
-- [DER 读写](Sources/PDFObjectStore/GMStream.swift) 使用可定位的本地普通文件、确定长度编码和溢出检查。内容以 256 KiB 为一块。SM3、SM2 及 SM4 的 OpenSSL 上下文跨块保持，GCM 每条消息只有一个认证标签。取消原文 512 MiB 和容器 530 MiB 固定上限，实际容量取决于平台整数范围、算法实现和可用存储。证书、CRL、签名属性等元数据仍需内存。`Data` 入口仍会持有输入和输出。
-- [文件输出](Sources/PDFObjectStore/GMFile.swift) 对内嵌签名和联合容器先固定原文快照，防止计算签名和写出过程中原文变化。解密和验签在已取消目录链接的私有临时文件中进行。通过全部检查后才在目标目录建立临时副本，完成写入后原子替换。可原地转换。需预留临时卷上的原文空间和目标卷上的输出空间。单独使用 CBC 解封仍不能证明内容真实性。
+- [流接口](Sources/PDFCore/GMStreamAPI.swift) 沿用上述方法名，输入和输出分别换为 Foundation 的 `InputStream` 和 `OutputStream`。分离原文同样可用输入流。适用于阻塞式管道，调用方已打开的流保持打开，库自行打开的流在返回或抛错时关闭。异步验签只在吊销检查时挂起，读写本身会阻塞。短读和短写继续处理，读到零字节视为 EOF，写入零字节视为失败。
+- `try PDFGMEnvelope.seal(input, to: output, for: [recipient], contentLength: count)` 精确读取指定字节数，提前结束会抛错。要连续传输多帧，请事先打开输入流。没有提供长度时读取至 EOF。解封、验签要求每条输入流恰好包含一个容器，拒绝尾随字节。全部检查通过后才向输出流写明文。流写出失败时可能留下部分结果，需要原子替换时使用 URL 接口。
+- [DER 读写](Sources/PDFObjectStore/GMStream.swift) 使用确定长度编码和溢出检查。[顺序读取](Sources/PDFObjectStore/GMSequential.swift) 只预读一个标签字节，在密文之后读取 GCM 标签。内容以 256 KiB 为一块。SM3、SM2 及 SM4 的 OpenSSL 上下文跨块保持，GCM 每条消息只有一个认证标签。取消原文 512 MiB 和容器 530 MiB 固定上限，实际容量取决于平台整数范围、算法实现和可用存储。证书、CRL、签名属性等元数据仍需内存。`Data` 入口仍会持有输入和输出。
+- [文件输出](Sources/PDFObjectStore/GMFile.swift) 对内嵌签名和联合容器先固定原文快照，防止计算签名和写出过程中原文变化。未知长度的普通信封也需暂存原文。已知长度的普通加密和分离签名无需暂存。原文快照或待验证明文在 1 MiB 以内使用内存，超出后转入一个已取消目录链接的私有临时文件。即使省略验签输出，也可能需要回读原文。URL 解封或验签通过后，在目标目录从尾部逐块写出，同时截短暂存文件，最后原子替换，支持原地转换。实际磁盘峰值受文件系统稀疏文件支持和空间回收影响。生成附带内容的签名文件仍需同时容纳快照和目标文件。单独使用 CBC 解封仍不能证明内容真实性。
 - 独立进程默认对 531 MiB 加 17 字节的合成内容执行联合容器往返，逐块比对并记录峰值 RSS。设置 `PDF_GM_WIDE_DER=1` 改测 4 GiB 加 17 字节，覆盖五个长度字节。三本样书覆盖内嵌、分离、联合签名，两种 SM4 模式、吊销失败、损坏标签、截断、原地写入及失败时保留旧文件。
 
 #### 多签名与离线验证

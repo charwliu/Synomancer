@@ -44,14 +44,10 @@ package enum GMEnvelope {
         defer { EVP_CIPHER_CTX_free(ctx) }
         guard EVP_CipherInit_ex(ctx, algorithm, nil, Array(key), Array(iv), decrypt ? 0 : 1) == 1
         else { throw PDFObjectError.unsupported }
-        var body = input
+        var body = input, cursor = input
         var tag = [UInt8](repeating: 0, count: 16)
         if decrypt && gcm {
-            var cursor = input
             body = try cursor.take(input.count - 16)
-            tag = try Array(cursor.bytes(maximum: 16))
-            guard EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16, &tag) == 1
-            else { throw PDFObjectError.protectedDocument }
         } else if decrypt && (input.count == 0 || !input.count.isMultiple(of: 16)) {
             throw PDFObjectError.invalid
         }
@@ -67,6 +63,11 @@ package enum GMEnvelope {
             }
             guard ok == 1, length >= 0, length <= buffer.count else { throw PDFObjectError.protectedDocument }
             try write(buffer.prefix(Int(length)))
+        }
+        if decrypt && gcm {
+            tag = try Array(cursor.bytes(maximum: 16))
+            guard EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16, &tag) == 1
+            else { throw PDFObjectError.protectedDocument }
         }
         var tail: Int32 = 0
         let ok = buffer.withUnsafeMutableBytes {

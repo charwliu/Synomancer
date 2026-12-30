@@ -480,6 +480,110 @@ import Security
         if book == nil { print("Verified indirect CRLs, delegated signer revocation, issuer inheritance and reason partitions") }
     }
 
+    // The Python harness supplies real stdin/stdout pipes. Cap calls to
+    // exercise short reads and writes, and sample anonymous scratch files.
+    private static func scratchBytes() -> Int {
+        var bytes = 0
+        for fd: Int32 in 3..<64 {
+            var info = stat()
+            if fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 0 {
+                bytes += Int(info.st_size)
+            }
+        }
+        return bytes
+    }
+
+    private final class PipeInput: InputStream {
+        private var state: Stream.Status = .notOpen
+        override var streamStatus: Stream.Status { state }
+        override var streamError: Error? { nil }
+        override func open() { state = .open }
+        override func close() { state = .closed }
+        var peak = 0
+        var received = 0
+        var failAfterFirstRead = false
+        init() { super.init(data: Data()) }
+        override func read(_ buffer: UnsafeMutablePointer<UInt8>, maxLength len: Int) -> Int {
+            if failAfterFirstRead && received > 0 { return -1 }
+            if received % 65536 < 4093 { peak = max(peak, scratchBytes()) }
+            let n = Darwin.read(STDIN_FILENO, buffer, min(len, received < 128 ? 1 : 4093))
+            if n > 0 { received += n }
+            return n
+        }
+    }
+
+    private final class PipeOutput: OutputStream {
+        private var state: Stream.Status = .notOpen
+        override var streamStatus: Stream.Status { state }
+        override var streamError: Error? { nil }
+        override func open() { state = .open }
+        override func close() { state = .closed }
+        var peak = 0
+        var sent = 0
+        var stall = false
+        override func write(_ buffer: UnsafePointer<UInt8>, maxLength len: Int) -> Int {
+            if stall { return 0 }
+            if sent % 65536 < 2039 { peak = max(peak, scratchBytes()) }
+            let n = Darwin.write(STDOUT_FILENO, buffer, min(len, sent < 128 ? 1 : 2039))
+            if n > 0 { sent += n }
+            return n
+        }
+    }
+
+    static func pipeCheck(_ dir: URL, mode: String, size: Int) throws {
+        typealias GM = PDFGMEnvelope
+        for fd in [STDIN_FILENO, STDOUT_FILENO] {
+            var info = stat()
+            precondition(fstat(fd, &info) == 0 && info.st_mode & S_IFMT == S_IFIFO)
+        }
+        let der = try Data(contentsOf: dir.appendingPathComponent("s.cer"))
+        let cert = SecCertificateCreateWithData(nil, der as CFData)!
+        let key = try Data(contentsOf: dir.appendingPathComponent("s.der"))
+        let identity = PDFRecipientIdentity(certificate: cert, privateKeyPKCS8: key)!
+        let signer = PDFSM2Signer(certificate: cert, privateKeyPKCS8: key)!
+        let input = PipeInput(), output = PipeOutput(toMemory: ())
+        let cipher: GM.Cipher = mode.hasSuffix("-cbc") ? .sm4CBC : .sm4GCM
+        switch mode {
+        case "seal", "seal-cbc":
+            input.open()
+            output.open()
+            try GM.seal(input, to: output, for: [cert], cipher: cipher, contentLength: size)
+            precondition(input.streamStatus != .closed && output.streamStatus != .closed)
+            input.close()
+            output.close()
+        case "unknown": try GM.seal(input, to: output, for: [cert])
+        case "open", "open-cbc": try GM.open(input, to: output, with: identity, cipher: cipher)
+        case "sign", "detached": try GM.sign(input, to: output, using: signer, detached: mode == "detached")
+        case "verify": try GM.verify(input, to: output, certificate: cert)
+        case "check":
+            let signature = try Data(contentsOf: dir.appendingPathComponent("pipe.sig"))
+            try GM.verify(InputStream(data: signature), to: output, certificate: cert, detachedContent: input)
+        case "combined", "combined-cbc":
+            try GM.signAndSeal(input, to: output, using: signer, for: [cert], cipher: cipher)
+        case "restore", "restore-cbc":
+            try GM.openAndVerify(input, to: output, with: identity, certificate: cert, cipher: cipher)
+        case "reject":
+            precondition((try? GM.open(input, to: output, with: identity)) == nil && output.sent == 0)
+        case "bad-signature":
+            precondition((try? GM.verify(input, to: output, certificate: cert)) == nil && output.sent == 0)
+        case "read-error":
+            input.failAfterFirstRead = true
+            precondition((try? GM.sign(input, to: output, using: signer, detached: true)) == nil && output.sent == 0)
+        case "verify-only":
+            let signers = try GM.verify(input, certificate: cert)
+            precondition(signers.count == 1)
+        case "stall":
+            output.stall = true
+            precondition((try? GM.sign(input, to: output, using: signer)) == nil)
+        case "short":
+            precondition((try? GM.seal(input, to: output, for: [cert], contentLength: size + 1)) == nil)
+        default: fatalError(mode)
+        }
+        precondition(input.streamStatus == .closed)
+        let peak = max(input.peak, output.peak)
+        FileHandle.standardError.write(Data("scratch=\(peak)".utf8))
+    }
+
     static func largeFile(_ dir: URL, wide: Bool) throws {
         typealias GM = PDFGMEnvelope
         func file(_ name: String) -> URL { dir.appendingPathComponent(name) }
@@ -534,6 +638,9 @@ import Security
             let actual = try Data(contentsOf: output)
             precondition(actual == bytes)
         }
+        func bytes(_ stream: OutputStream) -> Data {
+            stream.property(forKey: .dataWrittenToMemoryStreamKey) as! Data
+        }
         try data.write(to: source)
         for detached in [true, false] {
             try GM.sign(source, to: envelope, options: chain.options, detached: detached)
@@ -543,6 +650,12 @@ import Security
             try matches(data)
             let cross = try GM.verify(Data(contentsOf: envelope), policy: chain.policy, detachedContent: detached ? data : nil)
             precondition(cross.data == data)
+            let signed = OutputStream.toMemory(), recovered = OutputStream.toMemory()
+            try GM.sign(InputStream(data: data), to: signed, options: chain.options, detached: detached)
+            let verified = try await GM.verify(InputStream(data: bytes(signed)), to: recovered,
+                signers: online.signers, anchors: [online.root], revocation: online.service,
+                detachedContent: detached ? InputStream(data: data) : nil)
+            precondition(verified.count == 2 && bytes(recovered) == data)
         }
         let marker = Data("keep destination".utf8)
         for cipher in [GM.Cipher.sm4GCM, .sm4CBC] {
@@ -551,6 +664,15 @@ import Security
                 anchors: [online.root], revocation: online.service, cipher: cipher)
             precondition(result.count == 2)
             try matches(data)
+            let sealed = OutputStream.toMemory(), restored = OutputStream.toMemory()
+            try GM.signAndSeal(InputStream(data: data), to: sealed, options: chain.options,
+                               for: [recipient], cipher: cipher)
+            let blocked = OutputStream.toMemory()
+            precondition((try? GM.openAndVerify(InputStream(data: bytes(sealed)), to: blocked,
+                with: identity, policy: chain.revoked, cipher: cipher)) == nil && blocked.streamStatus == .notOpen)
+            let verified = try await GM.openAndVerify(InputStream(data: bytes(sealed)), to: restored,
+                with: identity, signers: online.signers, anchors: [online.root], revocation: online.service, cipher: cipher)
+            precondition(verified.count == 2 && bytes(restored) == data)
             try marker.write(to: output)
             precondition((try? GM.openAndVerify(envelope, to: output, with: identity, policy: chain.revoked,
                                                  cipher: cipher)) == nil)
@@ -584,11 +706,22 @@ import Security
                 precondition(actual == bytes)
             }
         }
+        let framed = InputStream(data: Data([1, 2, 3]))
+        framed.open()
+        defer { framed.close() }
+        try GM.seal(framed, to: OutputStream.toMemory(), for: [recipient], contentLength: 2)
+        var last: UInt8 = 0
+        precondition(framed.read(&last, maxLength: 1) == 1 && last == 3)
+        print("Verified Foundation streams, two signers, online verification and framed input")
         print("Verified streaming signed, detached, sealed and combined files, chunk boundaries and atomic failure")
     }
 
     @MainActor static func main() async throws {
         let dir = URL(fileURLWithPath: CommandLine.arguments[1])
+        if CommandLine.arguments[2] == "--pipe" {
+            try pipeCheck(dir, mode: CommandLine.arguments[3], size: Int(CommandLine.arguments[4])!)
+            return
+        }
         if CommandLine.arguments.last == "--large-file" {
             try largeFile(dir, wide: ProcessInfo.processInfo.environment["PDF_GM_WIDE_DER"] == "1")
             return

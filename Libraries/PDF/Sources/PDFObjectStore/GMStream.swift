@@ -1,10 +1,12 @@
 import Foundation
 internal import OpenSSL
 
-// A seekable view of one DER value. File slices retain only a descriptor,
+// A bounded view of one DER value. File slices retain only a descriptor,
 // an offset and a length, including for values larger than UInt32.max.
 struct GMStream {
     private let file: FileHandle?
+    private let reader: GMSequential?
+    fileprivate let unbounded: Bool
     private let data: Data
     private var start: Int
     private let end: Int
@@ -13,6 +15,8 @@ struct GMStream {
 
     init(_ data: Data) {
         file = nil
+        reader = nil
+        unbounded = false
         self.data = data
         start = data.startIndex
         end = data.endIndex
@@ -23,7 +27,14 @@ struct GMStream {
         self.init(file: file, data: Data(), start: 0, end: size)
     }
 
-    private init(file: FileHandle?, data: Data, start: Int, end: Int) {
+    init(_ reader: GMSequential, count: Int? = nil) {
+        self.init(file: nil, data: Data(), start: 0, end: count ?? Int.max, reader: reader, unbounded: count == nil)
+    }
+
+    private init(file: FileHandle?, data: Data, start: Int, end: Int,
+                 reader: GMSequential? = nil, unbounded: Bool = false) {
+        self.reader = reader
+        self.unbounded = unbounded
         self.file = file
         self.data = data
         self.start = start
@@ -33,7 +44,7 @@ struct GMStream {
     mutating func take(_ size: Int) throws -> GMStream {
         guard size >= 0, size <= count else { throw PDFObjectError.invalid }
         defer { start += size }
-        return GMStream(file: file, data: data, start: start, end: start + size)
+        return GMStream(file: file, data: data, start: start, end: start + size, reader: reader)
     }
 
     func chunks(_ consume: (Data) throws -> Void) throws {
@@ -47,7 +58,16 @@ struct GMStream {
             // Foundation can autorelease the NSData backing each read.
             // Drain here even when the caller has no surrounding run loop.
             try autoreleasepool {
-                if let file {
+                if let reader {
+                    let chunk = try reader.read(at: pos, maximum: size)
+                    if chunk.isEmpty {
+                        guard unbounded else { throw PDFObjectError.invalid }
+                        pos = end
+                        return
+                    }
+                    try consume(chunk)
+                    pos += chunk.count
+                } else if let file {
                     guard let chunk = try file.read(upToCount: size), !chunk.isEmpty else { throw PDFObjectError.invalid }
                     try consume(chunk)
                     pos += chunk.count
@@ -59,15 +79,31 @@ struct GMStream {
         }
     }
 
+    // Only used for a verified, anonymous scratch file. Move the tail
+    // first so the staged output and the scratch copy share one disk budget.
+    func drain(to output: FileHandle) throws {
+        guard let file else { return try chunks { try output.write(contentsOf: $0) } }
+        var offset = end
+        while offset > start {
+            let lower = max(start, offset - Self.block)
+            try output.seek(toOffset: UInt64(lower - start))
+            let slice = GMStream(file: file, data: Data(), start: lower, end: offset)
+            try slice.chunks { try output.write(contentsOf: $0) }
+            try file.truncate(atOffset: UInt64(lower))
+            offset = lower
+        }
+    }
+
     func bytes(maximum: Int) throws -> Data {
         guard count <= maximum else { throw PDFObjectError.limit }
-        if file == nil { return data[start..<end] }
+        if file == nil && reader == nil { return data[start..<end] }
         var result = Data()
         try chunks { result.append($0) }
         return result
     }
 
     func first() throws -> UInt8? {
+        if let reader, count > 0 { return try reader.peek(at: start) }
         var copy = self
         return count == 0 ? nil : try copy.take(1).bytes(maximum: 1).first
     }
@@ -129,7 +165,7 @@ extension GMEnvelope {
         var explicit = try info.field(160)
         var body = try explicit.field(48)
         try body.expect(2, [1])
-        guard der.count == 0, info.count == 0, explicit.count == 0 else { throw PDFObjectError.invalid }
+        guard der.unbounded || der.count == 0, info.count == 0, explicit.count == 0 else { throw PDFObjectError.invalid }
         return body
     }
 }

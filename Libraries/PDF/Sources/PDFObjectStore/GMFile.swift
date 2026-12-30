@@ -25,7 +25,38 @@ extension GMEnvelope {
         return file
     }
 
-    private static func publish(_ url: URL, _ produce: ((Data) throws -> Void) throws -> Void) throws {
+    // Keep small replayable values in memory and spill larger ones once.
+    private final class Buffer {
+        private var memory = Data()
+        private var file: FileHandle?
+
+        func append(_ bytes: Data) throws {
+            if let file {
+                try file.write(contentsOf: bytes)
+            } else if bytes.count <= (1 << 20) - memory.count {
+                memory.append(bytes)
+            } else {
+                let handle = try scratch()
+                try handle.write(contentsOf: memory)
+                memory = Data()
+                try handle.write(contentsOf: bytes)
+                file = handle
+            }
+        }
+
+        func stream() throws -> GMStream {
+            if let file { return try GMStream(file) }
+            return GMStream(memory)
+        }
+    }
+
+    static func snapshot(_ source: GMStream) throws -> GMStream {
+        let buffer = Buffer()
+        try source.chunks(buffer.append)
+        return try buffer.stream()
+    }
+
+    private static func publish(_ url: URL, _ produce: (FileHandle) throws -> Void) throws {
         guard url.isFileURL, !url.hasDirectoryPath, !url.path.utf8.contains(0) else { throw PDFObjectError.invalid }
         let sibling = url.deletingLastPathComponent().appendingPathComponent(".gm-XXXXXX")
         var path = Array(sibling.path.utf8CString)
@@ -35,7 +66,7 @@ extension GMEnvelope {
         var committed = false
         defer { if !committed { unlink(path) } }
         guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        try produce { try file.write(contentsOf: $0) }
+        try produce(file)
         try file.synchronize()
         try file.close()
         try Task.checkCancellation()
@@ -49,11 +80,10 @@ extension GMEnvelope {
         if signing != nil && !detached {
             // DER includes the variable-length SM2 signatures in its outer
             // length. Sign and emit the exact same snapshot in both passes.
-            let copy = try scratch()
-            try source.chunks { try copy.write(contentsOf: $0) }
-            source = try GMStream(copy)
+            source = try snapshot(source)
         }
-        try publish(destination) { write in
+        try publish(destination) { file in
+            func write(_ data: Data) throws { try file.write(contentsOf: data) }
             if let recipients {
                 try seal(source, for: recipients, cipher: cipher, signing: signing, write: write)
             } else if let signing {
@@ -67,27 +97,35 @@ extension GMEnvelope {
         package let signers: [SignerInfo]
 
         package func write(to destination: URL?) throws {
-            if let destination { try publish(destination) { try payload.chunks($0) } }
+            if let destination { try publish(destination) { try payload.drain(to: $0) } }
+        }
+
+        package func write(to destination: OutputStream?) throws {
+            if let destination { try output(destination) { try payload.chunks($0) } }
         }
     }
 
     package static func process(_ url: URL, with credential: PDFRecipient? = nil, cipher: Cipher = .sm4GCM,
                                 policy: Policy?, detached: URL? = nil) throws -> FileResult {
-        let source = try input(url)
-        let spool = try scratch()
+        try process(input(url), with: credential, cipher: cipher, policy: policy, detached: detached.map(input))
+    }
+
+    static func process(_ source: GMStream, with credential: PDFRecipient?, cipher: Cipher,
+                        policy: Policy?, detached: GMStream?) throws -> FileResult {
+        let spool = Buffer()
         var body: GMStream
         if let credential {
             guard let tail = try decrypt(source, with: credential, cipher: cipher, signed: policy != nil,
-                                         write: { try spool.write(contentsOf: $0) })
+                                         write: spool.append)
             else { throw PDFObjectError.protectedDocument }
             body = tail
         } else {
             guard policy != nil else { throw PDFObjectError.invalid }
-            let (content, tail) = try signedPayload(source, detached: detached.map(input))
-            try content.chunks { try spool.write(contentsOf: $0) }
+            let (content, tail) = try signedPayload(source, detached: detached)
+            try content.chunks(spool.append)
             body = tail
         }
-        let plain = try GMStream(spool)
+        let plain = try spool.stream()
         let signers = try policy.map { try checkSignature(&body, data: plain, policy: $0, allowAttributes: credential == nil) }
         return FileResult(payload: plain, signers: signers ?? [])
     }
