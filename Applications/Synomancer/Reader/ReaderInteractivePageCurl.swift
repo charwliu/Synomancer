@@ -12,7 +12,11 @@ final class ReaderCurlRegion {
     func frame(in window: UIWindow) -> CGRect? {
         guard let view, view.window === window else { return nil }
         let frame = view.convert(view.bounds, to: window).intersection(window.bounds)
-        return frame.isEmpty ? nil : frame
+        guard !frame.isEmpty else { return nil }
+        // The header extends under the status bar, outside the SwiftUI column's safe area.
+        // Keep both side edges and the bottom edge clear of the AI panel.
+        return CGRect(x: frame.minX, y: window.bounds.minY, width: frame.width,
+                      height: frame.maxY - window.bounds.minY)
     }
 }
 
