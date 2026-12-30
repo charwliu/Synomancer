@@ -2950,6 +2950,96 @@ extension LayoutTests {
         XCTAssertNil(window.displayCachedPage(first, pixelsPerPoint: 2))
     }
 
+    func testPhysicalPageBreakAndRestoredSeam() throws {
+        let book = try LayoutBook(["<p>End</p>", """
+            <div style="page-break-after:always"></div>
+            <h1 style="page-break-before:always">Next</h1>
+            <p style="page-break-before:always">Second</p>
+            <p style="page-break-before:always">Third</p>
+            """, "<p style='break-before:left'>Left</p>"])
+        var config = EBookLayout.Configuration(viewport: .init(width: 960, height: 640),
+                                               appearance: .init(columns: .double))
+        config.independentChapters = true
+        config.pairsChapterLeaves = true
+        func load(_ index: Int) throws -> EBookLayout {
+            try .paginatedSection(package: book, chapter: book.chapter(at: index), configuration: config, imageDimensions: [:])
+        }
+        let next = try load(1)
+        let previous = try load(0)
+        let seam = try XCTUnwrap(previous.followingContinuation)
+        XCTAssertEqual(next.openingLeaf, seam.frame)
+        XCTAssertEqual(next.pages.count, 2)
+        XCTAssertEqual(next.pages[1].columns.count, 2)
+        XCTAssertEqual(previous.progressPages().leafCount, 2)
+        XCTAssertEqual(next.progressPages().leafCount, 3)
+        let second = try XCTUnwrap(seam.layout.logicalRange(onPage: 1)?.lowerBound)
+        XCTAssertEqual(next.pageIndex(forLogicalOffset: second), 1)
+        XCTAssertEqual(next.progressPages().leafIndex(at: second), 1)
+        XCTAssertEqual(book.chapterOpenings.opening(for: next.chapter, in: book, configuration: config)?.host, 0)
+        XCTAssertNil(try load(2).openingLeaf)
+        let sided = try LayoutBook(["<p>End</p>", "<p style='break-before:right'>Begin</p>"])
+        let end = try EBookLayout.paginatedSection(package: sided, chapter: sided.chapter(at: 0),
+                                                    configuration: config, imageDimensions: [:])
+        XCTAssertNil(end.followingContinuation)
+    }
+
+    func testIllustrationFitsOnePhysicalLeaf() throws {
+        let image = Data(#"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="800"><rect width="1600" height="800"/></svg>"#.utf8)
+        let markup = "<div><img src='figure.svg' style='width:100%'/></div>"
+        let book = try LayoutBook(["<p>Before</p>", markup, "<p>After</p>"], images: ["figure.svg": image])
+        var config = EBookLayout.Configuration(viewport: .init(width: 960, height: 640),
+                                               appearance: .init(columns: .double))
+        config.independentChapters = true
+        config.pairsChapterLeaves = true
+        let host = try EBookLayout.paginatedSection(package: book, chapter: book.chapter(at: 0),
+                                                    configuration: config, imageDimensions: [:])
+        XCTAssertEqual(host.followingIllustrationSection, 1)
+        XCTAssertEqual(host.followingIllustrationLeafNumber, 0)
+        let continuation = try XCTUnwrap(host.followingContinuation)
+        XCTAssertEqual(continuation.layout.chapter.spineIndex, 2)
+        let first = host.pages[0]
+        XCTAssertEqual(host.positionPageCenters(onPage: 0).count, 2)
+        XCTAssertGreaterThan(first.illustrationBounds.minY, try XCTUnwrap(first.columns.first?.lines.last?.bounds.maxY))
+        XCTAssertLessThan(first.illustrationBounds.maxX, 480)
+        XCTAssertEqual(host.bookmarkLeaves(onPage: 0).first?.section, 0)
+        XCTAssertEqual(book.chapterOpenings.illustrationHost(for: 1, configuration: config), 0)
+        for span in [false, true] {
+            let style = span ? "column-span:all" : "display:block"
+            let inline = try LayoutBook(["<p>Before</p><figure style='\(style)'><img src='figure.svg'/></figure><p>After</p>"],
+                                        images: ["figure.svg": image])
+            let chapter = try inline.chapter(at: 0)
+            let sizes = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: inline)
+            let layout = try EBookLayout.paginatedSection(package: inline, chapter: chapter,
+                                                          configuration: config, imageDimensions: sizes)
+            XCTAssertEqual(layout.pages.flatMap(\.spanningImages).count, span ? 1 : 0)
+            XCTAssertTrue(layout.pages.allSatisfy { !$0.columns.isEmpty || !$0.spanningImages.isEmpty })
+        }
+    }
+
+    @MainActor
+    func testPairedLeafSnapshotAndTextures() async throws {
+        let book = try LayoutBook(["<p>" + String(repeating: "中文正文", count: 350) + "</p>"])
+        var config = EBookLayout.Configuration(viewport: .init(width: 640, height: 512),
+                                               appearance: .init(columns: .double))
+        config.independentChapters = true
+        config.pairsChapterLeaves = true
+        let body = try EBookLayout.paginatedSection(package: book, chapter: book.chapter(at: 0),
+                                                    configuration: config, imageDimensions: [:])
+        let native = EBookNativePage(layout: body, index: 0)
+        let window = EBookMetalSurface()
+        let frame = try XCTUnwrap(window.capturePage(native, pixelsPerPoint: 1.25))
+        let first = try await window.displayFrame(frame)
+        let hit = try XCTUnwrap(window.displayCachedPage(native, pixelsPerPoint: 1.25))
+        XCTAssertEqual(hit.leaves.count, 2)
+        XCTAssertTrue(zip(hit.leaves, first.leaves).allSatisfy { $0 === $1 })
+        XCTAssertNil(window.displayCachedPage(native, pixelsPerPoint: 2))
+        let reference = try await EBookMetalPageRenderer.makeDefault().frame(XCTUnwrap(EBookTextPageSnapshot(native, pixelsPerPoint: 1.25)))
+        XCTAssertEqual(try hit.bgraBytes(), try reference.bgraBytes())
+        await window.releaseResources().value
+        XCTAssertEqual(window.cachedBytes, 0)
+        XCTAssertNil(window.displayCachedPage(native, pixelsPerPoint: 1.25))
+    }
+
     @MainActor
     func testIndependentChapterLeaves() async throws {
         let text = "<p>" + String(repeating: "中文正文", count: 350) + "</p>"

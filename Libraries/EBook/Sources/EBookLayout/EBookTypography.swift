@@ -492,7 +492,7 @@ public struct EBookTypography {
     let flowBoxLineBreaks: Set<Int>
 
     let authoredBlockBreaks: [Int]
-    let authoredPageBreaks: [[Int]: (before: Bool, after: Bool)]
+    let authoredPageBreaks: [[Int]: (before: Bool, after: Bool, sidedBefore: Bool, sidedAfter: Bool)]
     /// @brief 流式横排章节中带有 CSS/HTML `clear` 清除浮动属性的元素路径到取值的映射。
     let floatClearances: [[Int]: String]
     /// @brief 文档默认文本属性字典，供空文本或替代文本回退使用。
@@ -664,7 +664,7 @@ public struct EBookTypography {
         var tableAxes: [[Int]: EBookTableAxes] = [:]
         var tableContent = Set<[Int]>()
         var blockBreaks: Set<Int> = []
-        var pageBreaks: [[Int]: (before: Bool, after: Bool)] = [:]
+        var pageBreaks: [[Int]: (before: Bool, after: Bool, sidedBefore: Bool, sidedAfter: Bool)] = [:]
         var hidden: Set<[Int]> = []
         var clearances: [[Int]: String] = [:]
         var paragraphPaths = Set<[Int]>()
@@ -798,7 +798,12 @@ public struct EBookTypography {
                 }
                 let before = forcesPage("break-before")
                 let after = forcesPage("break-after")
-                if before || after { pageBreaks[element.path] = (before, after) }
+                if before || after {
+                    func sided(_ key: String) -> Bool {
+                        ["left", "right", "recto", "verso"].contains(declarations[key]?.lowercased() ?? "")
+                    }
+                    pageBreaks[element.path] = (before, after, sided("break-before"), sided("break-after"))
+                }
             }
             if display == "block" || Self.paragraphNames.contains(element.name) { paragraphPaths.insert(element.path) }
             if !chapter.fixedMarkup, documentMode == .horizontal, display != "none",

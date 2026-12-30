@@ -51,7 +51,7 @@ private actor EBookPageIndexCache {
         let leftPage: Int?
         let sections: [Int]
         let os = ProcessInfo.processInfo.operatingSystemVersionString
-        let version = 2
+        let version = 3
     }
 
     struct Entry: Codable, Sendable {
@@ -704,9 +704,9 @@ final class EBookSession: ReaderReflowSession {
                     guard id == sessionID else { return }
                 }
             }
-            // Start the resumed chapter on the left without paginating earlier chapters.
+            // A resumed EPUB must preserve the same seam as a sequential turn.
             if package is any ChapterFlowPublication, !chapter.isFixedPage, opening.section > 0 {
-                openingSection = opening.section
+                openingSection = usesEPUBSettings ? nil : opening.section
             }
             address = opening
             exactOpeningPosition = exact != nil
@@ -992,6 +992,7 @@ final class EBookSession: ReaderReflowSession {
                      singleColumnInPortrait: singleColumnInPortrait,
                      leftPageSection: openingSection, fixedAnchorPaths: fixedIndexAnchorPaths)
         settings.independentChapters = usesEPUBSettings && settings.columnCount == 2 && effectiveAppearance.flow == .paginated
+        settings.pairsChapterLeaves = settings.independentChapters
         return settings
     }
 
@@ -1062,6 +1063,12 @@ final class EBookSession: ReaderReflowSession {
     }
 
     private func openingHost(for target: EBookLayout, at address: Address) -> EBookLayout? {
+        if target.configuration.pairsChapterLeaves, target.chapter.standaloneIllustration != nil,
+           let package, let flow = package as? any ChapterFlowPublication,
+           let section = flow.chapterOpenings.illustrationHost(for: address.section, configuration: target.configuration),
+           let source = try? retainedChapter(for: section) ?? package.chapter(at: section),
+           let (host, _) = try? layout(for: source, package: package, plan: nil),
+           host.followingIllustrationSection == address.section { return host }
         guard let frame = target.openingLeaf, target.pageIndex(forLogicalOffset: address.offset) == 0,
               let package, let flow = package as? any ChapterFlowPublication,
               let opening = flow.chapterOpenings.opening(for: target.chapter, in: flow, configuration: target.configuration),
@@ -1708,6 +1715,9 @@ final class EBookSession: ReaderReflowSession {
               }), !other.pages.isEmpty else { return nil }
         let index = forward ? (other.pageIndex(forLogicalOffset: pageTurnOffset(to: section, forward: true)) ?? 0)
                             : other.pages.count - 1
+        if !forward, other.configuration.pairsChapterLeaves,
+           let host = openingHost(for: other, at: Address(section: section, offset: other.chapter.text.length)),
+           let last = host.pages.indices.last { return (host, last) }
         guard index != 0 || other.openingLeaf == nil else { return nil }
         return (other, index)
     }

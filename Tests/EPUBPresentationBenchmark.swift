@@ -99,6 +99,7 @@ private struct EBookMetalPatch {
     var config = EBookLayout.Configuration(viewport: .init(width: pixels.width / scale, height: pixels.height / scale),
                                              appearance: .init(columns: .double))
     config.independentChapters = true
+    config.pairsChapterLeaves = true
     var layouts = [EBookLayout]()
     for section in 0..<2 {
         let chapter = try book.chapter(at: section)
@@ -106,15 +107,37 @@ private struct EBookMetalPatch {
         let layout = try EBookLayout.paginatedSection(package: book, chapter: chapter,
                                                        configuration: config, imageDimensions: images)
         let reference = try EBookLayout(package: book, chapter: chapter, configuration: config, imageDimensions: images)
-        guard layout.openingLeaf == nil, layout.pages.count >= (section == 0 ? 3 : 2),
-              layout.pages.count == reference.pages.count else { throw CocoaError(.fileReadCorruptFile) }
-        for i in layout.pages.indices {
-            guard layout.logicalRange(onPage: i) == reference.logicalRange(onPage: i) else {
+        let host = layouts.last?.followingContinuation
+        guard (layout.openingLeaf != nil) == (host != nil), layout.pages.count >= 3,
+              layout.pages.last?.layoutRange.upperBound == reference.pages.last?.layoutRange.upperBound,
+              layout.pages.first?.layoutRange.lowerBound == 0 else { throw CocoaError(.fileReadCorruptFile) }
+        // Pairing changes spread boundaries but must not reflow, skip or
+        // repeat individual lines when the same chapter starts on the right.
+        func lines(_ value: EBookLayout) -> [Range<Int>] {
+            value.pages.flatMap { $0.columns.flatMap { $0.lines.map(\.layoutRange) } }
+        }
+        guard lines(layout) == lines(reference) else { throw CocoaError(.fileReadCorruptFile) }
+        for (left, right) in zip(layout.pages, layout.pages.dropFirst()) {
+            guard left.layoutRange.upperBound == right.layoutRange.lowerBound else { throw CocoaError(.fileReadCorruptFile) }
+        }
+        if let host {
+            guard host.layout.logicalRange(onPage: 0) == layout.logicalRange(onPage: 0),
+                  host.layout.logicalRange(onPage: 1) == layout.logicalRange(onPage: 1) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
+            print("SEAM", section, layout.pages[0].layoutRange)
         }
         print("CHAPTER", section, layout.pages.count)
         layouts.append(layout)
+    }
+    if check && book.spine.count == 4 {
+        for index in 2...3 {
+            let part = try book.chapter(at: index)
+            let images = try EBookLayout.measureImages(EBookLayout.reflowImages(in: part), in: book)
+            let layout = try EBookLayout.paginatedSection(package: book, chapter: part, configuration: config, imageDimensions: images)
+            guard !layout.pages.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+            layouts.append(layout)
+        }
     }
     if CommandLine.arguments.contains("prewarm") {
         let start = CACurrentMediaTime()
@@ -127,7 +150,21 @@ private struct EBookMetalPatch {
     // A full-screen chapter can have only four spreads. Present each once
     // before the reversal, as unchanged frame IDs need no new drawable.
     let forward = Set([0, 1, 2, last - 1, last]).sorted()
-    let sequence = forward.map { (0, $0) } + [(1, 0), (1, 1), (1, 0), (0, last)]
+    let first = layouts[1].openingLeaf == nil ? 0 : 1
+    var sequence = forward.map { (0, $0) } + [(1, first), (1, first + 1), (1, first), (0, last)]
+    if layouts.count == 4 {
+        let tail = layouts[1].pages.count - 1
+        let packed = layouts[1].followingIllustrationSection == 2
+        let owner = packed || layouts[1].followingContinuation?.layout.chapter.spineIndex == 2 ? (1, tail) : (2, 0)
+        print("ILLUSTRATION", owner, packed, layouts[1].followingIllustrationLeafNumber as Any)
+        guard layouts[2].pages.count == 1, layouts[2].pages[0].spanningImages.isEmpty,
+              layouts[owner.0].illustrationsToDecode(onPage: owner.1).count == 1,
+              layouts[owner.0].positionPageCenters(onPage: owner.1).count == 2 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let prior = owner.0 == 2 ? (1, tail) : (1, tail - 1)
+        sequence += [prior, owner, prior, owner]
+    }
     var pairs = 0
     let oracle = check ? try EBookMetalPageRenderer.makeDefault() : nil
     if check {
@@ -135,8 +172,18 @@ private struct EBookMetalPatch {
         precondition(Probe.output != nil)
     }
     func capture(_ page: EBookNativePage) throws -> EBookMetalSurface.Frame {
+        if let continuation = page.layout.pages[page.index].continuation {
+            let next = EBookNativePage(layout: continuation.layout, index: 0)
+            if joined, let spread = try EBookTextSpreadSnapshot(leading: page, following: next, pixelsPerPoint: scale) {
+                return .spread(spread)
+            }
+            guard let result = try window.capturePage(page, following: next, pixelsPerPoint: scale) else {
+                throw CocoaError(.featureUnsupported)
+            }
+            return result
+        }
         if joined, let whole = try EBookTextPageSnapshot(page, pixelsPerPoint: scale) { return .page(whole) }
-        guard let frame = try EBookMetalSurface.Frame.paged(page, pixelsPerPoint: scale) else {
+        guard let frame = try window.capturePage(page, pixelsPerPoint: scale) else {
             throw CocoaError(.featureUnsupported)
         }
         return frame
@@ -163,10 +210,17 @@ private struct EBookMetalPatch {
         print("LEAF", section, index, output.leaves.count, window.pageHits - hits, (ready-start)*1000,
               (raster-ready)*1000, (stamp-start)*1000, window.cachedBytes, footprint())
         if let oracle, let outputBuffer = Probe.output {
-            guard let whole = try EBookTextPageSnapshot(native, pixelsPerPoint: scale) else {
-                throw CocoaError(.featureUnsupported)
+            let expected: NSData
+            if let next = native.layout.pages[index].continuation,
+               let pair = try EBookTextSpreadSnapshot(leading: native, following: .init(layout: next.layout, index: 0),
+                                                       pixelsPerPoint: scale) {
+                expected = try await oracle.frame(pair).bgraBytes()
+            } else {
+                guard let whole = try EBookTextPageSnapshot(native, pixelsPerPoint: scale) else {
+                    throw CocoaError(.featureUnsupported)
+                }
+                expected = try await oracle.frame(whole).bgraBytes()
             }
-            let expected = try await oracle.frame(whole).bgraBytes()
             let actual = Data(bytes: outputBuffer.contents(), count: outputBuffer.length)
             let diff = zip(actual, Data(referencing: expected)).reduce(0) { $0 + ($1.0 == $1.1 ? 0 : 1) }
             #if os(macOS)
@@ -174,13 +228,18 @@ private struct EBookMetalPatch {
                 try actual.write(to: URL(fileURLWithPath: "opening-\(section).bgra"))
             }
             #endif
-            print("COMPARE", section, index, diff)
+            var ink = [0, 0]
+            for i in stride(from: 0, to: actual.count, by: 16) where actual[i + 1] < 165 {
+                ink[(i / 4 % width) * 2 / width] += 1
+            }
+            print("COMPARE", section, index, diff, ink)
+            guard ink.allSatisfy({ $0 > 0 }) else { throw CocoaError(.fileReadCorruptFile) }
             guard expected.length == actual.count, diff == 0, try output.bgraBytes() == expected else {
                 throw CocoaError(.fileReadCorruptFile)
             }
         }
         if section == 0 && index == last && window.prefetches == 0 {
-            let next = EBookNativePage(layout: layouts[1], index: 0)
+            let next = EBookNativePage(layout: layouts[1], index: first)
             window.prefetch(try capture(next))
             let deadline = ContinuousClock.now + .seconds(5)
             while window.prefetches == 0 && ContinuousClock.now < deadline { await Task.yield() }
@@ -206,7 +265,9 @@ private struct EBookMetalPatch {
     print("FONTS", (CACurrentMediaTime() - started) * 1000, footprint(), resident())
     let facing = CommandLine.arguments.contains("leaves")
     let following = chinese ? "OEBPS/Text/part0012.xhtml" : "e9781982185169/xhtml/ch08.xhtml"
-    let book = try FileLayoutBook(source: .archive(Archive(file: url)), paths: facing ? [path, following] : [path], language: chinese ? "zh" : "en")
+    let book = try FileLayoutBook(source: .archive(Archive(file: url)), paths: facing && !chinese
+        ? [path, following, "e9781982185169/xhtml/ch08_sub01.xhtml", "e9781982185169/xhtml/ch08_sub02.xhtml"]
+        : facing ? [path, following] : [path], language: chinese ? "zh" : "en")
     let chapter = try book.chapter(at: 0)
     let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(
         viewport: .init(width: 640, height: 512), appearance: LayoutAppearance(columns: .single)))

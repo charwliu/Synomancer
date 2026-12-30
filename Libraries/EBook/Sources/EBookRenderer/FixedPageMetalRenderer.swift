@@ -570,7 +570,7 @@ import SVGRenderer
     public struct Facing: Sendable {
         public let left, right: EBookTextPageSnapshot
 
-        fileprivate init?(_ page: EBookNativePage, scale: Double) throws {
+        fileprivate init?(_ page: EBookNativePage, scale: Double, cached: [EBookTextPageSnapshot] = []) throws {
             guard Key(plain: page, scale: scale) != nil else { return nil }
             let layout = page.layout
             let sheet = layout.pages[page.index]
@@ -584,6 +584,10 @@ import SVGRenderer
             guard sheet.columns[l].bounds.maxX <= middle, sheet.columns[r].bounds.minX >= middle else { return nil }
             func capture(_ index: Int, x: Double) throws -> EBookTextPageSnapshot? {
                 let crop = Rect2D(x: x, y: 0, width: middle, height: size.height)
+                if let hit = cached.first(where: {
+                    $0.surface.artwork.body?.layoutScope == layout.artworkScope && $0.pageIndex == page.index
+                        && $0.pageCrop == crop && $0.pixelsPerPoint == scale
+                }) { return hit }
                 return try EBookTextPageSnapshot(page, crop: crop, pixelsPerPoint: scale,
                                                  pairedChapter: false, spreadOrigin: .zero, leafIndex: index)
             }
@@ -610,11 +614,16 @@ import SVGRenderer
         case viewport(EBookTextViewportSnapshot)
         case fixed(EBookFixedViewportSnapshot)
 
-        fileprivate func draw(_ renderer: EBookMetalPageRenderer, update: ScrollFrame.Update?) async throws -> EBookMetalPageRenderer.Output {
+        fileprivate func draw(_ renderer: EBookMetalPageRenderer, update: ScrollFrame.Update?,
+                              cached: (Output?, Output?) = (nil, nil)) async throws -> EBookMetalPageRenderer.Output {
             switch self {
             case .facing(let pair):
-                async let left = renderer.pageOutput(pair.left, window: true)
-                async let right = renderer.pageOutput(pair.right, window: true)
+                @Sendable func render(_ page: EBookTextPageSnapshot, _ hit: Output?) async throws -> Output {
+                    if let hit { return hit }
+                    return try await renderer.pageOutput(page, window: true)
+                }
+                async let left = render(pair.left, cached.0)
+                async let right = render(pair.right, cached.1)
                 let (a, b) = try await (left, right)
                 guard let first = a.tile, let second = b.tile, a.image.height == b.image.height else {
                     throw EBookFallbackReason.budget
@@ -656,6 +665,13 @@ import SVGRenderer
             following = nil
         }
 
+        var parts: (Key, Key)? {
+            guard let following, leading.crop.union(following.crop) == crop,
+                  leading.crop.maxX == following.crop.minX else { return nil }
+            return (Key(leading: leading, following: nil, crop: leading.crop),
+                    Key(leading: following, following: nil, crop: following.crop))
+        }
+
         var facing: Key {
             let half = crop.width / 2
             func leaf(_ x: Double) -> LeafKey {
@@ -665,7 +681,7 @@ import SVGRenderer
             return Key(leading: leaf(0), following: leaf(half), crop: crop)
         }
 
-        private init(leading: LeafKey, following: LeafKey, crop: Rect2D) {
+        private init(leading: LeafKey, following: LeafKey?, crop: Rect2D) {
             self.leading = leading
             self.following = following
             self.crop = crop
@@ -750,7 +766,7 @@ import SVGRenderer
         }
     }
 
-    private typealias Output = EBookMetalPageRenderer.Output
+    fileprivate typealias Output = EBookMetalPageRenderer.Output
     private typealias Job = Task<Output, Error>
     private var engine: EBookMetalPageRenderer?
     private var pending: Job?
@@ -758,7 +774,10 @@ import SVGRenderer
     private var active: [UUID: Job] = [:]
     private var pressure: MVGCachePressure?
     private let limit: Int
-    private let entries: MVGTextureCache<Key, (output: Output, extra: Int)>
+    private typealias Entries = MVGTextureCache<Key, (output: Output, extra: Int)>
+    private var entries: Entries
+    private var paired = false
+    private var snapshots: [EBookTextPageSnapshot] = []
     private let history: MVGTextureCache<ObjectIdentifier, ScrollFrame>
     public var cachedBytes: Int { entries.bytes + history.bytes }
     public private(set) var pageHits = 0
@@ -769,6 +788,15 @@ import SVGRenderer
     @discardableResult
     private func store(_ output: Output, for key: Key, adjacent: Bool) -> Bool {
         guard output.image.hasTiles else { return false }
+        if paired, let (left, right) = key.parts, output.image.leaves.count == 2 {
+            func leaf(_ index: Int) -> Output {
+                let image = output.image.leaves[index]
+                return Output(image: image, tile: image.tile, sharesImageStorage: output.sharesImageStorage)
+            }
+            let a = store(leaf(0), for: left, adjacent: adjacent)
+            let b = store(leaf(1), for: right, adjacent: adjacent)
+            return (a || b) && entries.peek(left) != nil && entries.peek(right) != nil
+        }
         let imageBytes = output.image.bytesPerRow * output.image.height
         var allocation = MVGTextureBudget()
         if let tile = output.tile { allocation.include(tile.texture) }
@@ -782,15 +810,20 @@ import SVGRenderer
     private func purge() {
         history.removeAll()
         entries.removeAll()
+        snapshots.removeAll()
     }
 
     private func submit(_ frame: Frame, on renderer: EBookMetalPageRenderer,
                         priority: TaskPriority? = nil, update: ScrollFrame.Update? = nil) -> Job {
         let id = UUID()
-        let task = Task(priority: priority) { [weak self] in
+        var hits: (Output?, Output?) = (nil, nil)
+        if paired, case .facing = frame, let (a, b) = Key(frame)?.parts {
+            hits = (entries.peek(a)?.output, entries.peek(b)?.output)
+        }
+        let task = Task(priority: priority) { [weak self, hits] in
             defer { self?.active[id] = nil }
             try Task.checkCancellation()
-            return try await frame.draw(renderer, update: update)
+            return try await frame.draw(renderer, update: update, cached: hits)
         }
         active[id] = task
         return task
@@ -801,17 +834,21 @@ import SVGRenderer
     public init(renderer: EBookMetalPageRenderer? = nil, pageBudget: Int = 144 << 20) {
         engine = renderer
         limit = max(0, pageBudget)
-        entries = MVGTextureCache(limit: pageBudget, capacity: 3) { entry, budget in
+        entries = Self.makeEntries(pageBudget, capacity: 3)
+        history = MVGTextureCache(limit: pageBudget, capacity: 2) { frame, budget in
+            frame.account(in: &budget)
+        }
+        pressure = MVGCachePressure { [weak self] in self?.trimCache() }
+    }
+
+    private static func makeEntries(_ limit: Int, capacity: Int) -> Entries {
+        Entries(limit: limit, capacity: capacity) { entry, budget in
             if let tile = entry.output.tile { budget.include(tile.texture) }
             for leaf in entry.output.image.leaves {
                 if let tile = leaf.tile { budget.include(tile.texture) }
             }
             budget.include(bytes: entry.extra)
         }
-        history = MVGTextureCache(limit: pageBudget, capacity: 2) { frame, budget in
-            frame.account(in: &budget)
-        }
-        pressure = MVGCachePressure { [weak self] in self?.trimCache() }
     }
 
     func trimCache() {
@@ -865,30 +902,73 @@ import SVGRenderer
     }
     #endif
 
+    /// Cache only static column captures. A chapter seam retains separate
+    /// resource scopes, and interactive spreads keep the original clip stack.
+    public func capturePage(_ page: EBookNativePage, following: EBookNativePage? = nil,
+                            pixelsPerPoint scale: Double) throws -> Frame? {
+        guard page.layout.configuration.pairsChapterLeaves else {
+            if let following {
+                return try EBookTextSpreadSnapshot(leading: page, following: following, pixelsPerPoint: scale).map(Frame.spread)
+            }
+            return try Frame.paged(page, pixelsPerPoint: scale)
+        }
+        if !paired {
+            entries = Self.makeEntries(limit, capacity: 6)
+            paired = true
+        }
+        if let following {
+            return try EBookTextSpreadSnapshot(leading: page, following: following, pixelsPerPoint: scale).map(Frame.spread)
+        }
+        guard let pair = try Facing(page, scale: scale, cached: snapshots) else {
+            return try EBookTextPageSnapshot(page, pixelsPerPoint: scale).map(Frame.page)
+        }
+        if limit >= 16 << 20 {
+            for snapshot in [pair.left, pair.right] where snapshot.surface.artwork.commands.count <= 4096 {
+                snapshots.removeAll { $0.captureID == snapshot.captureID }
+                snapshots.append(snapshot)
+            }
+            if snapshots.count > 4 { snapshots.removeFirst(snapshots.count - 4) }
+        }
+        return .facing(pair)
+    }
+
+    private func cachedImage(_ key: Key) -> EBookMetalFrame? {
+        if let hit = entries.promote(key) { return hit.output.image }
+        guard paired, let (a, b) = key.parts, entries.peek(a) != nil, entries.peek(b) != nil,
+              let left = entries.promote(a), let right = entries.promote(b) else { return nil }
+        return EBookMetalFrame(left: left.output.image, right: right.output.image)
+    }
+
+    private func canPrefetch(_ key: Key) -> Bool {
+        guard entries.canPrefetch(key, pending: speculative?.key) else { return false }
+        guard paired, let (a, b) = key.parts else { return true }
+        return entries.peek(a) == nil || entries.peek(b) == nil
+    }
+
     /// A speculative lookup must not promote an entry or cancel a visible request.
     public func needsPageCaptureForPrefetch(_ page: EBookNativePage, pixelsPerPoint: Double) -> Bool {
         guard limit > 0, engine != nil, pending == nil, history.isEmpty, !Task.isCancelled else { return false }
         guard let key = Key(plain: page, scale: pixelsPerPoint) else { return true }
-        return entries.canPrefetch(key, pending: speculative?.key)
-            && (!page.layout.configuration.independentChapters || entries.canPrefetch(key.facing, pending: speculative?.key))
+        return canPrefetch(key)
+            && (!page.layout.configuration.independentChapters || canPrefetch(key.facing))
     }
 
     /// Only a completed, static texture can skip capture. In-flight pages
     /// still use displayFrame so cancellation and promotion stay together.
     public func displayCachedPage(_ page: EBookNativePage, pixelsPerPoint: Double) -> EBookMetalFrame? {
         guard !Task.isCancelled, entries.bytes > 0, let key = Key(plain: page, scale: pixelsPerPoint),
-              let hit = entries.promote(key) ?? (page.layout.configuration.independentChapters
-                  ? entries.promote(key.facing) : nil) else { return nil }
+              let hit = cachedImage(key) ?? (page.layout.configuration.independentChapters
+                  ? cachedImage(key.facing) : nil) else { return nil }
         invalidate()
         reusedPixels = 0
         pageHits += 1
         path = .mvg
-        return hit.output.image
+        return hit
     }
 
     public func prefetch(_ frame: Frame) {
         guard let engine, pending == nil, history.isEmpty, let key = Key(frame),
-              entries.canPrefetch(key, pending: speculative?.key) else { return }
+              canPrefetch(key) else { return }
         speculative?.job.cancel()
         let token = generation
         let task = submit(frame, on: engine, priority: .utility)
@@ -934,10 +1014,10 @@ import SVGRenderer
         invalidate()
         let token = generation
         defer { if token == generation { pending = nil } }
-        if let key, let hit = entries.promote(key) {
+        if let key, let hit = cachedImage(key) {
             pageHits += 1
             path = .mvg
-            return hit.output.image
+            return hit
         }
         do {
             var renderer = try engine ?? EBookMetalPageRenderer.makeDefault()

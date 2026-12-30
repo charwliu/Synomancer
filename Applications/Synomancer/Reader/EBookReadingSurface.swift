@@ -140,11 +140,13 @@ struct EBookReadingSurface: View {
         let bounds: CGRect
         var sheets: [Sheet]
 
-        func capture(region: CGRect? = nil) throws -> EBookMetalSurface.Frame {
+        @MainActor func capture(_ window: EBookMetalSurface, region: CGRect? = nil) throws -> EBookMetalSurface.Frame {
             guard let first = sheets.first else { throw EBookFallbackReason.unsupported }
             switch mode {
             case .paged:
-                if sheets.count == 1, region == nil, let frame = try EBookMetalSurface.Frame.paged(first.page, pixelsPerPoint: scale) {
+                if region == nil, (1...2).contains(sheets.count),
+                   let frame = try window.capturePage(first.page, following: sheets.count == 2 ? sheets[1].page : nil,
+                                                      pixelsPerPoint: scale) {
                     return frame
                 }
                 if sheets.count == 1, region != nil, let page = try EBookTextPageSnapshot(first.page, region: region?.bookRect, pixelsPerPoint: scale) {
@@ -298,7 +300,7 @@ struct EBookReadingSurface: View {
                            prepared: EBookMetalPlayback.Prepared) async throws
         -> (EBookImagePlayback, EBookMetalSurface.Frame, EBookMetalFrame) {
         let player = prepared.player.nextPage()
-        let frame = try player.capture { try request.capture() }
+        let frame = try player.capture { try request.capture(metalWindow) }
         let animates = request.animates
         async let poster = renderPoster(frame, player: player, animates: animates)
         try await prepared.wait()
@@ -358,7 +360,7 @@ struct EBookReadingSurface: View {
         if preparing, pixels.width * pixels.height > 2_000_000 { return false }
         #endif
         let player = EBookImagePlayback()
-        let frame = try player.capture { try request.capture(region: region) }
+        let frame = try player.capture { try request.capture(metalWindow, region: region) }
         guard !player.hasAnimations else { return false }
         #if os(iOS)
         let patch = try await preparing ? metalWindow.prepareHighlight(frame) : metalWindow.displayFrame(frame)
@@ -418,7 +420,7 @@ struct EBookReadingSurface: View {
                 published?.updates?.pending = nil
                 player = pageClock.next ?? EBookImagePlayback()
                 let captureStart = ContinuousClock.now
-                let captured = try player.capture { try request.capture() }
+                let captured = try player.capture { try request.capture(metalWindow) }
                 frame = captured
                 EBookTiming.record("frame.capture", since: captureStart)
                 if request.mode == .continuous && request.animates && player.hasAnimations {
@@ -507,12 +509,8 @@ struct EBookReadingSurface: View {
             // with live resources must be captured again by its own player.
             let probe = EBookImagePlayback()
             let prepared = try? probe.capture { () throws -> EBookMetalSurface.Frame? in
-                if let continuation = target.0.pages[target.1].continuation {
-                    let following = EBookNativePage(layout: continuation.layout, index: 0)
-                    return try EBookTextSpreadSnapshot(leading: neighbor, following: following,
-                                                       pixelsPerPoint: request.scale).map { .spread($0) }
-                }
-                return try EBookMetalSurface.Frame.paged(neighbor, pixelsPerPoint: request.scale)
+                let next = target.0.pages[target.1].continuation.map { EBookNativePage(layout: $0.layout, index: 0) }
+                return try metalWindow.capturePage(neighbor, following: next, pixelsPerPoint: request.scale)
             }
             if let prepared, !probe.hasAnimations { metalWindow.prefetch(prepared) }
         } catch is CancellationError {
@@ -2568,7 +2566,7 @@ struct EBookReadingSurface: View {
         let request = DisplayRequest(animates: false, mode: fixed ? .fixed : .paged,
                                      presentation: session.presentation, scale: displayScale,
                                      bounds: CGRect(origin: .zero, size: viewport), sheets: sheets)
-        guard let frame = try? await turnWindow.displayFrame(request.capture()), !Task.isCancelled else { return nil }
+        guard let frame = try? await turnWindow.displayFrame(request.capture(turnWindow)), !Task.isCancelled else { return nil }
         guard let scene = transitionScene(preview.layout, spread: preview.spread, index: preview.index, viewport: viewport,
                                           identity: session.presentation, requireWholePage: false,
                                           viewportOffset: preview.viewportOffset, prepared: frame) else { return nil }

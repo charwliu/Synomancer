@@ -202,7 +202,7 @@ public final class EBookChapterOpenings: Sendable {
     public func opening(for chapter: EBookChapter, in package: any ChapterFlowPublication,
                  configuration: EBookLayout.Configuration) -> Opening? {
         guard configuration.columnCount == 2, chapter.spineIndex > 0 else { return nil }
-        if configuration.independentChapters {
+        if configuration.independentChapters && !configuration.pairsChapterLeaves {
             guard let host = EBookLayout.illustrationHost(for: chapter, in: package, configuration: configuration),
                   let continuation = host.followingContinuation else { return nil }
             return Opening(host: host.chapter.spineIndex, frame: continuation.frame)
@@ -334,6 +334,8 @@ public final class EBookLayout {
         /// In a reflowable EPUB a new spine item starts its own run of leaves.
         /// Illustration continuations and fixed spreads keep their authored placement.
         @_spi(Reader) public var independentChapters = false
+        /// Pair consecutive physical leaves across ordinary page breaks and spine items.
+        @_spi(Reader) public var pairsChapterLeaves = false
         /// @brief 固定版式各章节中需要额外记录几何边界的锚点元素路径集合。
         public var fixedAnchorPaths: [Int: Set<[Int]>]
         /// @brief 可选的固定版式归一化聚焦区域矩形（范围 `0...1`）。
@@ -1107,7 +1109,7 @@ public final class EBookLayout {
         }
         let layout = try EBookLayout(package: package, chapter: chapter, configuration: configuration,
                                      imageDimensions: imageDimensions, continuesChapters: continuesChapters)
-        if continuesChapters, !configuration.independentChapters, let flow = package as? any ChapterFlowPublication,
+        if continuesChapters, (!configuration.independentChapters || configuration.pairsChapterLeaves), let flow = package as? any ChapterFlowPublication,
            flow.spine.indices.contains(chapter.spineIndex), flow.spine[chapter.spineIndex].isLinear,
            reflowImages(in: chapter).allSatisfy({ imageDimensions[$0] != nil && imageDimensions[$0] != .pending }) {
             flow.chapterOpenings.record(layout)
@@ -1181,8 +1183,11 @@ public final class EBookLayout {
         }
         text = try EBookLayoutText(chapter: chapter, typography: typography, css: css, mode: writingMode,
                                        maxAttachmentSize: fixedSize ?? bounds.first?.size ?? size, spanningSize: spanningSize,
-                                       viewport: size, package: package, imageDimensions: imageDimensions)
-        let openingLeaf = text.startsOnNewPage && configuration.appearance.flow == .paginated ? nil : openingLeaf
+                                       explicitSpansOnly: configuration.pairsChapterLeaves, viewport: size, package: package, imageDimensions: imageDimensions)
+        let pairLeaves = configuration.pairsChapterLeaves && configuration.columnCount == 2
+            && configuration.appearance.flow == .paginated
+        let requiresSpread = text.startsOnNewPage && (!pairLeaves || text.sidedOpening)
+        let openingLeaf = requiresSpread && configuration.appearance.flow == .paginated ? nil : openingLeaf
         self.openingLeaf = openingLeaf
         if chapter.fixedMarkup {
             var imageSizes: [String: Size2D] = [:]
@@ -1266,20 +1271,37 @@ public final class EBookLayout {
             var lower = start
             for upper in breaks.sorted() + [end] {
                 if lower < upper || (start == end && prefix.isEmpty) {
-                    fragments += try paginateRange(lower..<upper, continuedCaption: lower == start ? continuation : nil)
+                    // A page break already advances to a new physical leaf. Only
+                    // sided breaks and explicit navigation anchors force a new spread.
+                    if pairLeaves, let hb, lower != pageStart, !layoutText.sidedBreaks.contains(lower),
+                       let last = fragments.indices.last, fragments[last].columns.count == 1,
+                       fragments[last].columns[0].bounds == bounds[0] {
+                        let parts = try Self.paginateHB(hb, bounds: bounds, mode: typography.writingMode,
+                                                        viewport: size, range: lower..<upper, opening: bounds[1],
+                                                        trailingEdge: trailingEdge)
+                        guard let right = parts.first else { throw PublicationReadError.resourceLimit }
+                        fragments[last].columns += right.columns
+                        fragments[last].layoutRange = fragments[last].layoutRange.lowerBound..<right.layoutRange.upperBound
+                        fragments += parts.dropFirst()
+                    } else {
+                        fragments += try paginateRange(lower..<upper, continuedCaption: lower == start ? continuation : nil)
+                    }
                 }
                 lower = upper
             }
             var rendered = prefix + fragments
-            if paged, !soloCover, !layoutText.endsWithPageBreak, let index = rendered.indices.last,
+            if paged, !soloCover, (!layoutText.endsWithPageBreak || (pairLeaves && !layoutText.sidedBreaks.contains(end))),
+               let index = rendered.indices.last,
                openingLeaf == nil || index > 0 {
-                if writingMode == .horizontal {
+                // An illustration-only spine item may finish the current leaf,
+                // but a forced break must not pack it under the preceding text.
+                if writingMode == .horizontal && !layoutText.endsWithPageBreak {
                     Self.appendFollowingIllustration(to: &rendered[index], after: chapter, in: package,
                                                      configuration: configuration, bounds: bounds)
                     rendered[index].continuation = Self.continuation(after: rendered[index], chapter: chapter, in: package,
                                                                      configuration: configuration, bounds: bounds)
                 }
-                if continuesChapters, !configuration.independentChapters, rendered[index].continuation == nil {
+                if continuesChapters, (!configuration.independentChapters || configuration.pairsChapterLeaves), rendered[index].continuation == nil {
                     rendered[index].continuation = Self.chapterContinuation(after: rendered[index], chapter: chapter,
                                                                            in: package, configuration: configuration,
                                                                            bounds: bounds, mode: writingMode)
@@ -1470,7 +1492,7 @@ public final class EBookLayout {
         return leaves.enumerated().compactMap { order, leaf in
             let x = leaf.center * page.size.width
             let right = x < page.size.width / 2 ? page.size.width / 2 : page.size.width
-            if let image = page.followingIllustration, (image.placement.rect.minX...image.placement.rect.maxX).contains(x) {
+            if let image = page.followingIllustration, leaf.firstLine == nil, (image.placement.rect.minX...image.placement.rect.maxX).contains(x) {
                 return .init(section: image.section, start: 0, end: 0, right: right)
             }
             if range.isEmpty, page.followingIllustration != nil { return nil }
@@ -4589,9 +4611,10 @@ public final class EBookLayout {
               let reference = element.image, let original = try? imageSize(reference, in: flowBook) else { return }
         let css = EBookCSS(chapter: following, publication: flowBook, viewport: .init(width: configuration.viewport.width, height: configuration.viewport.height))
         if following.elements.contains(where: { candidate in
-            candidate.path == element.path || element.path.starts(with: candidate.path)
-                ? ["page", "always", "left", "right", "recto", "verso"].contains(css.declarations(for: candidate)["break-before"]?.lowercased() ?? "")
-                : false
+            guard candidate.path == element.path || element.path.starts(with: candidate.path) else { return false }
+            let style = css.declarations(for: candidate)
+            return style["column-span"] == "all" ||
+                ["page", "always", "left", "right", "recto", "verso"].contains(style["break-before"]?.lowercased() ?? "")
         }) { return }
         let column = bounds[0]
         let scale = min(1, column.width / original.width, column.height / original.height)
@@ -4689,7 +4712,7 @@ public final class EBookLayout {
               let section = package.spine.indices.dropFirst(chapter.spineIndex + 1).first(where: { package.spine[$0].isLinear }),
               configuration.canJoinPreviousPage(section),
               let following = try? package.chapter(at: section), !following.isFixedPage,
-              following.standaloneIllustration == nil,
+              configuration.pairsChapterLeaves || following.standaloneIllustration == nil,
               let images = try? measureImages(reflowImages(in: following), in: package),
               let layout = try? EBookLayout(package: package, chapter: following, configuration: configuration,
                                                  imageDimensions: images, previous: nil, openingLeaf: leaf),
@@ -5613,7 +5636,7 @@ private struct EBookLayoutText {
     private enum Insertion {
         /// @brief 强制块级换行符（`\n`）。
         case lineBreak
-        case pageBoundary
+        case pageBoundary(sided: Bool)
         case imageParagraphBoundary(endsParagraph: Bool)
         case listMarker(String)
         case boxEdge(path: [Int], opening: Bool)
@@ -5719,6 +5742,8 @@ private struct EBookLayoutText {
     let boxes: [Box]
     let authoredPageBoundaries: [Int]
     let startsOnNewPage: Bool
+    let sidedBreaks: Set<Int>
+    let sidedOpening: Bool
     let endsWithPageBreak: Bool
 
     /// @brief 指示本章是否存在需要在 正文行 之外额外叠加绘制的内联元素。
@@ -5741,7 +5766,7 @@ private struct EBookLayoutText {
      * @throws CancellationError 并发任务取消时抛出。
      */
     init(chapter: EBookChapter, typography: EBookTypography, css: EBookCSS, mode: EBookWritingMode,
-         maxAttachmentSize: Size2D, spanningSize: Size2D?, viewport: Size2D, package: any LayoutPublication,
+         maxAttachmentSize: Size2D, spanningSize: Size2D?, explicitSpansOnly: Bool = false, viewport: Size2D, package: any LayoutPublication,
          imageDimensions: [EBookReference: EBookLayout.ImageDimensions]) throws {
         let attributed = typography.attributed
         let originalText = chapter.text.string as NSString
@@ -5841,11 +5866,11 @@ private struct EBookLayoutText {
             }
             finishBoxes(before: element.path)
             while let preceding = pendingPageBreaks.last, !element.path.starts(with: preceding.path) {
-                edits.append(Edit(sourceOffset: preceding.range.upperBound, value: .pageBoundary))
+                edits.append(Edit(sourceOffset: preceding.range.upperBound, value: .pageBoundary(sided: typography.authoredPageBreaks[preceding.path]?.sidedAfter == true)))
                 pendingPageBreaks.removeLast()
             }
             if let rule = typography.authoredPageBreaks[element.path] {
-                if rule.before { edits.append(Edit(sourceOffset: element.range.lowerBound, value: .pageBoundary)) }
+                if rule.before { edits.append(Edit(sourceOffset: element.range.lowerBound, value: .pageBoundary(sided: rule.sidedBefore))) }
                 if rule.after { pendingPageBreaks.append(element) }
             }
             if mode == .horizontal, typography.flowBoxes[element.path] != nil {
@@ -5912,7 +5937,9 @@ private struct EBookLayoutText {
                         range.lowerBound >= sourceOffset && originalText.substring(with: NSRange(sourceOffset..<range.lowerBound))
                             .allSatisfy(\.isWhitespace) ? range : nil
                     }
-                    if let image = Self.spanningImage(element, reference: reference, original: original, wholePage: spanningSize,
+                    let span = style["column-span"] ?? figure.flatMap { css.declarations(for: $0)["column-span"] }
+                    if !explicitSpansOnly || span == "all",
+                       let image = Self.spanningImage(element, reference: reference, original: original, wholePage: spanningSize,
                                                       column: maxAttachmentSize, block: block, figure: figure, caption: caption,
                                                       chapter: chapter, css: css, attributes: attributed) {
                         edits.append(Edit(sourceOffset: sourceOffset, value: .spanningImage(image)))
@@ -5970,7 +5997,7 @@ private struct EBookLayoutText {
             edits.append(Edit(sourceOffset: formula.range.lowerBound, value: .formula(item)))
         }
         for element in pendingPageBreaks.reversed() {
-            edits.append(Edit(sourceOffset: element.range.upperBound, value: .pageBoundary))
+            edits.append(Edit(sourceOffset: element.range.upperBound, value: .pageBoundary(sided: typography.authoredPageBreaks[element.path]?.sidedAfter == true)))
         }
         edits += typography.combinedText.map { Edit(sourceOffset: $0.source.lowerBound, value: .combined($0)) }
         edits += typography.flowBoxLineBreaks.map { Edit(sourceOffset: $0, value: .transformedText("\u{2028}", $0..<($0 + 1))) }
@@ -5998,7 +6025,7 @@ private struct EBookLayoutText {
         var combinedMarks: [CombinedMark] = []
         var formulaMarks: [EBookLayout.EmbeddedFormula] = []
         var offsets: [OffsetEdit] = []
-        var pageBoundaries: [Int] = []
+        var pageBoundaries: [(Int, Bool)] = []
         var boxStarts: [[Int]: Int] = [:]
         var boxes: [Box] = []
         let boxLineFeed = NSAttributedString(string: "\n", attributes: [.ebookHBFont: EBookHBFont(families: ["Helvetica"], size: 1)])
@@ -6011,8 +6038,8 @@ private struct EBookLayoutText {
             let localMode = edit.mode ?? typography.localTextMode(at: edit.sourceOffset)
                 ?? (horizontalBlock(at: edit.sourceOffset) == nil ? mode : .horizontal)
             switch edit.value {
-            case .pageBoundary:
-                pageBoundaries.append(start)
+            case .pageBoundary(let sided):
+                pageBoundaries.append((start, sided))
                 offset = edit.sourceOffset
                 continue
             case .imageParagraphBoundary(let endsParagraph):
@@ -6130,16 +6157,23 @@ private struct EBookLayoutText {
         let laidOutString = output.mutableString
         var boundaries: [Int] = []
         var nextContent = 0
-        for boundary in pageBoundaries {
-            if boundary > 0, boundary < nextContent { continue }
+        var sides = Set<Int>()
+        for (boundary, sided) in pageBoundaries {
+            if boundary < nextContent {
+                if sided { sides.insert(nextContent) }
+                continue
+            }
             let remaining = NSRange(boundary..<output.length)
             let next = laidOutString.rangeOfCharacter(from: ink, options: [], range: remaining).location
             nextContent = next == NSNotFound ? output.length : next
+            if sided { sides.insert(nextContent) }
             if boundaries.last != nextContent { boundaries.append(nextContent) }
         }
         let firstContent = laidOutString.rangeOfCharacter(from: ink).location
         let leadingBreak = firstContent != NSNotFound && boundaries.first == firstContent
         startsOnNewPage = leadingBreak
+        sidedBreaks = sides
+        sidedOpening = sides.contains(firstContent)
         endsWithPageBreak = boundaries.last == output.length
         authoredPageBoundaries = leadingBreak ? Array(boundaries.dropFirst()) : boundaries
         var flowing: NSMutableAttributedString?
