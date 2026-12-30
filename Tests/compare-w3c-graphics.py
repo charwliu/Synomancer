@@ -225,6 +225,10 @@ def compare(run, output, cases=REGIONS):
             report[name][left + '-' + right] = dict(
                 mean=float(delta.mean()), alpha=float(delta[..., 3].mean()),
                 outliers=int(outliers.sum()), bodyOutliers=int(outliers[body].sum()),
+                bodyPixels=int(body.sum()),
+                bodyChanged=int(np.any(delta[body] != 0, axis=1).sum()),
+                bodyAlphaChanged=int(np.count_nonzero(delta[..., 3][body])),
+                bodyWhiteChanged=int(np.any(visible[body] != 0, axis=1).sum()),
                 bodyMean=float(delta[body].mean()), bodyAlpha=float(delta[..., 3][body].mean()),
                 bodyWhite=float(visible[body].mean()), bodyPeak=int(delta[body].max()))
         print(name, {pair: round(row['bodyMean'], 3) for pair, row in report[name].items()})

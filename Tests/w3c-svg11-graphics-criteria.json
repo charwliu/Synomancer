@@ -17,19 +17,21 @@
   },
   "filters-blend-01-b.svg": {
     "category": "reference",
-    "review": "七条色带和间隙共 95040 点按背景行与线性混合公式复算，RGB 峰值差一级，Alpha 一致。两条组内正片叠底色带外侧 Alpha 为 191，固定图为 192。主体对固定图峰值差 9，10534 个超差点分布在外框、页脚和左侧标签，保留整页差异。",
+    "review": "七带与间隙按线性混合复算，RGB 峰差 1、Alpha 一致。主体对官方图峰差 9，组外侧 Alpha 191 对 192。排除文字后仍非精确匹配。",
     "verdict": "pending",
     "reviewedRGBA": [
       "3963da1245074395d6b00709bdc9e3454a5a72f0a578719599b6d766f368a994"
-    ]
+    ],
+    "reviewedCriteria": "The rendered picture should match the reference image exactly, except for possible variations in the labelling text (per CSS2 rules)."
   },
   "filters-color-01-b.svg": {
     "category": "reference",
-    "review": "五条色带连同分数边缘共 53040 点与双精度 RGBA 对照最大误差为 1。外框的 3344 个像素符合独立面积计算，但与固定图的像素对齐不同，整页仍未通过原 PNG 阈值。",
+    "review": "五带与分数边缘经双精度复算峰差 1。主体对官方图峰差 17，外框另有面积覆盖率差异。排除标签仍非精确匹配。",
     "verdict": "pending",
     "reviewedRGBA": [
       "045664199ed482e2a88dd804e467653b7c95926f9103636de2e817a43a4518a4"
-    ]
+    ],
+    "reviewedCriteria": "The rendered picture should match the reference image exactly, except for possible variations in the labelling text (per CSS2 rules)."
   },
   "filters-composite-03-f.svg": {
     "category": "composite",
@@ -57,19 +59,21 @@
   },
   "filters-light-02-f.svg": {
     "category": "lighting",
-    "review": "四向光轴采样完全一致，斜向圆边 3424 点与双精度 RGBA 对照峰值相差一级。剔除箭头与外框后，4666 点白光预乘 RGB 均等于 Alpha，白底合成无对比度。固定 PNG 有 1055 个灰点，原页未满足可见弧线判据。",
+    "review": "箭头外环区 6372 点在 WebKit、Chromium 和 MVG 白底均无可见弧线，官方图有 951 个非白点。白光预乘 RGB 等于 Alpha，方向正确仍不满足可见性要求。",
     "verdict": "pending",
     "reviewedRGBA": [
       "2442f784f5c903922da1cb9a509df434e0c8765aff1648618b40fa47df411cad"
-    ]
+    ],
+    "reviewedCriteria": "The test has passed if the shaded arcs are displayed only on the side indicated by the arrows."
   },
   "filters-morph-01-f.svg": {
     "category": "reference",
-    "review": "四组腐蚀与膨胀的星形描边 4644 个 RGBA 样本与双精度轮廓面积及邻域极值逐字节一致。固定图在该区域仍有 526 点至少一个通道相差超过 1，螺旋与蓝框交叠两点按独立积分均为 (255,255,38,255)，与输出一致。固定图蓝通道为 26，整页保留待验收。",
+    "review": "星形 4644 点符合独立面积和极值对照。两处交叠蓝通道按积分为 38，MVG 为 38，WebKit、Chromium、官方图为 53、0、26。边缘差异超出标签范围。",
     "verdict": "pending",
     "reviewedRGBA": [
       "e827b6e53148fd06b1c4d5fd9d1881f457785eab91961476360d938def2fe892"
-    ]
+    ],
+    "reviewedCriteria": "The rendered picture should match the reference image, except for possible variations in the labelling text (per CSS2 rules)."
   },
   "filters-overview-01-b.svg": {
     "category": "filter",
@@ -81,11 +85,12 @@
   },
   "filters-turb-01-f.svg": {
     "category": "reference",
-    "review": "六块噪声共 45,000 个像素与双精度对照仅一个绿色通道相差一级，Alpha 全部一致。官方 PNG 纹理仍有差异，保留待核查。",
+    "review": "45000 点独立噪声对照仅一处绿色相差 1。Chromium 平移半像素后相对 MVG 均差由 8.183 降至 0.184，采样相位可解释部分差异，仍未匹配官方纹理。",
     "verdict": "pending",
     "reviewedRGBA": [
       "84154331e2630dbfd485faf5e3e79918ac9a3459e97533f5d90e19fdfc49f67b"
-    ]
+    ],
+    "reviewedCriteria": "The rendered picture should match the reference image, except for possible variations in the labelling text (per CSS2 rules)."
   },
   "filters-turb-02-f.svg": {
     "category": "seeds",
@@ -97,11 +102,12 @@
   },
   "masking-path-04-b.svg": {
     "category": "reference",
-    "review": "上图无文字区 18860 点逐字节一致。上下图各 53300 点按平移的字形覆盖率与源图交叉核对，峰值差一级。Impact 的 Te 字偶距使后续字形左移约 4.20 像素。显式关闭字偶距后两区更接近固定图，但原页未要求关闭，保留默认塑形与待验收状态。",
+    "review": "Impact 的 Te 字偶距约 −4.20 像素。禁用后 Chromium 下图更接近官方图却偏离 MVG。字形是裁剪主体，不能按标签例外排除。",
     "verdict": "pending",
     "reviewedRGBA": [
       "740a6386c896a0ed8d90131cef63c504eb250ed30d2b607ee3cb1a1e60b7a735"
-    ]
+    ],
+    "reviewedCriteria": "The rendered picture should match the reference image, except for possible variations in the labelling text (per CSS2 rules)."
   },
   "masking-path-07-b.svg": {
     "category": "edge",
@@ -177,11 +183,12 @@
   },
   "pservers-grad-13-b.svg": {
     "category": "reference",
-    "review": "十六组焦点共 24204 个采样点通过双精度 RGBA 对照，含三组圆周焦点与两组近圆周焦点的全部条纹内部行。局部重放一致，全图仍与官方 PNG 有差异。",
+    "review": "十六格 24204 点通过双精度对照。三处圆外焦点显式投影后 Chromium 对 MVG 均差由 9.648 降至 0.097。条纹仍与官方图不同，非字体例外。",
     "verdict": "pending",
     "reviewedRGBA": [
       "895292c69d4751607f1de2d9ccacfd3b34963b9b7871e783f6067e5cd7307dae"
-    ]
+    ],
+    "reviewedCriteria": "The test passes if the rendered image matches the reference image, except for any differences in font choice due to CSS2."
   },
   "pservers-grad-17-b.svg": {
     "category": "fallback",

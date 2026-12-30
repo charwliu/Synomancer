@@ -3731,6 +3731,8 @@ extension ResvgSuiteTests {
     }
 
     private func checkW3CText(_ scene: SVGScene, name: String, suite: W3CSelection) throws {
+        let checkColumns = name == "text-intro-03-b.svg" && suite.localFaces?.contains("Arial Unicode.ttf") == true
+        var axes: [Double: [Point2D]] = [:]
         var samples: [TextSample] = []
         var faces: [FontID: String] = [:]
         for command in scene.commands {
@@ -3758,6 +3760,13 @@ extension ResvgSuiteTests {
                     }
                 }
                 for glyph in run.glyphs {
+                    if checkColumns {
+                        // Follow the glyph's local x axis, independent of advance metrics.
+                        let t = glyph.transform ?? .identity
+                        let r = run.runToUser
+                        axes[run.fontSize, default: []].append(Point2D(
+                            x: r.a * t.a + r.c * t.b, y: r.b * t.a + r.d * t.b))
+                    }
                     let origin = map(run.runToUser, glyph.position)
                     samples.append(TextSample(face: try XCTUnwrap(faces[run.font]), size: run.fontSize,
                         glyph: glyph.id.value, x: origin.x, y: origin.y, dx: glyph.advance.x, dy: glyph.advance.y))
@@ -3800,13 +3809,29 @@ extension ResvgSuiteTests {
                 }
             }
         }
-        if name == "text-intro-03-b.svg", suite.localFaces?.contains("Arial Unicode.ttf") == true {
+        if checkColumns {
+            // SVG y increases downwards. Sideways Latin points down, upright glyphs point right.
+            func checkColumn(_ size: Double, _ content: String, upright: Range<Int>) throws {
+                let column = samples.filter { $0.size == size }
+                let directions = try XCTUnwrap(axes[size])
+                XCTAssertEqual(directions.count, content.count)
+                XCTAssertTrue(column.allSatisfy { $0.glyph != 0 && $0.face.contains("arial unicode ms") })
+                XCTAssertTrue(zip(column, column.dropFirst()).allSatisfy { $0.y < $1.y })
+                for (index, axis) in directions.enumerated() {
+                    XCTAssertEqual(axis.x, upright.contains(index) ? 1 : 0, accuracy: 1e-8)
+                    XCTAssertEqual(axis.y, upright.contains(index) ? 0 : 1, accuracy: 1e-8)
+                }
+            }
+            let chinese = "我能吞下玻璃而不伤身体。"
+            try checkColumn(14, #"Text "我能吞下玻璃而不伤身体。" in Chinese"#, upright: 6..<(6 + chinese.count))
             // Arial Unicode MS lacks vmtx. Each upright glyph consumes one em.
             let mixed = samples.filter { $0.size == 13 }
             let upright = samples.filter { $0.size == 10 }
             let caption = "Japanese: "
             let body = "私はガラスを食べられます。それは私を傷つけません。"
-            XCTAssertEqual(mixed.count, caption.count + body.count)
+            let japanese = caption + body
+            try checkColumn(13, japanese, upright: caption.count..<japanese.count)
+            try checkColumn(10, japanese, upright: 0..<japanese.count)
             XCTAssertEqual(mixed.map(\.glyph), upright.map(\.glyph))
             XCTAssertTrue(mixed.allSatisfy { $0.glyph != 0 && $0.face.contains("arial unicode ms") })
             XCTAssertTrue(upright.allSatisfy { $0.dx == 0 && $0.dy == 10 })

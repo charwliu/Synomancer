@@ -141,7 +141,7 @@ SCENE_PROBES = {
     "text-intro-01-t": "seven multilingual lines in logical and visual order",
     "text-intro-04-t": "seven multilingual lines in logical and visual order",
     "text-intro-02-b": "RTL anchor and logical clusters in normal and override order",
-    "text-intro-03-b": "mixed and upright Japanese advances and bearings with Arial Unicode MS",
+    "text-intro-03-b": "Chinese and Japanese column order, glyph axes and advances with Arial Unicode MS",
     "text-intro-05-t": "RTL edge and raw Amiri glyph positions",
     "text-intro-09-b": "RTL anchor and logical clusters in normal and override order",
     "text-fonts-01-t": "listed and generic faces, advances and inherited size",
@@ -357,12 +357,14 @@ def review_criteria(folder, rows, group):
         if not text or (group == "text" and not trace) or row["status"] not in ("match", "difference"):
             raise ValueError(f"Incomplete {group} review: {name}")
         digest = hashlib.sha256(data).hexdigest()
-        verdict = note["verdict"] if digest in note["reviewedRGBA"] else "changed"
+        # A review covers both the inspected pixels and the wording it evaluated.
+        reviewed = digest in note["reviewedRGBA"] and note.get("reviewedCriteria", text) == text
+        verdict = note["verdict"] if reviewed else "changed"
         # A pending case has no semantic exemption. If it now meets the
         # original PNG gate, report that directly without reusing old notes.
         if group == "graphics" and note["verdict"] == "pending" and row["status"] == "match":
             verdict = "match"
-        evidence[name] = dict(passCriteria=text, category=note["category"], review=note["review"] if digest in note["reviewedRGBA"] else None,
+        evidence[name] = dict(passCriteria=text, category=note["category"], review=note["review"] if reviewed else None,
                               rgbaSHA256=digest, pngStatus=row["status"],
                               faces=sorted({c["names"][0] for c in trace if c["names"]}),
                               verdict=verdict)

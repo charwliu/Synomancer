@@ -27,6 +27,27 @@ class GraphicsComparisonTests(unittest.TestCase):
             self.assertEqual(data[0, :2].tolist(), [[128, 100, 0, 128], [0, 0, 0, 0]])
             self.assertEqual(self.tools['white'](data)[0, :2].tolist(), [[255, 227, 127], [255]*3])
 
+    def test_exact_counts_separate_alpha_from_visible_changes(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / 'pixels').mkdir()
+            for engine in ('webkit', 'chromium'):
+                Image.new('RGBA', (480, 360)).save(folder / f'probe.{engine}.png')
+            pixels = np.zeros((360, 480, 4), dtype=np.uint8)
+            pixels.tofile(folder / 'pixels/probe.svg.reference.rgba')
+            pixels[0, 0] = [1, 1, 1, 1]  # invisible over white
+            pixels[0, 1] = [0, 0, 0, 1]
+            pixels[0, 2] = [0, 0, 0, 255]  # outside the subject
+            pixels.tofile(folder / 'pixels/probe.svg.metal.rgba')
+            self.tools['compare'](folder, folder, {'probe': [(0, 0, 2, 1)]})
+            pair = json.loads((folder / 'metrics.json').read_text())['probe']['metal-reference']
+            self.assertEqual(pair['bodyPixels'], 2)
+            self.assertEqual(pair['bodyChanged'], 2)
+            self.assertEqual(pair['bodyAlphaChanged'], 2)
+            self.assertEqual(pair['bodyWhiteChanged'], 1)
+            self.assertEqual(pair['bodyOutliers'], 0)
+
     def test_controls_leave_originals_intact(self):
         inputs = {'pservers-grad-13-b': 'fx="10%" fy="10%" fx="90%" fy="10%"',
                   'filters-turb-01-f': '<rect x="25"/>',

@@ -40,7 +40,7 @@ class W3CEvidenceTests(unittest.TestCase):
         from unittest.mock import patch
 
         name = "text-example.svg"
-        note = dict(category="font", review="Visible", verdict="pass",
+        note = dict(category="font", review="Visible", verdict="pass", reviewedCriteria="Visible",
                     reviewedRGBA=[hashlib.sha256(b"rgba").hexdigest()])
         rows = [dict(name=name, status="difference")]
         with TemporaryDirectory() as tmp:
@@ -62,6 +62,11 @@ class W3CEvidenceTests(unittest.TestCase):
                                                      review(folder, rows))[0]
                 self.assertEqual(accept()["status"], "pass")
                 self.assertEqual(rows[0]["status"], "difference")
+                original = source.read_text()
+                source.write_text(original.replace("Visible", "Visible and identical"))
+                self.assertEqual(accept()["status"], "difference")
+                self.assertIsNone(review(folder, rows)[name]["review"])
+                source.write_text(original)
                 pixels.write_bytes(b"rgbA")
                 self.assertEqual(accept()["status"], "difference")
                 pixels.write_bytes(b"rgba")
@@ -74,7 +79,9 @@ class W3CEvidenceTests(unittest.TestCase):
         notes = json.loads(Path(__file__).with_name("w3c-svg11-text-criteria.json").read_text())
         self.assertEqual(len(notes), 19)
         self.assertEqual({name for name, item in notes.items() if item["verdict"] != "pass"},
-                         {"text-intro-03-b.svg", "text-path-01-b.svg", "text-spacing-01-b.svg"})
+                         {"text-path-01-b.svg", "text-spacing-01-b.svg"})
+        self.assertEqual(notes["text-intro-03-b.svg"]["verdict"], "pass")
+        self.assertNotIn("text-intro-03-b.svg", RUNNER["REQUESTED_MATCHES"])
         for item in notes.values():
             self.assertTrue(item["reviewedRGBA"])
             for digest in item["reviewedRGBA"]:

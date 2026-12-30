@@ -66,11 +66,12 @@
   },
   "text-intro-03-b.svg": {
     "category": "viewport",
-    "review": "横转与直立方向符合要求，第二列末字基线约 393，超出 360 视口，参考图也截断。",
-    "verdict": "pending",
+    "review": "条款检查方向与次序。首列英文两段及次列日文标题侧转，汉字和日文自上而下，第三列标题直立。Arial Unicode MS 无缺字，加高视口确认次列末字在原页下方，原区域不变。保留截断和 PNG 差异。",
+    "verdict": "pass",
     "reviewedRGBA": [
       "815cf4d5f6e2831794790b3cc2e153206f98f92592208579ee8ca8ae4259a401"
-    ]
+    ],
+    "reviewedCriteria": "The test is passed if first line of text has the english text \"Text\" and \"in Chinese\" rotated 270 degrees and the Chinese text displayed top to bottom. The second line of text has the english text \"Japanese:\" rotated 270 degrees and the Japanese text displayed top to bottom. The third line of text has the letters in the english text \"Japanese:\" displayed vertically and the Japanese text displayed top to bottom."
   },
   "text-intro-04-t.svg": {
     "category": "font",
@@ -90,11 +91,12 @@
   },
   "text-path-01-b.svg": {
     "category": "reference",
-    "review": "粉色 Te 沿法线偏离路径，直线路径起点 212，但条款还明确要求匹配参考图。",
+    "review": "粉色 Te 偏移在四方均可见，起点 212 与等价路径定位一致。禁用 Arial 字偶距使 Chromium 直线区域更接近官方图，但条款还要求整图匹配。",
     "verdict": "pending",
     "reviewedRGBA": [
       "12147f9919044983067be5b79038c8bdab63b140f0551e2b4af2b6e8d905161d"
-    ]
+    ],
+    "reviewedCriteria": "For this test to pass the rendered output must match the reference image. The letters \"Te\" in first \"Text on a path\" sentence must be colored pink and offset from the path in the y direction."
   },
   "text-path-02-b.svg": {
     "category": "outline",
@@ -106,11 +108,12 @@
   },
   "text-spacing-01-b.svg": {
     "category": "units",
-    "review": "实际指定 .3 和 3 用户单位，字号 8 时条款写的 .3em 和 3em 分别为 2.4 和 24。",
+    "review": "字号 8，源码 .3 和 3 等价于 px，两浏览器验证一致。条款 .3em 和 3em 对应 2.4 和 24，显式 em 更偏离官方图。保留源码单位和字偶距。",
     "verdict": "pending",
     "reviewedRGBA": [
       "55af4f8a23fb6f1cf6232cf059082aa3b80ba389f5ed9f1079832836fa5356d3"
-    ]
+    ],
+    "reviewedCriteria": "This test is passed if: The first three lines of text have the letters in the word \"letter-spacing\" spaced according to the values 0, -1 and 0.3em respectively. The last three lines of text have the words in the sentence \"Two Words\" spaced according to the values 0, -3 and 3em respectively."
   },
   "text-text-01-b.svg": {
     "category": "outline",
