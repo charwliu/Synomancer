@@ -30,13 +30,24 @@ AHEM = {
 }
 
 
+GREEN = "green-256x256.png"
+GREEN_DIGEST = "eecab77770d57a583096613a720379c5b4e6cadc85a2ab67d68db233732ef20e"
+SIZING = {"styling/image-sizing-min-content.tentative.svg", "styling/image-sizing-min-content-expected.svg"}
+LARGE = {"embedded/image-large-bitmap.svg", "embedded/image-large-bitmap-ref.svg"}
+
+
 def ahem_font(folder):
-    # Fetch only the pinned font and its @font-face declaration, never document URLs.
+    pinned_assets(folder, "fonts", AHEM)
+    return folder / "Ahem.ttf"
+
+
+def pinned_assets(folder, directory, assets):
+    # Fetch only pinned dependencies, never document URLs.
     folder.mkdir(parents=True, exist_ok=True)
-    for name, digest in AHEM.items():
+    for name, digest in assets.items():
         path = folder / name
         if not path.exists():
-            url = f"https://raw.githubusercontent.com/web-platform-tests/wpt/{REVISION}/fonts/{name}"
+            url = f"https://raw.githubusercontent.com/web-platform-tests/wpt/{REVISION}/{directory}/{name}"
             data = subprocess.check_output(["curl", "-fsSL", "--max-time", "60", url])
             if hashlib.sha256(data).hexdigest() != digest:
                 raise ValueError("Unexpected WPT download: " + name)
@@ -44,8 +55,7 @@ def ahem_font(folder):
                 out.write(data)
             Path(out.name).replace(path)
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-            raise ValueError("Unexpected WPT font asset: " + str(path))
-    return folder / "Ahem.ttf"
+            raise ValueError("Unexpected WPT asset: " + str(path))
 
 
 def ahem_link(node):
@@ -125,7 +135,7 @@ EXTERNAL_SVG = {
 }
 
 
-def exclusion(root, raw, resource=None, inline=True):
+def exclusion(root, raw, resource=None, inline=True, bitmap=False):
     def allowed(url):
         return url.startswith("#") or (resource is not None and url.partition("#")[0] == resource)
 
@@ -158,6 +168,9 @@ def exclusion(root, raw, resource=None, inline=True):
                     continue
                 if inline and node.tag == SVG + "use" and static_data_target(value, "rect"):
                     continue
+                if bitmap and node.tag == SVG + "image" and (
+                        value == "/images/" + GREEN or value.startswith("data:image/png;base64,iVBORw0KGgo")):
+                    continue
                 if node.tag == SVG + "image" and static_svg_image(value):
                     continue
                 return "external-resource"
@@ -184,7 +197,7 @@ def exclusion(root, raw, resource=None, inline=True):
     return None
 
 
-def inspect(raw, resource=None):
+def inspect(raw, resource=None, bitmap=False):
     try:
         root = ET.fromstring(raw)
     except ET.ParseError:
@@ -194,7 +207,7 @@ def inspect(raw, resource=None):
                          for node in root.iter()):
         return [], None, "non-xhtml-match"
     size = dimension(root.get("width"), 800), dimension(root.get("height"), 600)
-    reason = exclusion(root, raw, resource)
+    reason = exclusion(root, raw, resource, bitmap=bitmap)
     if any(n.get("rel") == "mismatch" for n in root.iter(LINK)):
         reason = "mismatch"
     return links, size, reason or ("viewport" if None in size else None)
@@ -210,7 +223,7 @@ def select(folder):
             continue
         raw = path.read_bytes()
         digest.update(name.encode() + b"\0" + hashlib.sha256(raw).digest())
-        docs[name] = inspect(raw, EXTERNAL_SVG.get(name))
+        docs[name] = inspect(raw, EXTERNAL_SVG.get(name), bitmap=name in SIZING | LARGE)
     for name, resource in EXTERNAL_SVG.items():
         if name not in docs:
             continue
@@ -241,12 +254,16 @@ def select(folder):
     return digest.hexdigest(), pairs, excluded, docs
 
 
-def prepare(folder, run, font=None):
+def prepare(folder, run, font=None, green=None):
     digest, pairs, excluded, docs = select(folder)
     names = sorted(set(pairs) | set(pairs.values()))
     jobs = [dict(source=(folder / name).as_uri(), width=docs[name][1][0], height=docs[name][1][1])
             for name in names]
     for name, job in zip(names, jobs):
+        if name in SIZING | LARGE:
+            job["bitmap"] = True
+        if name in SIZING and green is not None:
+            job["greenPNG"] = green.as_uri()
         if name in EXTERNAL_SVG:
             job["resources"] = [EXTERNAL_SVG[name]]
         if font is not None and uses_ahem(ET.parse(folder / name).getroot()):
@@ -322,7 +339,19 @@ LOCAL_URL_CASES = {
 
 def verify_geometry(name, image):
     # Independent checks on native readbacks. Identical blank pages must not pass.
-    if name == LINK_STROKE:
+    if name in SIZING:
+        expected = np.zeros((600, 800, 4), dtype=np.uint8)
+        expected[:256, :256] = (0, 255, 0, 255)
+        if not np.array_equal(image, expected):
+            raise ValueError("Incorrect intrinsic bitmap bounds or color: " + name)
+    elif name in LARGE:
+        # Independent Pillow decode of each original channel, summed as uint32
+        # over disjoint 20x20 boxes and rounded with (sum + 200) // 400.
+        digest = "48b936d651d9abfd7a600c0f00e30957b57eb02e4a03c1cbe08c9263e0a306da"
+        if (image.shape != (512, 512, 4) or not np.all(image[..., 3] == 255) or
+                any(hashlib.sha256(image[..., c].tobytes()).hexdigest() != digest for c in range(3))):
+            raise ValueError("Incorrect bitmap area averages or alpha: " + name)
+    elif name == LINK_STROKE:
         # The centered 5px stroke leaves an uncovered 95x95 square inside the viewport.
         axis = np.clip(np.minimum(np.arange(100) + 1, 100 - np.arange(100)) - 2.5, 0, 1)
         alpha = np.rint(255 * (1 - np.outer(axis, axis))).astype(np.uint8)
@@ -422,7 +451,8 @@ def compare(pairs, jobs, ahem_cases=()):
             for image in images:
                 verify_ahem(name, image)
         ok, metrics = compare_images(*images)
-        if name == LINK_STROKE or name in EXTERNAL_SVG or name in LOCAL_URL_CASES or (ok and images[0].shape != images[1].shape):
+        if (name in SIZING | LARGE or name == LINK_STROKE or name in EXTERNAL_SVG or
+                name in LOCAL_URL_CASES or (ok and images[0].shape != images[1].shape)):
             for image in images:
                 verify_geometry(name, image)
         results[name] = dict(status="match" if ok else "difference", **metrics)
@@ -515,7 +545,10 @@ def main():
         source.parent.rmdir()
     run = Path(tempfile.mkdtemp(dir=BUILD, prefix="wpt-ipad-" if args.ipad else "wpt-mac-"))
     font = None if args.inventory else ahem_font(BUILD / ("wpt-" + REVISION) / "fonts")
-    digest, pairs, jobs = prepare(folder, run, font)
+    images = BUILD / ("wpt-" + REVISION) / "images"
+    if not args.inventory:
+        pinned_assets(images, "images", {GREEN: GREEN_DIGEST})
+    digest, pairs, jobs = prepare(folder, run, font, images / GREEN)
     if digest != DIGEST:
         raise SystemExit("WPT svg inventory or source bytes differ from " + REVISION)
     selection = selection_digest(pairs, jobs)

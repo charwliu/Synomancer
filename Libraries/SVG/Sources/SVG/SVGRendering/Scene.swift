@@ -180,6 +180,7 @@ final class SceneBuilder {
     var segments: Int
     /// @brief 剩余允许解码的图像像素总数预算。
     var remainingPixels: Int
+    var remainingPNGWork = 128 * 1024 * 1024
     /// @brief 已生成的辅助效果与图案定义命令表。
     var table: [SVGInstance: [SVGCommand]] = [:]
     /// @brief 用于生成唯一内部实例键的单调递增序号。
@@ -718,6 +719,7 @@ final class SceneBuilder {
         child.activeExternalDocuments = activeExternalDocuments.union([child.document.source])
         child.encodedRemaining = encodedRemaining
         child.remainingPixels = remainingPixels
+        child.remainingPNGWork = remainingPNGWork
         child.segments = segments
         child.surfaceBytes = surfaceBytes
         child.fonts = fonts
@@ -729,6 +731,7 @@ final class SceneBuilder {
         try gradients.charge(gradients.remaining - child.gradients.remaining)
         encodedRemaining = child.encodedRemaining
         remainingPixels = child.remainingPixels
+        remainingPNGWork = child.remainingPNGWork
         segments = child.segments
         surfaceBytes = child.surfaceBytes
         fonts = child.fonts
@@ -970,7 +973,7 @@ final class SceneBuilder {
             let placement = try Geometry64.compose(transform, local)
             guard (try? Geometry64.inverse(placement)) != nil else { return }
         }
-        let preparedImage = try measureImage ? imageLayout(id, shapes, visible: visible) : nil
+        let preparedImage = try measureImage ? imageLayout(id, shapes, visible: visible, world: Geometry64.compose(transform, local)) : nil
         if resolveOrigin {
             var origin = style["transform-origin"]?.tokens
             var reference = transformBox == "view-box" ? clipViewport ?? userBox : nil
@@ -1132,7 +1135,7 @@ final class SceneBuilder {
                 }
             }
         case "image":
-            let layout = try measureImage ? preparedImage : imageLayout(id, shapes, visible: visible)
+            let layout = try measureImage ? preparedImage : imageLayout(id, shapes, visible: visible, world: world)
             if let layout {
                 bounds = layout.target
                 if let geometry {

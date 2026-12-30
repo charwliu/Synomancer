@@ -170,6 +170,14 @@ public struct SVGDocument: Sendable {
                     }
                 } else if ["image", "feImage"].contains(node.name), href.prefix(5).lowercased() == "data:" {
                     guard embeddedType(href) != nil else { throw SVGError.forbiddenResource }
+                } else if node.name == "image", href.hasPrefix("/") {
+                    // A rooted PNG is a host dictionary key only. Never advertise
+                    // an absolute path to clients prefetching relative references.
+                    let part = String(href.dropFirst())
+                    guard part.lowercased().hasSuffix(".png"),
+                          try Self.resourceKey(base: "root.svg", reference: part) == part else {
+                        throw SVGError.forbiddenResource
+                    }
                 } else if node.name != "image" || !remoteImage(href) {
                     try collect(href, relativeTo: base)
                 }

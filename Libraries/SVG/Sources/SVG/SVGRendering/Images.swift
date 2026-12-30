@@ -67,6 +67,7 @@ enum ImageContent {
 struct ImageNodeKey: Hashable {
     let node: Int
     let nearest: Bool
+    let target: Size2D?
 }
 
 // Accept one complete gzip member. Account for actual output, never trust ISIZE.
@@ -106,7 +107,7 @@ extension SceneBuilder {
      * @return 计入资源预算的位图或独立 SVG 文档。
      * @throws 当解码器缺失、资源不存在、Base64 无效或输入字节/像素预算超限时抛出错误。
      */
-    func resource(_ href: String, base: String, nearest: Bool, filter: Bool) throws -> ImageContent {
+    func resource(_ href: String, base: String, nearest: Bool, filter: Bool, target: Size2D? = nil) throws -> ImageContent {
         let type = embeddedType(href)
         let key: String
         let svgPrefix = "data:image/svg+xml,"
@@ -123,7 +124,12 @@ extension SceneBuilder {
             key = plainSVG ? href : "data:\(type):\(encoded)"
             payload = encoded
         } else {
-            key = try SVGDocument.resourceKey(base: base, reference: href)
+            if href.hasPrefix("/"), !filter {
+                guard supplied[href] != nil else { throw SVGError.forbiddenResource }
+                key = href
+            } else {
+                key = try SVGDocument.resourceKey(base: base, reference: href)
+            }
             if key == document.source { return .vector(document) }
             payload = nil
         }
@@ -154,6 +160,9 @@ extension SceneBuilder {
         // Share ordinary images, but keep linear filter samples in a distinct resource.
         let linear = filter && (type == nil || type == "auto" || type == "public.png") &&
             ImageDecoder.isLinearPNG(bytes)
+        let reduction = !filter && !nearest && (type == nil || type == "public.png" || type == "auto")
+            ? target.flatMap { ReducedPNG(bytes, target: $0) } : nil
+        if let reduction { cacheKey = "box:\(reduction.width)x\(reduction.height):" + cacheKey }
         if linear { cacheKey = "linear:" + cacheKey }
         if let cached = images[cacheKey] { return .raster(cached) }
         guard bytes.count <= encodedRemaining, revision.utf8.count <= 4096 else { throw SVGError.limitExceeded }
@@ -178,11 +187,14 @@ extension SceneBuilder {
         hash.combine(bytes)
         hash.combine(revision)
         hash.combine(nearest)
+        if let reduction { hash.combine(reduction) }
         if linear { hash.combine("linearPNG") }
         let version = UInt64(truncatingIfNeeded: hash.finalize())
         let id = try ImageID(scope: decoder.imageScope, key: type == nil ? key : "data:\(version)", revision: version)
         let result: ImageResource
-        if linear {
+        if let reduction {
+            result = try reduction.decode(bytes, id: id, pixels: remainingPixels, work: &remainingPNGWork)
+        } else if linear {
             guard let info = ImageDecoder.decode(bytes), max(info.size.width, info.size.height) <= 16384,
                   info.size.width * info.size.height <= Double(remainingPixels) else { throw SVGError.limitExceeded }
             guard let image = try ImageDecoder.linearPNG(bytes, id: id, maxPixels: remainingPixels)
@@ -198,13 +210,13 @@ extension SceneBuilder {
         return .raster(result)
     }
 
-    private func imageResource(_ href: String, at node: Int, style: CSSComputedStyle) throws -> ImageContent {
+    private func imageResource(_ href: String, at node: Int, style: CSSComputedStyle, target: Size2D? = nil) throws -> ImageContent {
         let hint = style["image-rendering"]?.tokens.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let nearest = hint == "crisp-edges" || hint == "optimizespeed"
-        let key = ImageNodeKey(node: node, nearest: nearest)
+        let key = ImageNodeKey(node: node, nearest: nearest, target: target)
         if let cached = nodeImages[key] { return cached }
         let content = try resource(href, base: document.base(for: node), nearest: nearest,
-                                   filter: document.nodes[node].name == "feImage")
+                                   filter: document.nodes[node].name == "feImage", target: target)
         nodeImages[key] = content
         return content
     }
@@ -216,7 +228,7 @@ extension SceneBuilder {
 
     /// Resolve the positioning rectangle before fitting or clipping the image.
     /// Hidden images with explicit dimensions need no resource to contribute bounds.
-    func imageLayout(_ id: Int, _ shapes: Shapes, visible: Bool) throws -> ImageLayout? {
+    func imageLayout(_ id: Int, _ shapes: Shapes, visible: Bool, world: Affine2D) throws -> ImageLayout? {
         let node = shapes.node
         guard let href = node.href else {
             if !visible { return nil }
@@ -224,7 +236,7 @@ extension SceneBuilder {
         }
         if remoteImage(href) { return nil }
         func dimension(_ key: String) throws -> Double? {
-            guard let token = shapes.style[key]?.tokens ?? node.attributes[key], token != "auto" else { return nil }
+            guard let token = shapes.style[key]?.tokens ?? node.attributes[key], !["auto", "min-content"].contains(token.lowercased()) else { return nil }
             let value = try key == "width" ? shapes.x(key) : shapes.y(key)
             guard value >= 0 else { throw SVGError.invalidGeometry }
             return value
@@ -239,7 +251,12 @@ extension SceneBuilder {
             return try ImageLayout(target: targetRect(width: w, height: h), content: nil)
         }
         let image: ImageContent
-        do { image = try imageResource(href, at: id, style: shapes.style) }
+        let placement = try Geometry64.compose(output.toScene, world)
+        var projected: Size2D?
+        if let w, let h, placement.b == 0, placement.c == 0 {
+            projected = Size2D(width: abs(w * placement.a), height: abs(h * placement.d))
+        }
+        do { image = try imageResource(href, at: id, style: shapes.style, target: projected) }
         catch SVGError.missingResource where !visible || !activeExternalDocuments.isEmpty { return nil }
         catch SVGError.unsupported where !visible { return nil }
         catch SVGError.invalidDocument where !visible { return nil }

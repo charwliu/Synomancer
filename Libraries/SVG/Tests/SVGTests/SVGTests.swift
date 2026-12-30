@@ -4,6 +4,7 @@ import Foundation
 @_spi(MVG) @_spi(Testing) import SVG
 import SVGHBText
 import XCTest
+import zlib
 
 @MainActor
 final class SVGTests: XCTestCase {
@@ -15,6 +16,69 @@ final class SVGTests: XCTestCase {
         scene.commands.compactMap {
             guard case let .path(elements, paint, _) = $0 else { return nil }
             return (elements, paint)
+        }
+    }
+
+    func testOversizedPNGAreaReductionAndLimits() throws {
+        // Each pair of rows alternates black and white. Both 2x2 and 4x4
+        // destinations average exactly 127.5, with opaque alpha.
+        let side = 4104
+        func word(_ value: UInt32) -> [UInt8] {
+            withUnsafeBytes(of: value.bigEndian) { Array($0) }
+        }
+        func chunk(_ tag: String, _ payload: [UInt8]) -> [UInt8] {
+            let body = Array(tag.utf8) + payload
+            let checksum = crc32(0, body, UInt32(body.count))
+            return word(UInt32(payload.count)) + body + word(UInt32(checksum))
+        }
+        var raw = [UInt8](repeating: 0, count: side * (side + 1))
+        for row in stride(from: 1, to: side, by: 2) {
+            let start = row * (side + 1) + 1
+            raw.replaceSubrange(start..<(start + side), with: repeatElement(UInt8(255), count: side))
+        }
+        var size = compressBound(UInt(raw.count))
+        var compressed = [UInt8](repeating: 0, count: Int(size))
+        XCTAssertEqual(compress(&compressed, &size, raw, UInt(raw.count)), Z_OK)
+        let axis = word(UInt32(side))
+        var png: [UInt8] = [137,80,78,71,13,10,26,10]
+        png += chunk("IHDR", axis + axis + [8,0,0,0,0])
+        png += chunk("IDAT", Array(compressed.prefix(Int(size))))
+        png += chunk("IEND", [])
+        func scene(_ body: String, pixels: Int = 16777216) throws -> SVGScene {
+            let xml = "<svg width='10' height='10'>\(body)</svg>"
+            let doc = try SVGDocument(data: Data(xml.utf8), source: "root.svg", limits: SVGLimits(decodedPixels: pixels))
+            return try doc.scene(resources: ["a.png": SVGResource(bytes: Data(png), revision: "1")],
+                                 text: SVGHarfBuzzProvider())
+        }
+        let image = "<image width='2' height='2' href='a.png'/>"
+        let images = try scene(image + "<image width='4' height='4' href='a.png'/>").resources.images.values
+        XCTAssertEqual(images.map(\.width).sorted(), [2, 4])
+        for resource in images {
+            XCTAssertEqual(resource.bytes, Array(repeating: [UInt8(128),128,128,255],
+                                                 count: resource.width * resource.height).flatMap { $0 })
+        }
+        XCTAssertThrowsError(try scene(image, pixels: 4))
+        XCTAssertThrowsError(try scene("<image href='a.png'/>"))
+        XCTAssertThrowsError(try scene("<g image-rendering='crisp-edges'>\(image)</g>"))
+        png[png.count - 1] ^= 1
+        XCTAssertThrowsError(try scene(image))
+    }
+
+    func testRootedPNGRequiresExplicitResourceAndPixelBudget() throws {
+        let key = "/images/icon.png"
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGP4z/C/geH/fwYAFXYEfeZc/isAAAAASUVORK5CYII="
+        let resources = [key: SVGResource(bytes: try XCTUnwrap(Data(base64Encoded: png)), revision: "1")]
+        let xml = "<svg width='8' height='8'><image href='\(key)' width='8' height='8' style='width:min-content;height:min-content'/></svg>"
+        let doc = try document(xml)
+        XCTAssertTrue(doc.references.isEmpty)
+        let decoder = SVGHarfBuzzProvider()
+        XCTAssertThrowsError(try doc.scene(text: decoder))
+        let scene = try doc.scene(resources: resources, text: decoder)
+        XCTAssertEqual(scene.resources.images.values.first?.bytes, [128, 0, 128, 128, 0, 0, 0, 0])
+        let limited = try SVGDocument(data: Data(xml.utf8), source: "test.svg", limits: SVGLimits(decodedPixels: 1))
+        XCTAssertThrowsError(try limited.scene(resources: resources, text: decoder))
+        for path in ["//other/icon.png", "/../icon.png", "/images/../icon.png", "/%2e%2e/icon.png"] {
+            XCTAssertThrowsError(try document(xml.replacingOccurrences(of: key, with: path)))
         }
     }
 

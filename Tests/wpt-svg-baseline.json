@@ -1,7 +1,7 @@
 {
   "revision": "542a238f92a317d1c6bb0e4a172f8d75904b3435",
   "digest": "d855983b654acccd73d4630e5f95bd03148c1ab4885fb95abf0da406c82b5550",
-  "selection": "079b26b4f64568deae30ee6739b602397133f0f7e28f55916b7c854e01e78dc4",
+  "selection": "4b2a87e68005c909cd5ed1fa6749d5463a0eff91a859b3e5f5e27945f70e74b2",
   "cases": {
     "coordinate-systems/viewBox-zero-disables-rendering-001.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "coordinate-systems/viewBox-zero-disables-rendering-002.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
@@ -15,6 +15,7 @@
     "embedded/image-embedding-svg-with-viewport-units-inline-style.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "embedded/image-embedding-svg-with-viewport-units.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "embedded/image-fractional-width-vertical-fidelity.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "embedded/image-large-bitmap.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "fonts/font-size-adjust-scale-text.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "geometry/reftests/circle-001.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "geometry/reftests/circle-002.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
@@ -214,6 +215,7 @@
     "styling/color-inherit-link-visited.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "styling/css-var-on-length-attributes-01.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "styling/css-var-on-length-attributes-03.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "styling/image-sizing-min-content.tentative.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "styling/nested-svg-sizing-auto.tentative.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "styling/nested-svg-sizing-calc-size.tentative.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "styling/nested-svg-sizing-calc.tentative.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},

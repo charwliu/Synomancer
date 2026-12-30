@@ -4748,6 +4748,8 @@ extension ResvgSuiteTests {
         let source: URL
         let resources: [String]?
         let ahem: URL?
+        let greenPNG: URL?
+        let bitmap: Bool?
         let width: Int
         let height: Int
     }
@@ -4760,6 +4762,7 @@ extension ResvgSuiteTests {
         let jobs = try JSONDecoder().decode([WPTJob].self, from: Data(contentsOf: manifest))
         XCTAssertFalse(jobs.isEmpty)
         let renderer = try MVGRenderer()
+        let decoder = SVGHarfBuzzProvider()
         let files = Set(jobs.compactMap(\.ahem))
         guard files.count <= 1, files.allSatisfy(\.isFileURL) else { throw CocoaError(.fileReadCorruptFile) }
         let ahem = try files.first.map { try SVGHarfBuzzProvider(fontFiles: [$0]) }
@@ -4797,6 +4800,12 @@ extension ResvgSuiteTests {
                 let document = try SVGDocument(data: data, source: job.source.lastPathComponent, limits: SVGLimits())
                 let directory = job.source.deletingLastPathComponent()
                 var resources = [String: SVGResource]()
+                if let file = job.greenPNG {
+                    guard file.isFileURL, file.lastPathComponent == "green-256x256.png" else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    resources["/images/green-256x256.png"] = SVGResource(bytes: try Data(contentsOf: file), revision: "wpt")
+                }
                 for name in job.resources ?? [] {
                     let file = directory.appendingPathComponent(name).resolvingSymlinksInPath()
                     guard name.hasSuffix(".svg"), file.path == directory.resolvingSymlinksInPath().path + "/" + name,
@@ -4805,7 +4814,7 @@ extension ResvgSuiteTests {
                 }
                 stage = "scene"
                 let scene = try document.scene(viewport: .init(width: Double(job.width), height: Double(job.height)),
-                                               resources: resources, text: job.ahem == nil ? nil : ahem, preferredLanguages: ["en"])
+                                               resources: resources, text: job.bitmap == true ? decoder : (job.ahem == nil ? nil : ahem), preferredLanguages: ["en"])
                 bytes = try await metalPixels(scene, width: job.width, height: job.height,
                                               renderer: renderer, stage: &stage)
             } catch {

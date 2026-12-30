@@ -27,6 +27,25 @@ class WPTTests(unittest.TestCase):
     def setUpClass(cls):
         cls.runner = runpy.run_path(str(Path(__file__).with_name("run-wpt-svg.py")))
 
+    def test_bitmap_geometry_and_asset_integrity(self):
+        verify = self.runner["verify_geometry"]
+        sizing = "styling/image-sizing-min-content.tentative.svg"
+        image = np.zeros((600, 800, 4), dtype=np.uint8)
+        image[:256, :256] = (0, 255, 0, 255)
+        verify(sizing, image)
+        for y, x, c in ((255, 255, 1), (256, 0, 3)):
+            wrong = image.copy()
+            wrong[y, x, c] ^= 1
+            with self.assertRaises(ValueError):
+                verify(sizing, wrong)
+        with self.assertRaises(ValueError):
+            verify("embedded/image-large-bitmap.svg", np.full((512, 512, 4), 255, dtype=np.uint8))
+        with tempfile.TemporaryDirectory() as tmp:
+            name = self.runner["GREEN"]
+            (Path(tmp) / name).write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                self.runner["pinned_assets"](Path(tmp), "images", {name: self.runner["GREEN_DIGEST"]})
+
     def test_local_static_pair_and_digest(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -264,7 +283,7 @@ class WPTTests(unittest.TestCase):
         report = json.loads(self.runner["BASELINE"].read_text())
         self.assertEqual(report["revision"], self.runner["REVISION"])
         self.assertEqual(report["digest"], self.runner["DIGEST"])
-        self.assertEqual(len(report["cases"]), 249)
+        self.assertEqual(len(report["cases"]), 251)
         for name, row in report["cases"].items():
             if row.get("different") != 0:
                 self.assertNotEqual(self.runner["diagnosis"](name), "unclassified", name)
