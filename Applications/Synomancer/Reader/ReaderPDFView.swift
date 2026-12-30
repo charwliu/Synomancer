@@ -4362,6 +4362,11 @@ struct ReaderPDFView: View {
             { location, clicks in
                 if pickingPageLinkDestination { return false }
                 if editsBodyText { return editBodyText(at: location, clickCount: clicks) }
+                // A text annotation is above the page image and body text it covers.
+                if canAnnotate, handlesPageClick, drawTool == nil, !choosingOCRRegion,
+                   let hit = annotation(at: location), hit.kind == .textBox {
+                    return selectAnnotation(at: location, clickCount: clicks, hit: hit)
+                }
                 if let frame = pageImageFrame, Self.drawingOutlineFrame(frame).insetBy(dx: -5, dy: -5).contains(viewPoint(location)) {
                     return false
                 }
@@ -9333,13 +9338,13 @@ struct ReaderPDFView: View {
         openStickyNote(note, at: point, focusText: true)
     }
 
-    private func selectAnnotation(at viewLocation: CGPoint, clickCount: Int) -> Bool {
+    private func selectAnnotation(at viewLocation: CGPoint, clickCount: Int, hit knownHit: ReaderPDFMark? = nil) -> Bool {
         let point = viewPoint(viewLocation)
         if textBoxDraft != nil {
             if clickCount == 1, inlineEditorFrame?.contains(point) != true { finishInlineTextEdit(save: true) }
             return false
         }
-        let hit = annotation(at: viewLocation)
+        let hit = knownHit ?? annotation(at: viewLocation)
         if isPlacingStamps { return false }
         if clickCount == 2 {
             guard !writingMarks, let hit, hit.kind == .textBox || hit.isInlineNote else { return false }
@@ -9363,6 +9368,11 @@ struct ReaderPDFView: View {
     }
 
     private func editAnnotationProperties(_ mark: ReaderPDFMark, noteAnchor: CGPoint? = nil, focusNoteText: Bool = false) {
+        if offersDirectImageSelection {
+            finishBodyText(save: false)
+            clearBodyTextHover()
+            if pageImageSelection != nil { setPageImageSelection(nil) }
+        }
         pansPDF = false
         closeAnnotationProperties()
         controls?.show()
@@ -9402,12 +9412,12 @@ struct ReaderPDFView: View {
                 case .doubleArrow: .doubleArrow
                 }
             }
-        case .stamp:
+        case .stamp, .signature:
             break
         case .highlight, .underline, .squiggly, .strikeOut:
             markupTool = mark.kind
             markupColor = color
-        default:
+        case .textBox, .note:
             textStyle = mark.textStyle ?? ReaderPDFTextStyle(fontName: originalTextFonts[mark.id] ?? mark.nativeStyle?.fontName,
                 size: mark.fontSize ?? mark.nativeStyle?.fontSize ?? 13,
                 foreground: renderedMarks[mark.id]?.fontColor.flatMap { ReaderPDFAnnotationStyle.Color(Color(nsColor: $0)) })
@@ -9910,7 +9920,13 @@ struct ReaderPDFView: View {
     }
 
     private func navigateToAnnotation(_ mark: ReaderPDFMark, didNavigate: () -> Void) {
-        if revealAnnotation(mark) { didNavigate() }
+        guard revealAnnotation(mark) else { return }
+        #if os(macOS)
+        if mark.kind == .textBox, canAnnotate, !writingMarks, !editsBodyText, pageContentTool == nil {
+            editAnnotationProperties(mark)
+        }
+        #endif
+        didNavigate()
     }
 
     @ViewBuilder
