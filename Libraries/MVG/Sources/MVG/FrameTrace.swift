@@ -11,7 +11,25 @@ import os
         case commitCPU, submitToGPU, gpuToCallback, resume
     }
 
+    /// System uptime in seconds, comparable with MTLDrawable.presentedTime.
+    /// Only a single, internally timed submission describes one GPU interval.
+    package struct SubmissionTiming: Sendable {
+        package let commit, start, end, callback: Double
+        package enum Phase: String, Sendable { case before, crossing, after }
+
+        package func phase(at presentation: Double) -> Phase? {
+            guard presentation.isFinite, presentation > 0 else { return nil }
+            if end <= presentation { return .before }
+            return start >= presentation ? .after : .crossing
+        }
+    }
+
+    package var singleSubmission: SubmissionTiming? {
+        state.withLock { $0.submissions == 1 ? $0.timing : nil }
+    }
+
     private struct State {
+        var timing: SubmissionTiming?
         var twoStripCount = 0
         var rasterized = 0
         var direct = 0
@@ -64,6 +82,9 @@ import os
                 $0.commitTime = nil
                 $0.callbackTime = callback
                 if start >= commit, end > start, end <= callback {
+                    if $0.submissions == 1 && callback.isFinite {
+                        $0.timing = SubmissionTiming(commit: commit, start: start, end: end, callback: callback)
+                    }
                     $0.milliseconds[.submitToGPU, default: 0] += (start - commit) * 1000
                     $0.milliseconds[.gpuToCallback, default: 0] += (callback - end) * 1000
                 }

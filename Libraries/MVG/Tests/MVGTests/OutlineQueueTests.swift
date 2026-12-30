@@ -3,6 +3,27 @@ import XCTest
 @_spi(EBook) @testable import MVG
 
 final class OutlineQueueTests: XCTestCase, @unchecked Sendable {
+    func testSingleSubmissionAcrossDrawablePresentation() throws {
+        let trace = MVGFrameTrace()
+        XCTAssertNil(trace.singleSubmission)
+        trace.committing()
+        let start = Double(DispatchTime.now().uptimeNanoseconds) / 1e9 + 1
+        trace.completed(start: start, end: start + 2, callback: start + 3, overflow: 0)
+        let interval = try XCTUnwrap(trace.singleSubmission)
+        XCTAssertEqual(interval.phase(at: start), .after)
+        XCTAssertEqual(interval.phase(at: start + 1), .crossing)
+        XCTAssertEqual(interval.phase(at: start + 2), .before)
+        XCTAssertNil(interval.phase(at: 0))
+        XCTAssertNil(interval.phase(at: .nan))
+        trace.completed(start: start + 4, end: start + 5, callback: start + 6, overflow: 0)
+        XCTAssertNil(trace.singleSubmission)
+
+        let invalid = MVGFrameTrace()
+        invalid.committing()
+        invalid.completed(start: start, end: start + 2, callback: start + 1, overflow: 0)
+        XCTAssertNil(invalid.singleSubmission)
+    }
+
     func testQueueStartOnceAndReturnBudget() async throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let renderer = try MVGRenderer(device: device)

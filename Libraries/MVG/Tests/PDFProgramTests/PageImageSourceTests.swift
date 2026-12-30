@@ -625,11 +625,20 @@ extension PageImageSourceTests {
             let ms = frame.milliseconds
             let stages = [MVGFrameTrace.Stage.submitToGPU, .gpu, .gpuToCallback, .resume]
             let timing = stages.map { ms[$0] ?? -1 }
-            samples.append([(start - epoch) * 1000, elapsed] + timing)
+            let interval = frame.singleSubmission
+            if let interval {
+                XCTAssertEqual(timing[0], (interval.start - interval.commit) * 1000)
+                XCTAssertEqual(timing[1], (interval.end - interval.start) * 1000)
+                XCTAssertEqual(timing[2], (interval.callback - interval.end) * 1000)
+            } else {
+                XCTAssertNil(ms[.submitToGPU])
+            }
+            let commit = interval.map { ($0.commit - epoch) * 1000 } ?? -1
+            samples.append([(start - epoch) * 1000, elapsed] + timing + [commit])
             XCTAssertEqual(frame.reuseCounters.compiled, 1)
             XCTAssertEqual(frame.counters.submissions, 1)
         }
-        print("CID forward pages=\(order) start,elapsed,submitToGPU,gpu,callback,resume_ms=\(samples)")
+        print("CID forward pages=\(order) epoch_s=\(epoch) start,elapsed,submitToGPU,gpu,callback,resume,commit_ms=\(samples)")
 
         // Replay each order separately so the comparison does not retain full-page textures.
         let replay = try PDFMetalDocument(data: data)
