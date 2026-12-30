@@ -992,11 +992,15 @@ struct EBookReadingSurface: View {
         if let cursor = session.readingCursor, cursor.section == layout.chapter.spineIndex,
            page.selection == nil, !session.draggingSpineSelection, layout.logicalRange(onPage: index)?.contains(cursor.offset) == true {
             page.readingOffset = cursor.offset
+        }
+        // Keep keyboard navigation anchored while the spoken passage replaces the caret.
+        let isNarrating = speech.isReading(for: session.speechID)
+        if !isNarrating, let offset = page.readingOffset {
             if layout.pages[index].table == nil,
-               let caret = layout.selectionCaret(at: cursor.offset, edge: .start, onPage: index) {
+               let caret = layout.selectionCaret(at: offset, edge: .start, onPage: index) {
                 page.readingCaret = caret.bar.platformRect
-            } else if cursor.offset < layout.chapter.text.length {
-                let cluster = (layout.chapter.text.string as NSString).rangeOfComposedCharacterSequence(at: cursor.offset)
+            } else if offset < layout.chapter.text.length {
+                let cluster = (layout.chapter.text.string as NSString).rangeOfComposedCharacterSequence(at: offset)
                 let range = cluster.location..<NSMaxRange(cluster)
                 let rects = layout.pages[index].table == nil ? layout.selectionRects(for: range, onPage: index)
                     : layout.tableSelectionRects(for: range, onPage: index)
@@ -1007,7 +1011,7 @@ struct EBookReadingSurface: View {
         }
         #if os(iOS)
         // While narration owns the cursor, ordinary taps reveal or dismiss controls.
-        let allowsCursorPlacement = !speech.isReading(for: session.speechID)
+        let allowsCursorPlacement = !isNarrating
         #else
         let allowsCursorPlacement = true
         #endif
