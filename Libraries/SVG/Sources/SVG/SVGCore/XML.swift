@@ -58,6 +58,13 @@ struct Element: Sendable {
  * @brief 将 SVG 节点数组适配为 CSS 引擎所需的只读 `CSSElementTree` 视图。
  */
 struct Tree: CSSElementTree {
+    let instanceRoot: Int?
+
+    init(nodes: [Element], root: Int = 0) {
+        self.nodes = nodes
+        instanceRoot = root != 0 && !nodes[0].svg11 ? root : nil
+    }
+
     /// @brief 所属 SVG 文档的全部元素节点数组。
     let nodes: [Element]
 
@@ -70,12 +77,12 @@ struct Tree: CSSElementTree {
     func name(_ id: Int) -> (namespace: String?, local: String) { (nodes[id].namespace, nodes[id].name) }
 
     /**
-     * @brief 选择器匹配使用原始文档的父节点。use 实例的样式继承由调用方单独传入。
+     * @brief SVG 2 实例根截断选择器祖先链，SVG 1.1 保留定义树。宿主继承由调用方单独传入。
      *
      * @param id 元素节点索引。
      * @return 父节点索引或 `nil`。
      */
-    func parent(_ id: Int) -> Int? { nodes[id].parent }
+    func parent(_ id: Int) -> Int? { id == instanceRoot ? nil : nodes[id].parent }
 
     /**
      * @brief 返回指定节点的直接子节点索引列表。

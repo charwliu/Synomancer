@@ -5242,3 +5242,43 @@ extension ResvgSuiteTests {
         XCTAssertTrue(pixels.elementsEqual(expected))
     }
 }
+
+extension ResvgSuiteTests {
+    func testUseShadowAndFragmentPixels() async throws {
+        let xml = ##"""
+        <svg xmlns="http://www.w3.org/2000/svg" width="80" height="24">
+          <style>
+            rect { stroke: lime; stroke-width: 4 }
+            rect:root, use rect, .outer rect { opacity: 0 }
+            :nth-child(n of .outer rect), :nth-last-child(n of use rect) { fill: red }
+            .inner > rect { fill: blue; stroke: blue }
+          </style>
+          <defs><g class="outer">
+            <rect id="a b" x="4" y="4" width="12" height="12" fill-opacity=".8"/>
+            <g id="pair" class="inner"><rect x="4" y="4" width="12" height="12"/></g>
+          </g></defs>
+          <use href="#a%20b" fill="lime" fill-opacity="0"/>
+          <use href="#a%20b" x="20" fill="red"/>
+          <use href="#pair" x="40" fill="red"/>
+          <use href="#a%2520b" x="60"/>
+        </svg>
+        """##
+        let scene = try SVGDocument(data: Data(xml.utf8), source: "use.svg", limits: SVGLimits()).scene()
+        var stage = "record"
+        let pixels = try await metalPixels(scene, width: 80, height: 24, renderer: MVGRenderer(), stage: &stage)
+        var expected = [UInt8](repeating: 0, count: 80 * 24 * 4)
+        for box in 0..<3 {
+            for y in 2..<18 {
+                for x in 2..<18 {
+                    let i = (80 * y + 20 * box + x) * 4
+                    let interior = (6..<14).contains(x) && (6..<14).contains(y)
+                    let channel = box == 2 ? 2 : (box == 1 && interior ? 0 : 1)
+                    let alpha: UInt8 = box != 2 && interior ? 204 : 255
+                    expected[i + channel] = alpha
+                    expected[i + 3] = alpha
+                }
+            }
+        }
+        XCTAssertTrue(pixels.elementsEqual(expected))
+    }
+}

@@ -452,11 +452,10 @@ final class SceneBuilder {
 
     // Tentative SVG stacking is local to a container. Sort before visiting so
     // backdrop reads and reverse hit testing see the same order as painting.
-    private func childrenInPaintOrder(_ children: [Int], parent: CSSComputedStyle) throws -> ArraySlice<Int> {
+    private func childrenInPaintOrder(_ children: [Int], parent: CSSComputedStyle, tree: Tree) throws -> ArraySlice<Int> {
         guard children.count > 1, !output.clipping else { return children[...] }
         // Each child will be charged by visit. Bound the prepass by that same budget.
         guard children.count <= gradients.remaining else { throw SVGError.limitExceeded }
-        let tree = Tree(nodes: document.nodes)
         var levels = [Int: Int]()
         var previous = Int.min
         var needsSort = false
@@ -577,9 +576,8 @@ final class SceneBuilder {
     }
 
     private func localUseTarget(_ href: String?, from id: Int) -> Int? {
-        guard let href = href?.trimmingCharacters(in: .whitespacesAndNewlines), !href.isEmpty else { return nil }
-        guard href.hasPrefix("#") else { return nil }
-        guard let target = document.ids[String(href.dropFirst())], target != id, !ancestors.contains(target) else {
+        guard let href, let reference = SVGTextReference(href), reference.file == nil,
+              let target = document.ids[reference.useFragment], target != id, !ancestors.contains(target) else {
             return nil
         }
         return acceptsUseTarget(document.nodes[target].name) ? target : nil
@@ -613,7 +611,7 @@ final class SceneBuilder {
         let key = try SVGDocument.resourceKey(base: document.base(for: id), reference: file)
         guard key != document.source, !activeExternalDocuments.contains(key) else { return nil }
         guard let source = try suppliedSVGDocument(key) else { throw SVGError.forbiddenResource }
-        guard let target = source.ids[reference.fragment] else { return nil }
+        guard let target = source.ids[reference.useFragment] else { return nil }
         guard acceptsUseTarget(source.nodes[target].name) else { return nil }
         let child = try externalBuilder(source, viewport: user, inherited: style)
         child.activeExternalDocuments.insert(document.source)
@@ -822,7 +820,7 @@ final class SceneBuilder {
         if definition == nil || renderable {
             guard conditions.matches(node) else { return }
         }
-        let tree = Tree(nodes: document.nodes)
+        let tree = Tree(nodes: document.nodes, root: root)
         let style: CSSComputedStyle
         var shared: PathStyle?
         if id == 0 {
@@ -1043,7 +1041,7 @@ final class SceneBuilder {
         var scope = root, instances = chain
         switch node.name {
         case "svg", "symbol", "g", "a", "marker", "pattern", "mask", "clipPath":
-            children = try childrenInPaintOrder(node.children, parent: style)
+            children = try childrenInPaintOrder(node.children, parent: style, tree: tree)
         case "switch":
             // Select before evaluating display or visibility on the child.
             for child in node.children {
@@ -1076,7 +1074,7 @@ final class SceneBuilder {
                                commandStart: commandStart, contentsStart: contentsStart, groupIndex: group,
                                viewportClip: viewportClip, regionStart: start, bounds: nil, clipBox: clipBox, children: []))
             let needsStroke = geometry?.stroke == true || clipBox == .stroke || clipAncestor?.needsStroke == true
-            let boxes = try drawText(id, style: style, viewport: referenceViewport, world: world,
+            let boxes = try drawText(id, tree: tree, style: style, viewport: referenceViewport, world: world,
                                     instance: instance, link: link, inheritedLanguage: inheritedLanguage,
                                     needsStroke: needsStroke) { fill, stroke, projection, textPen in
                 guard geometry != nil || clipAncestor != nil else { return }

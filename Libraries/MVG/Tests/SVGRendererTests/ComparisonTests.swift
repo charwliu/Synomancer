@@ -11885,7 +11885,7 @@ extension ComparisonTests {
 extension ComparisonTests {
     func testReferencedContentAndViewportPixels() throws {
         let xml = ##"""
-        <svg width="80" height="20">
+        <svg version="1.1" width="80" height="20">
           <style>.source > rect:first-child { fill: red }
             .source > rect + rect { fill: lime }
             #host rect { fill: black }</style>

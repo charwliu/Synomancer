@@ -874,7 +874,7 @@ extension SVGTests {
 extension SVGTests {
     func testUseMatchesDefinitionTreeButInheritsInstancePaint() throws {
         let drawing = try document(##"""
-        <svg width="80" height="20">
+        <svg version="1.1" width="80" height="20">
           <style>
             .source > rect:first-child { fill: blue }
             .source > rect + rect { fill: lime }
@@ -1125,5 +1125,77 @@ extension SVGTests {
         XCTAssertEqual(pens[11].dash, [8, 5])
         XCTAssertEqual(pens[11].phase, 2)
         XCTAssertEqual(pens[12].dash, [13, 8])
+    }
+}
+
+extension SVGTests {
+    func testUseShadowSelectorsAndInstanceInheritance() throws {
+        let drawing = try document(##"""
+        <svg width="80" height="20">
+          <style>
+            .source > rect:first-child { fill: blue }
+            .source > rect + rect { fill: lime }
+            use rect, rect:root, :nth-child(n of defs rect), :nth-last-child(n of defs rect) { opacity: 0 }
+          </style>
+          <defs><g class="source" id="pair">
+            <rect id="a" width="10" height="10"/>
+            <rect id="b" x="10" width="10" height="10"/>
+          </g><use id="nested" href="#b"/></defs>
+          <use href="#a" fill="red"/>
+          <use href="#nested" fill="yellow"/>
+          <use href="#pair" x="20" fill="red"/>
+        </svg>
+        """##).scene()
+        let colors = paths(drawing).compactMap { path -> SIMD4<Double>? in
+            guard case .color(let color) = path.paint.fill else { return nil }
+            return color.channels
+        }
+        XCTAssertEqual(colors, [SIMD4(1, 0, 0, 1), SIMD4(1, 1, 0, 1), SIMD4(0, 0, 1, 1), SIMD4(0, 1, 0, 1)])
+        XCTAssertEqual(drawing.hitTest(.init(x: 15, y: 5))?.instance.node, "b")
+    }
+
+    func testUseFragmentDecodedOnceAfterSplitting() throws {
+        let drawing = try document(##"""
+        <svg width="80" height="10">
+          <defs>
+            <rect id="文 #+" width="10" height="10"/>
+            <rect id="a%20b" width="10" height="10"/>
+            <rect id="a b" width="10" height="10"/>
+            <use id="loop" href="#%6Coop"/>
+          </defs>
+          <use href="#%E6%96%87%20%23+"/>
+          <use x="10" href="#a%2520b"/>
+          <use x="20" href="#a%20b"/>
+          <use x="30" href="#loop"/>
+          <use x="40" href="other.svg#a%20b"/>
+        </svg>
+        """##).scene(resources: [
+            "images/other.svg": SVGResource(bytes: Data("<svg><rect id='a b' width='10' height='10'/></svg>".utf8), revision: "1")
+        ])
+        XCTAssertEqual(paths(drawing).count, 4)
+        XCTAssertEqual(drawing.hitTest(.init(x: 5, y: 5))?.instance.node, "文 #+")
+        XCTAssertEqual(drawing.hitTest(.init(x: 15, y: 5))?.instance.node, "a%20b")
+        XCTAssertEqual(drawing.hitTest(.init(x: 25, y: 5))?.instance.node, "a b")
+        XCTAssertNil(drawing.hitTest(.init(x: 35, y: 5)))
+        XCTAssertEqual(drawing.hitTest(.init(x: 45, y: 5))?.instance.node, "a b")
+    }
+}
+
+extension SVGTests {
+    func testUseStackingMatchesOnlyInsideTheCurrentInstance() throws {
+        let drawing = try document(##"""
+        <svg width="32" height="16">
+          <style>
+            :nth-last-child(1 of .pair > rect) { z-index: 2 }
+            defs #front, use #front { z-index: 3 }
+          </style>
+          <defs><g id="pair" class="pair">
+            <rect id="front" width="16" height="16" z-index="1"/>
+            <rect id="back" width="16" height="16"/>
+          </g></defs>
+          <use href="#pair"/>
+        </svg>
+        """##).scene()
+        XCTAssertEqual(drawing.hitTest(.init(x: 8, y: 8))?.instance.node, "back")
     }
 }

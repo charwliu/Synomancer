@@ -146,11 +146,11 @@ extension SceneBuilder {
      * @return 字形单元的填充框和按需收集的描边框，均为文字局部坐标。
      * @throws SVGError 当缺少文本提供器、片段边界切分字素簇、样式/路径/锚点不受支持或资源超限时抛出。
      */
-    func drawText(_ id: Int, style: CSSComputedStyle, viewport: Rect2D, world: Affine2D,
+    func drawText(_ id: Int, tree: Tree, style: CSSComputedStyle, viewport: Rect2D, world: Affine2D,
                   instance: SVGInstance, link: String?, inheritedLanguage: String?,
                   needsStroke: Bool, project: (Rect2D, Rect2D?, TextProjection, TextPen?) throws -> Void) throws -> (fill: Rect2D?, stroke: Rect2D?) {
         let user = viewport.size
-        let content = TextContent(self, user: user)
+        let content = TextContent(self, tree: tree, user: user)
         let language = inheritedLanguage.flatMap { $0.isEmpty ? nil : $0 }
         let base = try FontRequest(descriptor: .init(families: ["serif"]), size: 16, style: .normal,
                                    language: language, script: nil, features: FontFeatures([:]), orientation: .horizontal)

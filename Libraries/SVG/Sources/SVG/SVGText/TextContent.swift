@@ -171,9 +171,9 @@ final class TextContent {
      * @param builder 当前场景构建器。
      * @param user 当前视口的用户坐标尺寸。
      */
-    init(_ builder: SceneBuilder, user: Size2D) {
+    init(_ builder: SceneBuilder, tree: Tree, user: Size2D) {
         self.builder = builder
-        self.tree = Tree(nodes: builder.document.nodes)
+        self.tree = tree
         self.user = user
     }
 

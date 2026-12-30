@@ -201,7 +201,7 @@ extension CSSCascade {
     // SVG 1.1 inherits a computed paint color. Later CSS resolves currentColor
     // at use time, so preserve the keyword in unversioned and SVG 2 documents.
     func svgStyle(for id: Int, in tree: Tree, inheriting parent: CSSComputedStyle?) throws -> CSSComputedStyle {
-        let computed = try style(for: id, in: tree, inheriting: parent)
+        let computed = try style(for: id, in: tree, inheriting: parent, inShadowTree: tree.instanceRoot != nil)
         guard tree.nodes[0].svg11 else { return computed }
         var replacements = [String: String]()
         for key in ["fill", "stroke"] {

@@ -20,6 +20,10 @@ struct SVGTextReference {
         self.fragment = String(fragment)
     }
 
+    // Split the URL before decoding. An encoded # belongs to the ID,
+    // and a literal percent in the decoded ID must not start a second pass.
+    var useFragment: String { fragment.removingPercentEncoding ?? fragment }
+
     static func isSVGFile(_ path: String) -> Bool { path.lowercased().hasSuffix(".svg") }
 }
 

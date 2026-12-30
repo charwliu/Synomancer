@@ -1,4 +1,4 @@
-import CSS
+@_spi(Parsing) import CSS
 import GraphicsCore
 import XCTest
 
@@ -362,5 +362,14 @@ extension CascadeTests {
             let style = try sheet.style(for: 3, in: Tree(inline: inline))
             XCTAssertEqual(style["path-length"]?.tokens, value)
         }
+    }
+}
+
+extension CascadeTests {
+    func testShadowBoundaryIsNotDocumentRoot() throws {
+        let sheet = try cascade("body { fill: lime } :root { fill: red }", profile: .svg)
+        XCTAssertEqual(try sheet.style(for: 0, in: Tree())["fill"]?.tokens, "red")
+        let shadow = try sheet.style(for: 0, in: Tree(), inheriting: nil, inShadowTree: true)
+        XCTAssertEqual(shadow["fill"]?.tokens, "lime")
     }
 }

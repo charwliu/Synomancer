@@ -87,9 +87,15 @@ public struct CSSCascade: Sendable {
      */
     public func style<T: CSSElementTree>(for id: T.ID, in tree: T,
         inheriting parent: CSSComputedStyle? = nil) throws -> CSSComputedStyle {
+        try style(for: id, in: tree, inheriting: parent, inShadowTree: false)
+    }
+
+    // A shadow tree has a parentless element but no document :root.
+    @_spi(Parsing) public func style<T: CSSElementTree>(for id: T.ID, in tree: T,
+        inheriting parent: CSSComputedStyle?, inShadowTree: Bool) throws -> CSSComputedStyle {
         try Task.checkCancellation()
         let view = TreeView(tree)
-        let context = view.context(foldNames: profile == .xhtml)
+        let context = view.context(foldNames: profile == .xhtml, inShadowTree: inShadowTree)
         var winners: [String: Candidate] = [:]
         func apply(_ declarations: [CSSSyntax.Declaration], source: String, origin: CSSOrigin,
                    order: Int, specificity: CSSSyntax.Specificity = .init(), inline: Bool = false) throws {
@@ -308,12 +314,12 @@ private final class TreeView<T: CSSElementTree> {
      * @param foldNames 是否对元素标签名进行大小写折叠比较（XHTML 为 `true`，SVG 为 `false`）。
      * @return 绑定当前视图回调的选择器匹配上下文。
      */
-    func context(foldNames: Bool) -> CSSSyntax.Match<ID> {
+    func context(foldNames: Bool, inShadowTree: Bool) -> CSSSyntax.Match<ID> {
         CSSSyntax.Match(cache: .init(), name: tree.name, attribute: attribute,
             anyAttribute: { [tree] id, name in
                 [nil, "*"].compactMap { tree.attribute(name, namespace: $0, of: id) }
             }, parent: tree.parent, previous: previous, children: children, position: position,
-            language: language, cacheKey: { _ in nil }, root: { [tree] in tree.parent($0) == nil },
+            language: language, cacheKey: { _ in nil }, root: { [tree] in !inShadowTree && tree.parent($0) == nil },
             foldNames: foldNames, interaction: tree.interaction)
     }
 }
