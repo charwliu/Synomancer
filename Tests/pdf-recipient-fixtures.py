@@ -326,6 +326,7 @@ authorityKeyIdentifier = keyid:always
     issue("issuer", "first", "s", "leaf")
     issue("issuer", "second", "t", "leaf")
     crl("root", "root")
+    crl("root", "root-change", "delta")
     crl("issuer", "issuer")
     crl("issuer", "delta", "delta")
     crl("issuer", "wrongbase", "wrongbase")
@@ -389,8 +390,8 @@ def scoped_fixtures(directory):
             "extn_id": "crl_distribution_points", "extn_value": asn1.CRLDistributionPoints([dp])}))
         sign(leaf, "tbs_certificate", "issuer", label + ".cer")
 
-    def issue(label, scope, indirect=False, reasons=None, entries=None):
-        obj = crl.CertificateList.load((directory / "issuer.crl").read_bytes())
+    def issue(label, scope, indirect=False, reasons=None, entries=None, template="issuer", reason=None):
+        obj = crl.CertificateList.load((directory / (template + ".crl")).read_bytes())
         tbs = obj["tbs_cert_list"]
         idp = {"distribution_point": point(scope), "indirect_crl": indirect, "only_contains_user_certs": True}
         if reasons:
@@ -410,6 +411,10 @@ def scoped_fixtures(directory):
                 if dn:
                     entry["crl_entry_extensions"] = crl.CRLEntryExtensions([crl.CRLEntryExtension({
                         "extn_id": "certificate_issuer", "critical": True, "extn_value": names(dn)})])
+                if reason and serial == cert("first").serial_number:
+                    extensions = list(entry["crl_entry_extensions"]) if dn else []
+                    extensions.append(crl.CRLEntryExtension({"extn_id": "crl_reason", "extn_value": reason}))
+                    entry["crl_entry_extensions"] = crl.CRLEntryExtensions(extensions)
                 revoked.append(entry)
             tbs["revoked_certificates"] = revoked
         sign(obj, "tbs_cert_list", "t" if indirect else "issuer", label + ".crl")
@@ -425,6 +430,22 @@ def scoped_fixtures(directory):
     issue("delegate", "delegate")
     issue("blocked", "delegate", entries=[(6000, None)])
     issue("partbad", "partition", reasons={"key_compromise"}, entries=[(serial, None)])
+
+    key = {"key_compromise"}
+    rest = set(asn1.ReasonFlags._map.values()) - {"unused", "key_compromise"}
+    inherited = [(serial - 1, owner), (serial, None)]
+    issue("key-base", "indirect", True, key)
+    issue("key-change", "indirect", True, key, [(serial, other)], "delta", "key_compromise")
+    issue("key-revoked", "indirect", True, key, inherited, "delta", "key_compromise")
+    issue("rest-hold", "indirect", True, rest, inherited, reason="certificate_hold")
+    issue("rest-permanent", "indirect", True, rest, inherited, reason="superseded")
+    issue("rest-release", "indirect", True, rest, inherited, "delta", "remove_from_crl")
+    issue("rest-empty", "indirect", True, rest, template="delta")
+    issue("rest-wrong", "indirect", True, rest, template="wrongbase")
+    issue("delegate-change", "delegate", template="delta")
+    issue("delegate-revoked", "delegate", entries=[(6000, None)], template="delta")
+    issue("direct-change", "partition", reasons=key, template="delta")
+    issue("direct-revoked", "partition", reasons=key, entries=[(serial, None)], template="delta", reason="key_compromise")
 
 
 def online_checks(directory, command):
@@ -450,8 +471,13 @@ def online_checks(directory, command):
                     "/revoked": "delta-revoked", "/rollback": "updated", "/refresh": "issuer", "/scheduled": "issuer",
                     "/persist": "updated"}.get(self.path)
             if self.path in {"/indirect", "/inherited", "/delegate", "/wrongpoint", "/blocked",
-                             "/part1", "/part2", "/partbad", "/fullpoint", "/conflict"}:
+                             "/part1", "/part2", "/partbad", "/fullpoint", "/conflict",
+                             "/key-base", "/key-change", "/key-revoked", "/rest-hold", "/rest-permanent",
+                             "/rest-release", "/rest-empty", "/rest-wrong", "/delegate-change", "/delegate-revoked",
+                             "/direct-change", "/direct-revoked", "/root-change"}:
                 name = self.path[1:]
+            if self.path == "/changing":
+                name = "direct-change" if counts[self.path] == 1 else "direct-revoked"
             if self.path == "/redirect":
                 self.send_response(302)
                 self.send_header("Location", "/issuer")
@@ -506,7 +532,8 @@ def online_checks(directory, command):
             server.shutdown()
             thread.join()
     assert not errors, errors
-    assert counts["/persist"] == 3 and counts["/part2"] == 2
+    assert counts["/persist"] == 3 and counts["/changing"] == 2
+    assert counts["/direct-change"] == 2 and counts["/part2"] == 6
     assert counts["/scheduled"] >= 2
     assert counts["/cached"] == 1 and counts["/refresh"] == counts["/rollback"] == 2
 

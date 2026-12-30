@@ -45,6 +45,8 @@ extension GMEnvelope {
         defer { lists.forEach { X509_CRL_free($0) } }
         guard let time = ASN1_TIME_set(nil, instant) else { throw PDFObjectError.invalid }
         defer { ASN1_TIME_free(time) }
+        let deltas = DeltaSet(instant: instant)
+        defer { withExtendedLifetime(deltas) {} }
         var scopes = [Data]()
         for der in online ? [] : crls {
             budget -= der.count
@@ -57,15 +59,20 @@ extension GMEnvelope {
                   !zip(lists, scopes).contains(where: {
                       $1 == scope &&
                       isDelta($0) == isDelta(list) && X509_NAME_cmp(X509_CRL_get_issuer($0), X509_CRL_get_issuer(list)) == 0
-                  }), X509_STORE_add_crl(store, list) == 1 else { throw PDFObjectError.protectedDocument }
+                  }), isDelta(list) || X509_STORE_add_crl(store, list) == 1 else { throw PDFObjectError.protectedDocument }
             scopes.append(scope)
         }
         // Store lookup by subject name alone cannot discover an indirect
         // issuer. Also expose the complete borrowed stack to the verifier.
         guard let candidates = OPENSSL_sk_new_null() else { throw PDFObjectError.limit }
         defer { OPENSSL_sk_free(candidates) }
-        for list in lists {
+        for list in lists where !isDelta(list) {
             guard OPENSSL_sk_push(candidates, UnsafeRawPointer(list)) > 0 else { throw PDFObjectError.limit }
+        }
+        let hasDelta = lists.contains(where: isDelta)
+        let scoped = scopes.contains(where: { !$0.isEmpty })
+        if scoped && hasDelta {
+            try deltas.install(store: store, lists: lists, scopes: scopes, keys: keys)
         }
         guard let ctx = X509_STORE_CTX_new() else { throw PDFObjectError.limit }
         defer { X509_STORE_CTX_free(ctx) }
@@ -74,14 +81,12 @@ extension GMEnvelope {
         X509_VERIFY_PARAM_set_time(params, instant)
         X509_VERIFY_PARAM_set_depth(params, 12)
         X509_VERIFY_PARAM_set_auth_level(params, 2)
-        let hasDelta = lists.contains(where: isDelta)
         var flags = X509_V_FLAG_X509_STRICT
-        if scopes.contains(where: { !$0.isEmpty }) {
-            guard !hasDelta else { throw PDFObjectError.unsupported }
+        if scoped {
             X509_STORE_CTX_set0_crls(ctx, candidates)
             flags |= X509_V_FLAG_EXTENDED_CRL_SUPPORT
         }
-        if !online && !hasDelta { flags |= X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL }
+        if !online && (scoped || !hasDelta) { flags |= X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL }
         guard X509_VERIFY_PARAM_set_flags(params, UInt(flags)) == 1, X509_verify_cert(ctx) == 1,
               let chain = X509_STORE_CTX_get0_chain(ctx) else { throw PDFObjectError.protectedDocument }
         let path = try (0..<OPENSSL_sk_num(chain)).map { position -> Int in
@@ -91,7 +96,7 @@ extension GMEnvelope {
             return index
         }
         guard path.count >= 2 else { throw PDFObjectError.invalid }
-        if hasDelta {
+        if hasDelta && !scoped {
             for (child, parent) in zip(path, path.dropFirst()) {
                 let issuer = keys[parent]
                 let matching = lists.filter { X509_NAME_cmp(X509_CRL_get_issuer($0), X509_get_subject_name(issuer)) == 0 }

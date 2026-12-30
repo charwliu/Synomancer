@@ -10,6 +10,14 @@ struct GMCache {
         let delta: Data?
         let fetched: Date
         var invalid = false
+        // Optional so existing direct and full-only snapshots still decode.
+        var partitionDeltas: [Int: Data]?
+
+        func change(at index: Int) -> Data? { partitionDeltas?[index] ?? delta }
+
+        var allLists: [Data] {
+            lists + lists.indices.compactMap { change(at: $0) }
+        }
     }
 
     let directory: URL

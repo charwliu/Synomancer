@@ -67,6 +67,25 @@ extension GMEnvelope {
                     (scoped && OBJ_obj2nid(X509_EXTENSION_get_object(ext)) == NID_issuing_distribution_point)
             else { throw PDFObjectError.unsupported }
         }
+        // A certificateIssuer applies to subsequent entries too. Validate
+        // critical entry extensions before looking up the issuer/serial pair.
+        if let entries = X509_CRL_get_REVOKED(list) {
+            var indirect = false
+            for index in 0..<OPENSSL_sk_num(entries) {
+                guard let item = OPENSSL_sk_value(entries, index) else { throw PDFObjectError.invalid }
+                let entry = OpaquePointer(item)
+                for i in 0..<X509_REVOKED_get_ext_count(entry) {
+                    let ext = X509_REVOKED_get_ext(entry, i)
+                    if OBJ_obj2nid(X509_EXTENSION_get_object(ext)) == NID_certificate_issuer {
+                        guard X509_EXTENSION_get_critical(ext) == 1 else { throw PDFObjectError.invalid }
+                        indirect = true
+                    } else if X509_EXTENSION_get_critical(ext) != 0 { throw PDFObjectError.unsupported }
+                }
+            }
+            if indirect {
+                guard scoped, try !distributionScope(list, delegated: true).isEmpty else { throw PDFObjectError.invalid }
+            }
+        }
         var days: Int32 = 0, seconds: Int32 = 0
         guard ASN1_TIME_diff(&days, &seconds, time, next) == 1 else { throw PDFObjectError.invalid }
         return Int(days) * 86400 + Int(seconds)
@@ -75,11 +94,6 @@ extension GMEnvelope {
     private static func reason(_ list: OpaquePointer, _ cert: OpaquePointer) throws -> Int? {
         var entry: OpaquePointer?
         guard X509_CRL_get0_by_cert(list, &entry, cert) != 0, let entry else { return nil }
-        for i in 0..<X509_REVOKED_get_ext_count(entry) {
-            guard X509_EXTENSION_get_critical(X509_REVOKED_get_ext(entry, i)) == 0 else {
-                throw PDFObjectError.unsupported
-            }
-        }
         guard X509_REVOKED_get_ext_by_NID(entry, NID_crl_reason, -1) >= 0 else { return 0 }
         guard let raw = X509_REVOKED_get_ext_d2i(entry, NID_crl_reason, nil, nil) else { throw PDFObjectError.invalid }
         let value = OpaquePointer(raw)
@@ -95,13 +109,15 @@ extension GMEnvelope {
         }
         defer { ASN1_TIME_free(time) }
         let base = full[0]
-        var ttl = try inspect(base, issuer: issuer, time: time)
+        let scope = try distributionScope(base)
+        var ttl = try inspect(base, issuer: issuer, time: time, scoped: !scope.isEmpty)
         let baseNumber = try number(base, NID_crl_number)
         var latest = baseNumber
         var state = try subject.flatMap { try reason(base, $0) }
         guard state != Int(CRL_REASON_REMOVE_FROM_CRL) else { throw PDFObjectError.invalid }
         if let delta = lists.first(where: isDelta) {
-            ttl = min(ttl, try inspect(delta, issuer: issuer, time: time))
+            guard try distributionScope(delta) == scope else { throw PDFObjectError.invalid }
+            ttl = min(ttl, try inspect(delta, issuer: issuer, time: time, scoped: !scope.isEmpty))
             guard let baseNumber, let first = try number(delta, NID_delta_crl),
                   let current = try number(delta, NID_crl_number), first <= baseNumber, baseNumber < current,
                   (0...1).contains(ASN1_TIME_compare(X509_CRL_get0_lastUpdate(delta), X509_CRL_get0_lastUpdate(base)))
@@ -114,7 +130,7 @@ extension GMEnvelope {
                 } else { state = update }
             }
         }
-        return CRLStatus(scope: Data(), number: latest, baseNumber: baseNumber,
+        return CRLStatus(scope: scope, number: latest, baseNumber: baseNumber,
                          expires: Date(timeIntervalSince1970: Double(instant + ttl)), revoked: state != nil)
     }
 
@@ -131,20 +147,50 @@ extension GMEnvelope {
         let change = try delta.map(parseCRL)
         defer { X509_CRL_free(change) }
         guard !isDelta(list), change.map(isDelta) ?? true else { throw PDFObjectError.invalid }
-        if scoped {
-            // Metadata for cache admission only. Never infer subject status
-            // from a single partition or from a serial number alone.
-            let scope = try distributionScope(list, delegated: delegated)
-            guard !scope.isEmpty, delta == nil, subject == nil, let time = ASN1_TIME_set(nil, instant) else {
-                throw PDFObjectError.invalid
-            }
-            defer { ASN1_TIME_free(time) }
-            let ttl = try inspect(list, issuer: ca, time: time, scoped: true)
-            let n = try number(list, NID_crl_number)
-            return CRLStatus(scope: scope, number: n, baseNumber: n,
-                             expires: Date(timeIntervalSince1970: Double(instant + ttl)), revoked: false)
-        }
+        let scope = try distributionScope(list, delegated: delegated)
+        guard scoped == !scope.isEmpty, !scoped || subject == nil else { throw PDFObjectError.invalid }
         return try status([list] + [change].compactMap { $0 }, subject: cert, issuer: ca,
                           instant: instant)
+    }
+}
+
+// OpenSSL selects the applicable full lists, including those used in a
+// delegated signer's path. Apply explicit deltas at the entry lookup step,
+// even when the certificate has no Freshest CRL URL. Each store and its
+// borrowed lists live for one synchronous validation only.
+extension GMEnvelope {
+    final class DeltaSet {
+        private static let slot = CRYPTO_get_ex_new_index(CRYPTO_EX_INDEX_X509_STORE, 0, nil, nil, nil, nil)
+        private let instant: Int
+        private var pairs = [OpaquePointer: [OpaquePointer]]()
+
+        init(instant: Int) { self.instant = instant }
+
+        func install(store: OpaquePointer, lists: [OpaquePointer], scopes: [Data], keys: [OpaquePointer]) throws {
+            for base in lists where !isDelta(base) { pairs[base] = [base] }
+            for i in lists.indices where isDelta(lists[i]) {
+                let delta = lists[i]
+                let name = X509_CRL_get_issuer(delta)
+                guard let j = lists.indices.first(where: {
+                    !isDelta(lists[$0]) && scopes[$0] == scopes[i] && X509_NAME_cmp(name, X509_CRL_get_issuer(lists[$0])) == 0
+                }), keys.contains(where: {
+                    X509_NAME_cmp(name, X509_get_subject_name($0)) == 0 &&
+                        (try? status([lists[j], delta], subject: nil, issuer: $0, instant: instant)) != nil
+                }) else { throw PDFObjectError.protectedDocument }
+                pairs[lists[j]] = [lists[j], delta]
+            }
+            guard Self.slot >= 0, X509_STORE_set_ex_data(store, Self.slot, Unmanaged.passUnretained(self).toOpaque()) == 1
+            else { throw PDFObjectError.limit }
+            X509_STORE_set_cert_crl(store) { ctx, base, subject in
+                guard let ctx, let base, let subject, let store = X509_STORE_CTX_get0_store(ctx),
+                      let raw = X509_STORE_get_ex_data(store, DeltaSet.slot),
+                      let issuer = X509_STORE_CTX_get0_current_issuer(ctx) else { return 0 }
+                let state = Unmanaged<DeltaSet>.fromOpaque(raw).takeUnretainedValue()
+                guard let pair = state.pairs[base],
+                      let result = try? status(pair, subject: subject, issuer: issuer, instant: state.instant),
+                      !result.revoked else { return 0 }
+                return 1
+            }
+        }
     }
 }
