@@ -182,7 +182,7 @@ public struct PageProgram: Sendable {
                       onlyAnnotation: onlyAnnotation, imageSource: imageSource, visiblePixels: visiblePixels)
     }
 
-    private init(source page: ResourcePage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
+    init(source page: ResourcePage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
          annotations: AnnotationMode, displayZoom: CGFloat? = nil, redactionCuts: [CGRect], appearancesOnly: Bool = false,
          excludingAnnotation: Int? = nil, onlyAnnotation: Int? = nil, imageSource: PageImageSource? = nil,
          visiblePixels: CGRect? = nil) throws {

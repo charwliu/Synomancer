@@ -133,7 +133,7 @@ public struct PDFNativeSnapshot: Sendable {
         self.stampBounds = nil
     }
 
-    func validate(_ item: Dict) throws {
+    func validate(_ item: ResourceDict) throws {
         if let stampBounds {
             guard original.subtype == "Stamp", delta == .zero, identifier != nil,
                   !stampBounds.isEmpty, !stampBounds.isInfinite, dict(item, "AP") != nil else {
@@ -188,8 +188,7 @@ extension PDFEditingDocument {
                                     reviewHistories: [String: [PDFCatalogAnnotation.Review]]? = nil,
                                     detachReplies: Bool = false,
                                     stampSource: (data: Data, entries: [String: (page: Int, index: Int)])? = nil) throws -> Data {
-        let doc = try open(data)
-        guard try PDFCatalogInspection(doc).allowsEditing else { throw PDFReadOnly() }
+        let doc = try editableReference(data)
         let store = try PDFObjectStore(data)
         guard doc.numberOfPages == store.pages.count, adding.count <= 50_000,
               edits.count <= 50_000, removing.count <= 50_000 else { throw PDFUnsupported("snapshot size") }
@@ -200,8 +199,8 @@ extension PDFEditingDocument {
         }
         var artwork = [String: [String: Data]]()
         if let stampSource {
-            guard Set(stampSource.entries.keys).isSubset(of: added),
-                  try PDFCatalogInspection(open(stampSource.data)).allowsEditing else { throw PDFReadOnly() }
+            guard Set(stampSource.entries.keys).isSubset(of: added) else { throw PDFReadOnly() }
+            _ = try editableReference(stampSource.data)
             artwork = try store.stampArtwork(from: PDFObjectStore(stampSource.data), entries: stampSource.entries)
         }
         var nativeByPage = [Int: [Int: PDFNativeSnapshot]]()
@@ -225,18 +224,19 @@ extension PDFEditingDocument {
         for n in 1...doc.numberOfPages {
             try Task.checkCancellation()
             let page = try require(doc.page(at: n)?.dictionary)
-            let native = list(page, "Annots")
-            let count = native.map(CGPDFArrayGetCount) ?? 0
+            let native = list(.stored(page), "Annots")
+            let count = native.map(resourceCount) ?? 0
             let changes = nativeByPage[n] ?? [:]
             guard changes.keys.allSatisfy({ (0..<count).contains($0) }) else { throw PDFUnsupported("native index") }
             // Review replies form a chain rooted at a mark. Replace the entire
             // chain only for marks owned by this snapshot, never other comments.
-            let parents = reviews == nil && reviewHistories == nil ? [:] : PDFCatalogAnnotation.reviewReplies(in: page).parents
+            let threads = try reviews == nil && reviewHistories == nil ? nil : page.reviewThreads(count: count)
+            let parents = threads?.parents ?? [:]
             // Keep the actual replies (including their popups and vendor data)
             // when assigning a library name or appending to an existing history.
             var retainedReviews = [String: Int]()
             if !parents.isEmpty && !changes.isEmpty {
-                for (index, history) in PDFCatalogAnnotation.reviewHistory(in: page) {
+                for (index, history) in threads?.history ?? [:] {
                     guard let name = changes[index]?.identifier,
                           let requested = reviewHistories?[name] ?? reviews?[name].map({ [$0] }),
                           requested.starts(with: history) else { continue }
@@ -246,14 +246,14 @@ extension PDFEditingDocument {
             var discard = Set<Int>()
             for i in 0..<count {
                 if i.isMultiple(of: 256) { try Task.checkCancellation() }
-                var item: Dict?
-                guard let native, CGPDFArrayGetDictionary(native, i, &item), let item else {
+                var item: ResourceDict?
+                guard let native, resourceDictionary(native, i, &item), let item else {
                     throw PDFUnsupported("snapshot dictionary")
                 }
                 if let parent = parents[i] {
                     if let name = changes[parent]?.identifier, retainedReviews[name] != nil { continue }
-                    var root: Dict?
-                    guard CGPDFArrayGetDictionary(native, parent, &root), let root else {
+                    var root: ResourceDict?
+                    guard resourceDictionary(native, parent, &root), let root else {
                         throw PDFUnsupported("review target")
                     }
                     if changes[parent] != nil || string(root, "NM").flatMap({ removing[$0] }) == n {
@@ -323,8 +323,8 @@ extension PDFEditingDocument {
                 if let edit = changes[i] {
                     var appearance: Data?
                     if edit.redraw == nil, edit.original.subtype == "FreeText", let text = edit.comment, text != edit.original.contents {
-                        var item: Dict?
-                        guard let native, CGPDFArrayGetDictionary(native, i, &item), let item,
+                        var item: ResourceDict?
+                        guard let native, resourceDictionary(native, i, &item), let item,
                               !has(item, "SynomancerText") || has(item, "SynomancerTextStyle")
                         else { throw PDFNativeSnapshot.UnsupportedText() }
                         do { appearance = try writer.updatedText(item, text: text) }
@@ -387,17 +387,17 @@ extension PDFEditingDocument {
         }
         guard removed.count == removing.count else { throw PDFUnsupported("missing snapshot") }
         let result = try store.export()
-        let reopened = try open(result)
+        let reopened = try PDFDocumentRef(data: result)
         guard reopened.numberOfPages == doc.numberOfPages, try PDFObjectStore(result).pages == store.pages else {
             throw PDFUnsupported("snapshot page tree")
         }
         for (n, total) in counts {
             try Task.checkCancellation()
-            let list = try require(list(require(reopened.page(at: n)?.dictionary), "Annots"))
-            guard CGPDFArrayGetCount(list) == total else { throw PDFUnsupported("snapshot count") }
+            let list = try require(list(.stored(require(reopened.page(at: n)?.dictionary)), "Annots"))
+            guard resourceCount(list) == total else { throw PDFUnsupported("snapshot count") }
             for (offset, edit) in replacements[n] ?? [:] {
-                var entry: Dict?
-                guard CGPDFArrayGetDictionary(list, offset, &entry), let entry,
+                var entry: ResourceDict?
+                guard resourceDictionary(list, offset, &entry), let entry,
                       (edit.redraw == nil || dict(entry, "AP") != nil),
                       string(entry, "NM") == edit.identifier, name(entry, "Subtype") == edit.original.subtype,
                       (string(entry, "Contents") ?? "") == (edit.comment ?? edit.original.contents),
@@ -407,8 +407,8 @@ extension PDFEditingDocument {
             }
             let incoming = groups[n] ?? []
             for (offset, mark) in incoming.enumerated() {
-                var item: Dict?
-                guard CGPDFArrayGetDictionary(list, total - (replyCounts[n] ?? 0) - incoming.count + offset, &item), let item,
+                var item: ResourceDict?
+                guard resourceDictionary(list, total - (replyCounts[n] ?? 0) - incoming.count + offset, &item), let item,
                       string(item, "NM") == mark.storedName, string(item, "T") == (mark.omitAuthor ? nil : mark.author),
                       (string(item, "Contents") ?? "") == mark.contents, dict(item, "AP") != nil else {
                     throw PDFUnsupported("snapshot reopen")
@@ -416,5 +416,47 @@ extension PDFEditingDocument {
             }
         }
         return result
+    }
+}
+
+private extension PDFObjectRef {
+    typealias Review = PDFCatalogAnnotation.Review
+
+    func reviewThreads(count: Int) throws -> (parents: [Int: Int], history: [Int: [Review]]) {
+        guard count <= 4096 else { throw PDFUnsupported("snapshot annotation count") }
+        guard let entries = self["Annots"] else { return ([:], [:]) }
+        var indices = [PDFObjectReference: Int]()
+        for i in 0..<count {
+            if let id = entries[i]?.reference { indices[id] = i }
+        }
+        var targets = [Int: Int]()
+        var states = [Int: Review]()
+        for i in indices.values {
+            guard let item = entries[i], item["Subtype"]?.name == "Text",
+                  string(.stored(item), "StateModel") == "Review",
+                  let id = item["IRT"]?.reference, let parent = indices[id], i != parent else { continue }
+            targets[i] = parent
+            let state = string(.stored(item), "State", limit: 64).flatMap(Review.State.init(rawValue:)) ?? .reset
+            let author = string(.stored(item), "T", limit: 65536)
+            states[i] = Review(state: state, author: author.flatMap { $0.utf8.count <= 512 ? $0 : nil },
+                               date: item.modified)
+        }
+        // Resolve chained replies by indirect object identity. Cycles have no owning mark.
+        var parents = [Int: Int](), invalid = Set<Int>()
+        for i in targets.keys {
+            var node = i, chain = Set<Int>()
+            while let next = targets[node], !invalid.contains(node), chain.insert(node).inserted {
+                node = parents[node] ?? next
+            }
+            if targets[node] != nil { invalid.formUnion(chain) }
+            else { for reply in chain { parents[reply] = node } }
+        }
+        var history = [Int: [Review]]()
+        for i in parents.keys.sorted(by: {
+            (states[$0]?.date ?? .distantPast, $0) < (states[$1]?.date ?? .distantPast, $1)
+        }) {
+            if let parent = parents[i], let state = states[i] { history[parent, default: []].append(state) }
+        }
+        return (parents, history)
     }
 }

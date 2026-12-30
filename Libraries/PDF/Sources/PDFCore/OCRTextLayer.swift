@@ -47,8 +47,9 @@ extension PDFEditingDocument {
 public enum PDFOCRTextLayer {
     /// One-based page numbers. Preserve the original file and all annotation objects.
     public static func write(into source: Data, pages: [Int: [PDFOCRLine]]) throws -> Data {
-        let doc = try PDFEditingDocument.open(source)
-        guard doc.allowsCopying, !pages.isEmpty else { throw PDFUnsupported("OCR permissions or pages") }
+        // The immutable reading index rejects encrypted input, including attachment-only encryption.
+        let doc = try PDFDocumentRef(data: source)
+        guard !pages.isEmpty else { throw PDFUnsupported("OCR permissions or pages") }
         let store = try PDFObjectStore(source)
         guard store.pages.count == doc.numberOfPages else { throw PDFUnsupported("OCR page tree") }
         var characters = Set<Unicode.Scalar>()
@@ -83,15 +84,16 @@ public enum PDFOCRTextLayer {
             try writer.attach(overlay, font: font, named: name, to: store.pages[n - 1])
         }
         let candidate = try store.export()
-        let reopened = try PDFEditingDocument.open(candidate)
-        guard reopened.numberOfPages == doc.numberOfPages, try PDFObjectStore(candidate).pages == store.pages else {
+        let parsed = try PDFObjectStore(candidate)
+        let reopened = try PDFDocumentRef(store: parsed)
+        guard reopened.numberOfPages == doc.numberOfPages, parsed.pages == store.pages else {
             throw PDFUnsupported("OCR page identity")
         }
         for (n, lines) in pages where !lines.isEmpty {
             try Task.checkCancellation()
-            guard let d = reopened.page(at: n)?.dictionary, let resources = dict(d, "Resources"),
+            guard let d = reopened.page(at: n)?.dictionary, let resources = dict(.stored(d), "Resources"),
                   let fonts = dict(resources, "Font"), let embedded = dict(fonts, name),
-                  stream(embedded, "ToUnicode") != nil, list(d, "Contents") != nil else {
+                  stream(embedded, "ToUnicode") != nil, list(.stored(d), "Contents") != nil else {
                 throw PDFUnsupported("OCR layer verification")
             }
         }

@@ -228,7 +228,7 @@ public final class PDFDocument: NSObject, NSCopying {
         guard snapshot.count == pageCount else { throw PDFUnsupported("page count changed") }
         // Resolve everything before updating live pages. Selections, links and
         // annotations retain the original Swift page objects in user space.
-        let bindings = try livePages.map { ($0, try snapshot.source($0.index + 1)) }
+        let bindings = try livePages.map { ($0, try snapshot.binding($0.index + 1)) }
         try Task.checkCancellation()
         for number in boxes.keys { _ = try snapshot.geometry(number) }
         geometryBase = turns.isEmpty && boxes.isEmpty ? nil : base
@@ -274,7 +274,7 @@ public final class PDFDocument: NSObject, NSCopying {
     public func resetForm(_ action: PDFActionResetForm) throws -> IndexSet {
         guard permissionsStatus == .owner, accessPermissions.includes(.allowsFormFieldEntry), let reader,
               try reader.editAccess().allowsEditing else { throw PDFReadOnly() }
-        let reset = try FormReset(action, document: require(reader.document), live: livePages)
+        let reset = try FormReset(action, document: require(reader.documentRef), live: livePages)
         try Task.checkCancellation()
         if !reset.edits.isEmpty {
             let bytes = try PDFEditingDocument.applying(reset.edits, to: geometryBase ?? source, calculation: nil)
@@ -368,7 +368,6 @@ public final class PDFDocument: NSObject, NSCopying {
                 guard let preview = try? PDFProtection.preview(bytes),
                       let snapshot = try? PDFReadingSnapshot(data: preview) else { return nil }
                 reader = snapshot
-                reference = snapshot.document
             }
             return
         }
@@ -473,7 +472,7 @@ public final class PDFDocument: NSObject, NSCopying {
         let wasLocked = isLocked
         guard let snapshot = try? PDFReadingSnapshot(data: working),
               wasLocked || snapshot.count == pageCount,
-              let bindings = try? livePages.map({ ($0, try snapshot.source($0.index + 1)) }) else { return false }
+              let bindings = try? livePages.map({ ($0, try snapshot.binding($0.index + 1)) }) else { return false }
         if !security.readOnly {
             protection = security
             source = working
@@ -505,9 +504,10 @@ public final class PDFDocument: NSObject, NSCopying {
                     return true
                 }
                 if let session = try? PDFProtection.session(for: store) { return install(session) }
-                guard securityMode == .standardPassword else { return false }
-            } catch PDFObjectError.unsupported where securityMode == .standardPassword {
-                // Unsupported encryption filters retain read-only system compatibility.
+                // The credential was authenticated, but an unsupported stream may
+                // prevent creating an editable copy. Preserve only the existing
+                // restricted view, never the newly authenticated owner index.
+                return reader?.documentRef?.catalog.store.authenticatedProtection?.readOnly == true
             } catch { return false }
         } else if let securityMode {
             guard securityMode == .embeddedPassword || securityMode == .authenticatedPassword,
@@ -525,7 +525,7 @@ public final class PDFDocument: NSObject, NSCopying {
         if candidate.accessPermissions.rawValue & 0xff == 0xff,
            let (security, working) = try? PDFProtection.openForEditing(source, ownerPassword: credential), !security.readOnly,
            let snapshot = try? PDFReadingSnapshot(data: working), snapshot.count == candidate.numberOfPages,
-           let bindings = try? livePages.map({ ($0, try snapshot.source($0.index + 1)) }) {
+           let bindings = try? livePages.map({ ($0, try snapshot.binding($0.index + 1)) }) {
             protection = security
             source = working
             reader = snapshot
@@ -696,11 +696,11 @@ public final class PDFDocument: NSObject, NSCopying {
         let snapshot = try PDFReadingSnapshot(data: bytes)
         guard snapshot.count == order.count else { throw PDFUnsupported("page order") }
         let indices = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($0.element, $0.offset) })
-        let bindings = try pages.compactMap { old, page -> (Int, PDFPage, CGPDFPage)? in
+        let bindings = try pages.compactMap { old, page -> (Int, PDFPage, CGPDFPage?)? in
             guard let index = indices[old] else { return nil }
-            return (index, page, try snapshot.source(index + 1))
+            return (index, page, try snapshot.binding(index + 1))
         }
-        let insertion = try indices[-1].map { ($0, try snapshot.source($0 + 1)) }
+        let insertion = try indices[-1].map { ($0, try snapshot.binding($0 + 1)) }
         let newLabels = snapshot.labels
         try Task.checkCancellation()
 
@@ -859,7 +859,7 @@ public final class PDFDocument: NSObject, NSCopying {
         guard !reportingWrite else { throw PDFUnsupported("recursive document write") }
         let bytes = try workingRevision()
         guard burn || pageOrderVersion != 0 else { return bytes }
-        let document = try PDFEditingDocument.open(bytes)
+        let document = try PDFDocumentRef(data: bytes)
         guard document.numberOfPages == pageCount else { throw PDFUnsupported("export page count") }
         reportingWrite = true
         let center = NotificationCenter.default

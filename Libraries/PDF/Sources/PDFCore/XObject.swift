@@ -70,7 +70,9 @@ extension Interpreter {
                 if let cached = maskSamples[s] {
                     samples = cached
                 } else {
-                    samples = try decoded(s)
+                    var format = ImagePayloadFormat.raw
+                    samples = try s.imagePayload(format: &format)
+                    guard format == .raw else { throw PDFUnsupported("stencil encoding") }
                     guard samples.count == length else { throw PDFUnsupported("image stencil size") }
                     maskSamples[s] = samples
                 }

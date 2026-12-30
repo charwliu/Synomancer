@@ -94,25 +94,37 @@ public final class PDFReadingSnapshot {
     convenience init(data: Data, password: String?, identity: UUID) throws {
         if let store = try? PDFObjectStore.reading(data) {
             self.init(reference: try PDFDocumentRef(store: store), identity: identity)
-        } else if let mode = PDFProtection.specialMode(data), mode == .standardPassword || mode == .packedPassword {
+        } else if let mode = PDFProtection.specialMode(data) {
+            if mode == .certificate { throw PDFUnsupported("recipient identity required") }
+            if mode == .embeddedCertificate || (mode == .embeddedPassword && password == nil) {
+                let preview = try PDFProtection.preview(data)
+                self.init(reference: try PDFDocumentRef(data: preview), identity: identity)
+                return
+            }
+            if mode == .authenticatedPassword && password == nil { throw PDFOpenError.passwordRequired }
             let secret = password ?? ""
             guard !secret.utf8.contains(0) else { throw PDFOpenError.incorrectPassword }
             do {
                 let ref = try PDFDocumentRef(protected: data, password: secret)
-                // A verified signed session can already be a restricted view.
-                // Rewriting it again would reject its retained signature fields.
                 let prepared = mode == .standardPassword && secret.isEmpty &&
                     ref.catalog.store.authenticatedProtection?.readOnly == true
                 self.init(reference: ref, identity: identity, preparedSource: prepared)
-            } catch PDFObjectError.unsupported where mode == .standardPassword {
-                try self.init(document: openReadingSource(data, password: password), identity: identity)
             } catch PDFObjectError.protectedDocument {
                 throw password == nil ? PDFOpenError.passwordRequired : PDFOpenError.incorrectPassword
             }
         } else {
-            let source = try openReadingSource(data, password: password)
-            self.init(document: source, identity: identity, reference: try? PDFDocumentRef(protected: data, password: password))
+            try self.init(document: openReadingSource(data, password: password), identity: identity)
         }
+    }
+
+    // Validate a live page against its new revision without eagerly creating
+    // the compatibility document. A previous borrowed page must be cleared.
+    func binding(_ number: Int) throws -> CGPDFPage? {
+        if let documentRef {
+            guard documentRef.page(at: number) != nil else { throw PDFUnsupported("page index") }
+            return rendered?.page(at: number)
+        }
+        return try source(number)
     }
 
     init(reference: PDFDocumentRef, identity: UUID = UUID(), preparedSource: Bool = false) {

@@ -218,12 +218,7 @@ struct WidgetInfo {
             chain.append(current)
             node = try has(current, "Parent") ? require(dict(current, "Parent")) : nil
         }
-        try self.init(chain: chain.map {
-            switch $0 {
-            case .stored(let node): FieldNode.native(node)
-            case .borrowed(let d): FieldNode.borrowed(d)
-            }
-        }, hierarchy: chain)
+        try self.init(chain: chain.map(FieldNode.init), hierarchy: chain)
     }
 
     init(chain: [FieldNode], hierarchy: [ResourceDict] = []) throws {
@@ -456,7 +451,7 @@ extension PDFReadingDocument {
             let fill = PDFInteriorEdit.supported(kind) ? try? PDFInkColor.read(annotation, key: "IC") : nil
             let fillAlpha = fill == nil ? nil : opacity("ca", default: alpha ?? 1)
             let styled = kind == "FreeText"
-                ? try? StyledText.read(annotation, pageMap: geometry.userToPage) : nil
+                ? try? StyledText.read(.borrowed(annotation), pageMap: geometry.userToPage) : nil
             result.append(
                 .init(
                     id: index, kind: kind,
@@ -539,11 +534,13 @@ struct StampSamples {
 
 // Keep the stored subtype and /Name intact. PDF Expert and the classic
 // reader also encode handwritten signatures as ordinary rubber stamps.
-func isSignatureAnnotation(_ item: Dict) -> Bool {
+func isSignatureAnnotation(_ item: Dict) -> Bool { isSignatureAnnotation(.borrowed(item)) }
+
+func isSignatureAnnotation(_ item: ResourceDict) -> Bool {
     guard let kind = name(item, "Subtype"), kind == "Stamp" || kind == "Ink" else { return false }
     func marked(_ key: String) -> Bool {
         var type: CGPDFReal = 0
-        return CGPDFDictionaryGetNumber(item, key, &type) && type == 1
+        return resourceNumber(item, key, &type) && type == 1
     }
     if marked("SynoSignType") || marked("SignType") { return true }
     if kind == "Ink" { return marked("SynomancerSignature") }

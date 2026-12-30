@@ -3,11 +3,17 @@ import Foundation
 import PDFObjectStore
 import PDFCatalogCore
 
-// The editing machinery still needs borrowed appearance resources. Both
-// sources use the same field inheritance, masking and choice validation.
+// Both sources use the same field inheritance, masking and choice validation.
 enum FieldNode {
     case native(PDFObjectRef)
     case borrowed(Dict)
+
+    init(_ item: ResourceDict) {
+        switch item {
+        case .stored(let node): self = .native(node)
+        case .borrowed(let raw): self = .borrowed(raw)
+        }
+    }
 
     func contains(_ key: String) -> Bool {
         switch self {

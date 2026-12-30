@@ -70,6 +70,10 @@ extension PDFObjectRef {
             }
             for (i, key) in names.enumerated() {
                 let name = try require(store.resolve(key).name, "content filter")
+                if image, i == names.count - 1, ["CCITTFaxDecode", "CCF", "JBIG2Decode"].contains(name) {
+                    let options = params.isEmpty ? nil : try PDFObjectRef(store, params[i], owner: reference)
+                    return try PDFBilevel.decode(bytes, image: self, filter: name, options: options)
+                }
                 // Only terminal image codecs may consume compressed samples.
                 // Decode their transport filters first, leaving ColorTransform
                 // and the image dictionary for the raster decoder.

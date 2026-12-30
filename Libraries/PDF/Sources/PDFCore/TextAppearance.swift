@@ -206,7 +206,7 @@ extension PDFObjectStore {
 
     /// A terminal field owns V. Each of its widgets owns a distinct AP and AS,
     /// possibly on another page. Stage them together in the same revision.
-    func updateField(_ value: PDFValue, item: Dict, defaults: Dict?, text: String?, checked: Bool?,
+    func updateField(_ value: PDFValue, item: ResourceDict, defaults: ResourceDict?, text: String?, checked: Bool?,
                      indices: [Int]? = nil, resetting: Bool = false, validatedNumeric: Bool = false, derived: Bool = false) throws -> Data {
         let widget = try dictionary(value)
         let approved = validatedNumeric || derived
@@ -223,7 +223,7 @@ extension PDFObjectStore {
         let owner = try require(object(parent).dictionary)
         guard let selected = value.reference, let kids = owner["Kids"], let children = try resolve(kids).array,
               (1...4096).contains(children.count), let nativeOwner = dict(item, "Parent"),
-              let nativeKids = list(nativeOwner, "Kids"), CGPDFArrayGetCount(nativeKids) == children.count,
+              let nativeKids = list(nativeOwner, "Kids"), resourceCount(nativeKids) == children.count,
               children.contains(where: { $0.reference == selected }) else { throw PDFUnsupported("field widget list") }
 
         var inherited = owner
@@ -252,9 +252,9 @@ extension PDFObjectStore {
         var exportName: String?
         for (index, child) in children.enumerated() {
             try Task.checkCancellation()
-            var native: Dict?
+            var native: ResourceDict?
             guard let ref = child.reference, visited.insert(ref).inserted,
-                  CGPDFArrayGetDictionary(nativeKids, index, &native), let native else {
+                  resourceDictionary(nativeKids, index, &native), let native else {
                 throw PDFUnsupported("duplicate or invalid widget")
             }
             let fields = try dictionary(child)
@@ -286,8 +286,8 @@ extension PDFObjectStore {
         return try require(result)
     }
 
-    private func prepareWidget(_ widget: PDFDictionary, item: Dict, inherited: PDFDictionary,
-                               defaults: Dict?, text: String?, checked: Bool?, approved: Bool,
+    private func prepareWidget(_ widget: PDFDictionary, item: ResourceDict, inherited: PDFDictionary,
+                               defaults: ResourceDict?, text: String?, checked: Bool?, approved: Bool,
                                derived: Bool, radioStateName: String? = nil, selection: String? = nil,
                                choice: PDFChoiceField? = nil
     ) throws -> (bytes: Data, token: Data, exportName: String?) {

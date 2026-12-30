@@ -109,7 +109,7 @@ struct WidgetAppearance: Sendable, Equatable {
         return try PDFObjectStore.encode(kept, replacing: fields)
     }
 
-    func appearances(_ item: Dict, defaults: Dict?, store: PDFObjectStore, button: String?,
+    func appearances(_ item: ResourceDict, defaults: ResourceDict?, store: PDFObjectStore, button: String?,
                      keeping original: PDFDictionary = [:]) throws -> Data {
         func form(_ caption: String? = nil, checked: Bool? = nil) throws -> String {
             try GeneratedAppearance(item, replacement: caption, checked: checked, defaults: defaults,
@@ -136,8 +136,8 @@ struct WidgetAppearance: Sendable, Equatable {
         return try PDFObjectStore.encode(kept, replacing: fields)
     }
 
-    func apply(to fields: inout PDFDictionary, patch: inout [String: Data], item: Dict,
-               defaults: Dict?, store: PDFObjectStore, fonts: inout WidgetFonts) throws {
+    func apply(to fields: inout PDFDictionary, patch: inout [String: Data], item: ResourceDict,
+               defaults: ResourceDict?, store: PDFObjectStore, fonts: inout WidgetFonts) throws {
         if let text {
             let tokens = try text.tokens(&fonts, store: store)
             patch["DA"] = Data(tokens.da.utf8)

@@ -26,19 +26,18 @@ import PDFObjectStore
 /// Internal drawing source only. Incremental bytes retain previous revisions,
 /// so never give this data to a printer, file exporter or sharing service.
 @_spi(PDFRendering) public func vectorPrintSource(_ bytes: Data) throws -> Data {
-    let document = try PDFEditingDocument.open(bytes)
-    guard document.allowsPrinting else { throw PDFUnsupported("printing denied") }
+    let document = try PDFDocumentRef(data: bytes)
     let pages = 1...document.numberOfPages
     let flat = try drawingSource(bytes, document: document, pages: pages, printing: true)
-    guard document.hasOptionalContent else { return flat ?? bytes }
+    guard document.catalog.value.dictionary?["OCProperties"] != nil else { return flat ?? bytes }
     // Annotation visibility is already resolved. Preserve native strokes and
     // text on jobs where no remaining content stream depends on layer state.
-    let source = try flat.map(PDFEditingDocument.open) ?? document
+    let source = try flat.map { try PDFDocumentRef(data: $0) } ?? document
     let cache = PageFontCache()
     for number in pages {
         try Task.checkCancellation()
         let page = try require(source.page(at: number))
-        let interpreter = try PageProgram.interpret(page, PageGeometry(page), cache, nil, printing: true)
+        let interpreter = try PageProgram.interpret(.stored(page), PageGeometry(page), cache, nil, printing: true)
         if interpreter.layers.referenced {
             return try PDFRedactedCopy.resolvedLayers(document, pages: pages, annotations: .print)
         }
@@ -91,7 +90,7 @@ func resolvedQuartzPage(_ page: CGPDFPage, annotations: AnnotationMode,
     }
     var source = document
     if annotations != .omitted {
-        if let flattened = try drawingSource(bytes, document: document, pages: number...number, printing: annotations == .print,
+        if let flattened = try drawingSource(bytes, document: PDFDocumentRef(data: bytes), pages: number...number, printing: annotations == .print,
                                              displayZoom: annotations == .screen ? displayZoom : nil) {
             source = try PDFEditingDocument.open(flattened)
         }
@@ -101,31 +100,31 @@ func resolvedQuartzPage(_ page: CGPDFPage, annotations: AnnotationMode,
     context.drawPDFPage(page)
 }
 
-func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<Int>, printing: Bool,
+func drawingSource(_ bytes: Data, document: PDFDocumentRef, pages: ClosedRange<Int>, printing: Bool,
                    displayZoom: CGFloat? = nil, burnIn: Bool = false,
                    progress: ((Int, Bool) -> Void)? = nil) throws -> Data? {
-    let defaults = document.catalog.flatMap { dict($0, "AcroForm") }
+    let defaults = dict(.stored(document.catalog), "AcroForm")
     var store: PDFObjectStore?
     for n in pages {
         try Task.checkCancellation()
         progress?(n - 1, true)
         defer { progress?(n - 1, false) }
         let source = try require(document.page(at: n))
-        let d = try require(source.dictionary)
+        let d = ResourceDict.stored(source.dictionary)
         guard has(d, "Annots") else { continue }
         let annotations = try require(list(d, "Annots"))
-        let count = CGPDFArrayGetCount(annotations)
+        let count = resourceCount(annotations)
         guard count <= 4096 else { throw PDFUnsupported("annotation count") }
         if count == 0 { continue }
         let viewport = try displayZoom.map { zoom in
             (try PageGeometry(require(document.page(at: n))), zoom)
         }
-        let layers = PageLayers(source, printing: printing, displayZoom: displayZoom)
+        let layers = PageLayers(.stored(source), printing: printing, displayZoom: displayZoom)
         var visible = [(Int, AnnotationAppearance)]()
         for i in 0..<count {
-            var item: Dict?
-            guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
-            guard let appearance = try annotationAppearance(.borrowed(item), printing: printing, defaults: defaults.map(ResourceDict.borrowed),
+            var item: ResourceDict?
+            guard resourceDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
+            guard let appearance = try annotationAppearance(item, printing: printing, defaults: defaults,
                                                             layers: layers, viewport: viewport) else { continue }
             visible.append((i, appearance))
         }
@@ -149,7 +148,7 @@ func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<In
                 let form = try require(normal.reference)
                 guard try store.dictionary(normal)["Subtype"]?.name == "Form" else { throw PDFUnsupported("print form") }
                 if burnIn, fields["Subtype"]?.name == "Stamp" {
-                    forms.append((try stampForExport(form, stream: require(stream.borrowedValue), store: store), transform))
+                    forms.append((try stampForExport(form, stream: stream, store: store), transform))
                 } else {
                     forms.append((form, transform))
                 }
@@ -177,7 +176,7 @@ func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<In
 // Stamp previews skip an unresolved background pattern but retain the outline
 // and lettering. Once placed in page content the Form must be self-contained.
 // Give only the exported copy an empty colored tile for that missing paint.
-private func stampForExport(_ ref: PDFObjectReference, stream: Stream,
+private func stampForExport(_ ref: PDFObjectReference, stream: ResourceStream,
                             store: PDFObjectStore) throws -> PDFObjectReference {
     let value = try store.object(ref)
     let fields = try require(value.dictionary)

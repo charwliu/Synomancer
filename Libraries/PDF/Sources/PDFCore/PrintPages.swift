@@ -9,7 +9,10 @@ public enum PDFPrintScalingMode: Int, Sendable {
 
 @_spi(PDFRendering) public final class PDFPrintPages {
     private let lock = NSLock()
-    private let document: CGPDFDocument
+    // Keep the original vector stream until CGContext needs to replay it.
+    // Page discovery and output validation use the object store.
+    private var document: CGPDFDocument?
+    private var vectorData: Data?
     public let sizes: [CGSize]
     private let protectedDPI: CGFloat?
 
@@ -63,9 +66,8 @@ public enum PDFPrintScalingMode: Int, Sendable {
     }
 
     public init(_ data: Data, sizes expected: [CGSize]? = nil) throws {
-        let source = try openReadingSource(data, password: nil)
-        guard source.allowsPrinting, !source.isEncrypted,
-              expected == nil || source.numberOfPages == expected?.count else {
+        let source = try PDFDocumentRef(data: data)
+        guard expected == nil || source.numberOfPages == expected?.count else {
             throw PDFUnsupported("invalid print job")
         }
         var sizes = [CGSize]()
@@ -78,11 +80,7 @@ public enum PDFPrintScalingMode: Int, Sendable {
             }
             sizes.append(actual)
         }
-        if source.hasOptionalContent {
-            document = try PDFEditingDocument.open(vectorPrintSource(data))
-        } else {
-            document = source
-        }
+        vectorData = try source.catalog.value.dictionary?["OCProperties"] == nil ? data : vectorPrintSource(data)
         protectedDPI = nil
         self.sizes = sizes
     }
@@ -99,7 +97,8 @@ public enum PDFPrintScalingMode: Int, Sendable {
         let staged = directory.appendingPathComponent("Print.pdf")
         try render(to: staged)
         try Task.checkCancellation()
-        guard let result = CGPDFDocument(staged as CFURL), result.numberOfPages == sizes.count else {
+        let result = try PDFDocumentRef(data: Data(contentsOf: staged, options: .mappedIfSafe))
+        guard result.numberOfPages == sizes.count else {
             throw PDFUnsupported("incomplete print job")
         }
         for (index, size) in sizes.enumerated() {
@@ -148,7 +147,11 @@ public enum PDFPrintScalingMode: Int, Sendable {
         // UIKit may call the page renderer off the main actor.
         lock.lock()
         defer { lock.unlock() }
-        guard sizes.indices.contains(index), let page = document.page(at: index + 1), !paper.isEmpty else {
+        if let vectorData {
+            document = try PDFEditingDocument.open(vectorData)
+            self.vectorData = nil
+        }
+        guard sizes.indices.contains(index), let page = document?.page(at: index + 1), !paper.isEmpty else {
             throw PDFUnsupported("print page")
         }
         let size = sizes[index]

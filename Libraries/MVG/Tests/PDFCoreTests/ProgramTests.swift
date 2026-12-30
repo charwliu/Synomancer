@@ -13854,3 +13854,38 @@ extension ProgramTests {
         catch is PDFUnsupported {}
     }
 }
+
+extension ProgramTests {
+    func testStoredBilevelImages() throws {
+        func raster(_ hex: String, _ filter: String, _ params: String, extra: [String] = []) throws -> [UInt8] {
+            let payload = hex + ">"
+            let image = """
+            << /Type /XObject /Subtype /Image /Width 8 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 1
+            /Filter [/ASCIIHexDecode /\(filter)] /DecodeParms [null << \(params) >>] /Length \(payload.utf8.count) >>
+            stream
+            \(payload)
+            endstream
+            """
+            let source = fixture("q 40 0 0 10 12 15 cm /P Do Q",
+                annotation: "/Resources << /XObject << /P 10 0 R >> >>", extraObjects: [image] + extra)
+            let snapshot = try PDFReadingSnapshot(data: source)
+            let page = try XCTUnwrap(snapshot.documentRef?.page(at: 1))
+            let program = try PageProgram(page: page, geometry: PageGeometry(page))
+            XCTAssertNil(snapshot.rendered)
+            return try XCTUnwrap(program.resources.images.values.first).bytes
+        }
+        let black: [UInt8] = (0..<32).map { $0 % 4 == 3 ? 255 : 0 }
+        let fax = "/Columns 8 /Rows 1 /EndOfBlock false"
+        XCTAssertEqual(try raster("26A280", "CCITTFaxDecode", fax + " /K -1"), black)
+        XCTAssertEqual(try raster("3514", "CCF", fax), black)
+        XCTAssertEqual(try raster("98", "CCF", fax + " /BlackIs1 true"), black)
+        XCTAssertThrowsError(try raster("00", "CCF", fax))
+        let page = "000000013000010000001300000008000000010000000000000000000000"
+        let region = "000000022600010000001700000008000000010000000000000000000126A2800000"
+        let globals = "000000003E00000000000400000000>"
+        XCTAssertEqual(try raster(page + region, "JBIG2Decode", "/JBIG2Globals 11 0 R",
+            extra: ["<< /Filter /ASCIIHexDecode /Length \(globals.utf8.count) >>\nstream\n\(globals)\nendstream"]), black)
+        XCTAssertThrowsError(try raster(page + region.dropLast(2), "JBIG2Decode", ""))
+        XCTAssertThrowsError(try raster(page + region, "JBIG2Decode", "/JBIG2Globals 10 0 R"))
+    }
+}

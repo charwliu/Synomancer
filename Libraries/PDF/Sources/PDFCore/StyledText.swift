@@ -208,12 +208,12 @@ struct StyledText {
         attributes = fields
     }
 
-    init(_ entry: Dict, text: String) throws {
+    init(_ entry: ResourceDict, text: String) throws {
         let (frame, style, outer) = try Self.read(entry)
         try self.init(text, frame: frame, style: style, map: .identity, existing: outer)
     }
 
-    static func read(_ entry: Dict, pageMap: CGAffineTransform = .identity) throws -> (CGRect, PDFTextBoxStyle, CGRect) {
+    static func read(_ entry: ResourceDict, pageMap: CGAffineTransform = .identity) throws -> (CGRect, PDFTextBoxStyle, CGRect) {
         let values: [Double]
         let font: String
         let alignment: Int
@@ -229,7 +229,7 @@ struct StyledText {
                 let insets = try numbers(list(entry, "RD"), 4)
                 guard insets.allSatisfy({ $0 == 0 }) else { throw PDFUnsupported("text margins") }
             }
-            let info = try GeneratedAppearance.freeTextStyle(.borrowed(entry))
+            let info = try GeneratedAppearance.freeTextStyle(entry)
             alignment = info.alignment
             font = info.font
             let legacy = has(entry, "SynomancerText")
@@ -244,7 +244,7 @@ struct StyledText {
                 ? numbers(list(entry, "SynomancerBorderColor"), 4) : ink + [1]
             var width: CGFloat = has(entry, "CL") ? 1 : 0
             if let bs = dict(entry, "BS"), has(bs, "W") {
-                guard CGPDFDictionaryGetNumber(bs, "W", &width) else { throw PDFUnsupported("text border") }
+                guard resourceNumber(bs, "W", &width) else { throw PDFUnsupported("text border") }
             }
             guard has(entry, "CL") || width == 0 else { throw PDFUnsupported("bordered text box") }
             var fields = [info.size]
@@ -266,7 +266,7 @@ struct StyledText {
         var ending = PDFTextBoxStyle.Ending.none
         if has(entry, "CL") {
             let cl = try require(list(entry, "CL"))
-            let count = CGPDFArrayGetCount(cl)
+            let count = resourceCount(cl)
             guard [4, 6].contains(count), let end = PDFTextBoxStyle.Ending(rawValue: name(entry, "LE") ?? "") else {
                 throw PDFUnsupported("callout style")
             }
@@ -281,8 +281,8 @@ struct StyledText {
             frame = CGRect(x: outer.minX + rd[0], y: outer.minY + rd[1],
                            width: outer.width - rd[0] - rd[2], height: outer.height - rd[1] - rd[3])
             if let bs = dict(entry, "BS"), let d = list(bs, "D") {
-                guard CGPDFArrayGetCount(d) <= 16 else { throw PDFUnsupported("callout dash") }
-                dash = try numbers(d, CGPDFArrayGetCount(d)).map { CGFloat($0) }
+                guard resourceCount(d) <= 16 else { throw PDFUnsupported("callout dash") }
+                dash = try numbers(d, resourceCount(d)).map { CGFloat($0) }
             }
         }
         let inverse = pageMap.inverted()

@@ -167,13 +167,13 @@ struct WidgetDraft {
         }
         guard !pending.isEmpty else { return data }
         guard pending.count <= 4096 else { throw PDFUnsupported("widget count") }
-        let original = try PDFEditingDocument.open(data)
+        let original = try PDFDocumentRef(data: data)
         defer { withExtendedLifetime(original) {} }
         var names = Set<String>()
-        if let catalog = original.catalog, let form = dict(catalog, "AcroForm"), let roots = PDFCore.list(form, "Fields") {
-            for i in 0..<CGPDFArrayGetCount(roots) {
-                var field: Dict?
-                guard CGPDFArrayGetDictionary(roots, i, &field), let field else { throw PDFUnsupported("field tree") }
+        if let form = dict(.stored(original.catalog), "AcroForm"), let roots = PDFCore.list(form, "Fields") {
+            for i in 0..<resourceCount(roots) {
+                var field: ResourceDict?
+                guard resourceDictionary(roots, i, &field), let field else { throw PDFUnsupported("field tree") }
                 if let key = string(field, "T") { names.insert(key) }
             }
         }
@@ -189,7 +189,7 @@ struct WidgetDraft {
 
         // First build a transient graph to resolve inherited properties using the
         // normal reader. Emit the final graph from the original bytes in one revision.
-        func build(_ preview: CGPDFDocument?) throws -> Data {
+        func build(_ preview: PDFDocumentRef?) throws -> Data {
             let store = try PDFObjectStore(data)
             let root = try require(store.catalogReference)
             let catalog = try require(store.object(root).dictionary)
@@ -268,9 +268,9 @@ struct WidgetDraft {
                         body += " /AS " + store.buttonName(active ? draft.on : "Off")
                     }
                     if let preview {
-                        var item: Dict?
-                        guard let fields = preview.page(at: page + 1)?.dictionary, let list = PDFCore.list(fields, "Annots"),
-                              let position = positions[index], CGPDFArrayGetDictionary(list, position, &item), let item
+                        var item: ResourceDict?
+                        guard let fields = preview.page(at: page + 1)?.dictionary, let list = PDFCore.list(.stored(fields), "Annots"),
+                              let position = positions[index], resourceDictionary(list, position, &item), let item
                         else { throw PDFUnsupported("new widget appearance") }
                         let ap = try appearance.appearances(item, defaults: nil, store: store, button: toggle ? draft.on : nil)
                         body += " /AP " + String(decoding: ap, as: UTF8.self)
@@ -282,7 +282,7 @@ struct WidgetDraft {
             try fonts.install(in: store, fields: fields)
             return try store.export()
         }
-        let preview = try PDFEditingDocument.open(build(nil))
+        let preview = try PDFDocumentRef(data: build(nil))
         return try build(preview)
     }
 }

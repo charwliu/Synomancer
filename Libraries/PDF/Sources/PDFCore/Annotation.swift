@@ -2063,7 +2063,7 @@ extension PDFPage {
             }
             mark.defaultStyle = metadata.text("DS", limit: 8192)
             mark.originalDefaultStyle = mark.defaultStyle
-            if kind == "FreeText", let (frame, style, _) = try? StyledText.read(item) {
+            if kind == "FreeText", let (frame, style, _) = try? StyledText.read(.borrowed(item)) {
                 mark.bounds = frame
                 mark.textBoxStyle = style
                 if let css = mark.defaultStyle, css == (try? StyledText.DefaultStyle.automatic.resolve(style)) {

@@ -46,7 +46,7 @@ public final class PDFImportedAppearance: Sendable, Equatable {
         guard degrees != 0 || tint != nil else { return self }
         var edit = PDFEdit(page: page + 1, action: .comment(index: index, text: ""))
         if degrees != 0 {
-            let document = try PDFEditingDocument.open(source)
+            let document = try PDFDocumentRef(data: source)
             guard let original = document.page(at: page + 1) else { throw PDFUnsupported("stamp source page") }
             edit.stampTurn = (bounds.applying(try PageGeometry(original).userToPage), degrees)
         }

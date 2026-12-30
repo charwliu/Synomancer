@@ -110,10 +110,10 @@ struct FormReset {
     private struct Slot {
         let page: Int
         let index: Int
-        let item: Dict
+        let item: ResourceDict
     }
 
-    init(_ action: PDFActionResetForm, document: CGPDFDocument, live: [PDFPage]) throws {
+    init(_ action: PDFActionResetForm, document: PDFDocumentRef, live: [PDFPage]) throws {
         _ = try action.linkAction().encodedAction()
         let names = action.fields.map { Set($0) }
         func included(_ field: String) -> Bool {
@@ -129,18 +129,18 @@ struct FormReset {
             return !action.fieldsIncludedAreCleared
         }
         let loaded = Dictionary(uniqueKeysWithValues: live.map { ($0.index, $0) })
-        var groups = [Dict: [Slot]]()
-        var blocked = Set<Dict>()
+        var groups = [ResourceDict: [Slot]]()
+        var blocked = Set<ResourceDict>()
         var budget = 65536
         for page in 0..<document.numberOfPages {
             try Task.checkCancellation()
             let native = try require(document.page(at: page + 1)?.dictionary)
-            guard let items = list(native, "Annots") else { continue }
+            guard let items = list(.stored(native), "Annots") else { continue }
             let excluded = loaded[page]?.protectedResetIndices ?? []
-            for index in 0..<CGPDFArrayGetCount(items) {
+            for index in 0..<resourceCount(items) {
                 if index.isMultiple(of: 256) { try Task.checkCancellation() }
-                var value: Dict?
-                guard CGPDFArrayGetDictionary(items, index, &value), let item = value,
+                var value: ResourceDict?
+                guard resourceDictionary(items, index, &value), let item = value,
                       name(item, "Subtype") == "Widget" else { continue }
                 budget -= 1
                 guard budget >= 0 else { throw PDFUnsupported("reset widget count") }
@@ -155,7 +155,7 @@ struct FormReset {
         }
         for (owner, slots) in groups where !blocked.contains(owner) {
             try Task.checkCancellation()
-            if let kids = list(owner, "Kids"), CGPDFArrayGetCount(kids) != slots.count {
+            if let kids = list(owner, "Kids"), resourceCount(kids) != slots.count {
                 throw PDFUnsupported("incomplete widget group")
             }
             if let edit = try Self.reset(slots) {
@@ -210,7 +210,9 @@ struct FormReset {
             change = .setText(index: target.index, value: text)
         } else if field.type == "Ch" {
             let choice = try require(field.choice)
-            let defaults = try PDFChoiceField(flags: info.flags, valueKey: "DV") { info.source($0, defaults: nil)?.borrowedValue }
+            let defaults = try PDFChoiceField(flags: info.flags, valueKey: "DV", field: {
+                info.source($0, defaults: nil).map(FieldNode.init)
+            })
             guard choice.indices != defaults.indices || choice.customText != defaults.customText else { return nil }
             if let text = defaults.customText { change = .setText(index: target.index, value: text) }
             else { change = .setChoice(index: target.index, indices: defaults.indices) }

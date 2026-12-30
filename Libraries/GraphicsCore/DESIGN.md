@@ -715,3 +715,7 @@ GraphicsCoreHB 的 FontTables SPI 提供 `shapeWithVerticalEmFallback`。SVGHBTe
 ### 八位线性 PNG 的透明度与缩小采样
 
 静态 gAMA=100000 且未指定 sRGB、iCCP、cICP 或 cHRM 的八位灰度加 Alpha、RGBA 与索引色 PNG，共用十六位解码的预乘与区域平均步骤。八位输入用 256 项双精度表转换直通颜色，Alpha 保持字节尺度。每个输出像素只在累加预乘值并求平均后舍入一次。白色端点取精确的 1，避免 Alpha 为 1 和 32 的两个白点缩为一像素时把 16.5 舍入为 16。灰度 180、Alpha 74 应得到预乘灰度 63，蓝色 6、Alpha 106 应得到 18。动画和位移图原始通道接口不变。
+
+### PDF 双值图像
+
+`ImageDecoder.faxSamples` 和 `ImageDecoder.jbig2Samples` 通过 PDFRendering SPI 输出一位样本。两者直接读取数据流，不依赖 TIFF 容器、ImageIO 或 JavaScript。CCITT 码表取自仓库内 CImageCodec/tiff/t4.h，许可保留在 Fax.swift。JBIG2 由 Swift 解析嵌入段、维护每张图独立的字典并合成位图。算术解码、模板与区域合成参考并改编自 [Mozilla PDF.js v4.10.38](https://github.com/mozilla/pdf.js/tree/v4.10.38/src/core) 的 arithmetic_decoder.js 和 jbig2.js，见 [Apache 2.0 许可](PDFjs-LICENSE.txt)。测试使用合成位流，期望值经独立解码核对。

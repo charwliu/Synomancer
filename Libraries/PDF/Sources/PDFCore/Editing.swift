@@ -11,9 +11,13 @@ public struct PDFInkColor: Sendable, Equatable {
     public let r, g, b: Double
 
     static func read(_ item: Dict, key: String) throws -> Self? {
+        try read(.borrowed(item), key: key)
+    }
+
+    static func read(_ item: ResourceDict, key: String) throws -> Self? {
         guard has(item, key) else { return nil }
         let array = try require(list(item, key))
-        let count = CGPDFArrayGetCount(array)
+        let count = resourceCount(array)
         if count == 0 { return nil }
         guard [1, 3, 4].contains(count) else { throw PDFUnsupported("shape color components") }
         return try fromComponents(numbers(array, count))
@@ -837,7 +841,7 @@ struct AnnotationWriter {
         return appearance
     }
 
-    func updatedText(_ entry: Dict, text: String) throws -> Data {
+    func updatedText(_ entry: ResourceDict, text: String) throws -> Data {
         if !has(entry, "SynomancerTextStyle") {
             let ref = try GeneratedAppearance(entry, replacement: text).write(to: store)
             return Data("<< /N \(ref.token) >>".utf8)
@@ -851,18 +855,18 @@ struct AnnotationWriter {
 
     // Use the original signature as an alpha mask, including any nested
     // vector artwork or transparent image. Reuse that mask on later edits.
-    func tintedSignature(_ entry: Dict, fields: PDFDictionary, color: PDFInkColor, degrees: Int) throws -> Data {
+    func tintedSignature(_ entry: ResourceDict, fields: PDFDictionary, color: PDFInkColor, degrees: Int) throws -> Data {
         let selected = try store.normalForm(in: fields)
         guard isSignatureAnnotation(entry), let ap = dict(entry, "AP") else { throw PDFUnsupported("signature appearance") }
         // The native dictionary still points at the original state until the
         // incremental update is written. Resolve geometry from the new Form.
-        let normal: Stream?
+        let normal: ResourceStream?
         if let key = selected.state?.name {
             normal = dict(ap, "N").flatMap { stream($0, key) }
         } else {
             normal = stream(ap, "N")
         }
-        guard let normal, let form = CGPDFStreamGetDictionary(normal),
+        guard let normal, let form = resourceDictionary(normal),
               name(form, "Subtype") == "Form" else { throw PDFUnsupported("signature appearance") }
         let ref = selected.ref
         let values = try numbers(list(form, "BBox"), 4)
@@ -902,7 +906,7 @@ struct AnnotationWriter {
         return try store.replacingStampForm(fields, with: result)
     }
 
-    func updatedStamp(_ entry: Dict, text: String) throws -> Data {
+    func updatedStamp(_ entry: ResourceDict, text: String) throws -> Data {
         guard let design = name(entry, "Name"), design == "Custom" || design == "Signature" else {
             throw PDFUnsupported("stamp design")
         }
@@ -981,6 +985,12 @@ public actor PDFEditingDocument {
         source = data.startIndex == 0 ? data : Data(data)
     }
 
+    static func editableReference(_ data: Data) throws -> PDFDocumentRef {
+        let snapshot = try PDFReadingSnapshot(data: data)
+        guard try snapshot.editAccess().allowsEditing, let document = snapshot.documentRef else { throw PDFReadOnly() }
+        return document
+    }
+
     static func open(_ data: Data) throws -> CGPDFDocument {
         guard let provider = CGDataProvider(data: data as CFData), let doc = CGPDFDocument(provider),
             !doc.isEncrypted, doc.isUnlocked, doc.numberOfPages > 0
@@ -995,7 +1005,7 @@ public actor PDFEditingDocument {
         let result = try transform(source)
         guard result.count > source.count, result.prefix(source.count) == source,
               try PDFObjectStore(result).pages == PDFObjectStore(source).pages,
-              try Self.open(result).numberOfPages == Self.open(source).numberOfPages
+              try PDFDocumentRef(data: result).numberOfPages == PDFDocumentRef(data: source).numberOfPages
         else { throw PDFUnsupported("invalid paragraph update") }
         try publish(result)
     }
@@ -1034,10 +1044,9 @@ public actor PDFEditingDocument {
     /// Synchronous journal replay must not suspend inside a library transaction.
     /// Page numbers are one-based and a batch publishes a single incremental update.
     public static func rotating(_ data: Data, pages: [Int], quarterTurns: Int) throws -> Data {
-        let document = try open(data)
+        let document = try editableReference(data)
         guard !pages.isEmpty, pages.count <= document.numberOfPages,
-              Set(pages).count == pages.count, quarterTurns == 1 || quarterTurns == -1,
-              try PDFCatalogInspection(document).allowsEditing else { throw PDFReadOnly() }
+              Set(pages).count == pages.count, quarterTurns == 1 || quarterTurns == -1 else { throw PDFReadOnly() }
         let edits = pages.map { PDFEdit(page: $0, action: .rotate(quarterTurns: quarterTurns)) }
         return try applying(edits, to: data.startIndex == 0 ? data : Data(data), calculation: nil)
     }
@@ -1046,7 +1055,7 @@ public actor PDFEditingDocument {
                          calculation: PDFFormCalculation?, linkLanding: CGPoint? = nil,
                          reportRemovedSlots: ((Int, IndexSet) -> Void)? = nil) throws -> Data {
         let store = try PDFObjectStore(source)
-        let doc = try Self.open(source)
+        let doc = try PDFDocumentRef(store: store)
         guard doc.numberOfPages == store.pages.count else { throw PDFUnsupported("page tree mismatch") }
         let transaction = try calculation.map { plan in
             try PDFFormSnapshot(PDFDocumentRef(store: store), calculation: plan).expanded(commands)
@@ -1067,8 +1076,8 @@ public actor PDFEditingDocument {
             let old: [PDFValue]
             if let annots = fields["Annots"] { old = try require(store.resolve(annots).array) } else { old = [] }
             guard old.count <= 4096 else { throw PDFUnsupported("annotation count") }
-            let native = try list(require(page.dictionary), "Annots")
-            guard (native.map(CGPDFArrayGetCount) ?? 0) == old.count else {
+            let native = list(.stored(page.dictionary), "Annots")
+            guard (native.map(resourceCount) ?? 0) == old.count else {
                 throw PDFUnsupported("annotation mismatch")
             }
             let geometry = try PageGeometry(page)
@@ -1110,8 +1119,8 @@ public actor PDFEditingDocument {
                     guard old.indices.contains(i), changed.insert(i).inserted else {
                         throw PDFUnsupported("widget index")
                     }
-                    var entry: Dict?
-                    guard let native, CGPDFArrayGetDictionary(native, i, &entry), let entry else {
+                    var entry: ResourceDict?
+                    guard let native, resourceDictionary(native, i, &entry), let entry else {
                         throw PDFUnsupported("widget dictionary")
                     }
                     let widget = try store.dictionary(old[i])
@@ -1119,7 +1128,7 @@ public actor PDFEditingDocument {
                        !editedFields.insert(owner).inserted {
                         throw PDFUnsupported("multiple edits to one field")
                     }
-                    let defaults = doc.catalog.flatMap { dict($0, "AcroForm") }
+                    let defaults = dict(.stored(doc.catalog), "AcroForm")
                     let updated: Data
                     switch edit.action {
                     case .setText(_, let value):
@@ -1156,8 +1165,8 @@ public actor PDFEditingDocument {
                           geometry.size.width >= 20, geometry.size.height >= 20 else {
                         throw PDFUnsupported("reply target")
                     }
-                    var target: Dict?
-                    guard let native, CGPDFArrayGetDictionary(native, i, &target), let target else {
+                    var target: ResourceDict?
+                    guard let native, resourceDictionary(native, i, &target), let target else {
                         throw PDFUnsupported("reply annotation")
                     }
                     let r = try numbers(list(target, "Rect"), 4)
@@ -1195,9 +1204,9 @@ public actor PDFEditingDocument {
                     let flags = try annotation["F"].map { try require(store.resolve($0).integer) } ?? 0
                     if edit.metadata.mode == .widget {
                         // Preserve the original reference shared with the AcroForm field tree.
-                        var item: Dict?
+                        var item: ResourceDict?
                         guard annotation["Subtype"]?.name == "Widget", flags & (64 | 128 | 512) == 0,
-                              let widget = old[i].reference, let native, CGPDFArrayGetDictionary(native, i, &item),
+                              let widget = old[i].reference, let native, resourceDictionary(native, i, &item),
                               let item, annotation["P"] == nil || annotation["P"]?.reference == ref,
                               edit.metadata.fields["T"] == nil, !edit.metadata.removing.contains("T")
                         else { throw PDFUnsupported("widget metadata") }
@@ -1206,13 +1215,13 @@ public actor PDFEditingDocument {
                               flags & 32 == 0 || edit.metadata.fields["F"] != nil else { throw PDFUnsupported("protected widget") }
                         var patch = edit.metadata.fields
                         try edit.metadata.widgetAppearance?.apply(to: &annotation, patch: &patch, item: item,
-                            defaults: doc.catalog.flatMap { dict($0, "AcroForm") }, store: store, fonts: &widgetFonts)
+                            defaults: dict(.stored(doc.catalog), "AcroForm"), store: store, fonts: &widgetFonts)
                         try store.replace(widget, with: PDFObjectStore.encode(annotation, replacing: patch))
                         continue
                     }
                     if case .remove = edit.action, annotation["Subtype"]?.name == "Widget" {
-                        var item: Dict?
-                        guard let native, CGPDFArrayGetDictionary(native, i, &item), let item,
+                        var item: ResourceDict?
+                        guard let native, resourceDictionary(native, i, &item), let item,
                               let widget = old[i].reference, removedWidgets.insert(widget).inserted,
                               annotation["P"] == nil || annotation["P"]?.reference == ref,
                               annotation["Parent"] == nil || annotation["Parent"]?.reference != nil,
@@ -1248,8 +1257,8 @@ public actor PDFEditingDocument {
                     func missingAppearance(text: String? = nil) throws -> Data? {
                         guard annotation["AP"] == nil || (text != nil && annotation["SynomancerGenerated"]?.integer == 1)
                         else { return nil }
-                        var item: Dict?
-                        guard let native, CGPDFArrayGetDictionary(native, i, &item), let item,
+                        var item: ResourceDict?
+                        guard let native, resourceDictionary(native, i, &item), let item,
                               name(item, "Subtype") == subtype else { throw PDFUnsupported("annotation mismatch") }
                         let form = try GeneratedAppearance(item, replacement: text).write(to: store)
                         return Data("<< /N \(form.token) >>".utf8)
@@ -1330,8 +1339,8 @@ public actor PDFEditingDocument {
                                                                      degrees: turn.degrees)) { _, new in new }
                             }
                             if let tint = edit.signatureTint {
-                                var entry: Dict?
-                                guard let native, CGPDFArrayGetDictionary(native, i, &entry), let entry else {
+                                var entry: ResourceDict?
+                                guard let native, resourceDictionary(native, i, &entry), let entry else {
                                     throw PDFUnsupported("protected signature")
                                 }
                                 patch["AP"] = try writer.tintedSignature(entry, fields: annotation, color: tint,
@@ -1346,9 +1355,9 @@ public actor PDFEditingDocument {
                             continue
                         }
                         if let replacement = edit.stampReplacement {
-                            var entry: Dict?
+                            var entry: ResourceDict?
                             guard visible, let ref = relations.refs[i], let native,
-                                  CGPDFArrayGetDictionary(native, i, &entry), let entry,
+                                  resourceDictionary(native, i, &entry), let entry,
                                   subtype == "Stamp" || (subtype == "Ink" && isSignatureAnnotation(entry)),
                                   !["A", "AA", "AS", "RC", "Rotate", "Path", "Measure"].contains(where: { annotation[$0] != nil })
                             else { throw PDFUnsupported("protected stamp") }
@@ -1376,8 +1385,8 @@ public actor PDFEditingDocument {
                             changes["Contents"] = try Data(stringToken(text).utf8)
                         }
                         if annotation["SynomancerAppearance"] == nil, subtype == "Stamp", annotation["SynomancerStampAngle"] != nil {
-                            var nativeStamp: Dict?
-                            guard let native, CGPDFArrayGetDictionary(native, i, &nativeStamp), let nativeStamp else {
+                            var nativeStamp: ResourceDict?
+                            guard let native, resourceDictionary(native, i, &nativeStamp), let nativeStamp else {
                                 throw PDFUnsupported("stamp metadata")
                             }
                             changes["AP"] = try writer.updatedStamp(nativeStamp, text: text)
@@ -1394,12 +1403,12 @@ public actor PDFEditingDocument {
                         }
                         if edit.markupStyle != nil || edit.noteIcon != nil || edit.annotationColor != nil || edit.changeTaper != nil
                             || edit.annotationOpacity != nil || edit.interior != nil || edit.annotationStroke != nil {
-                            var item: Dict?
+                            var item: ResourceDict?
                             guard annotation["SynomancerAppearance"] == nil, visible, PDFInkColor.supportsColor(subtype),
                                   edit.markupStyle == nil || PDFMarkupStyle(rawValue: subtype) != nil,
                                   edit.noteIcon == nil || subtype == "Text",
                                   !["AS", "Rotate", "RC", "A", "AA"].contains(where: { annotation[$0] != nil }),
-                                  let native, CGPDFArrayGetDictionary(native, i, &item), let item else {
+                                  let native, resourceDictionary(native, i, &item), let item else {
                                 throw PDFUnsupported("annotation appearance update")
                             }
                             let points = try edit.shapePoints.map { points -> [CGPoint] in
@@ -1428,7 +1437,7 @@ public actor PDFEditingDocument {
                                 if pen.hidden {
                                     changes["SynomancerStrokeWidth"] = try Data(numberString(pen.width).utf8)
                                 } else if PDFAnnotationStroke.isClosed(subtype), let color = list(item, "C"),
-                                          CGPDFArrayGetCount(color) == 0 {
+                                          resourceCount(color) == 0 {
                                     changes["C"] = Data("[0]".utf8)
                                 }
                                 if pen.hatch != PDFAnnotationHatch.read(item) {
@@ -1484,8 +1493,8 @@ public actor PDFEditingDocument {
                         } else if annotation["SynomancerAppearance"] != nil {
                             // A plain comment does not replace explicitly assigned artwork.
                         } else if subtype == "FreeText", annotation["SynomancerText"] == nil || annotation["SynomancerTextStyle"] != nil {
-                            var item: Dict?
-                            guard annotation["RC"] == nil, let native, CGPDFArrayGetDictionary(native, i, &item), let item
+                            var item: ResourceDict?
+                            guard annotation["RC"] == nil, let native, resourceDictionary(native, i, &item), let item
                             else { throw PDFUnsupported("styled text metadata") }
                             changes["AP"] = try writer.updatedText(item, text: text)
                         } else if subtype == "FreeText" {
@@ -1548,15 +1557,15 @@ public actor PDFEditingDocument {
         let output = try removedWidgets.isEmpty || widgetFonts.isEmpty ? store : PDFObjectStore(store.export())
         try widgetFonts.install(in: output)
         let candidate = try output.export()
-        let reopened = try Self.open(candidate)
         let parsed = try PDFObjectStore(candidate)
+        let reopened = try PDFDocumentRef(store: parsed)
         guard reopened.numberOfPages == doc.numberOfPages, parsed.pages == store.pages else {
             throw PDFUnsupported("reopen page tree")
         }
         for (number, check) in checks {
             let page = try require(reopened.page(at: number))
-            let array = try list(require(page.dictionary), "Annots")
-            guard (array.map(CGPDFArrayGetCount) ?? 0) == check.0, (Int(page.rotationAngle) - check.1) % 360 == 0 else {
+            let array = list(.stored(page.dictionary), "Annots")
+            guard (array.map(resourceCount) ?? 0) == check.0, (Int(page.rotationAngle) - check.1) % 360 == 0 else {
                 throw PDFUnsupported("reopen page edit")
             }
         }
@@ -1579,7 +1588,7 @@ public actor PDFEditingDocument {
     /// Preserve physical order within a selection and publish exactly one undo step.
     public func organize(_ operation: PDFPageBatchOperation, pages: Set<Int>, expected: UUID) throws {
         guard calculation == nil, revision == expected else { throw PDFUnsupported("stale edit") }
-        let count = try Self.open(source).numberOfPages
+        let count = try PDFDocumentRef(data: source).numberOfPages
         guard !pages.isEmpty, pages.allSatisfy({ $0 >= 1 && $0 <= count }) else {
             throw PDFUnsupported("page selection")
         }
@@ -1615,8 +1624,7 @@ public actor PDFEditingDocument {
 
     /// The book journal supplies a complete list of one-based physical page numbers.
     public static func reordering(_ data: Data, pages: [Int]) throws -> Data {
-        let doc = try open(data)
-        guard try PDFCatalogInspection(doc).allowsEditing else { throw PDFReadOnly() }
+        let doc = try editableReference(data)
         let store = try PDFObjectStore(data)
         guard pages.count == doc.numberOfPages, store.pages.count == pages.count,
               pages.allSatisfy({ (1...pages.count).contains($0) }) else { throw PDFUnsupported("page order") }
@@ -1634,8 +1642,7 @@ public actor PDFEditingDocument {
 
     static func retainingWithLinks(_ data: Data, pages: [Int], exporting: Bool = false) throws
         -> (data: Data, deletedLinks: [Int: IndexSet]) {
-        let doc = try open(data)
-        guard try PDFCatalogInspection(doc).allowsEditing else { throw PDFReadOnly() }
+        let doc = try editableReference(data)
         let store = try PDFObjectStore(data)
         guard !pages.isEmpty, doc.numberOfPages == store.pages.count, Set(pages).count == pages.count,
               pages.allSatisfy({ (1...doc.numberOfPages).contains($0) }) else { throw PDFUnsupported("page selection") }
@@ -1651,13 +1658,13 @@ public actor PDFEditingDocument {
 
     /// Match the library's blank-page tool, including media-box origin and rotation.
     public static func insertingBlank(_ data: Data, after page: Int) throws -> Data {
-        guard try PDFCatalogInspection(open(data)).allowsEditing else { throw PDFReadOnly() }
+        _ = try editableReference(data)
         return try organized(data, operation: .insertBlank, page: page, useMediaBox: true)
     }
 
     private static func organized(_ source: Data, operation: PDFPageOperation, page: Int, useMediaBox: Bool) throws -> Data {
         let store = try PDFObjectStore(source)
-        let doc = try Self.open(source)
+        let doc = try PDFDocumentRef(store: store)
         guard doc.numberOfPages == store.pages.count, (1...doc.numberOfPages).contains(page),
             let original = doc.page(at: page) else { throw PDFUnsupported("organize page") }
         let index = page - 1
@@ -1682,15 +1689,15 @@ public actor PDFEditingDocument {
         return try verifiedOrder(store, doc, order, operation: operation, page: page, useMediaBox: useMediaBox)
     }
 
-    private static func verifiedOrder(_ store: PDFObjectStore, _ doc: CGPDFDocument, _ order: [PDFObjectReference],
+    private static func verifiedOrder(_ store: PDFObjectStore, _ doc: PDFDocumentRef, _ order: [PDFObjectReference],
                                       operation: PDFPageOperation?, page: Int, useMediaBox: Bool = false,
                                       removed: Set<PDFObjectReference> = []) throws -> Data {
         let index = page - 1
         try store.repairShadowedDestinations(in: order)
         if removed.isEmpty { try store.reorderLabels(order, duplicateOf: operation == .duplicate ? index : nil) }
         let candidate = try store.export()
-        let reopened = try Self.open(candidate)
         let parsed = try PDFObjectStore(candidate)
+        let reopened = try PDFDocumentRef(store: parsed)
         if !removed.isEmpty { try parsed.validateRemoval(of: removed, from: store) }
         if operation == .delete { try parsed.validateRemoval(of: store.pages[index], from: store) }
         guard reopened.numberOfPages == order.count, parsed.pages == order else {

@@ -20,9 +20,11 @@
 
 [解释器资源](Sources/PDFCore/Resource.swift) 在页面入口选择来源。以 PDFPageRef 创建 PageProgram 或从具备原生引用的 PDFReadingSnapshot 读取文本时，页面、字典、数组、流和可选内容均来自 PDFObjectStore。直接对象用所属修订、所在间接对象和字节范围区分。读取标记结构时，按页面、Form 流引用和 MCID 匹配，保留角色映射、段落和替代文本。无效的结构树整体弃用。页面编译过程中不混用两套资源来源。
 
-字体编码差异、横竖字宽、索引色表和软蒙版沿用同一套资源访问。图像先解密并按顺序移除传输过滤器，末端 DCT 和 JPX 交给 GraphicsCore 解码。符合条件的 Flate 图像逐行采样，嵌套图像直接使用已解析的流。缺失 AP 时，批注生成器从同一修订读取笔迹、边框、颜色、文本和控件继承属性。原生路径尚未实现 CCITT 和 JBIG2 专用解码。
+字体编码差异、横竖字宽、索引色表和软蒙版沿用同一套资源访问。图像先解密并按顺序移除传输过滤器，末端 DCT、JPX、CCITTFaxDecode 和 JBIG2Decode 交给 GraphicsCore 解码。符合条件的 Flate 图像逐行采样，嵌套图像直接使用已解析的流。缺失 AP 时，批注生成器从同一修订读取笔迹、边框、颜色、文本和控件继承属性。
 
-显式传入 CGPDFPage 的兼容入口仍可借用系统句柄。PDFRenderer 通过 PageImageSource 匹配修订后优先使用自研页面。特殊加密兼容读取、部分编辑与动作检查、打印和存量宿主适配仍使用 CGPDF。需要系统句柄的内部调用方通过 `PDFRendering` SPI 访问 `renderingDocument` 和 `renderingPage`。仅兼容路径能打开时，自研引用可能为空。
+位图 XObject 和图像蒙版使用 [PDFBilevel](Sources/PDFCore/Bilevel.swift) 校验参数、解析 JBIG2Globals 并将数据交给 GraphicsCore。返回值逐行按字节对齐，最高位在前，之后按 PDF 的 Decode 数组处理。CCITT 支持一维、混合和二维编码，按图像高度停止，不修复损坏行。JBIG2 支持已知长度的嵌入段、MMR 和算术通用区域、算术符号字典、共享符号和无细化的算术文本区域。Huffman 字典、细化、半色调及未知长度段仍报不支持。位图上限 64 Mi 像素，共享段上限 16 MiB。
+
+显式传入 CGPDFPage 的兼容入口仍可借用系统句柄。PDFRenderer 通过 PageImageSource 匹配修订后优先使用自研页面。普通批注和快照编辑、表单重置、页面重排、打印外观展开、打印尺寸检查和导出复核使用自研引用。加密对象流和带认证的密码文档使用已认证索引，独立附件认证的预览从受限副本建立索引。旧动作检查、受保护页面的打印回调、系统打印上下文的矢量回放和部分存量宿主适配仍使用 CGPDF。需要系统句柄的内部调用方通过 `PDFRendering` SPI 访问 `renderingDocument` 和 `renderingPage`。仅兼容路径能打开时，自研引用可能为空。
 
 本目标不要求替换或卸载系统框架、同名模块、二进制或 Objective-C 运行时兼容，也不要求重写 CGPDF、移除全部旧宿主代码或复刻阅读器交互。下文 P0 至 P4 和冻结接口记录原引擎演进方案，保留其历史含义。当前工作按本节排序。绘制质量、内存和宿主迁移分开跟踪。
 

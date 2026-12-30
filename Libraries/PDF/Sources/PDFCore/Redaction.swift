@@ -29,8 +29,8 @@ public struct PDFRedactedCopy: Sendable {
 
     @_spi(PDFRendering) public init(source: Data, pageCount: Int, regions: [Int: [CGRect]], style: Style,
                                     resolution: Resolution, renderBody: ((CGPDFPage, CGContext) throws -> Void)?) throws {
-        let original = try PDFEditingDocument.open(source)
-        guard original.numberOfPages == pageCount, try PDFCatalogInspection(original).allowsEditing,
+        let original = try PDFEditingDocument.editableReference(source)
+        guard original.numberOfPages == pageCount,
               !regions.isEmpty, regions.count <= pageCount else { throw PDFUnsupported("redaction source") }
         var budget = 10_000
         for (number, rects) in regions {
@@ -41,13 +41,17 @@ public struct PDFRedactedCopy: Sendable {
         }
 
         // Flatten visible appearances once. This intermediate revision must never be exported.
-        let drawing: CGPDFDocument
+        let drawing: PDFDocumentRef
         if let flattened = try drawingSource(source, document: original, pages: 1...pageCount, printing: false) {
-            drawing = try PDFEditingDocument.open(flattened)
+            drawing = try PDFDocumentRef(data: flattened)
         } else {
             drawing = original
         }
-        try self.init(drawing: drawing, pages: 1...pageCount, regions: regions, style: style,
+        let raster = try resolution == .native ? nil : PDFEditingDocument.open(drawing.catalog.store.source)
+        try self.init(drawing: { number in
+            if let raster { return raster.page(at: number).map(ResourcePage.borrowed) }
+            return drawing.page(at: number).map(ResourcePage.stored)
+        }, pages: 1...pageCount, regions: regions, style: style,
                       resolution: resolution, annotations: .omitted, displayZoom: nil, renderBody: renderBody)
     }
 
@@ -57,11 +61,18 @@ public struct PDFRedactedCopy: Sendable {
                                displayZoom: CGFloat? = nil) throws -> Data {
         guard !document.isEncrypted, pages.lowerBound > 0, pages.upperBound <= document.numberOfPages,
               annotations != .print || document.allowsPrinting else { throw PDFUnsupported("layer drawing source") }
-        return try Self(drawing: document, pages: pages, regions: [:], style: .erase, resolution: .native,
+        return try Self(drawing: { document.page(at: $0).map(ResourcePage.borrowed) }, pages: pages, regions: [:], style: .erase, resolution: .native,
                         annotations: annotations, displayZoom: displayZoom).data
     }
 
-    private init(drawing: CGPDFDocument, pages: ClosedRange<Int>, regions: [Int: [CGRect]], style: Style,
+    static func resolvedLayers(_ document: PDFDocumentRef, pages: ClosedRange<Int>, annotations: AnnotationMode) throws -> Data {
+        guard document.catalog.store.authenticatedProtection == nil, pages.lowerBound > 0,
+              pages.upperBound <= document.numberOfPages else { throw PDFUnsupported("layer drawing source") }
+        return try Self(drawing: { document.page(at: $0).map(ResourcePage.stored) }, pages: pages,
+                        regions: [:], style: .erase, resolution: .native, annotations: annotations, displayZoom: nil).data
+    }
+
+    private init(drawing: (Int) -> ResourcePage?, pages: ClosedRange<Int>, regions: [Int: [CGRect]], style: Style,
                  resolution: Resolution, annotations: AnnotationMode, displayZoom: CGFloat?,
                  renderBody: ((CGPDFPage, CGContext) throws -> Void)? = nil) throws {
         let buffer = NSMutableData()
@@ -79,8 +90,12 @@ public struct PDFRedactedCopy: Sendable {
         for (offset, number) in pages.enumerated() {
             try Task.checkCancellation()
             try autoreleasepool {
-                let page = try require(drawing.page(at: number))
-                let geometry = try PageGeometry(page)
+                let page = try require(drawing(number))
+                let geometry: PageGeometry
+                switch page {
+                case .stored(let ref): geometry = try PageGeometry(ref)
+                case .borrowed(let ref): geometry = try PageGeometry(ref)
+                }
                 var paper = CGRect(origin: .zero, size: geometry.size)
                 if resolution == .native {
                     let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: paper.height)
@@ -93,7 +108,7 @@ public struct PDFRedactedCopy: Sendable {
                     }
                     if !masks.isEmpty { applied[number] = masks.map { $0.applying(flip) } }
                     do {
-                        let program = try PageProgram(page: page, geometry: geometry, cache: cache, annotations: annotations,
+                        let program = try PageProgram(source: page, geometry: geometry, cache: cache, annotations: annotations,
                                                       displayZoom: displayZoom, redactionCuts: masks)
                         let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
                         output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
@@ -137,7 +152,7 @@ public struct PDFRedactedCopy: Sendable {
                 if !masks.isEmpty { applied[number] = masks }
                 let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
                 output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
-                guard let renderBody else { throw PDFUnsupported("missing raster renderer") }
+                guard case .borrowed(let page) = page, let renderBody else { throw PDFUnsupported("missing raster renderer") }
                 let side = 2048
                 for y in stride(from: 0, to: height, by: side) {
                     for x in stride(from: 0, to: width, by: side) {
@@ -179,7 +194,7 @@ public struct PDFRedactedCopy: Sendable {
         try Task.checkCancellation()
         let restored = try Self.restoreDrawingOptions(buffer as Data, counts: hairlines, interpolatedPages: interpolatedPages)
         let bytes = try ramps.finalize(restored)
-        guard bytes.count <= 512 << 20, try PDFEditingDocument.open(bytes).numberOfPages == pages.count else {
+        guard bytes.count <= 512 << 20, try PDFDocumentRef(data: bytes).numberOfPages == pages.count else {
             throw PDFUnsupported("redaction verification")
         }
         data = bytes
@@ -191,7 +206,6 @@ public struct PDFRedactedCopy: Sendable {
     private static func restoreDrawingOptions(_ sanitized: Data, counts: [Int: Int],
                                               interpolatedPages: [Int]) throws -> Data {
         guard !counts.isEmpty || !interpolatedPages.isEmpty else { return sanitized }
-        let document = try PDFEditingDocument.open(sanitized)
         let store = try PDFObjectStore(sanitized)
         // The PDF writer splits RGBA into an image and a gray SMask,
         // but can omit Interpolate on the latter. Both streams came from
@@ -231,12 +245,10 @@ public struct PDFRedactedCopy: Sendable {
         for number in counts.keys.sorted() {
             try Task.checkCancellation()
             guard store.pages.indices.contains(number - 1),
-                  let page = document.page(at: number), let fields = page.dictionary,
-                  let contents = stream(fields, "Contents"),
                   let ref = try store.object(store.pages[number - 1]).dictionary?["Contents"]?.reference else {
                 throw PDFUnsupported("hairline page stream")
             }
-            let input = try decoded(contents)
+            let input = try PDFObjectRef(store, ref.value).decodedResource()
             var result = Data("0 w\n".utf8)
             var start = 0, strokes = 0
             try input.withUnsafeBytes { raw in
