@@ -144,7 +144,7 @@ struct Tree: CSSElementTree {
         "display", "visibility", "pointer-events", "z-index", "color", "opacity", "fill", "fill-opacity", "fill-rule",
         "stroke", "stroke-width", "stroke-opacity", "stroke-linejoin", "stroke-linecap", "stroke-miterlimit",
         "stroke-dasharray", "stroke-dashoffset", "vector-effect", "transform", "transform-origin", "transform-box", "font-size", "font-family",
-        "white-space", "writing-mode", "font", "font-weight", "font-style", "font-stretch", "font-variation-settings",
+        "white-space", "writing-mode", "text-orientation", "inline-size", "font", "font-weight", "font-style", "font-stretch", "font-variation-settings",
         "font-variant", "font-kerning", "font-size-adjust", "line-height", "letter-spacing", "word-spacing", "kerning", "direction", "unicode-bidi", "text-anchor",
         "alignment-baseline", "dominant-baseline", "baseline-shift", "glyph-orientation-vertical",
         "text-decoration", "text-decoration-line", "text-decoration-style", "text-decoration-color",

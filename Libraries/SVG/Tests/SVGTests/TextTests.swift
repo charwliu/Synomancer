@@ -3082,3 +3082,24 @@ extension TextTests {
         }
     }
 }
+
+extension TextTests {
+    func testExplicitAndWrappedLineAnchors() throws {
+        func origins(_ body: String) throws -> [Point2D] {
+            try layouts(scene("<g font-size='20' style='line-height:1.5' text-anchor='middle'>\(body)</g>"))
+                .flatMap { $0.text.runs }.flatMap { run in
+                    run.glyphs.map { Point2D(x: run.runToUser.tx + $0.position.x,
+                                             y: run.runToUser.ty + $0.position.y) }
+                }
+        }
+        let two = try origins("<text x='100' y='40'>AA</text><text x='100' y='70'>AA</text>")
+        XCTAssertEqual(two.count, 4)
+        XCTAssertEqual(try origins("<text x='100' y='40' style='white-space:pre-line'>AA\n  AA</text>"), two)
+        XCTAssertEqual(try origins("<text x='100' y='40' style='inline-size:2em'>AA AA</text>"), two)
+        XCTAssertEqual(try origins("<text><tspan x='100' y='40'>AA</tspan>\n  <tspan x='100' y='70'>AA</tspan></text>"), two)
+        let blank = try origins("<text x='100' y='40' style='white-space:pre-line'>AA\n\nAA</text>")
+        XCTAssertEqual(blank, try origins("<text x='100' y='40'>AA</text><text x='100' y='100'>AA</text>"))
+        XCTAssertEqual(try origins("<text x='100' y='40' style='inline-size:1px'>AAAA</text>"),
+                       try origins("<text x='100' y='40'>AAAA</text>"))
+    }
+}

@@ -1272,8 +1272,9 @@ final class ResvgSuiteTests: XCTestCase {
     }
 
     private func metalPixels(_ scene: SVGScene, width: Int, height: Int, renderer: MVGRenderer,
-                             stage: inout String) async throws -> [UInt8] {
-        let sx = Double(width) / scene.bounds.size.width, sy = Double(height) / scene.bounds.size.height
+                             stage: inout String, naturalSize: Bool = false) async throws -> [UInt8] {
+        let sx = naturalSize ? 1 : Double(width) / scene.bounds.size.width
+        let sy = naturalSize ? 1 : Double(height) / scene.bounds.size.height
         stage = "record"
         let list = try SVGRecorder.record(scene)
         stage = "compile"
@@ -4751,6 +4752,8 @@ extension ResvgSuiteTests {
         let greenPNG: URL?
         let bitmap: Bool?
         let textFont: URL?
+        let fallbackFonts: [URL]?
+        let naturalSize: Bool?
         let width: Int
         let height: Int
     }
@@ -4764,12 +4767,16 @@ extension ResvgSuiteTests {
         XCTAssertFalse(jobs.isEmpty)
         let renderer = try MVGRenderer()
         let decoder = SVGHarfBuzzProvider()
-        var textFonts: [URL: SVGHarfBuzzProvider] = [:]
-        for file in Set(jobs.compactMap(\.textFont)) {
-            guard file.isFileURL, ["Arial.ttf", "Courier New.ttf"].contains(file.lastPathComponent) else {
+        var textFonts: [[URL]: SVGHarfBuzzProvider] = [:]
+        func faces(_ job: WPTJob) -> [URL] {
+            job.textFont.map { [$0] + (job.fallbackFonts ?? []) } ?? []
+        }
+        let allowed = ["Arial.ttf", "Courier New.ttf", "FreeSans.ttf", "PingFang.ttc", "ヒラギノ角ゴシック W3.ttc"]
+        for files in Set(jobs.map(faces)) where !files.isEmpty {
+            guard files.count <= 3, files.allSatisfy({ $0.isFileURL && allowed.contains($0.lastPathComponent) }) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
-            textFonts[file] = try SVGHarfBuzzProvider(fontFiles: [file])
+            textFonts[files] = try SVGHarfBuzzProvider(fontFiles: files)
         }
         let files = Set(jobs.compactMap(\.ahem))
         guard files.count <= 1, files.allSatisfy(\.isFileURL) else { throw CocoaError(.fileReadCorruptFile) }
@@ -4821,11 +4828,12 @@ extension ResvgSuiteTests {
                     resources[name] = SVGResource(bytes: try Data(contentsOf: file), revision: "wpt")
                 }
                 stage = "scene"
-                let provider = job.textFont.flatMap { textFonts[$0] } ?? (job.bitmap == true ? decoder : (job.ahem == nil ? nil : ahem))
-                let scene = try document.scene(viewport: .init(width: Double(job.width), height: Double(job.height)),
+                let provider = textFonts[faces(job)] ?? (job.bitmap == true ? decoder : (job.ahem == nil ? nil : ahem))
+                let natural = job.naturalSize == true
+                let scene = try document.scene(viewport: natural ? nil : .init(width: Double(job.width), height: Double(job.height)),
                                                resources: resources, text: provider, preferredLanguages: ["en"])
                 bytes = try await metalPixels(scene, width: job.width, height: job.height,
-                                              renderer: renderer, stage: &stage)
+                                              renderer: renderer, stage: &stage, naturalSize: natural)
             } catch {
                 try Task.checkCancellation()
                 try "\(stage)\n\(error)".write(to: output.appendingPathExtension("error"),
@@ -5533,5 +5541,35 @@ extension ResvgSuiteTests {
             }
         }
         XCTAssertTrue(pixels.elementsEqual(expected))
+    }
+}
+
+extension ResvgSuiteTests {
+    func testWrappedOutlineGlyphPixels() async throws {
+        let renderer = try MVGRenderer()
+        for (style, value) in [("inline-size:24px", "AA AA"), ("white-space:pre-line", "AA\nAA")] {
+            let xml = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+              <defs><font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+                <glyph unicode="A" d="M0 0H400V700H0Z"/><glyph unicode=" " horiz-adv-x="250"/>
+              </font></defs>
+              <text x="32" y="20" font-family="Boxes" font-size="20" text-anchor="middle"
+                    style="line-height:1.5;\(style)" fill="blue" fill-opacity=".8">\(value)</text>
+            </svg>
+            """
+            let doc = try SVGDocument(data: Data(xml.utf8), source: "lines.svg", limits: SVGLimits())
+            let scene = try doc.scene(text: SVGHarfBuzzProvider())
+            var stage = "record"
+            let actual = try await metalPixels(scene, width: 64, height: 64, renderer: renderer, stage: &stage)
+            var expected = [UInt8](repeating: 0, count: 64 * 64 * 4)
+            for y in 0..<64 where (6..<20).contains(y) || (36..<50).contains(y) {
+                for x in 0..<64 where (22..<30).contains(x) || (32..<40).contains(x) {
+                    let i = (y * 64 + x) * 4
+                    expected[i + 2] = 204
+                    expected[i + 3] = 204
+                }
+            }
+            XCTAssertTrue(actual == expected, "\(style) changed \(zip(actual, expected).filter { $0 != $1 }.count) channels")
+        }
     }
 }

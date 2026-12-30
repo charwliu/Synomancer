@@ -326,7 +326,8 @@ extension SceneBuilder {
             }
             guard let href = node.href?.trimmingCharacters(in: .whitespacesAndNewlines), !href.isEmpty else { break }
             guard href.hasPrefix("#") else { throw SVGError.forbiddenResource }
-            guard let next = document.ids[String(href.dropFirst())], document.nodes[next].name == "pattern" else { break }
+            guard let next = document.ids[String(href.dropFirst())], document.nodes[next].name == "pattern",
+                  try gradients.validTemplate(next) else { break }
             current = next
         }
         // A template can reuse an active content node through another pattern ID.

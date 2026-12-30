@@ -177,6 +177,10 @@ extension SceneBuilder {
             content.parts[0].style = paint
         }
         try content.splitVerticalRuns()
+        if let shaper = text as? any SVGTextShaper {
+            try content.layoutLines(map, shaper: shaper)
+            guard !content.parts.isEmpty else { return (nil, nil) }
+        }
         var cursor = Point2D.zero
         var line: TextGuide?
         var pathID: Int?

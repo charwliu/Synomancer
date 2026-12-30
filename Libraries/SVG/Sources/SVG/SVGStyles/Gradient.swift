@@ -227,7 +227,7 @@ final class GradientResolver {
                 if !href.contains(where: { "/:#?.".contains($0) }) { break }
                 throw SVGError.forbiddenResource
             }
-            guard let target = document.ids[String(href.dropFirst())], isGradient(target) else { break }
+            guard let target = document.ids[String(href.dropFirst())], isGradient(target), try validTemplate(target) else { break }
             current = target
         }
         let css = try style(id)
@@ -251,6 +251,18 @@ final class GradientResolver {
                                         stops: stops, interpolation: space)
         definitions[id] = result
         return result
+    }
+
+    // A paint server inside text content is not an eligible template.
+    // Ordinary definitions under defs or display:none remain accessible.
+    func validTemplate(_ id: Int) throws -> Bool {
+        var ancestor = document.nodes[id].parent
+        while let index = ancestor {
+            try charge()
+            if document.nodes[index].name == "text" { return false }
+            ancestor = document.nodes[index].parent
+        }
+        return true
     }
 
     private func isGradient(_ id: Int) -> Bool {

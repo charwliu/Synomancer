@@ -1,0 +1,33 @@
+{
+  "revision": "542a238f92a317d1c6bb0e4a172f8d75904b3435",
+  "digest": "d855983b654acccd73d4630e5f95bd03148c1ab4885fb95abf0da406c82b5550",
+  "cases": {
+    "pservers/reftests/gradient-inheritance-not-in-rendertree-01.tentative.svg": {"kind": "template", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "pservers/reftests/gradient-inheritance-not-in-rendertree-02.tentative.svg": {"kind": "template", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "pservers/reftests/pattern-inheritance-not-in-rendertree-01.tentative.svg": {"kind": "template", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "pservers/reftests/pattern-inheritance-not-in-rendertree-02.tentative.svg": {"kind": "template", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "shapes/rect-01.svg": {"kind": "rect", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "shapes/rect-02.svg": {"kind": "rect", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "shapes/rect-03.svg": {"kind": "rect", "absolute": 168, "outliers": 0, "different": 52, "alpha": 84, "peak": 3},
+    "shapes/rect-04.svg": {"kind": "rect", "absolute": 1016, "outliers": 0, "different": 112, "alpha": 508, "peak": 8},
+    "styling/css-var-on-length-attributes-02.svg": {"kind": "blank", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "styling/css-var-on-length-attributes-04.svg": {"kind": "blank", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "styling/css-var-on-length-attributes-05.svg": {"kind": "blank", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "styling/outermost-svg-sizing-viewport-units.svg": {"kind": "viewport", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "styling/render/transform-origin-not-explicit-style-visual.svg": {"kind": "origin", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/lang-attribute.svg": {"kind": "mismatch", "absolute": 1657359, "outliers": 8367, "different": 9390, "alpha": 1657359, "peak": 255},
+    "text/reftests/text-inline-size-001.svg": {"kind": "font-face", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/text-inline-size-002.svg": {"kind": "font-face", "absolute": 1568974, "outliers": 11092, "different": 14320, "alpha": 1568974, "peak": 255},
+    "text/reftests/text-inline-size-003.svg": {"kind": "font-face", "absolute": 3784341, "outliers": 20871, "different": 23307, "alpha": 3784341, "peak": 255},
+    "text/reftests/text-inline-size-005.svg": {"kind": "font-face", "absolute": 1623638, "outliers": 9456, "different": 11146, "alpha": 1623638, "peak": 255},
+    "text/reftests/text-inline-size-006.svg": {"kind": "font-face", "absolute": 1152755, "outliers": 6263, "different": 7188, "alpha": 1152755, "peak": 255},
+    "text/reftests/text-inline-size-007.svg": {"kind": "font-face", "absolute": 3184464, "outliers": 18700, "different": 22550, "alpha": 3184464, "peak": 255},
+    "text/reftests/text-inline-size-101.svg": {"kind": "font-face", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/text-inline-size-201.svg": {"kind": "font-face", "absolute": 2142075, "outliers": 12102, "different": 13668, "alpha": 2142075, "peak": 255},
+    "text/reftests/text-multiline-001.svg": {"kind": "font-face", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/text-multiline-002.svg": {"kind": "font-face", "absolute": 1568974, "outliers": 11092, "different": 14320, "alpha": 1568974, "peak": 255},
+    "text/reftests/text-multiline-003.svg": {"kind": "font-face", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/textpath-shape-001.svg": {"kind": "font-face", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/xml-lang-attribute.svg": {"kind": "mismatch", "absolute": 1657359, "outliers": 8367, "different": 9390, "alpha": 1657359, "peak": 255}
+  }
+}

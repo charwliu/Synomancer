@@ -142,6 +142,10 @@ final class TextContent {
     let user: Size2D
     /// @brief 经空白折叠后拼接而成的完整文本字符串。
     var value = ""
+    var inlineSize: Double?
+    var lineHeights: [Int: Double] = [:]
+    var preservedSpaces = Set<Int>()
+    var forcedBreaks = false
     /// @brief 按样式、路径与绝对定位边界切分后的文本片段列表。
     var parts: [TextPart] = []
     /// @brief 与 `value` 中每个 Unicode 标量一一对应的字符定位数组。
@@ -340,6 +344,18 @@ final class TextContent {
             guard let expression = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) else { return nil }
             return try resolveLength(expression, raw: raw, property: property, basis: basis)
         }
+        if lists.isEmpty, let raw = style["inline-size"]?.tokens, pathID == nil,
+           !["nowrap", "pre"].contains(style["white-space"]?.tokens ?? "") {
+            let basis = font.orientation == .horizontal ? user.width : user.height
+            if let width = try positionLength(raw, "inline-size", basis), width.isFinite, width > 0 {
+                inlineSize = width
+            }
+        }
+        let breaks = pathID == nil && ["pre-line", "pre", "pre-wrap", "break-spaces"].contains(style["white-space"]?.tokens ?? "")
+        if inlineSize != nil || breaks, let raw = style["line-height"]?.tokens {
+            let height = try Double(raw).map { $0 * resolved.size } ?? positionLength(raw, "line-height", resolved.size)
+            if let height, height.isFinite, height >= 0 { lineHeights[id] = height }
+        }
         // Each inherited distance can originate on a different group or use
         // instance. Only local declarations use the current span's metrics.
         lazy var outerLength = builder.styleLengthResolver(id, style: style, user: user)
@@ -415,14 +431,21 @@ final class TextContent {
         func collectRun(_ text: String) throws {
             let lower = positions.count
             for scalar in text.unicodeScalars {
+                if breaks && (scalar == "\n" || scalar == "\r") {
+                    forcedBreaks = true
+                    try append("\n")
+                    collapsibleSpace = false
+                    continue
+                }
                 // SVG 1.1 default processing deletes line breaks before
                 // collapsing tabs and spaces, including between inline glyphs.
                 if !pre && style["white-space"] == nil && (scalar == "\n" || scalar == "\r") { continue }
                 let whitespace = scalar == " " || scalar == "\n" || scalar == "\r" || scalar == "\t"
                 // Keep a collapsed space in its original style and position
                 // list. Deferring it to the next span would consume that span's x/y.
-                if whitespace && !pre && (positions.isEmpty || collapsibleSpace) { continue }
+                if whitespace && !pre && (positions.isEmpty || collapsibleSpace || (breaks && value.unicodeScalars.last == "\n")) { continue }
                 collapsibleSpace = whitespace && !pre
+                if pre && whitespace && (breaks || inlineSize != nil) { preservedSpaces.insert(positions.count) }
                 try append(whitespace ? " " : scalar)
             }
             guard resolved.size > 0 else { return }
@@ -442,7 +465,16 @@ final class TextContent {
             for i in 0...node.children.count {
                 let previous = i == 0 ? 0 : node.childOffsets[i - 1]
                 let end = i == node.children.count ? bytes.endIndex : bytes.index(cursor, offsetBy: node.childOffsets[i] - previous)
-                try collectRun(String(decoding: bytes[cursor..<end], as: UTF8.self))
+                let content = String(decoding: bytes[cursor..<end], as: UTF8.self)
+                // Indentation between independently positioned lines must not
+                // change the preceding line's middle/end anchor.
+                let indent = !pre && !breaks && i > 0 && i < node.children.count &&
+                    content.contains("\n") && content.allSatisfy { $0 == " " || $0 == "\t" || $0 == "\n" } &&
+                    tree.nodes[node.children[i - 1]].name == "tspan" &&
+                    tree.nodes[node.children[i]].name == "tspan" &&
+                    tree.nodes[node.children[i]].attributes["x"] != nil &&
+                    tree.nodes[node.children[i]].attributes["y"] != nil
+                if !indent { try collectRun(content) }
                 cursor = end
                 guard i < node.children.count else { break }
                 let child = node.children[i]
@@ -564,6 +596,11 @@ extension TextContent {
     // Explicit SVG vertical orientation selects the advance axis before shaping.
     // A rotate list turns the positioned glyph separately.
     private func verticalSideways(_ part: TextPart) -> Bool? {
+        switch part.style["text-orientation"]?.tokens.lowercased() {
+        case "sideways": return true
+        case "upright": return false
+        default: break
+        }
         guard let token = part.style["glyph-orientation-vertical"]?.tokens
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), token != "auto" else { return nil }
         guard let degrees = Double(token) ?? CSSSyntax.gradientAngle(token).map({ $0 * 180 / .pi }),
