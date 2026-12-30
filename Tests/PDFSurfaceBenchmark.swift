@@ -235,6 +235,7 @@ func prepare() throws -> Data {
     view.scaleFactor = 1
     view.go(to: page)
     let read = CommandLine.arguments.contains("readback")
+    let motionTrace = CommandLine.arguments.contains("motionTrace")
     if read { surface.framebufferOnly = false }
     try await Task.sleep(for: .milliseconds(600))
     guard surface.presented > 0 else { exit(31) }
@@ -272,6 +273,9 @@ func prepare() throws -> Data {
             if !hit.isNull { covered += hit.width * hit.height }
         }
         print("FRAME", id, frame.isPreview ? 1 : 0, covered, visible, pages.first?.number ?? 0)
+        if motionTrace {
+            command.addScheduledHandler { _ in print("SCHEDULED", id, CACurrentMediaTime()) }
+        }
         guard read else { return }
         for p in pages {
             print("REGION", id, p.number, p.visible.minX / p.frame.width, p.visible.minY / p.frame.height,
@@ -300,7 +304,7 @@ func prepare() throws -> Data {
             print("INK", id, ink, opaque)
         }
     }
-    if CommandLine.arguments.contains("motionTrace") {
+    if motionTrace {
         surface.motionProbe = { stage, generation, stamp in
             print("MOTION", stage, generation, stamp)
         }
@@ -319,9 +323,22 @@ func prepare() throws -> Data {
         }
         let before = surface.presented
         print("BEGIN", name, CACurrentMediaTime(), surface.submitted)
+        var measuredMove = false
         await motion.play(view, name) { t in
             switch name {
-            case "scroll": move(2200 * t)
+            case "scroll":
+                let measure = motionTrace && !measuredMove
+                let beforeMove = measure ? CACurrentMediaTime() : 0
+                move(2200 * t)
+                if measure {
+                    #if os(macOS)
+                    let dy = scroll.contentView.bounds.origin.y - origin.y
+                    #else
+                    let dy = scroll.contentOffset.y - origin.y
+                    #endif
+                    measuredMove = dy != 0
+                    print("OFFSET", beforeMove, CACurrentMediaTime(), dy)
+                }
             case "inertia": move(2200 + 1100 * (1 - exp(-2.4 * t)))
             default: view.scaleFactor = 1 + 0.38 * (1 - cos(2 * .pi * t))
             }

@@ -128,12 +128,13 @@ def refill_summary(path, name, events, verify):
     return hits
 
 
-def report(path, prefix, expected_hits=None, expected_refills=None):
+def report(path, prefix, expected_hits=None, expected_refills=None, verify_startup=False):
     log = path.read_text()
     phases = log.split("BEGIN ")[1:]
     if len(phases) != 3 or "\nPASS " not in log:
         raise ValueError(f"{path}: incomplete run")
     hits, refills = [], []
+    startup_seen = False
     for phase in phases:
         timed, separator, jump = phase.partition("\nREPOSITION")
         if separator:
@@ -201,7 +202,35 @@ def report(path, prefix, expected_hits=None, expected_refills=None):
             # arrive before the first presentation, so preserve the signed gap.
             (first, i), (second, j) = ordered[:2]
             request, ready, draw, submitted, begin, finish, completed = map(float, gpu[i][2:])
+            # BookMotion sends the initial offset at t=0. Retain the original
+            # time origin and separately measure from the first moving tick.
+            offsets = events("OFFSET")
+            scheduled = by_id("SCHEDULED")
+            offset = next((row for row in offsets if float(row[3]) != 0), None)
+            tick = next((row for row in ticks if float(row[2]) > float(ticks[0][2])), None)
+            moved = float(offset[1]) if offset else (float(tick[4]) if tick else math.nan)
+            if offset:
+                tick = next((row for row in reversed(ticks) if float(row[4]) <= moved), None)
+            target = float(tick[2]) if tick else math.nan
+            if verify_startup:
+                if (not offset or not float(offset[3]) > 0 or float(offsets[0][3]) != 0
+                        or not start <= moved <= request
+                        or not moved <= float(offset[2]) <= first):
+                    raise ValueError(f"{path}: missing or inconsistent first scroll displacement")
+                if int(i) != int(before) + 1 or int(j) != int(i) + 1 or not first < second:
+                    raise ValueError(f"{path}: skipped or incomplete initial presentation")
+                for serial, presented in ((i, first), (j, second)):
+                    commit_time, gpu_start, gpu_end = map(float, gpu[serial][5:8])
+                    if (serial not in scheduled or not commit_time <= float(scheduled[serial][2])
+                            or not moved <= commit_time <= gpu_start <= gpu_end <= presented):
+                        raise ValueError(f"{path}: invalid startup timing for submission {serial}")
+            startup_seen = True
             stages = {
+                "input_to_move": moved - start,
+                "move_to_request": request - moved,
+                "move_to_show": first - moved,
+                "target_to_show": first - target,
+                "commit_to_show": first - submitted,
                 "input_to_request": request - start,
                 "request_to_ready": ready - request if ready else math.nan,
                 "ready_to_draw": draw - ready if ready else math.nan,
@@ -216,6 +245,11 @@ def report(path, prefix, expected_hits=None, expected_refills=None):
                 "first_show": first - start,
                 "first_gap": second - first,
             }
+            if offset:
+                stages["move_call"] = float(offset[2]) - moved
+            if i in scheduled:
+                # Host notifications may arrive after GPU execution starts.
+                stages["scheduled_callback"] = float(scheduled[i][2]) - submitted
             print(path.name, name, "startup", *(f"{k}_ms={v*1000:.3f}" for k, v in stages.items()),
                   file=sys.stderr)
         slow = [(i, j) for (a, i), (b, j) in zip(ordered, ordered[1:]) if b - a > 0.031]
@@ -231,6 +265,8 @@ def report(path, prefix, expected_hits=None, expected_refills=None):
               f"skipped={len(frames)-len(shown)}", f"partial={partial}",
               f"empty={empty}", f"no_ink={white}", f"peak_MiB={int(end[5])/2**20:.2f}")
 
+    if verify_startup and not startup_seen:
+        raise ValueError(f"{path}: missing initial scroll presentations")
     if expected_refills is not None and refills != expected_refills:
         raise ValueError(f"{path}: expected refill hits {expected_refills}, got {refills}")
     if expected_hits is not None and hits != expected_hits:
@@ -245,7 +281,9 @@ if __name__ == "__main__":
                         help="Ordered page numbers in a motionTrace run, e.g. 26,27,28,29")
     parser.add_argument("--expect-refill", type=lambda s: [int(x) for x in s.split(",")],
                         help="Ordered current-page refill hits in a motionTrace run, e.g. 25")
+    parser.add_argument("--verify-startup", action="store_true",
+                        help="Check actual displacement and first two presentations in a motionTrace run")
     parser.add_argument("logs", type=Path, nargs="+")
     args = parser.parse_args()
     for path in args.logs:
-        report(path, args.reference, args.expect_prefetch, args.expect_refill)
+        report(path, args.reference, args.expect_prefetch, args.expect_refill, args.verify_startup)
