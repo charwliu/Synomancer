@@ -505,7 +505,7 @@ extension PageImageSourceTests {
         << /Subtype /CIDFontType0 /DW 1000 /FontDescriptor << /FontFile3 11 0 R >> >> ] >>
         """
         let file = "<< /Subtype /OpenType /Length \(font.count) >>\nstream\n\(marker)\nendstream"
-        let bodies = (0..<6).map { page in
+        let bodies = (0..<12).map { page in
             var body = "BT /F 28 Tf 4 Tc\n"
             for row in 0..<32 {
                 let i = ((page * 7 + row) % 64) * 128
@@ -598,24 +598,55 @@ extension PageImageSourceTests {
             }
         }
 
-        // Keep the scan free of intervening reference draws, readbacks and logging.
+        let natural = Array(1...bodies.count)
+        var exchanged = natural
+        exchanged.swapAt(2, 7)
+        exchanged.swapAt(3, 8)
+        for order in [natural, exchanged] {
+            try await checkCIDScan(data, order: order, size: size, control: control)
+        }
+    }
+
+    @MainActor private func checkCIDScan(_ data: Data, order: [Int], size: CGSize,
+                                         control: PDFMetalDocument) async throws {
+        let bounds = CGRect(origin: .zero, size: size)
+        // Keep the timed scan free of intervening reference draws, readbacks and logging.
         let scan = try PDFMetalDocument(data: data)
         var samples = [[Double]]()
-        for page in 1...bodies.count {
+        let epoch = CACurrentMediaTime()
+        for page in order {
             let frame = MVGFrameTrace()
             let start = CACurrentMediaTime()
             _ = try await MVGFrameTrace.$current.withValue(frame) {
-                try await scan.renderViewport(page: page, box: .mediaBox, rotation: 0, pixels: size,
-                                              visible: CGRect(origin: .zero, size: size))
+                try await scan.renderViewport(page: page, box: .mediaBox, rotation: 0, pixels: size, visible: bounds)
             }
             let elapsed = (CACurrentMediaTime() - start) * 1000
             frame.mark(.wait)
             let ms = frame.milliseconds
             let stages = [MVGFrameTrace.Stage.submitToGPU, .gpu, .gpuToCallback, .resume]
-            samples.append([elapsed] + stages.map { ms[$0] ?? -1 })
+            let timing = stages.map { ms[$0] ?? -1 }
+            samples.append([(start - epoch) * 1000, elapsed] + timing)
             XCTAssertEqual(frame.reuseCounters.compiled, 1)
+            XCTAssertEqual(frame.counters.submissions, 1)
         }
-        print("CID forward elapsed,submitToGPU,gpu,callback,resume_ms=\(samples)")
+        print("CID forward pages=\(order) start,elapsed,submitToGPU,gpu,callback,resume_ms=\(samples)")
+
+        // Replay each order separately so the comparison does not retain full-page textures.
+        let replay = try PDFMetalDocument(data: data)
+        let rect = CGRect(x: 103, y: 319, width: 512, height: 384)
+        for page in order {
+            let view = try await replay.renderViewport(page: page, box: .mediaBox, rotation: 0,
+                                                      pixels: size, visible: bounds)
+            guard [3, 4, 8, 9].contains(page) else { continue }
+            let tile = try XCTUnwrap(view.tiles.first)
+            let local = try await control.render(page: page, box: .mediaBox, pixels: size, region: rect)
+            var pixels = [UInt32](repeating: 0, count: 512 * 384)
+            var expected = pixels
+            tile.texture.getBytes(&pixels, bytesPerRow: 2048, from: MTLRegionMake2D(103, 319, 512, 384), mipmapLevel: 0)
+            local.texture.getBytes(&expected, bytesPerRow: 2048, from: MTLRegionMake2D(0, 0, 512, 384), mipmapLevel: 0)
+            XCTAssertTrue(expected.contains { $0 != UInt32.max })
+            XCTAssertNil(pixels.indices.first { pixels[$0] != expected[$0] }, "Page \(page), order \(order)")
+        }
     }
 
     @MainActor func testChineseCIDWindow() async throws {
