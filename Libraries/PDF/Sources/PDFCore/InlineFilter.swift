@@ -123,7 +123,7 @@ extension Lexer {
         }
     }
 
-    private mutating func filtered(_ name: String, limit: Int, exact: Bool) throws -> Data {
+    mutating func filtered(_ name: String, limit: Int, exact: Bool, allowEmpty: Bool = false) throws -> Data {
         var buffer = Data()
         switch name {
         case "Fl", "FlateDecode":
@@ -212,12 +212,12 @@ extension Lexer {
             }
         default: throw PDFUnsupported("inline image filter")
         }
-        guard !buffer.isEmpty, !exact || buffer.count == limit else { throw PDFUnsupported("inline filter length") }
+        guard allowEmpty || !buffer.isEmpty, !exact || buffer.count == limit else { throw PDFUnsupported("inline filter length") }
         return buffer
     }
 }
 
-private struct InlinePredictor {
+struct InlinePredictor {
     let kind, colors, bits, samples, stride: Int
 
     init(_ item: Operand?) throws {

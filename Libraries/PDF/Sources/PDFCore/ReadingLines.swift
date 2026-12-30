@@ -22,6 +22,14 @@ extension PDFReadingDocument {
 }
 
 extension PDFReadingPage {
+    public static func nativeWords(on source: PDFPageRef) throws -> [PDFReadingLine] {
+        try nativeText(on: source).fragments(geometry: PageGeometry(source), words: true)
+    }
+
+    public static func nativeText(on source: PDFPageRef) throws -> PDFReadingPage {
+        try PDFReadingSnapshot(reference: source.document).text(source.pageNumber)
+    }
+
     /// For synchronous OCR clients that already hold a page. Reuse the
     /// document's unlocked state without persisting a password or text cache.
     public static func nativeWords(on source: CGPDFPage) throws -> [PDFReadingLine] {

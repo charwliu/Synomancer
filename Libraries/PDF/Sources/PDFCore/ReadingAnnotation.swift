@@ -29,27 +29,25 @@ public struct PDFChoiceField: Sendable, Equatable {
     var values: [String] { customText.map { [$0] } ?? indices.map { options[$0].value } }
 
     init(flags: Int, valueKey: String = "V", owner: (String) -> Dict?) throws {
+        try self.init(flags: flags, valueKey: valueKey, field: { owner($0).map(FieldNode.borrowed) })
+    }
+
+    init(flags: Int, valueKey: String, field owner: (String) -> FieldNode?) throws {
         isCombo = flags & 131072 != 0
         isEditable = isCombo && flags & 262144 != 0
         allowsMultiple = flags & 2097152 != 0
         guard !isCombo || !allowsMultiple else { throw PDFUnsupported("multi-select combo") }
         var budget = 1 << 20
-        func text(_ items: List, _ i: Int) throws -> String {
-            var value: CGPDFStringRef?
-            guard CGPDFArrayGetString(items, i, &value), let value,
-                  CGPDFStringGetLength(value) <= min(budget, 8192),
-                  let decoded = CGPDFStringCopyTextString(value) else { throw PDFUnsupported("choice string") }
-            budget -= CGPDFStringGetLength(value)
-            return decoded as String
+        func text(_ items: FieldList, _ i: Int) throws -> String {
+            try items.text(i, budget: &budget)
         }
         var entries = [Option]()
         if let source = owner("Opt") {
-            let items = try require(list(source, "Opt"))
-            guard CGPDFArrayGetCount(items) <= 4096 else { throw PDFUnsupported("choice count") }
-            for i in 0..<CGPDFArrayGetCount(items) {
-                var pair: List?
-                if CGPDFArrayGetArray(items, i, &pair), let pair {
-                    guard CGPDFArrayGetCount(pair) == 2 else { throw PDFUnsupported("choice pair") }
+            let items = try require(source.array("Opt"))
+            guard items.count <= 4096 else { throw PDFUnsupported("choice count") }
+            for i in 0..<items.count {
+                if let pair = items.array(i) {
+                    guard pair.count == 2 else { throw PDFUnsupported("choice pair") }
                     entries.append(try Option(value: text(pair, 0), label: text(pair, 1), explicitExport: true))
                 } else {
                     let title = try text(items, i)
@@ -58,22 +56,21 @@ public struct PDFChoiceField: Sendable, Equatable {
             }
         }
         options = entries
-        top = try owner("TI").map { try integer($0, "TI") } ?? 0
+        top = try owner("TI").map { try $0.unsigned("TI") } ?? 0
         guard top == 0 || entries.indices.contains(top) else { throw PDFUnsupported("choice top index") }
         var current = [String]()
         if let source = owner(valueKey) {
-            if let items = list(source, valueKey) {
-                guard CGPDFArrayGetCount(items) <= entries.count else { throw PDFUnsupported("choice values") }
-                current = try (0..<CGPDFArrayGetCount(items)).map { try text(items, $0) }
-            } else { current = [try require(string(source, valueKey, limit: 8192))] }
+            if let items = source.array(valueKey) {
+                guard items.count <= entries.count else { throw PDFUnsupported("choice values") }
+                current = try (0..<items.count).map { try text(items, $0) }
+            } else { current = [try require(source.text(valueKey, limit: 8192))] }
         }
         indices = []
         if valueKey == "V", let source = owner("I") {
-            let items = try require(list(source, "I"))
-            guard CGPDFArrayGetCount(items) <= entries.count else { throw PDFUnsupported("choice indices") }
-            for i in 0..<CGPDFArrayGetCount(items) {
-                var index = 0
-                guard CGPDFArrayGetInteger(items, i, &index), entries.indices.contains(index),
+            let items = try require(source.array("I"))
+            guard items.count <= entries.count else { throw PDFUnsupported("choice indices") }
+            for i in 0..<items.count {
+                guard let index = items.index(i), entries.indices.contains(index),
                       index > (indices.last ?? -1) else { throw PDFUnsupported("choice index") }
                 indices.append(index)
             }
@@ -184,7 +181,7 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     public let destinationPoint: CGPoint?
 }
 
-private func annotationDate(_ annotation: Dict, _ key: String) -> Date? {
+func annotationDate(_ annotation: Dict, _ key: String) -> Date? {
     var value: CGPDFStringRef?
     guard CGPDFDictionaryGetString(annotation, key, &value), let value,
           CGPDFStringGetLength(value) <= 128 else { return nil }
@@ -205,6 +202,8 @@ struct WidgetInfo {
     let field: PDFReadingField
     let flags: Int
     let hierarchy: [Dict]
+    let maximumLength: Int
+    let defaultString: String?
 
     func source(_ key: String, defaults: Dict?) -> Dict? {
         hierarchy.first { has($0, key) } ?? defaults
@@ -218,15 +217,19 @@ struct WidgetInfo {
             chain.append(current)
             node = try has(current, "Parent") ? require(dict(current, "Parent")) : nil
         }
-        hierarchy = chain
-        func owner(_ key: String) -> Dict? { chain.first { has($0, key) } }
-        let type = try require(owner("FT").flatMap { name($0, "FT") }, "field type")
-        var bits: CGPDFInteger = 0
-        if let d = owner("Ff") {
-            guard CGPDFDictionaryGetInteger(d, "Ff", &bits), bits >= 0 else { throw PDFUnsupported("field flags") }
-        }
-        flags = Int(bits)
+        try self.init(chain: chain.map(FieldNode.borrowed), hierarchy: chain)
+    }
+
+    init(chain: [FieldNode], hierarchy: [Dict] = []) throws {
+        self.hierarchy = hierarchy
+        let item = try require(chain.first, "field")
+        func owner(_ key: String) -> FieldNode? { chain.first { $0.contains(key) } }
+        let type = try require(owner("FT")?.token("FT"), "field type")
+        flags = try owner("Ff")?.unsigned("Ff", limit: Int.max) ?? 0
         let password = type == "Tx" && flags & 8192 != 0
+        maximumLength = (try? owner("MaxLen")?.unsigned("MaxLen")) ?? 0
+        let fallback = password ? nil : owner("DV")
+        defaultString = fallback?.text("DV") ?? fallback?.token("DV")
         let checkbox = type == "Btn" && flags & (32768 | 65536) == 0
         let radio = type == "Btn" && flags & (32768 | 65536) == 32768
         var value: String?
@@ -234,29 +237,24 @@ struct WidgetInfo {
             if let d = owner("V") {
                 if checkbox {
                     // Legacy PDFKit checkboxes can store a string instead of a name and omit /AS.
-                    value = try require(name(d, "V") ?? string(d, "V", limit: 4096))
-                } else if type == "Tx" { value = try require(string(d, "V")) }
-                else { value = string(d, "V") ?? name(d, "V") }
-            } else if checkbox { value = name(item, "AS") }
+                    value = try require(d.token("V") ?? d.text("V", limit: 4096))
+                } else if type == "Tx" { value = try require(d.text("V")) }
+                else { value = d.text("V") ?? d.token("V") }
+            } else if checkbox { value = item.token("AS") }
         }
-        let choice = type == "Ch" ? try? PDFChoiceField(flags: flags, owner: owner) : nil
+        let choice = type == "Ch" ? try? PDFChoiceField(flags: flags, valueKey: "V", field: owner) : nil
         if let choice { value = choice.values.first }
-        let names = chain.reversed().compactMap { string($0, "T") }
-        let locked = chain.contains { node in
-            if has(node, "AA") { return true }
-            guard has(node, "A") else { return false }
-            guard node == item, type == "Btn", bits & 65536 != 0,
-                  let action = dict(node, "A"), !has(action, "Next"),
-                  let value = try? PDFLinkAction.read(node, base: nil),
-                  (try? value.encodedAction()) != nil else { return true }
-            return false
+        let names = chain.reversed().compactMap { $0.text("T") }
+        let pushButton = type == "Btn" && flags & 65536 != 0
+        let locked = chain.enumerated().contains { index, node in
+            node.contains("AA") || (node.contains("A") && !(index == 0 && pushButton && node.safeButton))
         }
-        let annotationFlags = try has(item, "F") ? integer(item, "F") : 0
+        let annotationFlags = try item.contains("F") ? item.unsigned("F") : 0
         metadataReadOnly = locked || flags & 1 != 0 || annotationFlags & 0x2c3 != 0
         field = .init(name: names.joined(separator: "."), type: type, value: value,
                       readOnly: metadataReadOnly || annotationFlags & 32 != 0,
                       password: password, choice: choice, isCheckbox: checkbox, isRadioButton: radio,
-                      isSelected: radio ? (name(item, "AS") ?? "Off") != "Off" : checkbox && (value ?? "Off") != "Off",
+                      isSelected: radio ? (item.token("AS") ?? "Off") != "Off" : checkbox && (value ?? "Off") != "Off",
                       allowsDeselect: checkbox || (radio && flags & 16384 == 0))
     }
 }
@@ -343,8 +341,10 @@ extension PDFReadingDocument {
     }
 
     @_spi(PDFRendering) public func annotations(_ number: Int, displayWidth: CGFloat?) throws -> [PDFReadingAnnotation] {
+        let native = snapshot.documentRef?.page(at: number)
+        if let native, let marks = try native.readAnnotations() { return marks }
         let page = try source(number)
-        let geometry = try PageGeometry(page)
+        let geometry = try geometry(number)
         guard let pageDict = page.dictionary, let annotations = list(pageDict, "Annots") else { return [] }
         let count = CGPDFArrayGetCount(annotations)
         guard count <= 4096 else { throw PDFUnsupported("annotation count") }
@@ -368,7 +368,9 @@ extension PDFReadingDocument {
             let rect = try numbers(list(annotation, "Rect"), 4)
             let bounds = CGRect(x: rect[0], y: rect[1], width: rect[2] - rect[0], height: rect[3] - rect[1])
                 .standardized.applying(geometry.userToPage)
-            let field = kind == "Widget" ? try WidgetInfo(annotation).field : nil
+            let record = native?.dictionary["Annots"]?[index]
+            if let record, record["Subtype"]?.name != kind { throw PDFUnsupported("annotation subtype mismatch") }
+            let field = kind == "Widget" ? try (record?.field() ?? WidgetInfo(annotation).field) : nil
             var popupBounds: CGRect?
             var popupOpen: CGPDFBoolean = 0
             if let popup = dict(annotation, "Popup"), name(popup, "Subtype") == "Popup",

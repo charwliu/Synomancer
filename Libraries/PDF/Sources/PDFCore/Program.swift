@@ -150,6 +150,13 @@ public struct PageProgram: Sendable {
     public let glyphs: [PageGlyph]
     public let resources: ResourceTable
 
+    public init(page: PDFPageRef, geometry: PageGeometry) throws {
+        let snapshot = PDFReadingSnapshot(reference: page.document)
+        guard snapshot.allowsCopying else { throw PDFUnsupported("copy denied") }
+        try self.init(page: snapshot.source(page.pageNumber), geometry: geometry, cache: PageFontCache(), annotations: .screen,
+                      redactionCuts: [], nativePage: page)
+    }
+
     public init(page: CGPDFPage, geometry: PageGeometry) throws {
         try self.init(page: page, geometry: geometry, cache: PageFontCache())
     }
@@ -167,7 +174,7 @@ public struct PageProgram: Sendable {
     init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
          annotations: AnnotationMode, displayZoom: CGFloat? = nil, redactionCuts: [CGRect], appearancesOnly: Bool = false,
          excludingAnnotation: Int? = nil, onlyAnnotation: Int? = nil, imageSource: PageImageSource? = nil,
-         visiblePixels: CGRect? = nil) throws {
+         visiblePixels: CGRect? = nil, nativePage: PDFPageRef? = nil) throws {
         self.geometry = geometry
         let d = try require(page.dictionary)
         let hasAnnotations = annotations != .omitted && has(d, "Annots")
@@ -188,7 +195,8 @@ public struct PageProgram: Sendable {
         let zoom = single == nil ? displayZoom : (displayZoom ?? 1)
         let engine = try Self.interpret(page, geometry, cache, pixels, redactionCuts: redactionCuts,
                                         printing: annotations == .print, isolateBody: hasAnnotations, displayZoom: zoom,
-                                        skipBody: appearancesOnly || single != nil, imageSource: imageSource, visiblePixels: visiblePixels)
+                                        skipBody: appearancesOnly || single != nil, imageSource: imageSource,
+                                        visiblePixels: visiblePixels, nativePage: nativePage)
         omittedImageTiles = engine.omittedImageTiles
         omittedPathCount = engine.omittedPathCount
         omittedImageCount = engine.omittedImageCount
@@ -245,7 +253,7 @@ public struct PageProgram: Sendable {
                           _ pixels: CGSize?, reading: Bool = false, corrections: CorrectionIndex? = nil,
                           movement: MovementIndex? = nil, redactionCuts: [CGRect] = [],
                           printing: Bool = false, isolateBody: Bool = false, displayZoom: CGFloat? = nil, skipBody: Bool = false,
-                          imageSource: PageImageSource? = nil, visiblePixels: CGRect? = nil) throws -> Interpreter {
+                          imageSource: PageImageSource? = nil, visiblePixels: CGRect? = nil, nativePage: PDFPageRef? = nil) throws -> Interpreter {
         let d = try require(page.dictionary)
         var parent: Dict? = d
         for _ in 0..<64 {
@@ -271,20 +279,15 @@ public struct PageProgram: Sendable {
         engine.state.ctm = geometry.userToPage
         if skipBody { return engine }
         var content = Data()
-        if let array = list(d, "Contents") {
+        if let body = try nativePage?.dictionary.pageContent() ?? imageSource?.content(page) {
+            content = body
+        } else if let array = list(d, "Contents") {
             guard CGPDFArrayGetCount(array) <= 4096 else { throw PDFUnsupported("stream count") }
             for i in 0..<CGPDFArrayGetCount(array) {
                 var s: Stream?
                 guard CGPDFArrayGetStream(array, i, &s) else { throw PDFUnsupported("Contents") }
                 let part = try decoded(require(s))
-                // Older Synomancer OCR overlays began with an undelimited
-                // restore. Only repair this known prefix. Other streams may
-                // intentionally split one token across the array boundary.
-                if !content.isEmpty, part.starts(with: "Q\nq\nBT\n3 Tr\n/SynomancerOCR".utf8) {
-                    content.append(10)
-                }
-                content.append(part)
-                guard content.count <= 32 << 20 else { throw PDFUnsupported("content budget") }
+                try content.appendPageStream(part)
             }
         } else if has(d, "Contents") {
             content = try decoded(require(stream(d, "Contents")))

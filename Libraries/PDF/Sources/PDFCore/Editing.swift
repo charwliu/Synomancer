@@ -16,7 +16,13 @@ public struct PDFInkColor: Sendable, Equatable {
         let count = CGPDFArrayGetCount(array)
         if count == 0 { return nil }
         guard [1, 3, 4].contains(count) else { throw PDFUnsupported("shape color components") }
-        var values = try numbers(array, count).map { CGFloat($0) }
+        return try fromComponents(numbers(array, count))
+    }
+
+    static func fromComponents(_ components: [Double]) throws -> Self {
+        let count = components.count
+        guard [1, 3, 4].contains(count) else { throw PDFUnsupported("shape color components") }
+        var values = components.map { CGFloat($0) }
         guard values.allSatisfy({ (0...1).contains($0) }) else { throw PDFUnsupported("shape color range") }
         if count == 1 { values = Array(repeating: values[0], count: 3) }
         if count == 4 {

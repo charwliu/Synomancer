@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import PDFLabelCore
+import PDFCatalogCore
 import PDFObjectStore
 
 public enum PDFOpenError: Error, Equatable {
@@ -37,7 +38,7 @@ func authenticatePDF(_ document: CGPDFDocument, data: Data, password: String) ->
         input = opened.1
     case .embeddedPassword, .embeddedCertificate:
         input = try PDFProtection.preview(data)
-    case nil: input = data
+    case .standardPassword, nil: input = data
     }
     guard let provider = CGDataProvider(data: input as CFData), let source = CGPDFDocument(provider) else {
         throw PDFUnsupported("invalid document")
@@ -55,10 +56,18 @@ func authenticatePDF(_ document: CGPDFDocument, data: Data, password: String) ->
 public final class PDFReadingSnapshot {
     public let documentRef: PDFDocumentRef?
     private(set) var rendered: CGPDFDocument?
+    private(set) var preparedSource = false
     var document: CGPDFDocument? {
         if let rendered { return rendered }
-        guard let documentRef,
-              let provider = CGDataProvider(data: documentRef.catalog.store.source as CFData),
+        guard let store = documentRef?.catalog.store else { return nil }
+        // Materialize the permission-bound bridge only when a legacy resource
+        // consumer actually needs it. Never retain an opening password.
+        let input: Data
+        if store.authenticatedProtection != nil, !preparedSource {
+            guard let session = try? PDFProtection.session(for: store) else { return nil }
+            input = session.1
+        } else { input = store.source }
+        guard let provider = CGDataProvider(data: input as CFData),
               let result = CGPDFDocument(provider), result.isUnlocked, result.numberOfPages == count else { return nil }
         rendered = result
         return result
@@ -85,20 +94,37 @@ public final class PDFReadingSnapshot {
     convenience init(data: Data, password: String?, identity: UUID) throws {
         if let store = try? PDFObjectStore.reading(data) {
             self.init(reference: try PDFDocumentRef(store: store), identity: identity)
+        } else if let mode = PDFProtection.specialMode(data), mode == .standardPassword || mode == .packedPassword {
+            let secret = password ?? ""
+            guard !secret.utf8.contains(0) else { throw PDFOpenError.incorrectPassword }
+            do {
+                let ref = try PDFDocumentRef(protected: data, password: secret)
+                // A verified signed session can already be a restricted view.
+                // Rewriting it again would reject its retained signature fields.
+                let prepared = mode == .standardPassword && secret.isEmpty &&
+                    ref.catalog.store.authenticatedProtection?.readOnly == true
+                self.init(reference: ref, identity: identity, preparedSource: prepared)
+            } catch PDFObjectError.unsupported where mode == .standardPassword {
+                try self.init(document: openReadingSource(data, password: password), identity: identity)
+            } catch PDFObjectError.protectedDocument {
+                throw password == nil ? PDFOpenError.passwordRequired : PDFOpenError.incorrectPassword
+            }
         } else {
             let source = try openReadingSource(data, password: password)
             self.init(document: source, identity: identity, reference: try? PDFDocumentRef(protected: data, password: password))
         }
     }
 
-    init(reference: PDFDocumentRef, identity: UUID = UUID()) {
+    init(reference: PDFDocumentRef, identity: UUID = UUID(), preparedSource: Bool = false) {
+        self.preparedSource = preparedSource
         self.identity = identity
         documentRef = reference
         count = reference.numberOfPages
-        isEncrypted = false
-        accessPermissions = .unrestricted
-        allowsPrinting = true
-        allowsCopying = true
+        let protection = reference.catalog.store.authenticatedProtection
+        isEncrypted = protection != nil
+        accessPermissions = protection.map(PDFAccessPermissions.init(protection:)) ?? .unrestricted
+        allowsPrinting = accessPermissions.includes(.allowsLowQualityPrinting)
+        allowsCopying = accessPermissions.includes(.allowsContentCopying)
         usesZoom = reference.usesZoom
     }
 
@@ -121,6 +147,18 @@ public final class PDFReadingSnapshot {
         return page
     }
 
+    private var passiveAccess: Bool?
+    func editAccess() throws -> (allowsEditing: Bool, calculation: PDFFormCalculation?) {
+        try Task.checkCancellation()
+        guard !isEncrypted else { return (false, nil) }
+        if let documentRef {
+            if passiveAccess == nil { passiveAccess = try documentRef.passiveEditing() }
+            if let passiveAccess { return (passiveAccess, nil) }
+        }
+        let result = try PDFCatalogInspection(require(document))
+        return (result.allowsEditing, result.calculation)
+    }
+
     public func geometry(_ number: Int) throws -> PageGeometry {
         if let documentRef { return try PageGeometry(require(documentRef.page(at: number), "page index")) }
         return try PageGeometry(source(number))
@@ -140,10 +178,11 @@ public final class PDFReadingSnapshot {
         guard allowsCopying else { throw PDFUnsupported("copy denied") }
         if let page = recent.first(where: { $0.number == number && $0.displayWidth == displayWidth }) { return page }
         let page = try source(number)
-        let geometry = try PageGeometry(page)
+        let geometry = try geometry(number)
         let index = try autoreleasepool {
             let engine = try PageProgram.interpret(page, geometry, cache, nil, reading: true,
-                                                   displayZoom: displayWidth.map { $0 / geometry.size.width })
+                                                   displayZoom: displayWidth.map { $0 / geometry.size.width },
+                                                   nativePage: documentRef?.page(at: number))
             return try PDFReadingPage(
                 number: number, size: geometry.size, identity: identity,
                 records: engine.records, spans: engine.spans, order: structure?.order(page, engine),

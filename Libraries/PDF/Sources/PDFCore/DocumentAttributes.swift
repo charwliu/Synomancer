@@ -58,7 +58,7 @@ enum PDFInfo {
         return strings
     }
 
-    private static func date(_ text: String) -> Date? {
+    static func date(_ text: String) -> Date? {
         var input = text.hasPrefix("D:") ? text.dropFirst(2) : text[...]
         func digits(_ count: Int) -> Int? {
             let part = input.prefix(count)

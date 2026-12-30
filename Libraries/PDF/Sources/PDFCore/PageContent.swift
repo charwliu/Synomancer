@@ -1,0 +1,122 @@
+import Foundation
+import PDFObjectStore
+
+extension Data {
+    mutating func appendPageStream(_ part: Data) throws {
+        // Some older OCR overlays begin with an undelimited restore. Other
+        // producers intentionally split a single token across two streams.
+        if !isEmpty, part.starts(with: "Q\nq\nBT\n3 Tr\n/SynomancerOCR".utf8) { append(10) }
+        guard part.count <= (32 << 20) - count else { throw PDFUnsupported("content budget") }
+        append(part)
+    }
+}
+
+extension PDFObjectRef {
+    /// Internal only. Reading clients must enforce document permissions before
+    /// obtaining decoded page bytes.
+    func pageContent() throws -> Data {
+        guard let entry = value.dictionary?["Contents"] else { return Data() }
+        let contents = try store.resolve(entry)
+        if contents.raw == Data("null".utf8) { return Data() }
+        let parts = contents.array ?? [entry]
+        guard parts.count <= 4096 else { throw PDFUnsupported("stream count") }
+        var output = Data(), budget = 128 << 20
+        for part in parts {
+            try Task.checkCancellation()
+            let ref = try require(part.reference, "Contents")
+            let (payload, fields) = try store.streamPayload(ref, value: store.object(ref))
+            var bytes = payload
+            if let filter = try fields["Filter"].map(store.resolve), filter.raw != Data("null".utf8) {
+                let names = filter.array ?? [filter]
+                guard (1...16).contains(names.count) else { throw PDFUnsupported("content filters") }
+                var params = [PDFValue]()
+                if let options = try fields["DecodeParms"].map(store.resolve), options.raw != Data("null".utf8) {
+                    params = options.array ?? [options]
+                    guard params.count == names.count else { throw PDFUnsupported("content DecodeParms") }
+                }
+                for (i, key) in names.enumerated() {
+                    let name = try require(store.resolve(key).name, "content filter")
+                    var values = [String: Operand]()
+                    if !params.isEmpty {
+                        let item = try store.resolve(params[i])
+                        if item.raw != Data("null".utf8) {
+                            for (key, value) in try require(item.dictionary, "content parameters") {
+                                values[key] = .value(Double(try require(store.resolve(value).integer)))
+                            }
+                        }
+                    }
+                    let lzw = name == "LZWDecode" || name == "LZW"
+                    let change = lzw ? values.removeValue(forKey: "EarlyChange") : nil
+                    let predictor = try InlinePredictor(.properties(values))
+                    guard budget > 0 else { throw PDFUnsupported("content filter budget") }
+                    if lzw {
+                        let early = try change.map { try require(Int(exactly: $0.scalar())) } ?? 1
+                        bytes = try bytes.decodePageLZW(earlyChange: early, limit: min(budget, 32 << 20))
+                    } else {
+                        bytes = try bytes.withUnsafeBytes { raw in
+                            var lexer = Lexer(data: raw)
+                            let result = try lexer.filtered(name, limit: min(budget, 32 << 20), exact: false, allowEmpty: true)
+                            guard raw[lexer.i...].allSatisfy(lexer.space) else { throw PDFUnsupported("trailing content bytes") }
+                            return result
+                        }
+                    }
+                    budget -= bytes.count
+                    if predictor.kind != 1 {
+                        guard lzw || name == "FlateDecode" || name == "Fl" else { throw PDFUnsupported("content predictor") }
+                        try predictor.undo(&bytes)
+                    }
+                }
+            }
+            try output.appendPageStream(bytes)
+        }
+        return output
+    }
+}
+
+extension Data {
+    // PDF LZW packs codes most-significant bit first. Store the dictionary as
+    // spans in the output so a clear-table code never retains old buffers.
+    func decodePageLZW(earlyChange: Int, limit: Int) throws -> Data {
+        guard earlyChange == 0 || earlyChange == 1 else { throw PDFUnsupported("LZW EarlyChange") }
+        var result = Data()
+        var spans = Array(repeating: 0..<0, count: 4096)
+        var width = 9, next = 258, bit = 0
+        var previous: Range<Int>?
+        while bit + width <= count * 8 {
+            if bit.isMultiple(of: 4096) { try Task.checkCancellation() }
+            var code = 0
+            for _ in 0..<width {
+                code = code << 1 | Int((self[startIndex + bit / 8] >> (7 - bit % 8)) & 1)
+                bit += 1
+            }
+            if code == 257 { return result }
+            if code == 256 {
+                width = 9
+                next = 258
+                previous = nil
+                continue
+            }
+            let start = result.count
+            if code < 256 {
+                guard start < limit else { throw PDFUnsupported("LZW budget") }
+                result.append(UInt8(code))
+            } else {
+                let span: Range<Int>
+                if code < next { span = spans[code] }
+                else if code == next, let previous { span = previous }
+                else { throw PDFUnsupported("LZW code") }
+                guard span.count + (code == next ? 1 : 0) <= limit - start else { throw PDFUnsupported("LZW budget") }
+                let word = result.subdata(in: span)
+                result.append(word)
+                if code == next { result.append(word[0]) }
+            }
+            if let previous, next < 4096 {
+                spans[next] = previous.lowerBound..<(start + 1)
+                next += 1
+                if width < 12, next + earlyChange == 1 << width { width += 1 }
+            }
+            previous = start..<result.count
+        }
+        throw PDFUnsupported("missing LZW end code")
+    }
+}

@@ -1,0 +1,215 @@
+import CoreGraphics
+import Foundation
+import PDFObjectStore
+
+// The editing machinery still needs borrowed appearance resources. Both
+// sources use the same field inheritance, masking and choice validation.
+enum FieldNode {
+    case native(PDFObjectRef)
+    case borrowed(Dict)
+
+    func contains(_ key: String) -> Bool {
+        switch self {
+        case .native(let node): node.value.dictionary?[key] != nil
+        case .borrowed(let node): has(node, key)
+        }
+    }
+
+    func token(_ key: String) -> String? {
+        switch self {
+        case .native(let node): node[key]?.name
+        case .borrowed(let node): name(node, key)
+        }
+    }
+
+    func text(_ key: String, limit: Int = 1 << 20) -> String? {
+        switch self {
+        case .native(let node): node[key]?.text(limit: limit)
+        case .borrowed(let node): string(node, key, limit: limit)
+        }
+    }
+
+    func unsigned(_ key: String, limit: Int = 1_000_000) throws -> Int {
+        let value: Int
+        switch self {
+        case .native(let node): value = try require(node[key]?.integer, key)
+        case .borrowed(let node):
+            var bits = 0
+            guard CGPDFDictionaryGetInteger(node, key, &bits) else { throw PDFUnsupported(key) }
+            value = bits
+        }
+        guard (0...limit).contains(value) else { throw PDFUnsupported(key) }
+        return value
+    }
+
+    func array(_ key: String) -> FieldList? {
+        switch self {
+        case .native(let node):
+            guard let child = node[key], let count = child.value.array?.count else { return nil }
+            return .native(child, count)
+        case .borrowed(let node): return list(node, key).map(FieldList.borrowed)
+        }
+    }
+
+    var safeButton: Bool {
+        let action: PDFLinkAction?
+        switch self {
+        case .native(let node):
+            guard let entry = node["A"], entry.value.dictionary?["Next"] == nil else { return false }
+            action = PDFLinkAction.read(node, base: nil)
+        case .borrowed(let node):
+            guard let entry = dict(node, "A"), !has(entry, "Next") else { return false }
+            action = try? PDFLinkAction.read(node, base: nil)
+        }
+        return (try? action?.encodedAction()) != nil
+    }
+}
+
+enum FieldList {
+    case native(PDFObjectRef, Int)
+    case borrowed(List)
+
+    var count: Int {
+        switch self {
+        case .native(_, let count): count
+        case .borrowed(let items): CGPDFArrayGetCount(items)
+        }
+    }
+
+    func array(_ index: Int) -> Self? {
+        switch self {
+        case .native(let items, _):
+            guard let child = items[index], let count = child.value.array?.count else { return nil }
+            return .native(child, count)
+        case .borrowed(let items):
+            var pair: List?
+            guard CGPDFArrayGetArray(items, index, &pair), let pair else { return nil }
+            return .borrowed(pair)
+        }
+    }
+
+    func index(_ i: Int) -> Int? {
+        switch self {
+        case .native(let items, _): return items[i]?.integer
+        case .borrowed(let items):
+            var index = 0
+            return CGPDFArrayGetInteger(items, i, &index) ? index : nil
+        }
+    }
+
+    func text(_ i: Int, budget: inout Int) throws -> String {
+        let limit = min(budget, 8192)
+        switch self {
+        case .native(let items, _):
+            let data = try require(items[i]?.stringBytes(limit: limit * 4 + 2))
+            guard data.count <= limit else { throw PDFUnsupported("choice string") }
+            budget -= data.count
+            return try PageSpan.decodePDFString(data)
+        case .borrowed(let items):
+            var value: CGPDFStringRef?
+            guard CGPDFArrayGetString(items, i, &value), let value, CGPDFStringGetLength(value) <= limit,
+                  let decoded = CGPDFStringCopyTextString(value) else { throw PDFUnsupported("choice string") }
+            budget -= CGPDFStringGetLength(value)
+            return decoded as String
+        }
+    }
+}
+
+extension PDFObjectRef {
+    func text(limit: Int) -> String? {
+        guard let bytes = try? stringBytes(limit: limit * 4 + 2), bytes.count <= limit else { return nil }
+        return try? PageSpan.decodePDFString(bytes)
+    }
+
+    func field() throws -> PDFReadingField { try widgetInfo().field }
+
+    func widgetInfo() throws -> WidgetInfo {
+        var node = self
+        var chain = [FieldNode]()
+        var visited = Set<PDFObjectReference>()
+        while true {
+            guard let fields = node.value.dictionary, chain.count < 64,
+                  node.reference.map({ visited.insert($0).inserted }) ?? true else {
+                throw PDFUnsupported("field hierarchy")
+            }
+            chain.append(.native(node))
+            guard fields["Parent"] != nil else { break }
+            node = try require(node["Parent"], "field parent")
+        }
+        return try WidgetInfo(chain: chain)
+    }
+}
+
+extension PDFDocumentRef {
+    /// Inspect passive AcroForm trees without opening a rendering document.
+    /// Action chains and calculation plans need the full action validator.
+    func passiveEditing() throws -> Bool? {
+        var budget = 100_000, entries = 1_000_000
+        var visited = Set<PDFObjectReference>()
+        func valid(_ field: PDFObjectRef) throws -> Bool? {
+            if budget.isMultiple(of: 256) { try Task.checkCancellation() }
+            budget -= 1
+            guard budget >= 0, let keys = field.value.dictionary else { return false }
+            if keys["FT"] != nil {
+                guard let type = field["FT"]?.name, type != "Sig" else { return false }
+            }
+            if keys["V"] != nil {
+                guard let value = field["V"], value["Type"]?.name != "Sig",
+                      value.value.dictionary?["ByteRange"] == nil else { return false }
+            }
+            return keys["A"] == nil && keys["AA"] == nil ? true : nil
+        }
+        func walk(_ nodes: PDFObjectRef, depth: Int) throws -> Bool? {
+            guard depth < 64, let count = nodes.value.array?.count, count <= budget else { return false }
+            for i in 0..<count {
+                guard let field = nodes[i], field.reference.map({ visited.insert($0).inserted }) ?? true else { return false }
+                let check = try valid(field)
+                guard check == true else { return check }
+                if field.value.dictionary?["Kids"] != nil {
+                    guard let kids = field["Kids"] else { return false }
+                    let accepted = try walk(kids, depth: depth + 1)
+                    guard accepted == true else { return accepted }
+                }
+            }
+            return true
+        }
+        guard let keys = catalog.value.dictionary, keys["Perms"] == nil else { return false }
+        if keys["AA"] != nil || keys["OpenAction"] != nil { return nil }
+        if keys["Names"] != nil {
+            guard let names = catalog["Names"]?.value.dictionary, names["JavaScript"] == nil else { return false }
+        }
+        if keys["AcroForm"] != nil {
+            guard let form = catalog["AcroForm"], let fields = form.value.dictionary,
+                  fields["XFA"] == nil, fields["SigFlags"] == nil || form["SigFlags"]?.integer == 0 else { return false }
+            if fields["CO"] != nil { return nil }
+            if fields["Fields"] != nil {
+                guard let roots = form["Fields"] else { return false }
+                let accepted = try walk(roots, depth: 0)
+                guard accepted == true else { return accepted }
+            }
+        }
+        for number in 1...numberOfPages {
+            try Task.checkCancellation()
+            guard let page = page(at: number)?.dictionary, let fields = page.value.dictionary else { return false }
+            if fields["AA"] != nil { return nil }
+            guard fields["Annots"] != nil else { continue }
+            guard let items = page["Annots"], let count = items.value.array?.count, count <= entries else { return false }
+            entries -= count
+            for i in 0..<count {
+                if i.isMultiple(of: 256) { try Task.checkCancellation() }
+                guard var field = items[i], let kind = field["Subtype"]?.name else { return false }
+                guard kind == "Widget" else { continue }
+                var chain = Set<PDFObjectReference>()
+                for level in 0..<64 {
+                    guard field.reference.map({ chain.insert($0).inserted }) ?? true else { return false }
+                    let check = try valid(field)
+                    guard check == true else { return check }
+                    if field.value.dictionary?["Parent"] == nil { break }
+                    guard level < 63, let parent = field["Parent"] else { return false }
+                    field = parent
+                }
+            }
+        }
+        return true
+    }
+}

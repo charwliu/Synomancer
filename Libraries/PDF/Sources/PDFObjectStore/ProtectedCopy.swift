@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 extension PDFProtection {
-    package enum Mode { case certificate, packedPassword, authenticatedPassword, embeddedPassword, embeddedCertificate }
+    package enum Mode { case certificate, standardPassword, packedPassword, authenticatedPassword, embeddedPassword, embeddedCertificate }
 
     package static func specialMode(_ data: Data) -> Mode? {
         // CGPDF can report Adobe.PubSec as unencrypted. Use the effective
@@ -39,6 +39,7 @@ extension PDFProtection {
                 return .packedPassword
             }
         }
+        if fields["Filter"]?.name == "Standard" { return .standardPassword }
         return certificate ? .certificate : nil
     }
 
@@ -66,12 +67,16 @@ extension PDFProtection {
         }
         let copy = ProtectedCopy(store: store, protection: self)
         let clear = try copy.write()
-        _ = try PDFObjectStore(clear)
+        let clearIndex = try PDFObjectStore(clear)
         if readOnly {
             // Bind all page, copy and print APIs to the recipient's permissions.
             // Keep the original ciphertext as the sole exportable revision.
             let view = try Self(userBytes: Data(), ownerBytes: Self.random(32), permissions: (permissions & ~3) | 4096)
-            return (self, try view.seal(clear))
+            // This is a transient rendering of the same revision. Host print
+            // permissions are matched against both identifiers, not just ID[0].
+            let ids = store.trailer["ID"]?.array
+            let revision = ids?.count == 2 ? try? ids?[1].stringBytes() : nil
+            return (self, try ProtectedCopy(store: clearIndex, protection: view).write(revision: revision))
         }
         if let recipient, recipient.legacy {
             return (try Self(recipient: recipient.upgraded()), clear)
@@ -87,10 +92,13 @@ extension PDFProtection {
         try ProtectedCopy(store: PDFObjectStore(data), protection: self).write()
     }
 
-    package static func openForEditing(_ data: Data, ownerPassword: PDFCredential) throws -> (PDFProtection, Data) {
-        let index = try PDFObjectStore.authenticatedIndex(data, credential: ownerPassword)
+    package static func session(for index: PDFObjectStore) throws -> (PDFProtection, Data) {
         guard let handler = index.opening?.output else { throw PDFObjectError.protectedDocument }
         return try handler.session(index)
+    }
+
+    package static func openForEditing(_ data: Data, ownerPassword: PDFCredential) throws -> (PDFProtection, Data) {
+        try session(for: PDFObjectStore.authenticatedIndex(data, credential: ownerPassword))
     }
 }
 
@@ -198,7 +206,7 @@ private final class ProtectedCopy {
         guard out.count <= 1 << 30 else { throw PDFObjectError.limit }
     }
 
-    func write() throws -> Data {
+    func write(revision: Data? = nil) throws -> Data {
         guard let root = store.catalogReference else { throw PDFObjectError.invalid }
         var trailer = ["Root": Data("\(try reference(root)) 0 R".utf8)]
         if let info = store.trailer["Info"]?.reference {
@@ -300,7 +308,7 @@ private final class ProtectedCopy {
         var id = Data([91])
         let original = try store.trailer["ID"]?.array?.first?.stringBytes()
         id.appendHexString(try original ?? PDFProtection.random(16))
-        id.appendHexString(try PDFProtection.random(16))
+        id.appendHexString(try revision ?? PDFProtection.random(16))
         id.append(93)
         trailer["ID"] = id
         let start = output.count, size = offsets.count + 1

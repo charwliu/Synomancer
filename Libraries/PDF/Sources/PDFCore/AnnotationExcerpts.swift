@@ -129,6 +129,12 @@ func markupQuads(_ item: Dict, geometry: PageGeometry) -> [PDFMarkupQuad] {
     let count = CGPDFArrayGetCount(points)
     guard count > 0, count <= 65536, count.isMultiple(of: 8),
           let values = try? numbers(points, count) else { return [] }
+    return markupQuads(values, geometry: geometry)
+}
+
+func markupQuads(_ values: [Double], geometry: PageGeometry) -> [PDFMarkupQuad] {
+    let count = values.count
+    guard count.isMultiple(of: 8) else { return [] }
     func point(_ i: Int) throws -> Point2D {
         try GraphicsCG.point(CGPoint(x: values[i], y: values[i + 1]).applying(geometry.userToPage))
     }

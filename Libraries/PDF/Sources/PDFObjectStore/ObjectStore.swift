@@ -44,6 +44,7 @@ package final class PDFObjectStore {
     // Set only after the trailer and owner credential have been verified.
     // XRef streams are always clear, even in an encrypted document.
     private(set) var opening: PDFOpening?
+    package var authenticatedProtection: PDFProtection? { opening?.output }
 
     func encryptionFields() throws -> PDFDictionary {
         guard let encryption = trailer["Encrypt"], groups.isEmpty,
@@ -153,11 +154,16 @@ package final class PDFObjectStore {
         return try opening.decrypt(bytes, at: owner, method: opening.filters.strings)
     }
 
-    package func metadata(_ ref: PDFObjectReference, value: PDFValue) throws -> (Data, Bool) {
+    package func streamPayload(_ ref: PDFObjectReference, value: PDFValue) throws -> (Data, PDFDictionary) {
         guard var fields = value.dictionary, var bytes = try encodedStream(ref, value: value) else {
             throw PDFObjectError.invalid
         }
         if opening != nil { bytes = try openStream(bytes, at: ref, fields: &fields) }
+        return (bytes, fields)
+    }
+
+    package func metadata(_ ref: PDFObjectReference, value: PDFValue) throws -> (Data, Bool) {
+        let (bytes, fields) = try streamPayload(ref, value: value)
         guard let filter = fields["Filter"] else { return (bytes, false) }
         let decoded = try resolve(filter)
         let single = decoded.array?.count == 1 ? decoded.array?.first : decoded

@@ -12,7 +12,9 @@
 
 **引用类型例外**　`PDFDocument.documentRef` 和 `PDFPage.pageRef` 分别返回可选的 `PDFDocumentRef` 和 `PDFPageRef`。显式使用 CGPDF 类型的代码需要迁移。文档的 `page(at:)` 从 0 开始，底层引用的 `page(at:)` 和 `pageNumber` 从 1 开始。编辑后，已持有的引用仍指向原修订。通过 `PDFObjectRef` 的键和下标读取目录、页面字典、数组和标量。
 
-普通文档从 PDFObjectStore 读取页树、继承页框与旋转、页码标签、元数据、书签和命名目的地。内容流解释、部分加密和兼容读取、表单与批注检查、打印仍使用 Core Graphics。需要系统句柄的内部调用方通过 `PDFRendering` SPI 访问 `renderingDocument` 和 `renderingPage`。仅兼容路径能打开时，自研引用可能为空。
+普通文档从 PDFObjectStore 读取页树、继承页框与旋转、页码标签、元数据、书签和命名目的地。页面内容数组通过对象索引按原序拼接，允许指令跨流拆分。先处理加密过滤器，再按声明顺序处理 Flate、LZW、ASCIIHex、ASCII85、RunLength 和预测器。标准密码认证、权限、普通 AcroForm 字段继承及选项、批注元数据、链接与常用阅读批注从同一修订读取。未打开渲染资源时无需创建系统文档。签名、循环字段和无效父节点不能授予编辑权限。公开打印掩码遵循 PDFKit，实际高分辨率输出仍核对原修订和权限位。
+
+存量 CGPDF 页面入口、字体和嵌套资源、特殊加密兼容读取、含计算或动作的表单检查、批注外观和打印仍有 Core Graphics 调用。需要系统句柄的内部调用方通过 `PDFRendering` SPI 访问 `renderingDocument` 和 `renderingPage`。仅兼容路径能打开时，自研引用可能为空。
 
 本目标不要求替换或卸载系统框架、同名模块、二进制或 Objective-C 运行时兼容，也不要求重写 CGPDF、移除全部旧宿主代码或复刻阅读器交互。下文 P0 至 P4 和冻结接口记录原引擎演进方案，保留其历史含义。当前工作按本节排序。绘制质量、内存和宿主迁移分开跟踪。
 

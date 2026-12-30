@@ -53,6 +53,16 @@ public struct PDFAccessPermissions: RawRepresentable, Hashable, Sendable {
 
     static let unrestricted = Self(0xff)
     static let locked = Self(0)
+    init(protection: PDFProtection) {
+        guard protection.readOnly else { self = .unrestricted; return }
+        let flags = protection.permissions
+        // PDFKit exposes both print capabilities when bit 3 is set. The
+        // print pipeline checks bit 12 separately before allowing 300 dpi.
+        let grants: [Int32] = [4, 4, 8, 1024, 16, 512, 32, 256]
+        self.init(grants.enumerated().reduce(UInt(0)) { mask, entry in
+            flags & entry.element == entry.element ? mask | (1 << entry.offset) : mask
+        })
+    }
     init(document: CGPDFDocument) {
         self.init(document.isUnlocked ? UInt(document.accessPermissions.rawValue & 0xff) : 0)
     }
@@ -263,7 +273,7 @@ public final class PDFDocument: NSObject, NSCopying {
     @discardableResult
     public func resetForm(_ action: PDFActionResetForm) throws -> IndexSet {
         guard permissionsStatus == .owner, accessPermissions.includes(.allowsFormFieldEntry), let reader,
-              try PDFCatalogInspection(require(reader.document)).allowsEditing else { throw PDFReadOnly() }
+              try reader.editAccess().allowsEditing else { throw PDFReadOnly() }
         let reset = try FormReset(action, document: require(reader.document), live: livePages)
         try Task.checkCancellation()
         if !reset.edits.isEmpty {
@@ -276,7 +286,7 @@ public final class PDFDocument: NSObject, NSCopying {
 
     func updateWidget(_ edit: PDFEdit) throws {
         guard permissionsStatus == .owner, accessPermissions.includes(.allowsFormFieldEntry), let reader else { throw PDFReadOnly() }
-        let inspection = try PDFCatalogInspection(require(reader.document))
+        let inspection = try reader.editAccess()
         guard inspection.allowsEditing || inspection.calculation != nil else { throw PDFReadOnly() }
         let bytes = try PDFEditingDocument.applying([edit], to: geometryBase ?? source,
                                                      calculation: inspection.calculation)
@@ -306,8 +316,8 @@ public final class PDFDocument: NSObject, NSCopying {
         if let reader {
             // Reuse immutable page bytes, with independent reader caches.
             // This also preserves an unlocked session without retaining a password.
-            if let ref = reader.documentRef, !reader.isEncrypted {
-                result.reader = PDFReadingSnapshot(reference: ref)
+            if let ref = reader.documentRef, !reader.isEncrypted || ref.catalog.store.authenticatedProtection != nil {
+                result.reader = PDFReadingSnapshot(reference: ref, preparedSource: reader.preparedSource)
             } else if let native = reader.document {
                 result.reference = native
                 result.reader = PDFReadingSnapshot(document: native, reference: reader.documentRef)
@@ -349,12 +359,10 @@ public final class PDFDocument: NSObject, NSCopying {
         if let mode = PDFProtection.specialMode(bytes) {
             source = bytes
             securityMode = mode
-            if mode == .packedPassword {
-                // Standard security may grant automatic user access.
-                if let (access, working) = try? PDFProtection.openForEditing(bytes, ownerPassword: PDFCredential("")),
-                   access.readOnly, let snapshot = try? PDFReadingSnapshot(data: working) {
-                    reader = snapshot
-                    reference = snapshot.document
+            if mode == .packedPassword || mode == .standardPassword {
+                if let ref = try? PDFDocumentRef(protected: bytes, password: ""),
+                   ref.catalog.store.authenticatedProtection?.readOnly == true {
+                    reader = PDFReadingSnapshot(reference: ref, preparedSource: mode == .standardPassword)
                 }
             } else if mode == .embeddedCertificate || mode == .embeddedPassword {
                 guard let preview = try? PDFProtection.preview(bytes),
@@ -379,7 +387,7 @@ public final class PDFDocument: NSObject, NSCopying {
     private var version: (Int, Int) {
         // The locked document has no native reference and the restricted
         // reading copy has its own header. Report the original file version.
-        if securityMode == .packedPassword, protection == nil, source.count >= 8,
+        if securityMode == .packedPassword || securityMode == .standardPassword, protection == nil, source.count >= 8,
            source[6] == UInt8(ascii: "."), (48...57).contains(source[5]), (48...57).contains(source[7]) {
             return (Int(source[5]) - 48, Int(source[7]) - 48)
         }
@@ -413,7 +421,7 @@ public final class PDFDocument: NSObject, NSCopying {
     public var allowsFormFieldEntry: Bool {
         if empty { return true }
         guard permissionsStatus == .owner, accessPermissions.includes(.allowsFormFieldEntry), let reader,
-              let inspection = try? PDFCatalogInspection(require(reader.document)) else { return false }
+              let inspection = try? reader.editAccess() else { return false }
         return inspection.allowsEditing || inspection.calculation != nil
     }
     public var allowsCopying: Bool { empty || reader?.allowsCopying == true }
@@ -421,7 +429,7 @@ public final class PDFDocument: NSObject, NSCopying {
     public var allowsDocumentChanges: Bool {
         if empty { return true }
         guard permissionsStatus == .owner, accessPermissions.includes(.allowsDocumentChanges), let reader else { return false }
-        return (try? PDFCatalogInspection(require(reader.document)).allowsEditing) == true
+        return (try? reader.editAccess().allowsEditing) == true
     }
 
     @discardableResult public func unlock(withIdentity identity: SecIdentity) -> Bool {
@@ -472,7 +480,7 @@ public final class PDFDocument: NSObject, NSCopying {
         }
         authenticatedAttachments = security.attachmentsOnly
         reader = snapshot
-        reference = snapshot.document
+        reference = nil
         for (page, ref) in bindings {
             page.ref = ref
             page.reader = snapshot
@@ -484,9 +492,25 @@ public final class PDFDocument: NSObject, NSCopying {
 
     @discardableResult public func unlock(withPassword password: String) -> Bool {
         guard isEncrypted, protection == nil else { return !isLocked }
-        if let securityMode {
-            guard securityMode == .embeddedPassword || securityMode == .authenticatedPassword || securityMode == .packedPassword,
-                  !password.utf8.contains(0),
+        guard !password.utf8.contains(0) else { return false }
+        if securityMode == .standardPassword || securityMode == .packedPassword {
+            do {
+                let ref = try PDFDocumentRef(protected: source, password: password)
+                let store = ref.catalog.store
+                if store.authenticatedProtection?.readOnly == true {
+                    if isLocked {
+                        reader = PDFReadingSnapshot(reference: ref)
+                        notifyUnlocked()
+                    }
+                    return true
+                }
+                if let session = try? PDFProtection.session(for: store) { return install(session) }
+                guard securityMode == .standardPassword else { return false }
+            } catch PDFObjectError.unsupported where securityMode == .standardPassword {
+                // Unsupported encryption filters retain read-only system compatibility.
+            } catch { return false }
+        } else if let securityMode {
+            guard securityMode == .embeddedPassword || securityMode == .authenticatedPassword,
                   let session = try? PDFProtection.openForEditing(source, ownerPassword: PDFCredential(password))
             else { return false }
             return install(session)

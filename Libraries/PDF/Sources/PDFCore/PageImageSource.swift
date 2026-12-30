@@ -8,7 +8,7 @@ import zlib
 @_spi(PDFRendering) public final class PageImageSource {
     private let document: CGPDFDocument
     private let data: Data
-    private var index: PDFObjectStore?
+    private var index: PDFDocumentRef?
     private var unsupported = false
 
     public init(document: CGPDFDocument, data: Data) {
@@ -16,19 +16,26 @@ import zlib
         self.data = data
     }
 
-    private func objects() throws -> PDFObjectStore? {
+    private func objects() throws -> PDFDocumentRef? {
         if let index { return index }
         guard !unsupported else { return nil }
         // An interrupted first thumbnail must not disable direct decoding
         // for the rest of the document's lifetime.
         do {
-            let store = try PDFObjectStore(data)
+            let store = try PDFDocumentRef(data: data)
             index = store
             return store
-        } catch is PDFObjectError {
+        } catch is CancellationError { throw CancellationError() } catch {
             unsupported = true
             return nil
         }
+    }
+
+    func content(_ page: CGPDFPage) throws -> Data? {
+        guard page.document === document, !document.isEncrypted,
+              let store = try objects(), store.numberOfPages == document.numberOfPages,
+              let ref = store.page(at: page.pageNumber) else { return nil }
+        return try ref.dictionary.pageContent()
     }
 
     // Restrict direct access to unambiguous page-local resources. Nested Forms,
@@ -38,11 +45,10 @@ import zlib
         guard page.document === document, !document.isEncrypted,
               name(info, "Filter") == "FlateDecode", !has(info, "F"),
               CGPDFDictionaryGetInteger(info, "Length", &length), length > 0,
-              let objects = try objects(), objects.pages.count == document.numberOfPages,
-              (1...objects.pages.count).contains(page.pageNumber),
-              let resources = try objects.object(objects.pages[page.pageNumber - 1]).dictionary?["Resources"],
-              let table = try objects.dictionary(resources)["XObject"],
-              let ref = try objects.dictionary(table)[key]?.reference else { return nil }
+              let source = try objects(), source.numberOfPages == document.numberOfPages,
+              let pageFields = source.page(at: page.pageNumber)?.dictionary,
+              let ref = pageFields["Resources"]?["XObject"]?[key]?.reference else { return nil }
+        let objects = pageFields.store
         let value = try objects.object(ref)
         guard let fields = value.dictionary, fields["Subtype"]?.name == "Image",
               fields["Width"]?.integer == width, fields["Height"]?.integer == height,

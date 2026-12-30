@@ -108,8 +108,8 @@ extension PDFObjectRef {
     }
 }
 
-private extension PDFDocumentRef {
-    func destinationNames() -> [Data: PDFObjectRef] {
+extension PDFDocumentRef {
+    private func destinationNames() -> [Data: PDFObjectRef] {
         guard let tree = catalog["Names"]?["Dests"] else { return [:] }
         var nodes = [tree], seen = Set<PDFObjectReference>()
         var names = [Data: PDFObjectRef]()

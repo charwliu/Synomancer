@@ -548,26 +548,26 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     private var originalAuthor: String?
     private var originalDate: Date?
 
-    fileprivate func loadMetadata(_ item: Dict) throws {
-        originalFlags = try has(item, "F") ? integer(item, "F") : 0
+    fileprivate func loadMetadata(_ item: FieldNode) throws {
+        originalFlags = try item.contains("F") ? item.unsigned("F") : 0
         annotationFlags = originalFlags
-        if type == "Widget" || type == "Link", let mode = PDFCore.name(item, "H") {
+        if type == "Widget" || type == "Link", let mode = item.token("H") {
             highlightingMode = "/" + mode
             originalHighlightingMode = highlightingMode
         }
-        annotationName = PDFCore.string(item, "NM")
+        annotationName = item.text("NM")
         originalName = annotationName
         if type == "Stamp" || type == "Ink" {
             for key in ["SynoSignType", "SignType", "ReaddleSignType", "SynomancerSignature"] {
-                if let value = try? integer(item, key) { legacyKeys[key] = String(value) }
+                if let value = try? item.unsigned(key) { legacyKeys[key] = String(value) }
             }
-            legacyKeys["ReaddleStampText"] = PDFCore.string(item, "ReaddleStampText")
+            legacyKeys["ReaddleStampText"] = item.text("ReaddleStampText")
             originalKeys = legacyKeys
         }
-        userName = PDFCore.string(item, "T")
-        var value: CGPDFStringRef?
-        if CGPDFDictionaryGetString(item, "M", &value), let value, CGPDFStringGetLength(value) <= 128 {
-            modificationDate = CGPDFStringCopyDate(value) as Date?
+        userName = item.text("T")
+        switch item {
+        case .native(let record): modificationDate = record.date("M")
+        case .borrowed(let record): modificationDate = annotationDate(record, "M")
         }
         originalAuthor = userName
         originalDate = modificationDate
@@ -1428,7 +1428,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
             originalInterior = nil
             layerVisible = true
             if type == "Widget", item.original != nil {
-                draft = WidgetDraft(copying: item, choice: item.widget { info, _ in info.field.choice } ?? nil)
+                draft = WidgetDraft(copying: item, choice: item.widget { info in info.field.choice } ?? nil)
             }
         }
     }
@@ -1652,7 +1652,17 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
 extension PDFAnnotation {
     // Resolve using the original annotation index. Ordinary annotation edits
     // remain pending until serialization and cannot shift this index.
-    private func widget<T>(_ body: (WidgetInfo, Dict) -> T) -> T? {
+    private func widget<T>(_ body: (WidgetInfo) -> T) -> T? {
+        guard type == "Widget", let page = attachedPage, let original else { return nil }
+        if let source = page.pageRef {
+            guard let record = source.dictionary["Annots"]?[original.index],
+                  let info = try? record.widgetInfo() else { return nil }
+            return body(info)
+        }
+        return resourceWidget { info, _ in body(info) }
+    }
+
+    private func resourceWidget<T>(_ body: (WidgetInfo, Dict) -> T) -> T? {
         guard type == "Widget", let page = attachedPage, let original else { return nil }
         guard let doc = page.reader.document else { return nil }
         defer { withExtendedLifetime(doc) {} }
@@ -1683,7 +1693,7 @@ extension PDFAnnotation {
     public var widgetFieldType: PDFAnnotationWidgetSubtype {
         get {
             if isNewWidget { return draft.type }
-            return widget { info, _ in PDFAnnotationWidgetSubtype(rawValue: "/" + info.field.type) } ?? .init(rawValue: "")
+            return widget { info in PDFAnnotationWidgetSubtype(rawValue: "/" + info.field.type) } ?? .init(rawValue: "")
         }
         set {
             guard isNewWidget, draft.type != newValue else { return }
@@ -1696,19 +1706,19 @@ extension PDFAnnotation {
     public var fieldName: String? {
         get {
             if isNewWidget { return draft.name }
-            return widget { info, _ in info.field.name }
+            return widget { info in info.field.name }
         }
         set { if isNewWidget { draft.name = newValue } }
     }
     public var isActivatableTextField: Bool {
         type == "Widget" && widgetFieldType == .text && visibleForDrawing && !isReadOnly
     }
-    public var isPasswordField: Bool { isNewWidget ? draft.password : widget { info, _ in info.field.password } ?? false }
+    public var isPasswordField: Bool { isNewWidget ? draft.password : widget { info in info.field.password } ?? false }
     public var isReadOnly: Bool {
         get {
             if isNewWidget { return draft.readOnly }
             if sessionReadOnly { return true }
-            return widget { info, _ in info.flags & 1 != 0 } ?? false
+            return widget { info in info.flags & 1 != 0 } ?? false
         }
         set {
             if isNewWidget { draft.readOnly = newValue }
@@ -1718,19 +1728,19 @@ extension PDFAnnotation {
     public var isMultiline: Bool {
         get {
             if isNewWidget { return draft.multiline }
-            return widget { info, _ in info.flags & 4096 != 0 } ?? false
+            return widget { info in info.flags & 4096 != 0 } ?? false
         }
         set { if isNewWidget { draft.multiline = newValue } }
     }
     public var hasComb: Bool {
         get {
             if isNewWidget { return draft.comb }
-            return editedComb ?? widget { info, _ in info.flags & 16_777_216 != 0 } ?? false
+            return editedComb ?? widget { info in info.flags & 16_777_216 != 0 } ?? false
         }
         set {
             if isNewWidget { draft.comb = newValue }
             else if widgetFieldType == .text, !isReadOnly, !isPasswordField,
-                    let old = widget({ info, _ in info.flags & 16_777_216 != 0 }) {
+                    let old = widget({ info in info.flags & 16_777_216 != 0 }) {
                 editedComb = old == newValue ? nil : newValue
             }
         }
@@ -1738,48 +1748,42 @@ extension PDFAnnotation {
     public var maximumLength: Int {
         get {
             if isNewWidget { return draft.limit }
-            return widget { info, _ in
-                guard let owner = info.source("MaxLen", defaults: nil) else { return 0 }
-                return (try? integer(owner, "MaxLen")) ?? 0
-            } ?? 0
+            return widget { $0.maximumLength } ?? 0
         }
         set { if isNewWidget { draft.limit = newValue } }
     }
     public var isListChoice: Bool {
         get {
             if isNewWidget { return draft.list }
-            return widget { info, _ in info.field.choice?.isCombo == false } ?? false
+            return widget { info in info.field.choice?.isCombo == false } ?? false
         }
         set { if isNewWidget { draft.list = newValue } }
     }
     public var choices: [String]? {
         get {
             if isNewWidget { return draft.choices }
-            return widget { info, _ in info.field.choice?.options.map(\.label) } ?? nil
+            return widget { info in info.field.choice?.options.map(\.label) } ?? nil
         }
         set { if isNewWidget { draft.choices = newValue } }
     }
     public var values: [String]? {
         get {
             if isNewWidget { return draft.values }
-            return widget { info, _ in info.field.choice?.options.filter(\.explicitExport).map(\.value) } ?? nil
+            return widget { info in info.field.choice?.options.filter(\.explicitExport).map(\.value) } ?? nil
         }
         set { if isNewWidget { draft.values = newValue } }
     }
     public var widgetDefaultStringValue: String? {
         get {
             if isNewWidget { return draft.defaultValue }
-            return widget { info, _ -> String? in
-                guard !info.field.password, let d = info.source("DV", defaults: nil) else { return nil }
-                return string(d, "DV") ?? PDFCore.name(d, "DV")
-            } ?? nil
+            return widget { $0.defaultString } ?? nil
         }
         set { if isNewWidget { draft.defaultValue = newValue } }
     }
     public var widgetControlType: PDFWidgetControlType {
         get {
             if isNewWidget { return draft.control }
-            return widget { info, _ in
+            return widget { info in
                 if info.field.isRadioButton { return PDFWidgetControlType.radioButtonControl }
                 if info.field.isCheckbox { return .checkBoxControl }
                 return info.field.type == "Btn" ? .pushButtonControl : .unknownControl
@@ -1790,21 +1794,21 @@ extension PDFAnnotation {
     public var allowsToggleToOff: Bool {
         get {
             if isNewWidget { return draft.toggle }
-            return widget { info, _ in info.field.allowsDeselect } ?? false
+            return widget { info in info.field.allowsDeselect } ?? false
         }
         set { if isNewWidget { draft.toggle = newValue } }
     }
     public var radiosInUnison: Bool {
         get {
             if isNewWidget { return draft.unison }
-            return widget { info, _ in info.flags & 33554432 != 0 } ?? false
+            return widget { info in info.flags & 33554432 != 0 } ?? false
         }
         set { if isNewWidget { draft.unison = newValue } }
     }
     public var buttonWidgetStateString: String {
         get {
             if isNewWidget { return draft.on }
-            return widget { _, item in
+            return resourceWidget { _, item in
                 guard let ap = dict(item, "AP"), let states = dict(ap, "N") else { return "Yes" }
                 var on = "Yes"
                 CGPDFDictionaryApplyBlock(states, { key, _, _ in
@@ -1820,7 +1824,7 @@ extension PDFAnnotation {
     public var buttonWidgetState: PDFWidgetCellState {
         get {
             if isNewWidget { return draft.state }
-            return widget { info, _ in
+            return widget { info in
                 guard info.field.isCheckbox || info.field.isRadioButton else { return PDFWidgetCellState.mixedState }
                 return info.field.isSelected ? .onState : .offState
             } ?? .mixedState
@@ -1836,14 +1840,14 @@ extension PDFAnnotation {
     public var widgetStringValue: String? {
         get {
             if isNewWidget { return draft.value }
-            return widget { info, _ -> String? in
+            return widget { info -> String? in
                 if let choice = info.field.choice { return choice.labels.count == 1 ? choice.labels.first : "" }
                 return info.field.value
             } ?? nil
         }
         set {
             if isNewWidget { draft.value = newValue; return }
-            guard !sessionReadOnly, let page = attachedPage, let index = original?.index, let field = widget({ info, _ in info.field }) else { return }
+            guard !sessionReadOnly, let page = attachedPage, let index = original?.index, let field = widget({ info in info.field }) else { return }
             let value = newValue ?? ""
             let action: PDFPageEdit
             if let choice = field.choice {
@@ -1909,12 +1913,17 @@ extension PDFPage {
     }
 
     private func loadAnnotations() throws -> [PDFAnnotation] {
+        let native = pageRef?.dictionary
+        if let native, native.value.dictionary?["Annots"] == nil { return [] }
+        let records = native?["Annots"]
         guard let pageRef = renderingPage, let dictionary = pageRef.dictionary, let entries = list(dictionary, "Annots") else { return [] }
         let snapshot = reader
         let layers = PageLayers(pageRef)
         let count = CGPDFArrayGetCount(entries)
+        guard records == nil || records?.count == count else { throw PDFUnsupported("annotation index mismatch") }
         guard count <= 4096 else { throw PDFUnsupported("annotation count") }
         var result = [PDFAnnotation]()
+        var destinations: [Data: PDFObjectRef]?
         var panels = [Dict: PDFAnnotation]()
         var owners = [(PDFAnnotation, Dict, Dict)]()
         for i in 0..<count {
@@ -1922,9 +1931,11 @@ extension PDFPage {
             guard CGPDFArrayGetDictionary(entries, i, &item), let item, let kind = name(item, "Subtype") else {
                 throw PDFUnsupported("annotation dictionary")
             }
-            let r = try numbers(list(item, "Rect"), 4)
+            let record = records?[i]
+            guard record == nil || record?["Subtype"]?.name == kind else { throw PDFUnsupported("annotation subtype mismatch") }
+            let r = try record?.coordinates("Rect", count: 4) ?? numbers(list(item, "Rect"), 4)
             let box = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1]).standardized
-            let field = kind == "Widget" && document?.usesAnnotationFactory == true ? try? WidgetInfo(item).field.type : nil
+            let field = kind == "Widget" && document?.usesAnnotationFactory == true ? try? (record?.field() ?? WidgetInfo(item).field).type : nil
             let annotationClass = document?.annotationClass(for: kind, field: field) ?? PDFAnnotation.self
             let mark = annotationClass.init(bounds: box, forType: .init(rawValue: kind), withProperties: nil)
             guard snapshot === reader, self.renderingPage === pageRef, mark.attachedPage == nil else {
@@ -2024,8 +2035,9 @@ extension PDFPage {
                     mark.originalPen = mark.storedPen
                 } catch is PDFUnsupported { mark.supportsRedraw = false }
             }
-            mark.contents = PDFCore.string(item, "Contents")
-            try mark.loadMetadata(item)
+            let metadata = record.map(FieldNode.native) ?? .borrowed(item)
+            mark.contents = metadata.text("Contents")
+            try mark.loadMetadata(metadata)
             mark.layerVisible = (try? layers.allows(item)) ?? false
             if mark.isShape {
                 do {
@@ -2045,7 +2057,7 @@ extension PDFPage {
                 if kind == "Link" { CGPDFDictionaryGetNumber(item, "CA", &alpha) }
                 mark.color = PDFAnnotationColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: alpha)
             }
-            mark.defaultStyle = PDFCore.string(item, "DS", limit: 8192)
+            mark.defaultStyle = metadata.text("DS", limit: 8192)
             mark.originalDefaultStyle = mark.defaultStyle
             if kind == "FreeText", let (frame, style, _) = try? StyledText.read(item) {
                 mark.bounds = frame
@@ -2060,9 +2072,15 @@ extension PDFPage {
             let buttonAction = kind == "Widget" && dict(item, "A").flatMap { name($0, "S") }
                 .map { ["ResetForm", "GoToR"].contains($0) } == true
             if kind == "Link" || buttonAction, let document {
-                try mark.navigation.load(reader.target(item), from: item, in: document)
+                if let record, let source = reader.documentRef {
+                    try mark.navigation.load(source.target(record, names: &destinations),
+                        named: PDFActionNamedName.read(record),
+                        extra: PDFLinkAction.read(record, base: document.documentURL), in: document)
+                } else {
+                    try mark.navigation.load(reader.target(item), from: item, in: document)
+                }
             }
-            mark.defaultAppearance = PDFCore.string(item, "DA", limit: 4096)
+            mark.defaultAppearance = metadata.text("DA", limit: 4096)
             mark.original = (i, kind, box, mark.contents, mark.color)
             if mark.opaqueStamp { mark.stampOrigin = (box, mark.color) }
             if kind == "Widget" {

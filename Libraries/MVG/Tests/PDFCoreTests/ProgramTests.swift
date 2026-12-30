@@ -9227,6 +9227,80 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), reopened.copy.data)
     }
 
+    func testPageLZWDictionaryResetAndWidth() throws {
+        func encode(_ codes: [Int], change: Int) -> Data {
+            var data = Data(), value = 0, bits = 0, emitted = 0
+            for code in codes {
+                let width = emitted >= 255 - change ? 10 : 9
+                value = value << width | code
+                bits += width
+                if code == 256 { emitted = 0 } else { emitted += 1 }
+                while bits >= 8 {
+                    bits -= 8
+                    data.append(UInt8(truncatingIfNeeded: value >> bits))
+                    value &= (1 << bits) - 1
+                }
+            }
+            if bits > 0 { data.append(UInt8(value << (8 - bits))) }
+            return data
+        }
+        for change in 0...1 {
+            let bytes = encode([256] + Array(repeating: 65, count: 260) + [256, 66, 258, 257], change: change)
+            XCTAssertEqual(try bytes.decodePageLZW(earlyChange: change, limit: 263),
+                           Data(repeating: 65, count: 260) + Data("BBB".utf8))
+            XCTAssertThrowsError(try bytes.decodePageLZW(earlyChange: change, limit: 262))
+            XCTAssertThrowsError(try bytes.dropLast().decodePageLZW(earlyChange: change, limit: 263))
+        }
+    }
+
+    func testObjectStoreContentFiltersAndBoundaries() throws {
+        let split = try PDFReadingSnapshot(data: fixture("BT /G 1", continuation: "2 Tf ET"))
+        let page = try XCTUnwrap(split.documentRef?.page(at: 1))
+        XCTAssertEqual(try page.dictionary.pageContent(), Data("BT /G 12 Tf ET".utf8))
+        XCTAssertNil(split.rendered)
+        let native = try XCTUnwrap(PDFDocumentRef(data: fixture("BT /G 10 Tf 20 30 Td (Hi) Tj ET",
+                                                                baseFont: "Helvetica")).page(at: 1))
+        XCTAssertEqual(try PDFReadingPage.nativeText(on: native).text, "Hi")
+        XCTAssertEqual(try PageProgram(page: native, geometry: PageGeometry(native)).glyphs.count, 2)
+        func filtered(_ hex: String) throws -> Data {
+            let stream = "<< /Filter [/ASCIIHexDecode /RunLengthDecode] /Length \(hex.utf8.count) >>\nstream\n\(hex)\nendstream"
+            var data = fixture("", extraObjects: [stream])
+            let range = try XCTUnwrap(data.range(of: Data("/Contents 4 0 R ".utf8)))
+            data.replaceSubrange(range, with: "/Contents 10 0 R".utf8)
+            return try XCTUnwrap(PDFDocumentRef(data: data).page(at: 1)).dictionary.pageContent()
+        }
+        XCTAssertEqual(try filtered("0271205180>"), Data("q Q".utf8))
+        XCTAssertThrowsError(try filtered("02712051>"))
+    }
+
+    func testNativeFieldHierarchyAndAnnotationReading() throws {
+        let data = fixture("", rotation: 90, annotation: "/Annots [11 0 R 12 0 R 13 0 R 14 0 R]",
+            catalog: "/AcroForm << /Fields [10 0 R 12 0 R] >>", extraObjects: [
+                "<< /FT /Ch /T (group) /Opt [[(a)(Alpha)] [(b)(Beta)]] /V (b) /I [1] /Kids [11 0 R] >>",
+                "<< /Subtype /Widget /Parent 10 0 R /T (child) /Rect [18 20 38 30] >>",
+                "<< /Subtype /Widget /FT /Tx /Ff 8192 /V (private) /Contents (private) /Rect [10 20 30 30] >>",
+                "<< /Subtype /Text /NM (note) /T (Author) /Contents (hello) /Rect [12 20 35 30] /Popup 14 0 R >>",
+                "<< /Subtype /Popup /Parent 13 0 R /Open true /Rect [16 20 48 55] >>"])
+        let doc = try XCTUnwrap(PDFDocument(data: data))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        let marks = try XCTUnwrap(page.pageRef?.readAnnotations())
+        XCTAssertEqual(marks.map(\.id), [0, 1, 2])
+        XCTAssertEqual(marks[0].field?.name, "group.child")
+        XCTAssertEqual(marks[0].field?.choice?.labels, ["Beta"])
+        XCTAssertEqual(marks[0].bounds, CGRect(x: 10, y: 10, width: 10, height: 20))
+        XCTAssertNil(marks[1].field?.value)
+        XCTAssertNil(marks[1].contents)
+        XCTAssertEqual(marks[2].identifier, "note")
+        XCTAssertTrue(marks[2].popupIsOpen)
+        XCTAssertTrue(doc.allowsFormFieldEntry)
+        XCTAssertNil(page.reader.rendered)
+        let cyclic = fixture("", annotation: "/Annots [10 0 R]",
+            extraObjects: ["<< /Subtype /Widget /FT /Tx /Parent 10 0 R /Rect [10 20 30 30] >>"])
+        let malformed = try XCTUnwrap(PDFDocument(data: cyclic))
+        XCTAssertFalse(malformed.allowsFormFieldEntry)
+        XCTAssertThrowsError(try malformed.documentRef?.page(at: 1)?.readAnnotations())
+    }
+
     func testObjectStoreDocumentAndPageReferences() throws {
         var data = fixture("", second: "", branches: true,
                            catalog: "/PageLabels << /Kids [14 0 R] >>",
@@ -9784,6 +9858,11 @@ final class ProgramTests: XCTestCase {
             XCTAssertFalse(client.isLocked)
             XCTAssertFalse(client.allowsDocumentChanges)
             XCTAssertEqual(client.pageCount, 1)
+            let page = try XCTUnwrap(client.page(at: 0))
+            XCTAssertNotNil(page.pageRef)
+            XCTAssertNil(page.reader.rendered)
+            XCTAssertThrowsError(try page.reader.text(1))
+            XCTAssertNil(page.reader.rendered)
             let model = ViewerModel()
             await model.open(url, initial: 1)
             if !password.isEmpty {
@@ -13422,6 +13501,7 @@ extension ProgramTests {
             XCTAssertFalse(client.allowsFormFieldEntry)
             XCTAssertNil(revision.editor)
             XCTAssertEqual(protectedPrintDPI(original, matching: unlocked), CGFloat(dpi))
+            XCTAssertEqual(protectedPrintDPI(original, matching: try XCTUnwrap(client.renderingDocument)), CGFloat(dpi))
             XCTAssertEqual(protectedPrintDPI(Data(), matching: unlocked), 150)
             XCTAssertEqual(revision.reader.allowsPrinting, allowed)
             XCTAssertFalse(revision.reader.allowsCopying)
