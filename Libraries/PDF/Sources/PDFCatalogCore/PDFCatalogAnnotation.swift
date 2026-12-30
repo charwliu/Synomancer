@@ -106,7 +106,16 @@ public struct PDFCatalogAnnotation: Sendable {
     }
 
     fileprivate static func reviewThreads(in dictionary: CGPDFDictionaryRef) -> (parents: [Int: Int], history: [Int: [Review]]) {
-        let records = reviewRecords(in: dictionary)
+        sortedThreads(reviewRecords(in: dictionary))
+    }
+
+    package static func reviewThreads(targets: [Int: Int], states: [Int: Review])
+        -> (parents: [Int: Int], history: [Int: [Review]]) {
+        sortedThreads(resolve(targets: targets, states: states))
+    }
+
+    private static func sortedThreads(_ records: (parents: [Int: Int], states: [Int: Review]))
+        -> (parents: [Int: Int], history: [Int: [Review]]) {
         let indices = records.parents.keys.sorted {
             (records.states[$0]?.date ?? .distantPast, $0) < (records.states[$1]?.date ?? .distantPast, $1)
         }
@@ -142,6 +151,11 @@ public struct PDFCatalogAnnotation: Sendable {
             states[index] = Review(state: state, author: author.flatMap { $0.utf8.count <= 512 ? $0 : nil },
                                    date: pdfDate("M", in: entry) ?? pdfDate("CreationDate", in: entry))
         }
+        return resolve(targets: targets, states: states)
+    }
+
+    private static func resolve(targets: [Int: Int], states: [Int: Review])
+        -> (parents: [Int: Int], states: [Int: Review]) {
         var parents: [Int: Int] = [:]
         var invalid = Set<Int>()
         for index in states.keys {

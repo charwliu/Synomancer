@@ -800,13 +800,13 @@ extension PageImageSourceTests {
         let source = try openReadingSource(data, password: nil)
         let page = try XCTUnwrap(source.page(at: 1))
         let geometry = try PageGeometry(page)
-        let fonts = try XCTUnwrap(dict(try XCTUnwrap(dict(try XCTUnwrap(page.dictionary), "Resources")), "Font"))
+        let fonts = try XCTUnwrap(dict(try XCTUnwrap(dict(ResourceDict.stored(page.dictionary), "Resources")), "Font"))
         let face = try XCTUnwrap(dict(fonts, "F"))
         // Use the same embedded face for a serial reference, with no
         // outline cache. Cross a 256-glyph boundary and repeat a CID
         // from the first chunk to check deduplication and segment cost.
         for darken in [false, true] {
-            let loaded = try PageFontCache().load(face, page: page)
+            let loaded = try PageFontCache().load(face, page: .stored(page))
             let batch = OutlineBatch(loaded, darken: darken)
             var expected = [GraphicsCore.GlyphID: [GraphicsCore.PathElement2D]]()
             var cost = 0
@@ -836,7 +836,7 @@ extension PageImageSourceTests {
         for _ in 0..<5 {
             let cache = PageFontCache()
             let t = CACurrentMediaTime()
-            let loaded = try cache.load(face, page: page)
+            let loaded = try cache.load(face, page: .stored(page))
             times[0].append((CACurrentMediaTime() - t) * 1000)
             for (i, rect) in [windows[0], windows[0], windows[1]].enumerated() {
                 let start = CACurrentMediaTime()

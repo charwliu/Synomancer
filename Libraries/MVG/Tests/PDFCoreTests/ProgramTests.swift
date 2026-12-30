@@ -95,6 +95,31 @@ func program(_ data: Data) throws -> PageProgram {
 }
 
 final class ProgramTests: XCTestCase {
+    @MainActor func testStoreBackedPageAndScreenRevision() throws {
+        let bytes = fixture("0 g 12 15 34 29 re f", rotation: 90, annotation: "/Annots [10 0 R 11 0 R]",
+            catalog: "/OpenAction << /S /GoTo /D [3 0 R /Fit] >>",
+            extraObjects: [
+                "<< /Subtype /Ink /Rect [12 12 45 45] /InkList [[12 12 35 35]] /C [1 0 0] >>",
+                "<< /Subtype /Text /Rect [15 15 25 25] /IRT 10 0 R /StateModel (Review) /State (Completed) >>"
+            ])
+        let document = try XCTUnwrap(PDFDocument(data: bytes))
+        let page = try XCTUnwrap(document.page(at: 0))
+        XCTAssertEqual(page.annotations.count, 2)
+        XCTAssertTrue(try page.reader.editAccess().allowsEditing)
+        let screen = try page.screenRevision()
+        let copy = screen.makeRendererDocument()
+        XCTAssertFalse(copy === screen.document)
+        XCTAssertFalse(copy.catalog.store === screen.document.catalog.store)
+        let first = try XCTUnwrap(copy.page(at: 1))
+        XCTAssertEqual(try PageGeometry(first).size, CGSize(width: 60, height: 80))
+        _ = try PageProgram(page: first, geometry: PageGeometry(first))
+        XCTAssertNil(page.reader.rendered)
+        let unsafe = fixture("", catalog: "/OpenAction << /S /GoTo /Next [<< /S /JavaScript /JS (ignored) >>] >>")
+        let snapshot = try PDFReadingSnapshot(data: unsafe)
+        XCTAssertFalse(try snapshot.editAccess().allowsEditing)
+        XCTAssertNil(snapshot.rendered)
+    }
+
     func testStoredImageDifferencesAndGeneratedAppearances() throws {
         let source = fixture("q 20 0 0 20 10 20 cm /Im Do Q BT /Custom 8 Tf 20 50 Td (A) Tj ET",
             annotation: """

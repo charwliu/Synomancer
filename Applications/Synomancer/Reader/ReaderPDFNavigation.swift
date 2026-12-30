@@ -18,7 +18,7 @@ extension PDFPage {
     // can replace just the body without changing either page's visibility.
     @MainActor func readerPreview(box: PDFDisplayBox = .cropBox, body: PDFPage? = nil,
                                   foreground: [PDFAnnotation] = [], surface: ReaderPDFNavigationView? = nil) -> PDFPagePreview {
-        PDFPagePreview(id: ObjectIdentifier(self), label: label, page: (body ?? self).renderingPage,
+        PDFPagePreview(id: ObjectIdentifier(self), label: label, page: (body ?? self).pageRef,
                        crop: bounds(for: box), rotation: rotation) { [self, weak surface] context in
             func paint(_ annotation: PDFAnnotation) {
                 context.saveGState()

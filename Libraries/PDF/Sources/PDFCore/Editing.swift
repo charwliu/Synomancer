@@ -991,12 +991,10 @@ public actor PDFEditingDocument {
         return document
     }
 
-    static func open(_ data: Data) throws -> CGPDFDocument {
-        guard let provider = CGDataProvider(data: data as CFData), let doc = CGPDFDocument(provider),
-            !doc.isEncrypted, doc.isUnlocked, doc.numberOfPages > 0
-        else { throw PDFUnsupported("protected or invalid document") }
-        return doc
+    static func open(_ data: Data) throws -> PDFDocumentRef {
+        try PDFDocumentRef(data: data)
     }
+
     // The reader's paragraph writer has already verified the changed page text.
     // History stores byte offsets, so only accept an incremental update.
     @_spi(PDFRendering) public func editParagraph(expected: UUID,

@@ -18,7 +18,7 @@ extension PDFEditingDocument {
               (1...14_400).contains(size.width), (1...14_400).contains(size.height) else {
             throw PDFUnsupported("paper dimensions or page selection")
         }
-        guard try PDFCatalogInspection(document).allowsEditing else { throw PDFReadOnly() }
+        guard try document.permitsEditing() else { throw PDFReadOnly() }
         let store = try PDFObjectStore(data.startIndex == 0 ? data : Data(data))
         guard store.pages.count == document.numberOfPages else { throw PDFUnsupported("page count") }
         // A reply or popup may refer to an annotation by object number. Preserve

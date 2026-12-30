@@ -178,12 +178,12 @@ final class CorrectionIndex {
 }
 
 extension PDFEditingDocument {
-    func indexed(_ doc: CGPDFDocument, _ number: Int) throws -> (CorrectionIndex, [ReadingGlyph]) {
+    func indexed(_ doc: PDFDocumentRef, _ number: Int) throws -> (CorrectionIndex, [ReadingGlyph]) {
         guard doc.allowsCopying, (1...doc.numberOfPages).contains(number), let page = doc.page(at: number) else {
             throw PDFUnsupported("body page")
         }
         let index = CorrectionIndex()
-        let engine = try PageProgram.interpret(page, PageGeometry(page), PageFontCache(), nil,
+        let engine = try PageProgram.interpret(.stored(page), PageGeometry(page), PageFontCache(), nil,
                                                reading: true, corrections: index)
         return (index, engine.records)
     }
@@ -201,7 +201,7 @@ extension PDFEditingDocument {
         }
     }
 
-    private func verifyProcedures(_ doc: CGPDFDocument, _ number: Int) throws {
+    private func verifyProcedures(_ doc: PDFDocumentRef, _ number: Int) throws {
         let page = try require(doc.page(at: number))
         _ = try PageProgram(page: page, geometry: PageGeometry(page), cache: PageFontCache(), annotations: .omitted)
     }
@@ -345,7 +345,7 @@ extension PDFEditingDocument {
             throw PDFUnsupported("invalid or stale text edits")
         }
         let doc = try Self.open(data)
-        guard try PDFCatalogInspection(doc).allowsEditing else { throw PDFReadOnly() }
+        guard try doc.permitsEditing() else { throw PDFReadOnly() }
         let store = try PDFObjectStore(data)
         let (index, before) = try indexed(doc, page)
         guard store.pages.count == doc.numberOfPages else { throw PDFUnsupported("page count") }

@@ -46,7 +46,7 @@ public final class PDFAppearanceCharacteristics: NSObject, NSCopying {
         return result
     }
 
-    static func read(_ mk: Dict, control: PDFWidgetControlType) throws -> PDFAppearanceCharacteristics {
+    static func read(_ mk: ResourceDict, control: PDFWidgetControlType) throws -> PDFAppearanceCharacteristics {
         let result = PDFAppearanceCharacteristics()
         result.controlType = control
         result.rotation = try has(mk, "R") ? integer(mk, "R") : 0

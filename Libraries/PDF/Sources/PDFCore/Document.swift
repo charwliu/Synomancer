@@ -63,10 +63,6 @@ public struct PDFAccessPermissions: RawRepresentable, Hashable, Sendable {
             flags & entry.element == entry.element ? mask | (1 << entry.offset) : mask
         })
     }
-    init(document: CGPDFDocument) {
-        self.init(document.isUnlocked ? UInt(document.accessPermissions.rawValue & 0xff) : 0)
-    }
-
     func includes(_ bit: Self) -> Bool { rawValue & bit.rawValue != 0 }
 }
 
@@ -169,7 +165,6 @@ public final class PDFDocument: NSObject, NSCopying {
     }
 
     fileprivate private(set) var source: Data
-    private var reference: CGPDFDocument?
     // An authenticated owner edits an in-memory revision. Every document
     // export must reapply its protection unless new credentials are supplied.
     private var protection: PDFProtection?
@@ -313,17 +308,9 @@ public final class PDFDocument: NSObject, NSCopying {
         result.turns = turns
         result.boxes = boxes
         result.pageOrderVersion = pageOrderVersion
-        if let reader {
-            // Reuse immutable page bytes, with independent reader caches.
-            // This also preserves an unlocked session without retaining a password.
-            if let ref = reader.documentRef, !reader.isEncrypted || ref.catalog.store.authenticatedProtection != nil {
-                result.reader = PDFReadingSnapshot(reference: ref, preparedSource: reader.preparedSource)
-            } else if let native = reader.document {
-                result.reference = native
-                result.reader = PDFReadingSnapshot(document: native, reference: reader.documentRef)
-            }
-        } else if securityMode == nil, !empty, let provider = CGDataProvider(data: source as CFData) {
-            result.reference = CGPDFDocument(provider)
+        if let reader, let ref = reader.documentRef {
+            result.reader = PDFReadingSnapshot(reference: PDFDocumentRef(renderingCopy: ref),
+                                               preparedSource: reader.preparedSource)
         }
         for (index, page) in pages {
             guard let target = result.page(at: index) else { continue }
@@ -337,7 +324,7 @@ public final class PDFDocument: NSObject, NSCopying {
         return result
     }
 
-    private var empty: Bool { reference == nil && reader == nil && securityMode == nil }
+    private var empty: Bool { reader == nil && securityMode == nil }
 
     public convenience init?(url: URL) {
         guard url.isFileURL, let data = try? Data(contentsOf: url) else { return nil }
@@ -371,18 +358,11 @@ public final class PDFDocument: NSObject, NSCopying {
             }
             return
         }
-        guard let provider = CGDataProvider(data: bytes as CFData), let ref = CGPDFDocument(provider),
-              !ref.isUnlocked || ref.numberOfPages > 0 else { return nil }
-        reference = ref
-        source = bytes
-        if ref.isUnlocked {
-            guard let opened = try? PDFReadingSnapshot(data: bytes) else { return nil }
-            reader = opened
-        }
+        return nil
     }
 
     public var documentRef: PDFDocumentRef? { reader?.documentRef }
-    @_spi(PDFRendering) public var renderingDocument: CGPDFDocument? { reader?.document ?? reference }
+    @_spi(PDFRendering) public var renderingDocument: CGPDFDocument? { reader?.document }
     private var version: (Int, Int) {
         // The locked document has no native reference and the restricted
         // reading copy has its own header. Report the original file version.
@@ -390,20 +370,17 @@ public final class PDFDocument: NSObject, NSCopying {
            source[6] == UInt8(ascii: "."), (48...57).contains(source[5]), (48...57).contains(source[7]) {
             return (Int(source[5]) - 48, Int(source[7]) - 48)
         }
-        var major: Int32 = 0, minor: Int32 = 0
-        if let documentRef { return (documentRef.majorVersion, documentRef.minorVersion) }
-        renderingDocument?.getVersion(majorVersion: &major, minorVersion: &minor)
-        return (Int(major), Int(minor))
+        return (documentRef?.majorVersion ?? 0, documentRef?.minorVersion ?? 0)
     }
     public var majorVersion: Int { version.0 }
     public var minorVersion: Int { version.1 }
     public var pageCount: Int { reader?.count ?? 0 }
     public var encryptionFilterNames: [String] { protection?.filterNames ?? [] }
     public var isLocked: Bool { !empty && reader == nil }
-    public var isEncrypted: Bool { securityMode != nil || protection != nil || reference?.isEncrypted == true }
+    public var isEncrypted: Bool { securityMode != nil || protection != nil }
     public var permissionsStatus: PDFDocumentPermissions {
         if isLocked { return .none }
-        // Core Graphics does not identify the credential used. An unrestricted
+        // An unrestricted
         // user password must not be interpreted as proof of ownership.
         return isEncrypted && protection == nil ? .user : .owner
     }
@@ -479,7 +456,6 @@ public final class PDFDocument: NSObject, NSCopying {
         }
         authenticatedAttachments = security.attachmentsOnly
         reader = snapshot
-        reference = nil
         for (page, ref) in bindings {
             page.ref = ref
             page.reader = snapshot
@@ -515,31 +491,7 @@ public final class PDFDocument: NSObject, NSCopying {
             else { return false }
             return install(session)
         }
-        let wasLocked = isLocked
-        // A document with an empty user password is already open. Authenticate
-        // on a fresh reference so a failed owner upgrade cannot relock it.
-        guard let provider = CGDataProvider(data: source as CFData),
-              let candidate = CGPDFDocument(provider),
-              let credential = authenticatePDF(candidate, data: source, password: password),
-              candidate.numberOfPages > 0 else { return false }
-        if candidate.accessPermissions.rawValue & 0xff == 0xff,
-           let (security, working) = try? PDFProtection.openForEditing(source, ownerPassword: credential), !security.readOnly,
-           let snapshot = try? PDFReadingSnapshot(data: working), snapshot.count == candidate.numberOfPages,
-           let bindings = try? livePages.map({ ($0, try snapshot.binding($0.index + 1)) }) {
-            protection = security
-            source = working
-            reader = snapshot
-            for (page, ref) in bindings {
-                page.ref = ref
-                page.reader = snapshot
-                page.source = working
-            }
-        } else if wasLocked {
-            reader = PDFReadingSnapshot(document: candidate, reference: try? PDFDocumentRef(protected: source, password: password))
-        }
-        guard wasLocked else { return true }
-        notifyUnlocked()
-        return true
+        return false
     }
 
     private func notifyUnlocked() {
@@ -558,8 +510,7 @@ public final class PDFDocument: NSObject, NSCopying {
         guard (0..<pageCount).contains(index), let reader else { return nil }
         if let standalone { return standalone }
         if let page = pages[index] { return page }
-        let ref = reader.rendered?.page(at: index + 1)
-        guard reader.documentRef != nil || ref != nil else { return nil }
+        guard let ref = reader.documentRef?.page(at: index + 1) else { return nil }
         guard !constructingPages.contains(index) else { return nil }
         if let pageFactory, Thread.isMainThread {
             constructingPages.insert(index)
@@ -664,7 +615,6 @@ public final class PDFDocument: NSObject, NSCopying {
             boxes.removeAll()
             labels = []
             source = Data()
-            reference = nil
             reader = nil
             pageOrderVersion &+= 1
             return
@@ -696,7 +646,7 @@ public final class PDFDocument: NSObject, NSCopying {
         let snapshot = try PDFReadingSnapshot(data: bytes)
         guard snapshot.count == order.count else { throw PDFUnsupported("page order") }
         let indices = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($0.element, $0.offset) })
-        let bindings = try pages.compactMap { old, page -> (Int, PDFPage, CGPDFPage?)? in
+        let bindings = try pages.compactMap { old, page -> (Int, PDFPage, PDFPageRef)? in
             guard let index = indices[old] else { return nil }
             return (index, page, try snapshot.binding(index + 1))
         }
@@ -1038,7 +988,7 @@ open class PDFPage: NSObject, NSCopying {
     public init?(image: PDFThumbnailImage, options: [ImageInitializationOption: Any] = [:]) {
         guard let data = try? ImagePage.make(image, options: options),
               let owner = PDFDocument(data: data), let snapshot = owner.reader,
-              let page = snapshot.document?.page(at: 1) else { return nil }
+              let page = snapshot.documentRef?.page(at: 1) else { return nil }
         reader = snapshot
         ref = page
         source = data
@@ -1053,7 +1003,7 @@ open class PDFPage: NSObject, NSCopying {
 
     public func copy(with zone: NSZone? = nil) -> Any {
         guard let data = dataRepresentation, let owner = PDFDocument(data: data),
-              let snapshot = owner.reader, let page = snapshot.document?.page(at: 1) else {
+              let snapshot = owner.reader, let page = snapshot.documentRef?.page(at: 1) else {
             return PDFPage(readOnly: self)
         }
         let copy = PDFPage(document: owner, reader: snapshot, ref: page, index: 0)
@@ -1077,7 +1027,7 @@ open class PDFPage: NSObject, NSCopying {
 
     public fileprivate(set) weak var document: PDFDocument?
     fileprivate(set) var reader: PDFReadingSnapshot
-    fileprivate var ref: CGPDFPage?
+    fileprivate var ref: PDFPageRef?
     fileprivate(set) var source: Data
     public var displaysAnnotations = true
     fileprivate(set) var index: Int
@@ -1089,7 +1039,7 @@ open class PDFPage: NSObject, NSCopying {
     }
     var removed = [RemovedAnnotation]()
 
-    fileprivate init(document: PDFDocument, reader: PDFReadingSnapshot, ref: CGPDFPage?, index: Int) {
+    fileprivate init(document: PDFDocument, reader: PDFReadingSnapshot, ref: PDFPageRef, index: Int) {
         self.document = document
         self.reader = reader
         self.ref = ref
@@ -1097,13 +1047,12 @@ open class PDFPage: NSObject, NSCopying {
         self.index = index
     }
 
-    public var pageRef: PDFPageRef? { reader.documentRef?.page(at: index + 1) }
+    public var pageRef: PDFPageRef? { ref ?? reader.documentRef?.page(at: index + 1) }
     @_spi(PDFRendering) public var renderingPage: CGPDFPage? {
-        if ref == nil { ref = reader.document?.page(at: index + 1) }
-        return ref
+        reader.document?.page(at: index + 1)
     }
     public var rotation: Int {
-        get { (Int(pageRef?.rotationAngle ?? renderingPage?.rotationAngle ?? 0) % 360 + 360) % 360 }
+        get { (Int(pageRef?.rotationAngle ?? 0) % 360 + 360) % 360 }
         set { try? setRotation(newValue) }
     }
 
@@ -1119,8 +1068,7 @@ open class PDFPage: NSObject, NSCopying {
     }
     public func bounds(for box: PDFDisplayBox) -> CGRect {
         if let pageRef { return pageRef.getBoxRect(box).intersection(pageRef.getBoxRect(.mediaBox)) }
-        guard let renderingPage else { return .zero }
-        return renderingPage.getBoxRect(box.box).intersection(renderingPage.getBoxRect(.mediaBox))
+        return .zero
     }
 
     /// Unrotated PDF user coordinates. A zero rectangle removes an optional page box.

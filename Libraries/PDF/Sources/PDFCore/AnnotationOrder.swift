@@ -20,13 +20,12 @@ extension PDFEditingDocument {
         let doc = try open(data)
         let store = try PDFObjectStore(data)
         guard doc.numberOfPages == store.pages.count, page > 0, page <= doc.numberOfPages,
-              let native = doc.page(at: page)?.dictionary, let nativeList = list(native, "Annots"),
-              slot >= 0, slot < CGPDFArrayGetCount(nativeList), CGPDFArrayGetCount(nativeList) <= 4096 else {
+              let native = doc.page(at: page)?.dictionary, let nativeList = native["Annots"], let count = nativeList.value.array?.count,
+              slot >= 0, slot < count, count <= 4096 else {
             throw PDFUnsupported("annotation slot")
         }
-        var value: Dict?
-        guard CGPDFArrayGetDictionary(nativeList, slot, &value), let value,
-              let kind = name(value, "Subtype"), PDFReadingAnnotation.editableKinds.contains(kind) else {
+        let value = ResourceDict.stored(try require(nativeList[slot], "annotation slot"))
+        guard let kind = name(value, "Subtype"), PDFReadingAnnotation.editableKinds.contains(kind) else {
             throw PDFUnsupported("annotation type")
         }
         let flags = has(value, "F") ? try integer(value, "F") : 0
@@ -41,7 +40,7 @@ extension PDFEditingDocument {
         let ref = store.pages[page - 1]
         let fields = try require(store.object(ref).dictionary)
         var entries = try require(store.resolve(require(fields["Annots"])).array)
-        guard entries.count == CGPDFArrayGetCount(nativeList) else { throw PDFUnsupported("annotation mismatch") }
+        guard entries.count == count else { throw PDFUnsupported("annotation mismatch") }
         let selected = entries.remove(at: slot)
         var patch = [String: Data]()
         if let front {
@@ -64,7 +63,7 @@ extension PDFEditingDocument {
         let reopened = try open(candidate)
         guard reopened.numberOfPages == doc.numberOfPages,
               let updated = reopened.page(at: page)?.dictionary,
-              let annots = list(updated, "Annots"), CGPDFArrayGetCount(annots) == entries.count else {
+              updated["Annots"]?.value.array?.count == entries.count else {
             throw PDFUnsupported("annotation order")
         }
         return candidate

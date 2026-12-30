@@ -266,7 +266,7 @@ final class Interpreter {
     let scale: CGSize?
     private let greekingThreshold: CGFloat
     let imageQuality: CGInterpolationQuality
-    init(cache: PageFontCache, page: ResourcePage, scale: CGSize?, printing: Bool = false, displayZoom: CGFloat? = nil) {
+    init(cache: PageFontCache, page: ResourcePage, scale: CGSize?, printing: Bool = false, displayZoom: Double? = nil) {
         greekingThreshold = printing || scale == nil ? 0 : PDFPageDrawing.greekingThreshold
         imageQuality = printing || scale == nil ? .default : PDFPageDrawing.imageQuality
         layers = PageLayers(page, printing: printing, displayZoom: displayZoom)

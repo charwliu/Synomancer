@@ -703,7 +703,7 @@ private final class PDFScroller: UIScrollView {
 
     private func updateMetal() {
         defer { updatePaper() }
-        guard let window, let document, let reference = document.renderingDocument,
+        guard let window, let document, let reference = document.documentRef,
               !viewport.isEmpty, let first = visiblePages.first, let base = first.screenBase else { metalSurface?.reset(); return }
         #if os(macOS)
         let nativeScale = window.backingScaleFactor

@@ -380,7 +380,7 @@ final class PDFMetalSurface: MVGMetalHost {
 
     private var setup: Task<(PDFMetalDocument, ScreenCompositor), Error>?
     private var compositor: ScreenCompositor?
-    private var source: CGPDFDocument?
+    private var source: PDFDocumentRef?
     private var neighborWork: Task<Void, Never>?
     private var neighborFrame: (frame: ScreenFrame, isRefill: Bool)?
     private var neighborNumber: Int?
@@ -454,7 +454,7 @@ final class PDFMetalSurface: MVGMetalHost {
         active = []
     }
 
-    func update(document: CGPDFDocument, base: PDFPage.ScreenRevision, pages: [ScreenPage], size: CGSize,
+    func update(document: PDFDocumentRef, base: PDFPage.ScreenRevision, pages: [ScreenPage], size: CGSize,
                 continuousColumn: Bool = false, lookup: (Int) -> ScreenPage? = { _ in nil }) {
         if source !== document { reset(); source = document }
         deferredViewport = nil

@@ -131,8 +131,8 @@ extension PDFEditingDocument {
                                     preserveDestination: Bool = false) throws -> Data {
         let data = data.startIndex == 0 ? data : Data(data)
         let document = try open(data)
-        guard regions.count <= 512, try PDFCatalogInspection(document).allowsEditing else { throw PDFReadOnly() }
-        func page(_ n: Int) throws -> CGPDFPage {
+        guard regions.count <= 512, try document.permitsEditing() else { throw PDFReadOnly() }
+        func page(_ n: Int) throws -> PDFPageRef {
             guard (1...document.numberOfPages).contains(n) else { throw PDFUnsupported("link page") }
             return try require(document.page(at: n))
         }
@@ -146,16 +146,15 @@ extension PDFEditingDocument {
         }
         let edits: [PDFEdit]
         if let previous = replacing {
-            let entries = try require(list(require(page(previous.page).dictionary), "Annots"))
-            guard CGPDFArrayGetCount(entries) <= 4096, previous.occurrence >= 0 else {
+            let entries = try require(page(previous.page).dictionary["Annots"])
+            guard let count = entries.value.array?.count, count <= 4096, previous.occurrence >= 0 else {
                 throw PDFUnsupported("link occurrence")
             }
             var skip = previous.occurrence
             var index: Int?
-            for i in 0..<CGPDFArrayGetCount(entries) {
-                var item: Dict?
-                guard CGPDFArrayGetDictionary(entries, i, &item), let item, name(item, "Subtype") == "Link" else { continue }
-                let r = try numbers(list(item, "Rect"), 4)
+            for i in 0..<count {
+                guard let item = entries[i], item["Subtype"]?.name == "Link" else { continue }
+                let r = try numbers(list(.stored(item), "Rect"), 4)
                 let bounds = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1]).standardized
                 guard bounds == previous.bounds else { continue }
                 if skip == 0 {

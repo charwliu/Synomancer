@@ -17,7 +17,7 @@ extension PDFReadingDocument {
         throws -> (excerpts: [Int: String], ranges: [Int: [NSRange]]) {
         guard allowsCopying, !slots.isEmpty else { return ([:], [:]) }
         let source = try source(number)
-        guard let dict = source.dictionary, let array = list(dict, "Annots") else { return ([:], [:]) }
+        guard let array = list(ResourceDict.stored(source.dictionary), "Annots") else { return ([:], [:]) }
         let geometry = try PageGeometry(source)
         let page = try text(number, displayWidth: displayWidth)
         struct Sample {
@@ -36,10 +36,10 @@ extension PDFReadingDocument {
         var ranges = [Int: [NSRange]]()
         let string = page.text as NSString
         var budget = 2_000_000
-        for slot in slots.sorted() where slot >= 0 && slot < CGPDFArrayGetCount(array) {
+        for slot in slots.sorted() where slot >= 0 && slot < resourceCount(array) {
             try Task.checkCancellation()
-            var item: Dict?
-            guard CGPDFArrayGetDictionary(array, slot, &item), let item else { continue }
+            var item: ResourceDict?
+            guard resourceDictionary(array, slot, &item), let item else { continue }
             let quads = markupQuads(item, geometry: geometry)
             budget -= quads.count
             guard budget > 0 else { break }
@@ -124,9 +124,9 @@ public struct PDFMarkupQuad: Sendable, Equatable {
     }
 }
 
-func markupQuads(_ item: Dict, geometry: PageGeometry) -> [PDFMarkupQuad] {
+func markupQuads(_ item: ResourceDict, geometry: PageGeometry) -> [PDFMarkupQuad] {
     guard let points = list(item, "QuadPoints") else { return [] }
-    let count = CGPDFArrayGetCount(points)
+    let count = resourceCount(points)
     guard count > 0, count <= 65536, count.isMultiple(of: 8),
           let values = try? numbers(points, count) else { return [] }
     return markupQuads(values, geometry: geometry)

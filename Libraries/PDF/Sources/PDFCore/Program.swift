@@ -161,8 +161,19 @@ public struct PageProgram: Sendable {
         try self.init(page: page, geometry: geometry, cache: PageFontCache())
     }
 
+    @_spi(PDFRendering) public init(page: PDFPageRef, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
+                 annotations: AnnotationMode = .screen, displayZoom: Double? = nil, appearancesOnly: Bool = false,
+                 excludingAnnotation: Int? = nil, onlyAnnotation: Int? = nil, imageSource: PageImageSource? = nil,
+                 visiblePixels: CGRect? = nil) throws {
+        let reduction = try imageSource?.nativePage(page) == nil ? nil : imageSource
+        try self.init(source: .stored(page), geometry: geometry, cache: cache, pixels: pixels, annotations: annotations,
+                      displayZoom: displayZoom, redactionCuts: [], appearancesOnly: appearancesOnly,
+                      excludingAnnotation: excludingAnnotation, onlyAnnotation: onlyAnnotation,
+                      imageSource: reduction, visiblePixels: visiblePixels)
+    }
+
     @_spi(PDFRendering) public init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
-                 annotations: AnnotationMode = .screen, displayZoom: CGFloat? = nil, appearancesOnly: Bool = false,
+                 annotations: AnnotationMode = .screen, displayZoom: Double? = nil, appearancesOnly: Bool = false,
                  excludingAnnotation: Int? = nil, onlyAnnotation: Int? = nil, imageSource: PageImageSource? = nil,
                  visiblePixels: CGRect? = nil) throws {
         try self.init(page: page, geometry: geometry, cache: cache, pixels: pixels, annotations: annotations,
@@ -172,18 +183,17 @@ public struct PageProgram: Sendable {
     }
 
     init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
-         annotations: AnnotationMode, displayZoom: CGFloat? = nil, redactionCuts: [CGRect], appearancesOnly: Bool = false,
+         annotations: AnnotationMode, displayZoom: Double? = nil, redactionCuts: [CGRect], appearancesOnly: Bool = false,
          excludingAnnotation: Int? = nil, onlyAnnotation: Int? = nil, imageSource: PageImageSource? = nil,
          visiblePixels: CGRect? = nil) throws {
-        let source = try imageSource?.nativePage(page)
-        try self.init(source: source.map(ResourcePage.stored) ?? .borrowed(page), geometry: geometry, cache: cache,
+        try self.init(source: .borrowed(page), geometry: geometry, cache: cache,
                       pixels: pixels, annotations: annotations, displayZoom: displayZoom, redactionCuts: redactionCuts,
                       appearancesOnly: appearancesOnly, excludingAnnotation: excludingAnnotation,
                       onlyAnnotation: onlyAnnotation, imageSource: imageSource, visiblePixels: visiblePixels)
     }
 
     init(source page: ResourcePage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
-         annotations: AnnotationMode, displayZoom: CGFloat? = nil, redactionCuts: [CGRect], appearancesOnly: Bool = false,
+         annotations: AnnotationMode, displayZoom: Double? = nil, redactionCuts: [CGRect], appearancesOnly: Bool = false,
          excludingAnnotation: Int? = nil, onlyAnnotation: Int? = nil, imageSource: PageImageSource? = nil,
          visiblePixels: CGRect? = nil) throws {
         self.geometry = geometry
@@ -263,10 +273,9 @@ public struct PageProgram: Sendable {
     static func interpret(_ page: CGPDFPage, _ geometry: PageGeometry, _ cache: PageFontCache,
                           _ pixels: CGSize?, reading: Bool = false, corrections: CorrectionIndex? = nil,
                           movement: MovementIndex? = nil, redactionCuts: [CGRect] = [],
-                          printing: Bool = false, isolateBody: Bool = false, displayZoom: CGFloat? = nil, skipBody: Bool = false,
+                          printing: Bool = false, isolateBody: Bool = false, displayZoom: Double? = nil, skipBody: Bool = false,
                           imageSource: PageImageSource? = nil, visiblePixels: CGRect? = nil) throws -> Interpreter {
-        let source = try imageSource?.nativePage(page)
-        return try interpret(source.map(ResourcePage.stored) ?? .borrowed(page), geometry, cache, pixels,
+        return try interpret(.borrowed(page), geometry, cache, pixels,
                              reading: reading, corrections: corrections, movement: movement, redactionCuts: redactionCuts,
                              printing: printing, isolateBody: isolateBody, displayZoom: displayZoom, skipBody: skipBody,
                              imageSource: imageSource, visiblePixels: visiblePixels)
@@ -275,7 +284,7 @@ public struct PageProgram: Sendable {
     static func interpret(_ page: ResourcePage, _ geometry: PageGeometry, _ cache: PageFontCache,
                           _ pixels: CGSize?, reading: Bool = false, corrections: CorrectionIndex? = nil,
                           movement: MovementIndex? = nil, redactionCuts: [CGRect] = [],
-                          printing: Bool = false, isolateBody: Bool = false, displayZoom: CGFloat? = nil, skipBody: Bool = false,
+                          printing: Bool = false, isolateBody: Bool = false, displayZoom: Double? = nil, skipBody: Bool = false,
                           imageSource: PageImageSource? = nil, visiblePixels: CGRect? = nil) throws -> Interpreter {
         let d = try require(page.dictionary)
         var parent: ResourceDict? = d

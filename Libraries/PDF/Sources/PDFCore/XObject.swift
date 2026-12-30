@@ -374,7 +374,7 @@ extension Interpreter {
     /// Map a static normal appearance's transformed BBox into the annotation Rect.
     /// A page-level clip or color must not leak into the annotation layer.
     func appearances(_ annotations: ResourceList, _ geometry: PageGeometry, printing: Bool, defaults: ResourceDict?,
-                     displayZoom: CGFloat?, collectBounds: Bool, pressed: Set<Int> = [], prefix: Int? = nil,
+                     displayZoom: Double?, collectBounds: Bool, pressed: Set<Int> = [], prefix: Int? = nil,
                      excluding: Int?, only: Int?, explicitDraw: Bool) throws -> [Int: CGRect] {
         var bounds = [Int: CGRect]()
         previewingAppearance = !printing && displayZoom != nil
@@ -456,13 +456,7 @@ enum AnnotationAppearance {
     case generated(GeneratedAppearance, CGAffineTransform)
 }
 
-func normalAnnotationStream(_ item: Dict) -> (stream: Stream, state: String?)? {
-    guard let selected = annotationStream(.borrowed(item), key: "N"),
-          let stream = selected.stream.borrowedValue else { return nil }
-    return (stream, selected.state)
-}
-
-private func annotationStream(_ item: ResourceDict, key entry: String) -> (stream: ResourceStream, state: String?)? {
+func annotationStream(_ item: ResourceDict, key entry: String) -> (stream: ResourceStream, state: String?)? {
     guard let ap = dict(item, "AP") else { return nil }
     if let normal = stream(ap, entry) { return (normal, nil) }
     guard let states = dict(ap, entry), let key = name(item, "AS"),
@@ -471,7 +465,7 @@ private func annotationStream(_ item: ResourceDict, key entry: String) -> (strea
 }
 
 func annotationAppearance(_ item: ResourceDict, printing: Bool, defaults: ResourceDict?,
-                          layers: PageLayers, viewport: (PageGeometry, CGFloat)? = nil,
+                          layers: PageLayers, viewport: (PageGeometry, Double)? = nil,
                           down: (stream: ResourceStream, state: String?)? = nil,
                           explicitDraw: Bool = false,
                           footprint: (CGRect) -> Void = { _ in }) throws -> AnnotationAppearance? {

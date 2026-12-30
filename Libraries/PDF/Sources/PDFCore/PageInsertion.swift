@@ -27,7 +27,7 @@ extension PDFEditingDocument {
         let copy = try Self.exportWithTextAppearances(retained)
         let document = try Self.open(copy)
         guard document.numberOfPages == pages.count, try PDFObjectStore(copy).pages.count == pages.count,
-              try PDFCatalogInspection(document).allowsEditing else { throw PDFUnsupported("page export") }
+              try document.permitsEditing() else { throw PDFUnsupported("page export") }
         return copy
     }
 
@@ -38,27 +38,25 @@ extension PDFEditingDocument {
         let store = try PDFObjectStore(source)
         let doc = try open(source)
         defer { withExtendedLifetime(doc) {} }
-        guard let catalog = doc.catalog, let defaults = dict(catalog, "AcroForm"), !has(defaults, "XFA")
+        guard let defaults = doc.catalog["AcroForm"], defaults.value.dictionary?["XFA"] == nil
         else { return try store.mergedCopy() }
         var written = Set<PDFObjectReference>()
         for (index, pageRef) in store.pages.enumerated() {
             try Task.checkCancellation()
-            guard let page = doc.page(at: index + 1)?.dictionary, let items = list(page, "Annots") else { continue }
+            guard let page = doc.page(at: index + 1)?.dictionary, let items = page["Annots"] else { continue }
             let fields = try require(store.object(pageRef).dictionary)
             let values = try require(store.resolve(require(fields["Annots"])).array)
-            guard values.count == CGPDFArrayGetCount(items) else { throw PDFUnsupported("export annotation order") }
+            guard values.count == items.value.array?.count else { throw PDFUnsupported("export annotation order") }
             var direct = [Int: Data]()
             for (i, value) in values.enumerated() {
                 if i.isMultiple(of: 256) { try Task.checkCancellation() }
-                var native: Dict?
-                guard CGPDFArrayGetDictionary(items, i, &native), let item = native,
-                      name(item, "Subtype") == "Widget", !has(item, "AP"),
-                      let info = try? WidgetInfo(item), info.field.type == "Tx", !info.field.password,
+                guard let item = items[i], item["Subtype"]?.name == "Widget", item.value.dictionary?["AP"] == nil,
+                      let info = try? WidgetInfo(.stored(item)), info.field.type == "Tx", !info.field.password,
                       let text = info.field.value, !text.canBeConverted(to: .windowsCP1252) else { continue }
                 if let ref = value.reference, written.contains(ref) { continue }
                 // Preserve unsupported rich, rotated or oversized fields unchanged.
                 let appearance: GeneratedAppearance
-                do { appearance = try GeneratedAppearance(item, defaults: defaults) }
+                do { appearance = try GeneratedAppearance(.stored(item), defaults: .stored(defaults)) }
                 catch is PDFUnsupported { continue }
                 let form = try appearance.write(to: store)
                 let widget = try store.dictionary(value)
@@ -121,16 +119,15 @@ extension PDFEditingDocument {
         data = try PDFObjectStore(data).mergedCopy()
         let reopened = try open(data)
         guard reopened.numberOfPages == total, try PDFObjectStore(data).pages.count == total,
-              try PDFCatalogInspection(reopened).allowsEditing else { throw PDFUnsupported("merged file") }
-        var item = dict(try require(dict(require(reopened.catalog), "Outlines")), "First")
+              try reopened.permitsEditing() else { throw PDFUnsupported("merged file") }
+        var item = reopened.catalog["Outlines"]?["First"]
         for (i, book) in sources.enumerated() {
             let entry = try require(item)
-            let dest = try require(list(entry, "Dest"))
-            var page: Dict?
-            guard string(entry, "Title", limit: 1024) == book.title.trimmingCharacters(in: .whitespacesAndNewlines),
-                  CGPDFArrayGetDictionary(dest, 0, &page), let page,
-                  page == reopened.page(at: starts[i])?.dictionary else { throw PDFUnsupported("merged outline") }
-            item = dict(entry, "Next")
+            guard entry["Title"]?.text(limit: 1024) == book.title.trimmingCharacters(in: .whitespacesAndNewlines),
+                  let target = entry["Dest"]?[0], reopened.pageNumber(target) == starts[i] else {
+                throw PDFUnsupported("merged outline")
+            }
+            item = entry["Next"]
         }
         guard item == nil else { throw PDFUnsupported("unexpected merge group") }
         return data
@@ -142,7 +139,7 @@ extension PDFEditingDocument {
         let host = try open(data)
         let other = try open(incoming)
         guard (0...host.numberOfPages).contains(page), host.numberOfPages + other.numberOfPages <= 100_000,
-              try PDFCatalogInspection(host).allowsEditing, try PDFCatalogInspection(other).allowsEditing
+              try host.permitsEditing(), try other.permitsEditing()
         else { throw PDFReadOnly() }
         let store = try PDFObjectStore(data)
         let source = try PDFObjectStore(incoming)
@@ -150,12 +147,16 @@ extension PDFEditingDocument {
             throw PDFUnsupported("insert page tree mismatch")
         }
         let total = host.numberOfPages + other.numberOfPages
-        func original(_ n: Int) -> CGPDFPage? {
+        func original(_ n: Int) -> PDFPageRef? {
             if n <= page { return host.page(at: n) }
             if n <= page + other.numberOfPages { return other.page(at: n - page) }
             return host.page(at: n - other.numberOfPages)
         }
-        let labels = try PDFPageLabels.read(pageCount: total) { original($0 + 1) }
+        let hostLabels = try host.labelRanges(), otherLabels = try other.labelRanges()
+        let labels = try PDFPageLabels.combine(pageCount: total) { index in
+            guard let source = original(index + 1) else { return nil }
+            return (source.pageNumber - 1, source.document === host ? hostLabels : otherLabels)
+        }
         let entries = labels.map { ($0.index, Data($0.rule.pdfDictionary.utf8)) }
         let outline: PDFObjectStore.OutlineBuilder? = group.map { titles in
             { added, copy in
@@ -172,7 +173,7 @@ extension PDFEditingDocument {
         let reopened = try open(candidate)
         let verified = try PDFObjectStore(candidate)
         guard verified.pages == order, reopened.numberOfPages == total,
-              try PDFCatalogInspection(reopened).allowsEditing else { throw PDFUnsupported("reopen insertion") }
+              try reopened.permitsEditing() else { throw PDFUnsupported("reopen insertion") }
         for n in 1...total {
             try Task.checkCancellation()
             let old = try require(original(n))
@@ -181,21 +182,19 @@ extension PDFEditingDocument {
             let after = try PageGeometry(new)
             guard before.rotation == after.rotation, before.userBounds == after.userBounds,
                   old.getBoxRect(.mediaBox) == new.getBoxRect(.mediaBox),
-                  list(try require(old.dictionary), "Annots").map(CGPDFArrayGetCount) ==
-                  list(try require(new.dictionary), "Annots").map(CGPDFArrayGetCount)
+                  old.dictionary["Annots"]?.count == new.dictionary["Annots"]?.count
             else { throw PDFUnsupported("inserted geometry or annotations") }
         }
         return candidate
     }
 
-    private static func renamedRoots(_ host: CGPDFDocument, _ other: CGPDFDocument) throws -> [Int: Data] {
-        func roots(_ doc: CGPDFDocument) throws -> [String?] {
-            guard let catalog = doc.catalog, let form = dict(catalog, "AcroForm"),
-                  let roots = list(form, "Fields") else { return [] }
-            return try (0..<CGPDFArrayGetCount(roots)).map { index in
-                var field: CGPDFDictionaryRef?
-                guard CGPDFArrayGetDictionary(roots, index, &field), let field else { throw PDFUnsupported("form roots") }
-                return string(field, "T")
+    private static func renamedRoots(_ host: PDFDocumentRef, _ other: PDFDocumentRef) throws -> [Int: Data] {
+        func roots(_ doc: PDFDocumentRef) throws -> [String?] {
+            guard let roots = doc.catalog["AcroForm"]?["Fields"], let count = roots.value.array?.count else { return [] }
+            return try (0..<count).map { index in
+                let field = try require(roots[index], "form roots")
+                guard field.value.dictionary != nil else { throw PDFUnsupported("form roots") }
+                return field["T"]?.text
             }
         }
         let existing = Set(try roots(host).compactMap { $0 })

@@ -35,63 +35,8 @@ import PDFObjectStore
     return flat ?? bytes
 }
 
-extension CGPDFDocument {
-    var hasOptionalContent: Bool { catalog.map { has($0, "OCProperties") } ?? false }
-}
-
-struct ResolvedQuartzPage {
-    let document: CGPDFDocument
-    let page: CGPDFPage
-    let transform: CGAffineTransform
-
-    func draw(in context: CGContext) {
-        context.saveGState()
-        defer { context.restoreGState() }
-        context.concatenate(transform)
-        context.drawPDFPage(page)
-    }
-}
-
-// Quartz cannot be told which usage event to evaluate. Resolve the layer
-// program first, then map its upright paper back into source user space.
-func resolvedQuartzPage(_ page: CGPDFPage, annotations: AnnotationMode,
-                        displayZoom: CGFloat? = nil) throws -> ResolvedQuartzPage? {
-    guard let document = page.document, document.hasOptionalContent else { return nil }
-    let index = page.pageNumber
-    let bytes = try PDFRedactedCopy.resolvedLayers(document, pages: index...index,
-                                                   annotations: annotations, displayZoom: displayZoom)
-    let resolved = try PDFEditingDocument.open(bytes)
-    let geometry = try PageGeometry(page)
-    let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: geometry.size.height)
-    return try ResolvedQuartzPage(document: resolved, page: require(resolved.page(at: 1)),
-                                  transform: flip.concatenating(geometry.userToPage.inverted()))
-}
-
-/// Draw only the requested page. Visibility flags differ between print and screen.
-/// This temporary revision must never become an editing or export baseline.
-@_spi(PDFRendering) public func drawQuartzPage(_ number: Int, bytes: Data, document: CGPDFDocument,
-                            in context: CGContext, annotations: AnnotationMode, displayZoom: CGFloat? = nil) throws {
-    guard (1...document.numberOfPages).contains(number) else { throw PDFUnsupported("page index") }
-    if annotations == .print, !document.allowsPrinting { throw PDFUnsupported("printing denied") }
-    if document.hasOptionalContent, let page = document.page(at: number),
-       let resolved = try resolvedQuartzPage(page, annotations: annotations, displayZoom: displayZoom) {
-        resolved.draw(in: context)
-        return
-    }
-    var source = document
-    if annotations != .omitted {
-        if let flattened = try drawingSource(bytes, document: PDFDocumentRef(data: bytes), pages: number...number, printing: annotations == .print,
-                                             displayZoom: annotations == .screen ? displayZoom : nil) {
-            source = try PDFEditingDocument.open(flattened)
-        }
-    }
-    try Task.checkCancellation()
-    guard let page = source.page(at: number) else { throw PDFUnsupported("drawing page") }
-    context.drawPDFPage(page)
-}
-
 func drawingSource(_ bytes: Data, document: PDFDocumentRef, pages: ClosedRange<Int>, printing: Bool,
-                   displayZoom: CGFloat? = nil, burnIn: Bool = false,
+                   displayZoom: Double? = nil, burnIn: Bool = false,
                    progress: ((Int, Bool) -> Void)? = nil) throws -> Data? {
     let defaults = dict(.stored(document.catalog), "AcroForm")
     var store: PDFObjectStore?

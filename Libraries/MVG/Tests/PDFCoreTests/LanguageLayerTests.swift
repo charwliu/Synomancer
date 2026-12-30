@@ -27,11 +27,11 @@ final class LanguageLayerTests: XCTestCase {
     }
 
     private func visibility(_ data: Data, _ language: String) throws -> [Bool] {
-        let document = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+        let document = try PDFDocumentRef(data: data)
         defer { withExtendedLifetime(document) {} }
         let page = try XCTUnwrap(document.page(at: 1))
-        let layers = try OptionalContent(page, printing: false, zoom: 1, language: language)
-        let resources = try XCTUnwrap(dict(XCTUnwrap(page.dictionary), "Resources"))
+        let layers = try OptionalContent(.stored(page), printing: false, zoom: 1, language: language)
+        let resources = try XCTUnwrap(dict(.stored(page.dictionary), "Resources"))
         let properties = try XCTUnwrap(dict(resources, "Properties"))
         return try ["A", "B", "C"].map { try layers.visible(XCTUnwrap(dict(properties, $0))) }
     }

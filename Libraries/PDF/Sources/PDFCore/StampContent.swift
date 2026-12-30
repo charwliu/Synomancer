@@ -29,7 +29,7 @@ final class StampImageSource {
 
     func image() throws -> PDFStampImage {
         if let cached { return cached }
-        let data = try require(StampSamples.read(page: reader.source(page), index: index))
+        let data = try require(StampSamples.read(page: require(reader.documentRef?.page(at: page)), index: index))
         let image = try PDFStampImage(width: data.width, height: data.height, samples: data.rgb, alpha: data.mask)
         cached = image
         return image

@@ -71,8 +71,13 @@ final class JBIGArithmetic {
     private var interval = 0x8000
     private var code: Int
     private var remaining = 0
-    private var generic = [UInt8](repeating: 0, count: 65536)
-    private var refinement = [UInt8](repeating: 0, count: 8192)
+    // Only bitmap statistics cross dictionary boundaries. Integer, IAID
+    // and arithmetic registers always start afresh for a new segment.
+    struct BitmapContexts {
+        var generic = [UInt8](repeating: 0, count: 65536)
+        var refinement = [UInt8](repeating: 0, count: 8192)
+    }
+    var bitmapContexts = BitmapContexts()
     private var identifiers = [UInt8](repeating: 0, count: 65536)
     private var contexts = [[UInt8]](repeating: [UInt8](repeating: 0, count: 512), count: 13)
 
@@ -162,7 +167,7 @@ final class JBIGArithmetic {
         var duplicate = 0
         for y in 0..<h {
             try Task.checkCancellation()
-            if prediction { duplicate ^= decision(&generic[[0x9b25,0x795,0xe5,0x195][template]]) }
+            if prediction { duplicate ^= decision(&bitmapContexts.generic[[0x9b25,0x795,0xe5,0x195][template]]) }
             for x in 0..<w {
                 if !skip.isEmpty && skip[y*w+x] { continue }
                 if duplicate != 0 {
@@ -176,7 +181,7 @@ final class JBIGArithmetic {
                         index |= Int(output[(y+dy)*w+x+dx])
                     }
                 }
-                output[y*w+x] = UInt8(decision(&generic[index]))
+                output[y*w+x] = UInt8(decision(&bitmapContexts.generic[index]))
             }
         }
         return output
@@ -196,7 +201,7 @@ final class JBIGArithmetic {
         var typical = 0
         for y in 0..<height {
             try Task.checkCancellation()
-            if prediction { typical ^= decision(&refinement[fixed ? 8 : 32]) }
+            if prediction { typical ^= decision(&bitmapContexts.refinement[fixed ? 8 : 32]) }
             for x in 0..<width {
                 let u = x - dx, v = y - dy
                 if typical != 0 {
@@ -214,7 +219,7 @@ final class JBIGArithmetic {
                     }
                 }
                 for (a,b) in reference { index = index * 2 + Int(pixel(u+a, v+b)) }
-                bits[y*width+x] = UInt8(decision(&refinement[index]))
+                bits[y*width+x] = UInt8(decision(&bitmapContexts.refinement[index]))
             }
         }
         return bits

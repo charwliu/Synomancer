@@ -284,15 +284,20 @@ func resourceInteger(_ source: ResourceList, _ key: Int, _ result: inout Int) ->
     }
 }
 
+func resourceNumber(_ source: ResourceDict, _ key: String) -> Double? {
+    switch source {
+    case .stored(let node): return node[key]?.number
+    case .borrowed(let raw):
+        var value: CGFloat = 0
+        return CGPDFDictionaryGetNumber(raw, key, &value) ? Double(value) : nil
+    }
+}
+
 @discardableResult
 func resourceNumber(_ source: ResourceDict, _ key: String, _ result: inout CGFloat) -> Bool {
-    switch source {
-    case .stored(let node):
-        guard let value = node[key]?.number else { return false }
-        result = value
-        return true
-    case .borrowed(let raw): return CGPDFDictionaryGetNumber(raw, key, &result)
-    }
+    guard let value = resourceNumber(source, key) else { return false }
+    result = CGFloat(value)
+    return true
 }
 
 @discardableResult

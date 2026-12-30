@@ -8,47 +8,8 @@ public enum PDFOpenError: Error, Equatable {
     case passwordRequired, incorrectPassword
 }
 
-func authenticatePDF(_ document: CGPDFDocument, data: Data, password: String) -> PDFCredential? {
-    guard !password.utf8.contains(0) else { return nil }
-    let credential = PDFCredential(password)
-    if password.withCString({ document.unlockWithPassword($0) }), document.isUnlocked { return credential }
-    guard let legacy = credential.pdfDocEncoding(for: data),
-          (legacy.bytes + [0]).withUnsafeBytes({ document.unlockWithPassword($0.bindMemory(to: CChar.self).baseAddress!) }),
-          document.isUnlocked else { return nil }
-    return legacy
-}
-
-@_spi(PDFRendering) public func openReadingSource(_ data: Data, password: String?) throws -> CGPDFDocument {
-    let input: Data
-    switch PDFProtection.specialMode(data) {
-    case .certificate:
-        throw PDFUnsupported("recipient identity required")
-    case .packedPassword:
-        let credential = password ?? ""
-        guard !credential.utf8.contains(0),
-              let opened = try? PDFProtection.openForEditing(data, ownerPassword: PDFCredential(credential))
-        else { throw password == nil ? PDFOpenError.passwordRequired : PDFOpenError.incorrectPassword }
-        input = opened.1
-    case .authenticatedPassword,
-         .embeddedPassword where password != nil:
-        guard let password else { throw PDFOpenError.passwordRequired }
-        guard !password.utf8.contains(0),
-              let opened = try? PDFProtection.openForEditing(data, ownerPassword: PDFCredential(password))
-        else { throw PDFOpenError.incorrectPassword }
-        input = opened.1
-    case .embeddedPassword, .embeddedCertificate:
-        input = try PDFProtection.preview(data)
-    case .standardPassword, nil: input = data
-    }
-    guard let provider = CGDataProvider(data: input as CFData), let source = CGPDFDocument(provider) else {
-        throw PDFUnsupported("invalid document")
-    }
-    if !source.isUnlocked {
-        guard let password else { throw PDFOpenError.passwordRequired }
-        guard authenticatePDF(source, data: data, password: password) != nil else { throw PDFOpenError.incorrectPassword }
-    }
-    guard source.numberOfPages > 0 else { throw PDFUnsupported("empty document") }
-    return source
+@_spi(PDFRendering) public func openReadingSource(_ data: Data, password: String?) throws -> PDFDocumentRef {
+    try require(PDFReadingSnapshot(data: data, password: password).documentRef, "invalid document")
 }
 
 /// A synchronous, non-Sendable reader for a single isolation domain, including
@@ -76,9 +37,7 @@ public final class PDFReadingSnapshot {
     public let count: Int
     let identity: UUID
     fileprivate let cache = PageFontCache()
-    var namedTargets: [Data: List]?
-    var pageNumbers: [Dict: Int]?
-    private lazy var structure = documentRef.map(ReadingStructure.init) ?? document.map(ReadingStructure.init)
+    private lazy var structure = documentRef.map(ReadingStructure.init)
     private var recent = [PDFReadingPage]()
     fileprivate let usesZoom: Bool
 
@@ -113,18 +72,12 @@ public final class PDFReadingSnapshot {
                 throw password == nil ? PDFOpenError.passwordRequired : PDFOpenError.incorrectPassword
             }
         } else {
-            try self.init(document: openReadingSource(data, password: password), identity: identity)
+            throw PDFUnsupported("invalid document")
         }
     }
 
-    // Validate a live page against its new revision without eagerly creating
-    // the compatibility document. A previous borrowed page must be cleared.
-    func binding(_ number: Int) throws -> CGPDFPage? {
-        if let documentRef {
-            guard documentRef.page(at: number) != nil else { throw PDFUnsupported("page index") }
-            return rendered?.page(at: number)
-        }
-        return try source(number)
+    func binding(_ number: Int) throws -> PDFPageRef {
+        try require(documentRef?.page(at: number), "page index")
     }
 
     init(reference: PDFDocumentRef, identity: UUID = UUID(), preparedSource: Bool = false) {
@@ -140,25 +93,6 @@ public final class PDFReadingSnapshot {
         usesZoom = reference.usesZoom
     }
 
-    init(document source: CGPDFDocument, identity: UUID = UUID(), reference: PDFDocumentRef? = nil) {
-        documentRef = reference
-        self.identity = identity
-        isEncrypted = source.isEncrypted
-        accessPermissions = PDFAccessPermissions(document: source)
-        allowsPrinting = source.allowsPrinting
-        allowsCopying = source.allowsCopying
-        rendered = source
-        usesZoom = OptionalContent.usesZoom(source)
-        count = source.numberOfPages
-    }
-
-    func source(_ number: Int) throws -> CGPDFPage {
-        guard (1...count).contains(number), let page = document?.page(at: number) else {
-            throw PDFUnsupported("page index")
-        }
-        return page
-    }
-
     private var fieldAccess: Bool?
     private var fieldCalculation: PDFFormCalculation?
     func editAccess() throws -> (allowsEditing: Bool, calculation: PDFFormCalculation?) {
@@ -168,18 +102,15 @@ public final class PDFReadingSnapshot {
             if fieldAccess == nil { fieldAccess = try documentRef.inspectFields(calculation: &fieldCalculation) }
             if let fieldAccess { return (fieldAccess, fieldCalculation) }
         }
-        let result = try PDFCatalogInspection(require(document))
-        return (result.allowsEditing, result.calculation)
+        return (false, nil)
     }
 
     public func geometry(_ number: Int) throws -> PageGeometry {
-        if let documentRef { return try PageGeometry(require(documentRef.page(at: number), "page index")) }
-        return try PageGeometry(source(number))
+        try PageGeometry(require(documentRef?.page(at: number), "page index"))
     }
 
     var labels: [String] {
-        if let documentRef { return documentRef.pageLabels }
-        return document.flatMap { try? PDFPageLabels.display(in: $0) } ?? []
+        documentRef?.pageLabels ?? []
     }
 
     public func text(_ number: Int) throws -> PDFReadingPage { try text(number, displayWidth: nil) }
@@ -190,8 +121,7 @@ public final class PDFReadingSnapshot {
         if let displayWidth, !displayWidth.isFinite || displayWidth <= 0 { throw PDFUnsupported("layer display width") }
         guard allowsCopying else { throw PDFUnsupported("copy denied") }
         if let page = recent.first(where: { $0.number == number && $0.displayWidth == displayWidth }) { return page }
-        let native = documentRef?.page(at: number)
-        let page = try native.map(ResourcePage.stored) ?? .borrowed(source(number))
+        let page = ResourcePage.stored(try require(documentRef?.page(at: number), "page index"))
         let geometry = try geometry(number)
         let index = try autoreleasepool {
             let engine = try PageProgram.interpret(page, geometry, cache, nil, reading: true,
@@ -239,7 +169,9 @@ public actor PDFReadingDocument {
         self.snapshot = snapshot
     }
 
-    func source(_ number: Int) throws -> CGPDFPage { try snapshot.source(number) }
+    func source(_ number: Int) throws -> PDFPageRef {
+        try require(snapshot.documentRef?.page(at: number), "page index")
+    }
     public func geometry(_ number: Int) throws -> PageGeometry { try snapshot.geometry(number) }
     public func text(_ number: Int) throws -> PDFReadingPage { try snapshot.text(number) }
 

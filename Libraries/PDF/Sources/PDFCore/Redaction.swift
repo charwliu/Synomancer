@@ -28,7 +28,7 @@ public struct PDFRedactedCopy: Sendable {
     }
 
     @_spi(PDFRendering) public init(source: Data, pageCount: Int, regions: [Int: [CGRect]], style: Style,
-                                    resolution: Resolution, renderBody: ((CGPDFPage, CGContext) throws -> Void)?) throws {
+                                    resolution: Resolution, renderBody: ((PDFPageRef, CGContext) throws -> Void)?) throws {
         let original = try PDFEditingDocument.editableReference(source)
         guard original.numberOfPages == pageCount,
               !regions.isEmpty, regions.count <= pageCount else { throw PDFUnsupported("redaction source") }
@@ -47,34 +47,23 @@ public struct PDFRedactedCopy: Sendable {
         } else {
             drawing = original
         }
-        let raster = try resolution == .native ? nil : PDFEditingDocument.open(drawing.catalog.store.source)
         try self.init(drawing: { number in
-            if let raster { return raster.page(at: number).map(ResourcePage.borrowed) }
-            return drawing.page(at: number).map(ResourcePage.stored)
+            drawing.page(at: number)
         }, pages: 1...pageCount, regions: regions, style: style,
                       resolution: resolution, annotations: .omitted, displayZoom: nil, renderBody: renderBody)
     }
 
-    // Temporary, already-resolved vector pages for Quartz. Never substitute
-    // these outlines for the editable document or its searchable text.
-    static func resolvedLayers(_ document: CGPDFDocument, pages: ClosedRange<Int>, annotations: AnnotationMode,
-                               displayZoom: CGFloat? = nil) throws -> Data {
-        guard !document.isEncrypted, pages.lowerBound > 0, pages.upperBound <= document.numberOfPages,
-              annotations != .print || document.allowsPrinting else { throw PDFUnsupported("layer drawing source") }
-        return try Self(drawing: { document.page(at: $0).map(ResourcePage.borrowed) }, pages: pages, regions: [:], style: .erase, resolution: .native,
-                        annotations: annotations, displayZoom: displayZoom).data
-    }
-
-    static func resolvedLayers(_ document: PDFDocumentRef, pages: ClosedRange<Int>, annotations: AnnotationMode) throws -> Data {
+    static func resolvedLayers(_ document: PDFDocumentRef, pages: ClosedRange<Int>, annotations: AnnotationMode,
+                               displayZoom: Double? = nil) throws -> Data {
         guard document.catalog.store.authenticatedProtection == nil, pages.lowerBound > 0,
               pages.upperBound <= document.numberOfPages else { throw PDFUnsupported("layer drawing source") }
-        return try Self(drawing: { document.page(at: $0).map(ResourcePage.stored) }, pages: pages,
-                        regions: [:], style: .erase, resolution: .native, annotations: annotations, displayZoom: nil).data
+        return try Self(drawing: { document.page(at: $0) }, pages: pages,
+                        regions: [:], style: .erase, resolution: .native, annotations: annotations, displayZoom: displayZoom).data
     }
 
-    private init(drawing: (Int) -> ResourcePage?, pages: ClosedRange<Int>, regions: [Int: [CGRect]], style: Style,
-                 resolution: Resolution, annotations: AnnotationMode, displayZoom: CGFloat?,
-                 renderBody: ((CGPDFPage, CGContext) throws -> Void)? = nil) throws {
+    private init(drawing: (Int) -> PDFPageRef?, pages: ClosedRange<Int>, regions: [Int: [CGRect]], style: Style,
+                 resolution: Resolution, annotations: AnnotationMode, displayZoom: Double?,
+                 renderBody: ((PDFPageRef, CGContext) throws -> Void)? = nil) throws {
         let buffer = NSMutableData()
         guard let consumer = CGDataConsumer(data: buffer),
               let output = CGContext(consumer: consumer, mediaBox: nil, nil) else {
@@ -91,11 +80,7 @@ public struct PDFRedactedCopy: Sendable {
             try Task.checkCancellation()
             try autoreleasepool {
                 let page = try require(drawing(number))
-                let geometry: PageGeometry
-                switch page {
-                case .stored(let ref): geometry = try PageGeometry(ref)
-                case .borrowed(let ref): geometry = try PageGeometry(ref)
-                }
+                let geometry = try PageGeometry(page)
                 var paper = CGRect(origin: .zero, size: geometry.size)
                 if resolution == .native {
                     let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: paper.height)
@@ -108,7 +93,7 @@ public struct PDFRedactedCopy: Sendable {
                     }
                     if !masks.isEmpty { applied[number] = masks.map { $0.applying(flip) } }
                     do {
-                        let program = try PageProgram(source: page, geometry: geometry, cache: cache, annotations: annotations,
+                        let program = try PageProgram(source: .stored(page), geometry: geometry, cache: cache, annotations: annotations,
                                                       displayZoom: displayZoom, redactionCuts: masks)
                         let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
                         output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
@@ -152,7 +137,7 @@ public struct PDFRedactedCopy: Sendable {
                 if !masks.isEmpty { applied[number] = masks }
                 let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
                 output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
-                guard case .borrowed(let page) = page, let renderBody else { throw PDFUnsupported("missing raster renderer") }
+                guard let renderBody else { throw PDFUnsupported("missing raster renderer") }
                 let side = 2048
                 for y in stride(from: 0, to: height, by: side) {
                     for x in stride(from: 0, to: width, by: side) {

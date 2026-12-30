@@ -111,20 +111,23 @@ struct FaxReader {
         let stride = (width + 7) / 8
         var pixels = Data(repeating: blackIsOne ? 0 : 255, count: height * stride)
         var synchronized = false
+        var previousDamaged = false
         var damaged = 0
         var reference = [width, width, width]
         for y in 0..<height {
             try Task.checkCancellation()
             if aligned && !synchronized { position = (position + 7) & ~7 }
-            if k >= 0 {
-                let marker = try eol()
-                guard marker || !needsEOL else { throw BilevelError.malformed }
-            }
             synchronized = false
-            let start = position
+            var start = position
             let changes: [Int]
             do {
+                if k >= 0 {
+                    let marker = try eol()
+                    guard marker || !needsEOL else { throw BilevelError.malformed }
+                    start = position
+                }
                 changes = try line(width, k: k, reference: reference)
+                previousDamaged = false
             } catch is BilevelError where needsEOL && k >= 0 && damaged < recovery {
                 // A failed run may already have consumed the following EOL.
                 // Recover only when a real row boundary can be established.
@@ -132,7 +135,8 @@ struct FaxReader {
                 try synchronize()
                 synchronized = true
                 damaged += 1
-                changes = reference
+                changes = previousDamaged ? [width, width, width] : reference
+                previousDamaged = true
             }
             for pair in Swift.stride(from: 0, to: changes.count - 2, by: 2) {
                 for column in changes[pair]..<changes[pair + 1] {

@@ -13,7 +13,7 @@ final class OptionalContent {
     private var decisions = [ResourceDict: Bool]()
     private var remaining = 65536
 
-    init(_ page: ResourcePage, printing: Bool, zoom: CGFloat, language: String = OptionalContent.applicationLanguage) throws {
+    init(_ page: ResourcePage, printing: Bool, zoom: Double, language: String = OptionalContent.applicationLanguage) throws {
         guard let catalog = page.catalog, let properties = dict(catalog, "OCProperties"),
               let groups = list(properties, "OCGs"), let config = dict(properties, "D")
         else { throw PDFUnsupported("optional content configuration") }
@@ -57,26 +57,10 @@ final class OptionalContent {
         return values
     }
 
-    static func usesZoom(_ document: CGPDFDocument) -> Bool {
-        guard let catalog = document.catalog.map(ResourceDict.borrowed), let properties = dict(catalog, "OCProperties"),
-              let config = dict(properties, "D"), let rules = list(config, "AS") else { return false }
-        for i in 0..<min(resourceCount(rules), 4096) {
-            var rule: ResourceDict?
-            guard resourceDictionary(rules, i, &rule), let rule, name(rule, "Event") == "View",
-                  let keys = list(rule, "Category") else { continue }
-            for j in 0..<min(resourceCount(keys), categories.count) {
-                var key: String?
-                if resourceName(keys, j, &key), let key, key == "Zoom" { return true }
-            }
-        }
-        return false
-    }
-
-    private func matchesZoom(_ category: ResourceDict, zoom: CGFloat) throws -> Bool {
-        func bound(_ key: String, default fallback: CGFloat) throws -> CGFloat {
+    private func matchesZoom(_ category: ResourceDict, zoom: Double) throws -> Bool {
+        func bound(_ key: String, default fallback: Double) throws -> Double {
             guard has(category, key) else { return fallback }
-            var value: CGFloat = 0
-            guard resourceNumber(category, key, &value), value.isFinite, value >= 0 else {
+            guard let value = resourceNumber(category, key), value.isFinite, value >= 0 else {
                 throw PDFUnsupported("layer zoom bound")
             }
             return value
@@ -115,7 +99,7 @@ final class OptionalContent {
         return matches
     }
 
-    private func applyUsage(_ applications: ResourceList, event: String, zoom: CGFloat, language: String) throws {
+    private func applyUsage(_ applications: ResourceList, event: String, zoom: Double, language: String) throws {
         var recommendations = [ResourceDict: Bool]()
         for rule in try dictionaries(applications) {
             let trigger = try require(name(rule, "Event"), "layer event")
@@ -243,11 +227,11 @@ final class OptionalContent {
 final class PageLayers {
     private let page: ResourcePage
     private let printing: Bool
-    private let zoom: CGFloat
+    private let zoom: Double
     private(set) var referenced = false
     private lazy var configuration = Result { try OptionalContent(page, printing: printing, zoom: zoom) }
 
-    init(_ page: ResourcePage, printing: Bool = false, displayZoom: CGFloat? = nil) {
+    init(_ page: ResourcePage, printing: Bool = false, displayZoom: Double? = nil) {
         zoom = printing ? 1 : displayZoom ?? 1
         self.page = page
         self.printing = printing
@@ -270,20 +254,4 @@ extension Interpreter {
         if !visible { suppressedLayers += 1 }
         return visible
     }
-}
-
-extension PageLayers {
-    convenience init(_ page: CGPDFPage, printing: Bool = false, displayZoom: CGFloat? = nil) {
-        self.init(.borrowed(page), printing: printing, displayZoom: displayZoom)
-    }
-
-    func allows(_ item: Dict) throws -> Bool { try allows(.borrowed(item)) }
-}
-
-extension OptionalContent {
-    convenience init(_ page: CGPDFPage, printing: Bool, zoom: CGFloat, language: String = OptionalContent.applicationLanguage) throws {
-        try self.init(.borrowed(page), printing: printing, zoom: zoom, language: language)
-    }
-
-    func visible(_ item: Dict) throws -> Bool { try visible(.borrowed(item)) }
 }

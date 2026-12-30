@@ -171,11 +171,33 @@ private struct StoredField: CalculationNode {
 
 extension PDFDocumentRef {
     /// A calculation plan authorizes only its validated field transactions.
-    /// Other action types still use the catalog action validator.
+    /// Validate other action chains as data without executing them.
     func inspectFields(calculation: inout PDFFormCalculation?) throws -> Bool? {
         var scan: CalculationScan<StoredField>?
         var budget = 100_000, entries = 1_000_000
         var visited = Set<PDFObjectReference>()
+        func action(_ node: PDFObjectRef, depth: Int = 0) throws -> Bool {
+            if budget.isMultiple(of: 256) { try Task.checkCancellation() }
+            budget -= 1
+            guard budget >= 0, depth < 64, let kind = node["S"]?.name,
+                  !["JavaScript", "SubmitForm", "ImportData", "ResetForm"].contains(kind) else { return false }
+            guard node.value.dictionary?["Next"] != nil else { return true }
+            guard let next = node["Next"] else { return false }
+            if next.value.dictionary != nil { return try action(next, depth: depth + 1) }
+            guard let count = next.value.array?.count, count <= budget else { return false }
+            for i in 0..<count {
+                guard let child = next[i], try action(child, depth: depth + 1) else { return false }
+            }
+            return true
+        }
+        func additional(_ node: PDFObjectRef) throws -> Bool {
+            guard node.value.dictionary?["AA"] != nil else { return true }
+            guard let actions = node["AA"], let keys = actions.value.dictionary?.keys, keys.count <= 128 else { return false }
+            for key in keys {
+                guard let item = actions[key], try action(item) else { return false }
+            }
+            return true
+        }
         func valid(_ field: PDFObjectRef) throws -> Bool? {
             if budget.isMultiple(of: 256) { try Task.checkCancellation() }
             budget -= 1
@@ -191,7 +213,15 @@ extension PDFDocumentRef {
                 guard keys["A"] == nil else { return false }
                 return keys["AA"] == nil || field.reference.map(scan.approved.contains) == true
             }
-            return keys["A"] == nil && keys["AA"] == nil ? true : nil
+            if keys["A"] != nil {
+                guard let item = field["A"] else { return false }
+                if item["S"]?.name == "ResetForm" {
+                    guard field["Subtype"]?.name == "Widget", field["FT"]?.name == "Btn",
+                          let flags = field["Ff"]?.integer, flags & 65536 != 0,
+                          FieldNode.native(field).safeButton else { return false }
+                } else if try !action(item) { return false }
+            }
+            return try additional(field)
         }
         func walk(_ nodes: PDFObjectRef, depth: Int) throws -> Bool? {
             guard depth < 64, let count = nodes.value.array?.count, count <= budget else { return false }
@@ -208,7 +238,11 @@ extension PDFDocumentRef {
             return true
         }
         guard let keys = catalog.value.dictionary, keys["Perms"] == nil else { return false }
-        if keys["AA"] != nil || keys["OpenAction"] != nil { return nil }
+        guard try additional(catalog) else { return false }
+        if keys["OpenAction"] != nil {
+            guard let opening = catalog["OpenAction"] else { return false }
+            if opening.value.dictionary != nil, try !action(opening) { return false }
+        }
         if keys["Names"] != nil {
             guard let names = catalog["Names"]?.value.dictionary, names["JavaScript"] == nil else { return false }
         }
@@ -231,7 +265,7 @@ extension PDFDocumentRef {
         for number in 1...numberOfPages {
             try Task.checkCancellation()
             guard let page = page(at: number)?.dictionary, let fields = page.value.dictionary else { return false }
-            if fields["AA"] != nil { return nil }
+            guard try additional(page) else { return false }
             guard fields["Annots"] != nil else { continue }
             guard let items = page["Annots"], let count = items.value.array?.count, count <= entries else { return false }
             entries -= count

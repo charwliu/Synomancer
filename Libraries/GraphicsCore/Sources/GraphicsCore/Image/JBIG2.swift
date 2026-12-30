@@ -49,6 +49,11 @@ private struct JBIGPage {
     var output = Data()
     var flags = 0
     var dictionaries = [Int: [JBIGSymbol]]()
+    struct Retained {
+        let templates: Int
+        let contexts: JBIGArithmetic.BitmapContexts
+    }
+    var retained = [Int: Retained]()
     var patterns = [Int: [JBIGSymbol]]()
     var intermediates = [Int: JBIGSymbol]()
     var tables = [Int: JBIGHuffman]()
@@ -78,6 +83,7 @@ private struct JBIGPage {
             var symbols = [JBIGSymbol]()
             var custom = [JBIGHuffman]()
             var pattern: [JBIGSymbol]?
+            var lastDictionary: Int?
             var reference: JBIGSymbol?
             for _ in 0..<count {
                 let ref = try stream.number(id <= 256 ? 1 : id <= 65536 ? 2 : 4)
@@ -86,6 +92,7 @@ private struct JBIGPage {
                 else if let bitmap = intermediates[ref], reference == nil { reference = bitmap }
                 else if let entries = dictionaries[ref], symbols.count + entries.count <= 65536 {
                     try charge(32 * entries.count + 1)
+                    lastDictionary = ref
                     symbols += entries
                 } else { throw BilevelError.malformed }
             }
@@ -95,7 +102,7 @@ private struct JBIGPage {
             var body = try stream.segment(kind: kind, size: size)
             switch kind {
             case 0:
-                dictionaries[id] = try dictionary(&body, symbols, custom)
+                dictionaries[id] = try dictionary(&body, symbols, custom, id: id, previous: lastDictionary)
             case 53:
                 try charge(body.bytes.count * 16)
                 tables[id] = try JBIGHuffman(custom: body.bytes)
@@ -290,6 +297,7 @@ private final class SymbolDecoder {
     let bits: JBIGBits?
     let arithmetic: JBIGArithmetic?
     var tables = [Procedure: JBIGHuffman]()
+    var refinementContexts: JBIGArithmetic.BitmapContexts?
     var ids: JBIGHuffman?
     var size: JBIGHuffman?
     var custom: ArraySlice<JBIGHuffman>
@@ -356,16 +364,18 @@ private final class SymbolDecoder {
         if let arithmetic { coder = arithmetic }
         else if let bits, let size { coder = try JBIGArithmetic(bits.bytes(size.required(bits))) }
         else { throw BilevelError.malformed }
+        if let refinementContexts { coder.bitmapContexts = refinementContexts }
         let pixels = try coder.refine(symbol, width: w, height: h, dx: dx, dy: dy, adaptive: at)
+        if arithmetic == nil { refinementContexts = coder.bitmapContexts }
         return JBIGSymbol(width: w, height: h, pixels: pixels)
     }
 }
 
 private extension JBIGPage {
     mutating func dictionary(_ body: inout SegmentReader, _ imported: [JBIGSymbol],
-                             _ custom: [JBIGHuffman]) throws -> [JBIGSymbol] {
+                             _ custom: [JBIGHuffman], id: Int, previous: Int?) throws -> [JBIGSymbol] {
         let options = try body.number(2)
-        guard options & 0xe100 == 0 else { throw BilevelError.unsupported }
+        guard options & 0xe000 == 0 else { throw BilevelError.unsupported }
         let huffman = options & 1 != 0, aggregate = options & 2 != 0
         let template = (options >> 10) & 3
         let adaptive = huffman ? [] : try body.adaptive(template)
@@ -374,6 +384,15 @@ private extension JBIGPage {
         guard total <= 65536, exported <= total else { throw BilevelError.limit }
         try charge(total * 64)
         let coder = try SymbolDecoder(body.bytes, huffman: huffman, custom: custom)
+        let templates = options & 0x1c00
+        guard !huffman || aggregate || options & 0x300 == 0 else { throw BilevelError.malformed }
+        if options & 0x100 != 0 {
+            guard let previous, let saved = retained[previous], saved.templates == templates else {
+                throw BilevelError.malformed
+            }
+            if let arithmetic = coder.arithmetic { arithmetic.bitmapContexts = saved.contexts }
+            else { coder.refinementContexts = saved.contexts }
+        }
         if huffman {
             coder.tables[.dh] = try coder.select(4, (options >> 2) & 3)
             coder.tables[.dw] = try coder.select(2, (options >> 4) & 3)
@@ -443,6 +462,11 @@ private extension JBIGPage {
             runs += 1
         }
         guard result.count == exported else { throw BilevelError.malformed }
+        if options & 0x200 != 0 {
+            try charge(65536 + 8192)
+            let contexts = coder.arithmetic?.bitmapContexts ?? coder.refinementContexts ?? .init()
+            retained[id] = Retained(templates: templates, contexts: contexts)
+        }
         return result
     }
 

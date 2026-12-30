@@ -480,7 +480,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         }
     }
 
-    fileprivate func loadStamp(_ item: Dict, on page: PDFPage, at index: Int) {
+    fileprivate func loadStamp(_ item: ResourceDict, on page: PDFPage, at index: Int) {
         let angle = (try? integer(item, "SynomancerDesignRotation")) ?? 0
         guard [0, 90, 180, 270].contains(angle) else { opaqueStamp = true; return }
         rotation = angle
@@ -862,16 +862,16 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         return !zip(paths, originalPaths).allSatisfy { $0.cgPath == $1 }
     }
 
-    fileprivate func loadInk(_ item: Dict) throws {
+    fileprivate func loadInk(_ item: ResourceDict) throws {
         let ink = try require(list(item, "InkList"))
-        let count = CGPDFArrayGetCount(ink)
+        let count = resourceCount(ink)
         guard (1...2048).contains(count) else { throw PDFUnsupported("ink strokes") }
         var result = [PDFAnnotationPath]()
         var budget = 65536
         for i in 0..<count {
-            var array: List?
-            guard CGPDFArrayGetArray(ink, i, &array), let array else { throw PDFUnsupported("ink stroke") }
-            let n = CGPDFArrayGetCount(array)
+            var array: ResourceList?
+            guard resourceArray(ink, i, &array), let array else { throw PDFUnsupported("ink stroke") }
+            let n = resourceCount(array)
             guard n >= 2, n.isMultiple(of: 2), n / 2 <= budget else { throw PDFUnsupported("ink points") }
             budget -= n / 2
             let path = CGMutablePath()
@@ -939,7 +939,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     private var originalLine: Line?
     fileprivate var changedLine: Bool { (type == "Line" || type == "PolyLine") && line != originalLine }
 
-    fileprivate func loadLine(_ item: Dict) throws {
+    fileprivate func loadLine(_ item: ResourceDict) throws {
         defer { originalLine = line }
         let coords = try numbers(list(item, "L"), 4)
         startPoint = CGPoint(x: coords[0] - bounds.minX, y: coords[1] - bounds.minY)
@@ -968,11 +968,11 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     fileprivate var isVertexShape: Bool { type == "Polygon" || type == "PolyLine" }
     fileprivate var isShape: Bool { type == "Square" || type == "Circle" || type == "Line" || isVertexShape }
 
-    fileprivate func readShape(_ item: Dict, kind: String) throws {
+    fileprivate func readShape(_ item: ResourceDict, kind: String) throws {
         let pen = try PDFAnnotationStroke.read(item, kind: kind)
         if isVertexShape {
             let list = try require(list(item, "Vertices"))
-            let count = CGPDFArrayGetCount(list)
+            let count = resourceCount(list)
             guard (4...16384).contains(count), count.isMultiple(of: 2) else { throw PDFUnsupported("annotation vertices") }
             let coordinates = try numbers(list, count)
             vertices = stride(from: 0, to: count, by: 2).map { Point2D(x: coordinates[$0], y: coordinates[$0 + 1]) }
@@ -983,7 +983,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         }
         if PDFAnnotationStroke.isClosed(kind) {
             var radius: CGFloat = 0
-            CGPDFDictionaryGetNumber(item, "SynomancerCornerRadius", &radius)
+            resourceNumber(item, "SynomancerCornerRadius", &radius)
             let opacity = try interiorColor.map { try colorComponents($0)[3] } ?? 1
             shapeStyle = PDFShapeStyle(borderEffect: pen.cloudIntensity.map { .cloudy(intensity: $0) } ?? .solid,
                 cornerRadius: radius, fillOpacity: opacity, hatch: pen.hatch, strokeHidden: pen.hidden)
@@ -1099,7 +1099,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     private var widgetFontName: String?
     private var widgetInk: PDFAnnotationColor?
 
-    fileprivate func readWidgetText(_ item: Dict, defaults: Dict?) {
+    fileprivate func readWidgetText(_ item: ResourceDict, defaults: ResourceDict?) {
         guard let info = try? WidgetInfo(item),
               info.field.type == "Tx" || info.field.type == "Ch" || (info.field.type == "Btn" && info.flags & 65536 != 0),
               let style = try? WidgetTextStyle.read(info, defaults: defaults) else { return }
@@ -1116,7 +1116,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         }
         fontColor = PDFAnnotationColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
         alignment = [.left, .center, .right][style.alignment]
-        defaultAppearance = info.source("DA", defaults: defaults.map(ResourceDict.borrowed)).flatMap { string($0, "DA", limit: 4096) }
+        defaultAppearance = info.source("DA", defaults: defaults).flatMap { string($0, "DA", limit: 4096) }
         originalWidgetText = style
         widgetFontName = font?.fontName
         widgetInk = fontColor
@@ -1459,16 +1459,16 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         }
     }
 
-    static func shapeColor(_ item: Dict, key: String, alpha: CGFloat) throws -> PDFAnnotationColor? {
+    static func shapeColor(_ item: ResourceDict, key: String, alpha: Double) throws -> PDFAnnotationColor? {
         guard let ink = try PDFInkColor.read(item, key: key) else { return nil }
         return PDFAnnotationColor(red: ink.r, green: ink.g, blue: ink.b, alpha: alpha)
     }
 
-    fileprivate func loadShapeColors(_ item: Dict) throws {
+    fileprivate func loadShapeColors(_ item: ResourceDict) throws {
         let opacity = originalOpacity ?? 1
         var fillOpacity = opacity
         if has(item, "ca") {
-            guard CGPDFDictionaryGetNumber(item, "ca", &fillOpacity), (0...1).contains(fillOpacity) else {
+            guard resourceNumber(item, "ca", &fillOpacity), (0...1).contains(fillOpacity) else {
                 throw PDFUnsupported("shape fill opacity")
             }
         }
@@ -1666,14 +1666,11 @@ extension PDFAnnotation {
         return resourceWidget { info, _ in body(info) }
     }
 
-    private func resourceWidget<T>(_ body: (WidgetInfo, Dict) -> T) -> T? {
+    private func resourceWidget<T>(_ body: (WidgetInfo, ResourceDict) -> T) -> T? {
         guard type == "Widget", let page = attachedPage, let original else { return nil }
-        guard let doc = page.reader.document else { return nil }
-        defer { withExtendedLifetime(doc) {} }
-        var entry: Dict?
-        guard let fields = doc.page(at: page.index + 1)?.dictionary, let items = list(fields, "Annots"),
-              CGPDFArrayGetDictionary(items, original.index, &entry), let entry,
-              let info = try? WidgetInfo(entry) else { return nil }
+        guard let node = page.pageRef?.dictionary["Annots"]?[original.index] else { return nil }
+        let entry = ResourceDict.stored(node)
+        guard let info = try? WidgetInfo(entry) else { return nil }
         return body(info, entry)
     }
 
@@ -1814,13 +1811,7 @@ extension PDFAnnotation {
             if isNewWidget { return draft.on }
             return resourceWidget { _, item in
                 guard let ap = dict(item, "AP"), let states = dict(ap, "N") else { return "Yes" }
-                var on = "Yes"
-                CGPDFDictionaryApplyBlock(states, { key, _, _ in
-                    let value = String(cString: key)
-                    if value != "Off" { on = value }
-                    return true
-                }, nil)
-                return on
+                return states.storedValue?.keys?.first { $0 != "Off" } ?? "Yes"
             } ?? "Yes"
         }
         set { if isNewWidget { draft.on = newValue } }
@@ -1917,36 +1908,31 @@ extension PDFPage {
     }
 
     private func loadAnnotations() throws -> [PDFAnnotation] {
-        let native = pageRef?.dictionary
-        if let native, native.value.dictionary?["Annots"] == nil { return [] }
-        let records = native?["Annots"]
-        guard let pageRef = renderingPage, let dictionary = pageRef.dictionary, let entries = list(dictionary, "Annots") else { return [] }
+        guard let pageRef, let entries = list(ResourceDict.stored(pageRef.dictionary), "Annots") else { return [] }
         let snapshot = reader
-        let layers = PageLayers(pageRef)
-        let count = CGPDFArrayGetCount(entries)
-        guard records == nil || records?.count == count else { throw PDFUnsupported("annotation index mismatch") }
+        let layers = PageLayers(.stored(pageRef))
+        let count = resourceCount(entries)
         guard count <= 4096 else { throw PDFUnsupported("annotation count") }
         var result = [PDFAnnotation]()
         var destinations: [Data: PDFObjectRef]?
-        var panels = [Dict: PDFAnnotation]()
-        var owners = [(PDFAnnotation, Dict, Dict)]()
+        var panels = [ResourceDict: PDFAnnotation]()
+        var owners = [(PDFAnnotation, ResourceDict, ResourceDict)]()
         for i in 0..<count {
-            var item: Dict?
-            guard CGPDFArrayGetDictionary(entries, i, &item), let item, let kind = name(item, "Subtype") else {
+            var item: ResourceDict?
+            guard resourceDictionary(entries, i, &item), let item, let kind = name(item, "Subtype") else {
                 throw PDFUnsupported("annotation dictionary")
             }
-            let record = records?[i]
-            guard record == nil || record?["Subtype"]?.name == kind else { throw PDFUnsupported("annotation subtype mismatch") }
-            let r = try record?.coordinates("Rect", count: 4) ?? numbers(list(item, "Rect"), 4)
+            let record = try require(item.storedValue)
+            let r = try record.coordinates("Rect", count: 4)
             let box = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1]).standardized
-            let field = kind == "Widget" && document?.usesAnnotationFactory == true ? try? (record?.field() ?? WidgetInfo(item).field).type : nil
+            let field = kind == "Widget" && document?.usesAnnotationFactory == true ? try? record.field().type : nil
             let annotationClass = document?.annotationClass(for: kind, field: field) ?? PDFAnnotation.self
             let mark = annotationClass.init(bounds: box, forType: .init(rawValue: kind), withProperties: nil)
-            guard snapshot === reader, self.renderingPage === pageRef, mark.attachedPage == nil else {
+            guard snapshot === reader, self.pageRef === pageRef, mark.attachedPage == nil else {
                 throw PDFUnsupported("page changed during annotation initialization")
             }
             mark.attachedPage = self
-            let normal = normalAnnotationStream(item)
+            let normal = annotationStream(item, key: "N")
             mark.hasSourceAppearanceDictionary = dict(item, "AP") != nil
             mark.hasAppearanceStream = normal != nil
             if kind == "Stamp" {
@@ -1954,7 +1940,7 @@ extension PDFPage {
                 mark.originalStampState = normal?.state
             }
             if !reader.isEncrypted, reader.allowsCopying, let normal, normal.state == nil || kind == "Stamp",
-               let form = CGPDFStreamGetDictionary(normal.stream), name(form, "Subtype") == "Form" {
+               let form = resourceDictionary(normal.stream), name(form, "Subtype") == "Form" {
                 let imported = PDFImportedAppearance(source: source, page: index, index: i)
                 mark.importedAppearance = imported
                 if has(item, "SynomancerAppearance") {
@@ -1970,8 +1956,8 @@ extension PDFPage {
             }
             if kind == "Popup" { panels[item] = mark }
             if kind == "Popup" || kind == "Text" {
-                var value: CGPDFBoolean = 0
-                mark.isOpen = CGPDFDictionaryGetBoolean(item, "Open", &value) && value != 0
+                var value: Bool = false
+                mark.isOpen = resourceBoolean(item, "Open", &value) && value
                 mark.originalOpen = mark.isOpen
             }
             if PDFReadingAnnotation.editableKinds.contains(kind), let panel = dict(item, "Popup") {
@@ -1982,7 +1968,7 @@ extension PDFPage {
                 mark.originalUnderline = mark.underlineStyle
             }
             if mark.originalMarkup != nil, let array = list(item, "QuadPoints") {
-                let count = CGPDFArrayGetCount(array)
+                let count = resourceCount(array)
                 if (8...65536).contains(count), count.isMultiple(of: 8), let values = try? numbers(array, count) {
                     mark.quadrilateralPoints = stride(from: 0, to: count, by: 2).map { offset in
                         PDFAnnotation.value(CGPoint(x: values[offset] - box.minX, y: values[offset + 1] - box.minY))
@@ -1994,8 +1980,8 @@ extension PDFPage {
             if kind == "Stamp" {
                 mark.stampName = name(item, "Name").map { "/" + $0 } ?? PDFCore.string(item, "Name")
                 mark.originalStampName = mark.stampName
-                var generated: CGPDFBoolean = 0
-                mark.namedStamp = CGPDFDictionaryGetBoolean(item, "SynomancerNamedStamp", &generated) && generated != 0
+                var generated: Bool = false
+                mark.namedStamp = resourceBoolean(item, "SynomancerNamedStamp", &generated) && generated
                 mark.supportsRedraw = mark.namedStamp
                 mark.loadStamp(item, on: self, at: i)
             }
@@ -2020,7 +2006,7 @@ extension PDFPage {
             if has(item, "QuadPoints"), mark.originalPoints == nil { mark.supportsRedraw = false }
             if has(item, "CA") {
                 var opacity: CGFloat = 0
-                if CGPDFDictionaryGetNumber(item, "CA", &opacity), (0...1).contains(opacity) {
+                if resourceNumber(item, "CA", &opacity), (0...1).contains(opacity) {
                     mark.originalOpacity = opacity
                 } else { mark.supportsRedraw = false }
             }
@@ -2039,7 +2025,7 @@ extension PDFPage {
                     mark.originalPen = mark.storedPen
                 } catch is PDFUnsupported { mark.supportsRedraw = false }
             }
-            let metadata = record.map(FieldNode.native) ?? .borrowed(item)
+            let metadata = FieldNode.native(record)
             mark.contents = metadata.text("Contents")
             try mark.loadMetadata(metadata)
             mark.layerVisible = (try? layers.allows(item)) ?? false
@@ -2058,12 +2044,12 @@ extension PDFPage {
                 } catch is PDFUnsupported { mark.supportsRedraw = false }
             } else if let rgb = try? numbers(list(item, "C"), 3) {
                 var alpha: CGFloat = 1
-                if kind == "Link" { CGPDFDictionaryGetNumber(item, "CA", &alpha) }
+                if kind == "Link" { resourceNumber(item, "CA", &alpha) }
                 mark.color = PDFAnnotationColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: alpha)
             }
             mark.defaultStyle = metadata.text("DS", limit: 8192)
             mark.originalDefaultStyle = mark.defaultStyle
-            if kind == "FreeText", let (frame, style, _) = try? StyledText.read(.borrowed(item)) {
+            if kind == "FreeText", let (frame, style, _) = try? StyledText.read(item) {
                 mark.bounds = frame
                 mark.textBoxStyle = style
                 if let css = mark.defaultStyle, css == (try? StyledText.DefaultStyle.automatic.resolve(style)) {
@@ -2076,19 +2062,15 @@ extension PDFPage {
             let buttonAction = kind == "Widget" && dict(item, "A").flatMap { name($0, "S") }
                 .map { ["ResetForm", "GoToR"].contains($0) } == true
             if kind == "Link" || buttonAction, let document {
-                if let record, let source = reader.documentRef {
-                    try mark.navigation.load(source.target(record, names: &destinations),
-                        named: PDFActionNamedName.read(record),
-                        extra: PDFLinkAction.read(record, base: document.documentURL), in: document)
-                } else {
-                    try mark.navigation.load(reader.target(item), from: item, in: document)
-                }
+                try mark.navigation.load(pageRef.document.target(record, names: &destinations),
+                    named: PDFActionNamedName.read(record),
+                    extra: PDFLinkAction.read(record, base: document.documentURL), in: document)
             }
             mark.defaultAppearance = metadata.text("DA", limit: 4096)
             mark.original = (i, kind, box, mark.contents, mark.color)
             if mark.opaqueStamp { mark.stampOrigin = (box, mark.color) }
             if kind == "Widget" {
-                mark.readWidgetText(item, defaults: snapshot.document?.catalog.flatMap { dict($0, "AcroForm") })
+                mark.readWidgetText(item, defaults: dict(.stored(pageRef.document.catalog), "AcroForm"))
             }
             if kind == "Widget", has(item, "MK") {
                 do {
@@ -2252,9 +2234,15 @@ extension PDFPage {
             // AnnotationRelations validates and removes the entire review chain
             // with its root. A separate removal of a state record is protected.
             let deleted = Set(removed.map(\.index))
-            let parents = removed.count > 1 ? renderingPage?.dictionary.map {
-                PDFCatalogAnnotation.reviewReplies(in: $0).parents
-            } : nil
+            var parents: [Int: Int]?
+            if removed.count > 1, let items = pageRef?.dictionary["Annots"], let count = items.value.array?.count {
+                guard count <= 4096 else { throw PDFUnsupported("annotation count") }
+                var indices = [ResourceDict: Int]()
+                for i in 0..<count {
+                    if let item = items[i] { indices[.stored(item)] = i }
+                }
+                parents = PDFPageRef.reviews(indices).parents
+            }
             for entry in removed {
                 if let root = parents?[entry.index], deleted.contains(root) { continue }
                 edits.append(.init(page: index + 1, action: .remove(index: entry.index)))

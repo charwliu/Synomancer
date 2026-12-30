@@ -93,13 +93,13 @@ final class MovementIndex {
 }
 
 extension PDFEditingDocument {
-    private func movableContent(_ doc: CGPDFDocument, _ page: Int) throws -> (MovementIndex, [ReadingGlyph], CGRect) {
+    private func movableContent(_ doc: PDFDocumentRef, _ page: Int) throws -> (MovementIndex, [ReadingGlyph], CGRect) {
         guard doc.allowsCopying, (1...doc.numberOfPages).contains(page), let raw = doc.page(at: page) else {
             throw PDFUnsupported("object page")
         }
         let geometry = try PageGeometry(raw)
         let index = MovementIndex()
-        let engine = try PageProgram.interpret(raw, geometry, PageFontCache(), nil, reading: true, movement: index)
+        let engine = try PageProgram.interpret(.stored(raw), geometry, PageFontCache(), nil, reading: true, movement: index)
         return (index, engine.records, CGRect(origin: .zero, size: geometry.size))
     }
 
@@ -119,7 +119,7 @@ extension PDFEditingDocument {
         else { throw PDFUnsupported("stale or invalid object selection") }
         let ids = Set(objects.map(\.id))
         let doc = try Self.open(data)
-        guard try PDFCatalogInspection(doc).allowsEditing else { throw PDFReadOnly() }
+        guard try doc.permitsEditing() else { throw PDFReadOnly() }
         let (index, before, frame) = try movableContent(doc, page)
         guard ids.count == objects.count, ids.allSatisfy(index.items.indices.contains) else {
             throw PDFUnsupported("invalid object index")

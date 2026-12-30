@@ -63,7 +63,7 @@ public actor PDFMetalDocument {
         if let task { try await task.value.waitForPDFPipelines() }
     }
 
-    let document: CGPDFDocument
+    let document: PDFDocumentRef
     private var startup: Task<MVGRenderer, Error>?
     var startedMetal: Bool { startup != nil }
 
@@ -81,7 +81,7 @@ public actor PDFMetalDocument {
         let angle: Int32
         let pixels: CGSize
         let annotations: AnnotationMode
-        let displayZoom: CGFloat?
+        let displayZoom: Double?
         let excluding: Int?
     }
     private struct Window {
@@ -229,7 +229,7 @@ public actor PDFMetalDocument {
     }
 
     package init(screen: PDFPage.ScreenRevision) {
-        document = screen.document
+        document = screen.makeRendererDocument()
         imageSource = PageImageSource(document: document, data: screen.bytes)
     }
 
@@ -278,7 +278,7 @@ public actor PDFMetalDocument {
 
     func render(page number: Int, box: CGPDFBox = .cropBox, rotation: Int32? = nil,
                 pixels: CGSize, region: CGRect? = nil, annotations: AnnotationMode,
-                displayZoom: CGFloat? = nil) async throws -> RenderedTile {
+                displayZoom: Double? = nil) async throws -> RenderedTile {
         let work = try await preparePage(page: number, box: box, rotation: rotation, pixels: pixels,
                                          region: region, annotations: annotations, displayZoom: displayZoom)
         return try await submit(work)
@@ -286,13 +286,13 @@ public actor PDFMetalDocument {
 
     func preparePage(page number: Int, box: CGPDFBox = .cropBox, rotation: Int32? = nil,
                              pixels: CGSize, region: CGRect? = nil, annotations: AnnotationMode,
-                             displayZoom: CGFloat?, excluding: Int? = nil, coverage: CGRect? = nil) async throws -> PreparedScene {
+                             displayZoom: Double?, excluding: Int? = nil, coverage: CGRect? = nil) async throws -> PreparedScene {
         try Task.checkCancellation()
         guard annotations != .print || document.allowsPrinting else { throw PDFUnsupported("printing denied") }
         guard number > 0, number <= document.numberOfPages, let page = document.page(at: number) else {
             throw PDFUnsupported("page index")
         }
-        let geometry = try PageGeometry(page, box: box, rotation: rotation)
+        let geometry = try PageGeometry(page, box: Self.displayBox(box), rotation: rotation)
         // Identical output pixels can represent different viewport scales.
         // A fixed-size appearance changes even when the page grid is unchanged.
         // Standalone snapshots have a pixel density but no viewer zoom.
@@ -689,7 +689,20 @@ extension PDFMetalDocument {
     /// Synchronous cover and OCR clients supply a destination in PDF user space.
     /// The context receives only the Metal result. It never interprets PDF operators.
     public static func drawBody(_ page: CGPDFPage, in context: CGContext, opaque: Bool = true) throws {
-        try drawBitmap(page, box: .cropBox, annotations: .omitted, in: context, opaque: opaque)
+        let geometry = try PageGeometry(page)
+        let (transform, frame) = try bitmapViewport(geometry.userBounds, in: context)
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.concatenate(transform.inverted())
+        let target = frame.intersection(context.boundingBoxOfClipPath.integral)
+        guard !target.isEmpty else { return }
+        guard target.width <= 8192, target.height <= 8192, target.width * target.height <= 16_777_216,
+              max(frame.width, frame.height) < 1e7 else { throw PDFUnsupported("bitmap dimensions") }
+        context.interpolationQuality = .none
+        let image = try raster(geometry, transform, frame, target, opaque) {
+            try PageProgram(page: page, geometry: geometry, cache: PageFontCache(), pixels: frame.size, annotations: .omitted)
+        }
+        context.draw(image, in: target)
     }
 
     /// Bind synchronous PDFPage drawing and thumbnails to Metal. Device and
@@ -733,7 +746,7 @@ extension PDFMetalDocument {
         }
 
         fileprivate struct State {
-            var document: CGPDFDocument?
+            var document: PDFDocumentRef?
             var fonts = PageFontCache()
             var entries = [Entry]()
 
@@ -755,10 +768,24 @@ extension PDFMetalDocument {
         fileprivate let state = OSAllocatedUnfairLock(uncheckedState: State())
     }
 
-    private static func drawBitmap(_ page: CGPDFPage, box: CGPDFBox, annotations: AnnotationMode,
+    private static func displayBox(_ box: CGPDFBox) -> PDFDisplayBox {
+        switch box {
+        case .mediaBox: .mediaBox
+        case .bleedBox: .bleedBox
+        case .trimBox: .trimBox
+        case .artBox: .artBox
+        default: .cropBox
+        }
+    }
+
+    public static func drawBody(_ page: PDFPageRef, in context: CGContext, opaque: Bool = true) throws {
+        try drawBitmap(page, box: .cropBox, annotations: .omitted, in: context, opaque: opaque)
+    }
+
+    private static func drawBitmap(_ page: PDFPageRef, box: CGPDFBox, annotations: AnnotationMode,
                                    in context: CGContext, opaque: Bool) throws {
         try Task.checkCancellation()
-        let geometry = try PageGeometry(page, box: box)
+        let geometry = try PageGeometry(page, box: displayBox(box))
         let (transform, frame) = try bitmapViewport(geometry.userBounds, in: context)
         context.saveGState()
         defer { context.restoreGState() }
@@ -770,7 +797,7 @@ extension PDFMetalDocument {
               max(frame.width, frame.height) < 1e7 else { throw PDFUnsupported("bitmap dimensions") }
         context.interpolationQuality = .none
         guard !opaque, annotations == .screen || annotations == .omitted,
-              let cache = viewportCache, let document = page.document else {
+              let cache = viewportCache else {
             let image = try raster(page, geometry, transform, frame, target, annotations, opaque, PageFontCache())
             context.draw(image, in: target)
             return
@@ -782,6 +809,7 @@ extension PDFMetalDocument {
         let key = ViewportCache.Key(page: page.pageNumber, box: box, mode: annotations, local: local)
         let visible = target.offsetBy(dx: -frame.minX, dy: -frame.minY)
         let entry = try cache.state.withLockUnchecked { state -> ViewportCache.Entry in
+            let document = page.document
             if state.document !== document { state = .init(document: document) }
             var area = visible
             if let hit = state.entries.first(where: { $0.key == key }) {
@@ -805,17 +833,23 @@ extension PDFMetalDocument {
         context.draw(entry.image, in: entry.area.offsetBy(dx: frame.minX, dy: frame.minY))
     }
 
-    private static func raster(_ page: CGPDFPage, _ geometry: PageGeometry, _ transform: CGAffineTransform,
+    private static func raster(_ page: PDFPageRef, _ geometry: PageGeometry, _ transform: CGAffineTransform,
                                _ frame: CGRect, _ target: CGRect, _ annotations: AnnotationMode,
                                _ opaque: Bool, _ fonts: PageFontCache) throws -> CGImage {
+        try raster(geometry, transform, frame, target, opaque) {
+            try PageProgram(page: page, geometry: geometry, cache: fonts, pixels: frame.size, annotations: annotations,
+                            displayZoom: annotations == .screen ? 1 : nil)
+        }
+    }
+
+    private static func raster(_ geometry: PageGeometry, _ transform: CGAffineTransform, _ frame: CGRect,
+                               _ target: CGRect, _ opaque: Bool, build: () throws -> PageProgram) throws -> CGImage {
         let w = Int(target.width), h = Int(target.height)
         let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: -target.minX, ty: target.maxY)
         let matrix = geometry.userToPage.inverted().concatenating(transform).concatenating(flip)
         let request = try RenderRequest.pdfPage(pageToPixels: GraphicsCG.transform(matrix),
             region: PixelRegion(x: 0, y: 0, width: w, height: h), antialias: PDFPageDrawing.shouldAntiAlias)
-        let program = try PageProgram(page: page, geometry: geometry, cache: fonts,
-                                      pixels: frame.size, annotations: annotations,
-                                      displayZoom: annotations == .screen ? 1 : nil)
+        let program = try build()
         let list = try record(program, pixels: frame.size, opaque: opaque)
         let tile = try bitmapDriver.get().bitmapTile(list, request: request, scratchBytes: 128 << 20)
         try Task.checkCancellation()
@@ -881,7 +915,7 @@ extension PDFMetalDocument {
               displayScale.isFinite, displayScale > 0 else { throw PDFUnsupported("annotation viewport") }
         let pixels = try pagePixels(width: width, size: size, annotations: .screen)
         let geometry = try PageGeometry(page)
-        let zoom = width / displayScale / size.width
+        let zoom = Double(width / displayScale / size.width)
         let scale = CGAffineTransform(scaleX: pixels.width / size.width, y: pixels.height / size.height)
         let viewport = CGRect(origin: .zero, size: pixels)
         await acquireSnapshot()
@@ -1011,7 +1045,7 @@ extension PDFMetalDocument {
     }
 
     package func pageRegion(page number: Int, size: CGSize, pixels full: CGSize, region: CGRect,
-                            annotations: AnnotationMode, displayZoom: CGFloat? = nil) async throws -> CGImage {
+                            annotations: AnnotationMode, displayZoom: Double? = nil) async throws -> CGImage {
         try Task.checkCancellation()
         guard full.width > 0, full.height > 0, max(full.width, full.height) < 1e7,
               size.width > 0, size.height > 0, !region.isEmpty, region == region.integral,

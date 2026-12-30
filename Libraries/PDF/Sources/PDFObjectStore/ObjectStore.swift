@@ -175,6 +175,19 @@ package final class PDFObjectStore {
         try self.init(input, permissionsOnly: false)
     }
 
+    // Copy the immutable index and authenticated opening only. Decompressed
+    // groups, traversal budgets and pending edits belong to the new reader.
+    package init(readingCopy original: PDFObjectStore) {
+        source = original.source
+        previous = original.previous
+        locations = original.locations
+        trailer = original.trailer
+        opening = original.opening
+        usesXRefStream = original.usesXRefStream
+        next = original.next
+        pages = original.pages
+    }
+
     init(_ input: Data, permissionsOnly: Bool) throws {
         source = input.startIndex == 0 ? input : Data(input)
         guard source.starts(with: "%PDF-".utf8), source.count <= 1 << 30,

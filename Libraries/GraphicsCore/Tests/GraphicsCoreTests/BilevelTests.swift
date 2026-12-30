@@ -66,6 +66,41 @@ extension BilevelTests {
         XCTAssertThrowsError(try decode(sample.prefix(6), 1))
     }
 
+    func testRetainedBitmapStatisticsAcrossGlobalsAndLocalDictionary() throws {
+        let globals = try bytes("000000000000000000001e020003fffdff02fefefe0000000100000001665b2376a7c877d0054fffac")
+        let page = "000000013000010000001300000008000000030000000000000000000000"
+        let local = "00000002002000010000001e010003fffdff02fefefe0000000100000001665b5eefa7c877d0054fffac"
+        let text = "0000000306200201000000230000000800000003000000000000000000001000000001a94406615646fb0b78fcffac"
+        func decode(_ shared: Data, _ dictionary: String) throws -> Data {
+            try ImageDecoder.jbig2Samples(bytes(page + dictionary + text + "0000000431000100000000"),
+                                          globals: shared, width: 8, height: 3)
+        }
+        XCTAssertEqual(try decode(globals, local), Data([159, 31, 127]))
+        var discarded = globals
+        discarded[11] = 0
+        XCTAssertThrowsError(try decode(discarded, local))
+        XCTAssertThrowsError(try decode(globals, local.replacingOccurrences(of: "1e0100", with: "1e0000")))
+    }
+
+    func testConsecutiveDamagedRowsUseWhiteThenResume() throws {
+        let eol = "000000000001"
+        for k in [0, 2] {
+            let tag = k == 0 ? "" : "1"
+            let black = tag + "00110101000101"
+            let bad = tag + "00111"
+            let bits = [black, bad, bad, black].map { eol + $0 }.joined() + "0000000"
+            let data = Data(stride(from: 0, through: bits.count - 8, by: 8).map {
+                UInt8(bits.dropFirst($0).prefix(8), radix: 2)!
+            })
+            func decode(_ budget: Int) throws -> Data {
+                try ImageDecoder.faxSamples(data, width: 8, height: 4, k: k, endOfLine: true,
+                                            byteAlign: false, blackIsOne: true, damagedRowsBeforeError: budget)
+            }
+            XCTAssertEqual(try decode(2), Data([255, 255, 0, 255]))
+            XCTAssertThrowsError(try decode(1))
+        }
+    }
+
     func testHuffmanRefinementAndHalftone() throws {
         let page = "000000013000010000001300000008000000010000000000000000000000"
         let region = "0000000800000001000000000000000000"

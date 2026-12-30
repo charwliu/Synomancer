@@ -84,22 +84,22 @@ private final class OutlineNode {
     }
 }
 
-private func readOutline(_ store: PDFObjectStore, catalog: PDFDictionary, document: CGPDFDocument) throws -> OutlineNode? {
+private func readOutline(_ store: PDFObjectStore, catalog: PDFDictionary, document: PDFDocumentRef) throws -> OutlineNode? {
     guard let tree = catalog["Outlines"] else { return nil }
-    let native = try require(dict(require(document.catalog), "Outlines"))
+    let native = try require(document.catalog["Outlines"])
     // Inline dictionaries need stable references before a Parent or Prev link can point to them.
     let root = try OutlineNode(tree.reference ?? store.allocate(), fields: store.dictionary(tree))
     root.dirty = tree.reference == nil
     var seen: Set<PDFObjectReference> = [root.id]
     var budget = 8 << 20
-    func read(_ parent: OutlineNode, _ dictionary: Dict, depth: Int) throws {
+    func read(_ parent: OutlineNode, _ dictionary: PDFObjectRef, depth: Int) throws {
         var next = parent.fields["First"]
-        var item = dict(dictionary, "First")
+        var item = dictionary["First"]
         while let ref = next {
             try Task.checkCancellation()
             let id = try ref.reference ?? store.allocate()
             guard depth <= 128, seen.count <= 50_000, seen.insert(id).inserted,
-                  let entry = item, let title = string(entry, "Title", limit: 16384) else {
+                  let entry = item, let title = entry["Title"]?.text(limit: 16384) else {
                 throw PDFUnsupported("outline tree")
             }
             budget -= title.utf8.count
@@ -111,7 +111,7 @@ private func readOutline(_ store: PDFObjectStore, catalog: PDFDictionary, docume
             parent.children.append(node)
             try read(node, entry, depth: depth + 1)
             next = node.fields["Next"]
-            item = dict(entry, "Next")
+            item = entry["Next"]
         }
         guard item == nil else { throw PDFUnsupported("outline chain") }
     }
@@ -120,10 +120,10 @@ private func readOutline(_ store: PDFObjectStore, catalog: PDFDictionary, docume
 }
 
 extension PDFEditingDocument {
-    static func mergeOutline(host: CGPDFDocument, store: PDFObjectStore, first: String?,
-                             incoming: CGPDFDocument, source: PDFObjectStore, title: String,
+    static func mergeOutline(host: PDFDocumentRef, store: PDFObjectStore, first: String?,
+                             incoming: PDFDocumentRef, source: PDFObjectStore, title: String,
                              added: [PDFObjectReference], copy: (PDFValue, Bool) throws -> Data) throws -> PDFObjectReference {
-        func read(_ store: PDFObjectStore, _ document: CGPDFDocument) throws -> OutlineNode? {
+        func read(_ store: PDFObjectStore, _ document: PDFDocumentRef) throws -> OutlineNode? {
             let catalog = try require(store.object(require(store.catalogReference)).dictionary)
             return try readOutline(store, catalog: catalog, document: document)
         }
@@ -166,7 +166,7 @@ extension PDFEditingDocument {
 
     public static func editingOutline(_ data: Data, edit: PDFOutlineEdit) throws -> Data {
         let doc = try open(data)
-        guard try PDFCatalogInspection(doc).allowsEditing else { throw PDFReadOnly() }
+        guard try doc.permitsEditing() else { throw PDFReadOnly() }
         let store = try PDFObjectStore(data)
         guard store.pages.count == doc.numberOfPages else { throw PDFUnsupported("outline page tree") }
         let catalogID = try require(store.catalogReference)
@@ -246,7 +246,7 @@ extension PDFEditingDocument {
 
     static func savingOutline(_ tree: PDFOutline?, in document: PDFDocument, data: Data) throws -> Data {
         let doc = try open(data)
-        guard try PDFCatalogInspection(doc).allowsEditing else { throw PDFReadOnly() }
+        guard try doc.permitsEditing() else { throw PDFReadOnly() }
         let store = try PDFObjectStore(data)
         guard store.pages.count == doc.numberOfPages else { throw PDFUnsupported("outline page tree") }
         let catalog = try require(store.object(require(store.catalogReference)).dictionary)
@@ -304,7 +304,7 @@ extension PDFEditingDocument {
         return try finishOutline(root, store: store, document: doc)
     }
 
-    private static func finishOutline(_ root: OutlineNode, store: PDFObjectStore, document doc: CGPDFDocument) throws -> Data {
+    private static func finishOutline(_ root: OutlineNode, store: PDFObjectStore, document doc: PDFDocumentRef) throws -> Data {
         let catalogID = try require(store.catalogReference)
         var catalog = try require(store.object(catalogID).dictionary)
         if root.children.isEmpty {

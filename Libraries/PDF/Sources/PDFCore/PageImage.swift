@@ -48,7 +48,7 @@ extension PDFEditingDocument {
                             _ change: CGAffineTransform?) throws {
         guard revision == expected, formInputs == nil else { throw PDFUnsupported("stale or protected image") }
         let doc = try Self.open(data)
-        guard try PDFCatalogInspection(doc).allowsEditing else { throw PDFReadOnly() }
+        guard try doc.permitsEditing() else { throw PDFReadOnly() }
         let (index, before) = try indexed(doc, page)
         let geometry = try PageGeometry(require(doc.page(at: page)))
         let store = try PDFObjectStore(data)

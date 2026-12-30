@@ -42,21 +42,26 @@ public enum PDFPageLabels {
 
     public static func read(pageCount: Int, pageAt: (Int) -> CGPDFPage?) throws(LabelError) -> [LabelRange] {
         var sources: [ObjectIdentifier: [LabelRange]] = [:]
-        var ranges: [LabelRange] = []
+        return try combine(pageCount: pageCount) { index throws(LabelError) in
+            guard let page = pageAt(index), let source = page.document else { return nil }
+            let key = ObjectIdentifier(source)
+            if sources[key] == nil { sources[key] = try rules(in: source) }
+            return (page.pageNumber - 1, sources[key] ?? [])
+        }
+    }
+
+    package static func combine(pageCount: Int, sourceAt: (Int) throws(LabelError) -> (Int, [LabelRange])?) throws(LabelError) -> [LabelRange] {
+        var ranges = [LabelRange]()
         var previous: Rule?
         var hasAuthoredLabels = false
         for index in 0..<pageCount {
             var rule = Rule(style: "D", prefix: nil, start: index + 1)
-            if let page = pageAt(index), let source = page.document {
-                let key = ObjectIdentifier(source)
-                if sources[key] == nil { sources[key] = try rules(in: source) }
-                if let ranges = sources[key], let range = range(containing: page.pageNumber - 1, in: ranges) {
-                    guard let authored = range.rule.advanced(by: page.pageNumber - 1 - range.index) else {
-                        throw LabelError.unsupportedPDFEdit
-                    }
-                    rule = authored
-                    hasAuthoredLabels = true
+            if let (position, source) = try sourceAt(index), let range = range(containing: position, in: source) {
+                guard let authored = range.rule.advanced(by: position - range.index) else {
+                    throw LabelError.unsupportedPDFEdit
                 }
+                rule = authored
+                hasAuthoredLabels = true
             }
             if previous?.advanced(by: 1) != rule { ranges.append((index, rule)) }
             previous = rule

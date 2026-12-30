@@ -17,6 +17,13 @@ public struct PDFObjectRef {
         value = try store.resolve(item)
     }
 
+    fileprivate init(copy node: PDFObjectRef, store: PDFObjectStore) {
+        self.store = store
+        value = node.value
+        owner = node.owner
+        reference = node.reference
+    }
+
     public subscript(key: String) -> PDFObjectRef? {
         guard let child = value.dictionary?[key] else { return nil }
         return try? Self(store, child, owner: owner)
@@ -74,6 +81,20 @@ public final class PDFDocumentRef {
         let rotation: Int32
     }
 
+    @_spi(PDFRendering) public var accessPermissions: PDFAccessPermissions {
+        catalog.store.authenticatedProtection.map(PDFAccessPermissions.init(protection:)) ?? .unrestricted
+    }
+    @_spi(PDFRendering) public var allowsPrinting: Bool { accessPermissions.includes(.allowsLowQualityPrinting) }
+
+    init(renderingCopy original: PDFDocumentRef) {
+        let store = PDFObjectStore(readingCopy: original.catalog.store)
+        catalog = PDFObjectRef(copy: original.catalog, store: store)
+        info = original.info.map { PDFObjectRef(copy: $0, store: store) }
+        majorVersion = original.majorVersion
+        minorVersion = original.minorVersion
+        records = original.records
+    }
+
     public convenience init(data: Data) throws {
         try self.init(store: PDFObjectStore.reading(data))
     }
@@ -125,7 +146,17 @@ public final class PDFDocumentRef {
 
     public private(set) lazy var pageLabels: [String] = (try? readLabels()) ?? []
 
+    var allowsCopying: Bool { accessPermissions.includes(.allowsContentCopying) }
+
+    func permitsEditing() throws -> Bool {
+        try PDFReadingSnapshot(reference: self).editAccess().allowsEditing
+    }
+
     private func readLabels() throws -> [String] {
+        try PDFPageLabels.display(pageCount: records.count, ranges: labelRanges())
+    }
+
+    func labelRanges() throws -> [PDFPageLabels.LabelRange] {
         guard let root = catalog["PageLabels"] else { return [] }
         var pending = [root], visited = Set<PDFObjectReference>()
         var ranges = [Int: PDFPageLabels.Rule]()
@@ -154,7 +185,7 @@ public final class PDFDocumentRef {
                 ranges[n] = .init(text: try prefix.map(PageSpan.decodePDFString), style: style, prefix: prefix, start: start)
             }
         }
-        return try PDFPageLabels.display(pageCount: records.count, ranges: ranges.map { ($0.key, $0.value) }.sorted { $0.0 < $1.0 })
+        return ranges.map { ($0.key, $0.value) }.sorted { $0.0 < $1.0 }
     }
 }
 

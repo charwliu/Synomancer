@@ -21,7 +21,7 @@ private final class PDFTurnPreview: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard !isHidden, let window, let owner, let page, let document = owner.document,
-              page.document === document, let reference = document.renderingDocument, let base = page.screenBase, !bounds.isEmpty else { return }
+              page.document === document, let reference = document.documentRef, let base = page.screenBase, !bounds.isEmpty else { return }
         let frame = owner.turnFrame(page)
         let scale = ScreenPage.density(window.screen.scale, for: bounds.size)
         guard let item = ScreenPage(page: page, number: document.index(for: page) + 1, box: owner.displayBox,

@@ -5,36 +5,17 @@ import zlib
 /// An immutable revision's page resources. Resolve compressed images lazily,
 /// without retaining decompressed samples between page recordings.
 @_spi(PDFRendering) public final class PageImageSource {
-    private let document: CGPDFDocument
-    private let data: Data
-    private var index: PDFDocumentRef?
-    private var unsupported = false
+    private let document: PDFDocumentRef
+    private let matches: Bool
 
-    public init(document: CGPDFDocument, data: Data) {
+    public init(document: PDFDocumentRef, data: Data) {
         self.document = document
-        self.data = data
+        matches = document.catalog.store.source == data
     }
 
-    private func objects() throws -> PDFDocumentRef? {
-        if let index { return index }
-        guard !unsupported else { return nil }
-        // An interrupted first thumbnail must not disable direct decoding
-        // for the rest of the document's lifetime.
-        do {
-            let store = try PDFDocumentRef(data: data)
-            index = store
-            return store
-        } catch is CancellationError { throw CancellationError() } catch {
-            unsupported = true
-            return nil
-        }
-    }
-
-    func nativePage(_ page: CGPDFPage) throws -> PDFPageRef? {
-        guard page.document === document, !document.isEncrypted,
-              let store = try objects(), store.numberOfPages == document.numberOfPages,
-              let ref = store.page(at: page.pageNumber) else { return nil }
-        return ref
+    func nativePage(_ page: PDFPageRef) throws -> PDFPageRef? {
+        try Task.checkCancellation()
+        return matches && page.document === document ? page : nil
     }
 
     // Decode whole rows. Even when downsizing, consume the complete stream

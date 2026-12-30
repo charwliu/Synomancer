@@ -223,12 +223,6 @@ public enum PDFActionNamedName: Int, Sendable {
         return Self(rawValue: index)
     }
 
-    static func read(_ dictionary: Dict) -> Self? {
-        guard let action = dict(dictionary, "A"), name(action, "S") == "Named",
-              let token = name(action, "N"), let index = tokens.firstIndex(of: token), index > 0 else { return nil }
-        return Self(rawValue: index)
-    }
-
     func encodedAction() throws -> String {
         guard self != .none else { throw PDFUnsupported("empty named action") }
         return "<< /S /Named /N /\(Self.tokens[rawValue]) >>"
@@ -289,11 +283,6 @@ final class NavigationAction {
     var destination: PDFDestination? {
         get { (action as? PDFActionGoTo)?.destination }
         set { action = newValue.map(PDFActionGoTo.init(destination:)) }
-    }
-
-    func load(_ target: ResolvedTarget?, from dictionary: Dict, in document: PDFDocument) throws {
-        try load(target, named: PDFActionNamedName.read(dictionary),
-                 extra: try? PDFLinkAction.read(dictionary, base: document.documentURL), in: document)
     }
 
     func load(_ target: ResolvedTarget?, named name: PDFActionNamedName?, extra: PDFLinkAction?,

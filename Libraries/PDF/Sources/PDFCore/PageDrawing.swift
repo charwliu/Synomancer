@@ -30,11 +30,22 @@ public typealias PDFThumbnailImage = UIImage
     }
     #endif
 
-    public typealias Driver = @Sendable (CGPDFPage, CGPDFBox, AnnotationMode, CGContext) throws -> Void
+    public typealias Driver = @Sendable (PDFPageRef, CGPDFBox, AnnotationMode, CGContext) throws -> Void
     private static let driver = OSAllocatedUnfairLock<Driver?>(initialState: nil)
 
     public static func install(_ draw: @escaping Driver) {
         driver.withLock { if $0 == nil { $0 = draw } }
+    }
+
+    static func replay(_ page: PDFPageRef, box: PDFDisplayBox, mode: AnnotationMode, in context: CGContext) throws {
+        let geometry = try PageGeometry(page, box: box)
+        let program = try PageProgram(source: .stored(page), geometry: geometry, cache: PageFontCache(),
+                                      annotations: mode, redactionCuts: [])
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.concatenate(geometry.userToPage.inverted())
+        var ramps = RedactionRamps()
+        _ = try program.writeRedacted(to: context, masks: [], style: .erase, ramps: &ramps, bitmap: true)
     }
 
     static var current: Driver? { driver.withLock { $0 } }
@@ -68,8 +79,8 @@ extension PDFAnnotation {
                              using draw: PDFPageDrawing.Driver) throws {
         context.clip(to: page.bounds(for: box))
         guard !context.boundingBoxOfClipPath.isEmpty else { return }
-        let source = try require(page.renderingPage?.dictionary)
-        let slot = sourceSlot ?? list(source, "Annots").map(CGPDFArrayGetCount) ?? 0
+        let source = try require(page.pageRef?.dictionary)
+        let slot = sourceSlot ?? source["Annots"]?.count ?? 0
         let pdf = try page.drawingRevision(only: self).1
         let revision = try require(pdf.page(at: page.index + 1))
         let mode: AnnotationMode = isHighlighted ? .pressed([slot], only: slot) : .single(slot)
@@ -85,7 +96,7 @@ extension PDFPage {
 
     func drawContents(with box: PDFDisplayBox, to context: CGContext) {
         let rect = bounds(for: box)
-        guard let pageRef = renderingPage, !rect.isEmpty, !rect.isInfinite else { return }
+        guard let pageRef, !rect.isEmpty, !rect.isInfinite else { return }
         if displaysAnnotations, marks == nil, document?.usesAnnotationFactory == true {
             _ = annotations
         }
@@ -110,7 +121,7 @@ extension PDFPage {
         }
     }
 
-    private func drawBody(with box: PDFDisplayBox, in context: CGContext, pageRef: CGPDFPage,
+    private func drawBody(with box: PDFDisplayBox, in context: CGContext, pageRef: PDFPageRef,
                           rect: CGRect, before limit: Int?) {
         context.saveGState()
         defer { context.restoreGState() }
@@ -122,20 +133,13 @@ extension PDFPage {
             try? drawRevision(with: box, in: context, using: draw, before: limit)
             return
         }
-        if displaysAnnotations {
-            do {
-                let (bytes, pdf) = try drawingRevision(before: limit)
-                try drawQuartzPage(index + 1, bytes: bytes, document: pdf, in: context, annotations: .screen)
-                return
-            } catch {
-                // A malformed or unsupported appearance must not hide the page body.
-            }
-        }
-        if pageRef.document?.hasOptionalContent == true {
-            // Rendering a raw layered page here could reveal hidden content.
-            if let resolved = try? resolvedQuartzPage(pageRef, annotations: .omitted) { resolved.draw(in: context) }
-        } else {
-            context.drawPDFPage(pageRef)
+        do {
+            let revision = try screenRevision(before: limit)
+            let page = try require(revision.document.page(at: index + 1))
+            try PDFPageDrawing.replay(page, box: box, mode: revision.mode, in: context)
+        } catch {
+            // A malformed appearance must not hide the page body.
+            if displaysAnnotations { try? PDFPageDrawing.replay(pageRef, box: box, mode: .omitted, in: context) }
         }
     }
 
@@ -149,9 +153,13 @@ extension PDFPage {
     // Share only immutable page data with the renderer. An already unlocked
     // document must not be reopened without its credentials.
     @_spi(PDFRendering) public struct ScreenRevision: @unchecked Sendable, Equatable {
-        public let document: CGPDFDocument
+        public let document: PDFDocumentRef
         public let bytes: Data
         public let mode: AnnotationMode
+
+        public func makeRendererDocument() -> PDFDocumentRef {
+            PDFDocumentRef(renderingCopy: document)
+        }
 
         public static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.document === rhs.document && lhs.mode == rhs.mode
@@ -166,7 +174,7 @@ extension PDFPage {
         var discarded = IndexSet()
         let (bytes, pdf) = try displaysAnnotations ? drawingRevision(before: limit) { number, slots in
             if number == self.index + 1 { discarded = slots }
-        } : (source, require(reader.document))
+        } : (source, require(reader.documentRef))
         var mode: AnnotationMode = displaysAnnotations ? .screen : .omitted
         if displaysAnnotations, let marks {
             // Map source slots to the actual compacted /Annots array, including
@@ -194,17 +202,17 @@ extension PDFPage {
 
     // Limit the preview to this page so a pending edit elsewhere cannot affect it.
     fileprivate func drawingRevision(only: PDFAnnotation? = nil, before limit: Int? = nil,
-                                     reportRemovedSlots: ((Int, IndexSet) -> Void)? = nil) throws -> (Data, CGPDFDocument) {
+                                     reportRemovedSlots: ((Int, IndexSet) -> Void)? = nil) throws -> (Data, PDFDocumentRef) {
         var edits = [PDFEdit]()
         var added = [PDFSnapshotAnnotation]()
         try collect(edits: &edits, added: &added, only: only, before: limit)
         let widgets = only?.isNewWidget ?? (marks?.prefix(limit ?? Int.max).contains(where: { $0.isNewWidget }) == true)
-        if edits.isEmpty && added.isEmpty && !widgets { return (source, try require(reader.document)) }
+        if edits.isEmpty && added.isEmpty && !widgets { return (source, try require(reader.documentRef)) }
         let source = try WidgetDraft.adding(to: self.source, pages: [self], only: only, before: limit)
         let base = try edits.isEmpty ? source : PDFEditingDocument.applying(
             edits, to: source, calculation: nil, reportRemovedSlots: reportRemovedSlots)
         let data = try added.isEmpty ? base : PDFEditingDocument.snapshotting(base, removing: [:], adding: added)
-        return (data, try PDFEditingDocument.open(data))
+        return (data, try PDFDocumentRef(data: data))
     }
 
     public func thumbnail(of size: CGSize, for box: PDFDisplayBox) -> PDFThumbnailImage {
@@ -218,13 +226,13 @@ extension PDFPage {
 @_spi(PDFRendering) public struct PDFPagePreview {
     public let id: ObjectIdentifier
     public let label: String?
-    private let page: CGPDFPage?
+    private let page: PDFPageRef?
     private let crop: CGRect
     private let matrix: CGAffineTransform
     private let overlay: (CGContext) -> Void
     public var size: CGSize { crop.applying(matrix).size }
 
-    public init(id: ObjectIdentifier, label: String?, page: CGPDFPage?, crop: CGRect, rotation: Int,
+    public init(id: ObjectIdentifier, label: String?, page: PDFPageRef?, crop: CGRect, rotation: Int,
                 overlay: @escaping (CGContext) -> Void) {
         self.id = id
         self.label = label
@@ -255,7 +263,7 @@ extension PDFPage {
             if let draw = PDFPageDrawing.current {
                 try? draw(page, .mediaBox, .omitted, context)
             } else {
-                context.drawPDFPage(page)
+                try? PDFPageDrawing.replay(page, box: .mediaBox, mode: .omitted, in: context)
             }
             context.restoreGState()
         }
@@ -295,7 +303,7 @@ extension PDFPage {
 
 extension PDFPage {
     @_spi(PDFRendering) public var screenBase: ScreenRevision? {
-        reader.document.map { ScreenRevision(document: $0, bytes: source, mode: .screen) }
+        reader.documentRef.map { ScreenRevision(document: $0, bytes: source, mode: .screen) }
     }
 
     @_spi(PDFRendering) public func screenBox(_ box: PDFDisplayBox) -> CGPDFBox { box.box }
