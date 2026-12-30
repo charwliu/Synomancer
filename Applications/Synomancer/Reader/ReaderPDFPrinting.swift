@@ -1,3 +1,4 @@
+import PDFRenderer
 @_spi(PDFRendering) import PDFCore
 import Foundation
 #if os(macOS)
@@ -16,16 +17,13 @@ typealias ReaderPrintAnchorView = UIView
     var printDPI: CGFloat { get }
     func printRepresentation() throws -> Data
     func printPage(at index: Int) -> PDFPageRef?
-    func drawPrintAnnotations(at index: Int, in context: CGContext) throws
+    func validatePrintBody(at index: Int) throws
 }
 
 extension PDFDocument: ReaderPrintSource {
     var printDPI: CGFloat { protectedPrintDPI((try? serialized()) ?? Data(), matching: documentRef) }
     func printRepresentation() throws -> Data { try serialized() }
     func printPage(at index: Int) -> PDFPageRef? { documentRef?.page(at: index + 1) }
-    func drawPrintAnnotations(at index: Int, in context: CGContext) throws {
-        try validatePrintBody(at: index)
-    }
 }
 
 @MainActor
@@ -90,16 +88,16 @@ final class ReaderPDFPrintJob: NSObject {
     }
 
     private func writeBitmaps(_ document: any ReaderPrintSource, dpi: CGFloat) async throws {
+        PDFMetalDocument.installPageDrawing()
         let output = try PDFOutput(url: url)
         for index in 0..<document.pageCount {
             try Task.checkCancellation()
             try autoreleasepool {
                 guard let source = document.printPage(at: index) else { throw Self.preparationError }
                 let paper = CGRect(origin: .zero, size: try PageGeometry(source).size)
-                let printable = try PDFPrintPages.raster(source, dpi: dpi) { context in
-                    try document.drawPrintAnnotations(at: index, in: context)
-                }
-                try output.drawPage(in: paper) { try $0.paintImage(printable, in: paper) }
+                try document.validatePrintBody(at: index)
+                let printable = try PDFPrintPages.raster(source, dpi: dpi)
+                try output.drawPage(in: paper) { try $0.paintRaster(printable, in: paper) }
             }
             await Task.yield()
         }

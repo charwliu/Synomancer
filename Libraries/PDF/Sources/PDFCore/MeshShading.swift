@@ -1,9 +1,8 @@
-import CoreGraphics
 import Foundation
 import GraphicsCore
 
 private struct MeshVertex {
-    let point: CGPoint
+    let point: Point2D
     let components: SIMD4<Double>
 }
 
@@ -43,9 +42,9 @@ extension Interpreter {
         }
         var vertices = [MeshVertex]()
         var triangles = [SIMD3<Int>]()
-        var bounds = CGRect.null
-        func point() throws -> CGPoint {
-            let point = CGPoint(x: number(coordinate, 0), y: number(coordinate, 2)).applying(state.ctm)
+        var bounds = Rect2D.null
+        func point() throws -> Point2D {
+            let point = Point2D(x: number(coordinate, 0), y: number(coordinate, 2)).applying(state.ctm)
             guard abs(point.x) < 1e9, abs(point.y) < 1e9 else { throw PDFUnsupported("mesh coordinate") }
             return point
         }
@@ -108,7 +107,7 @@ extension Interpreter {
                 let point = try point()
                 let color = color()
                 vertices.append(MeshVertex(point: point, components: color))
-                bounds = bounds.union(CGRect(origin: point, size: .zero))
+                bounds = bounds.union(Rect2D(origin: point, size: .zero))
                 if type == 5 {
                     if i >= columns && !i.isMultiple(of: columns) {
                         triangles.append(SIMD3(i - columns - 1, i - columns, i - 1))
@@ -127,10 +126,10 @@ extension Interpreter {
             guard pending == 0 else { throw PDFUnsupported("incomplete mesh triangle") }
         }
         bounds = bounds.intersection(pageRect)
-        var box: CGRect?
+        var box: Rect2D?
         if has(fields, "BBox") {
             let b = try numbers(list(fields, "BBox"), 4)
-            let rect = CGRect(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1]).standardized
+            let rect = Rect2D(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1]).standardized
             bounds = bounds.intersection(rect.applying(state.ctm))
             box = rect
         }
@@ -165,7 +164,7 @@ extension Interpreter {
                     let s = cross(d, v) / area, t = cross(u, d) / area
                     guard s >= -1e-10, t >= -1e-10, s + t <= 1 + 1e-10 else { continue }
                     if let box {
-                        let point = CGPoint(x: (center.x + grid.minX) / sx, y: (center.y + grid.minY) / sy)
+                        let point = Point2D(x: (center.x + grid.minX) / sx, y: (center.y + grid.minY) / sy)
                         guard box.contains(point.applying(inverse)) else { continue }
                     }
                     let value = a.components + (b.components - a.components) * s + (c.components - a.components) * t
@@ -195,7 +194,7 @@ extension Interpreter {
     /// Non-nested PDF radial gradients may cross a pixel twice. A pad
     /// gradient cannot represent the first crossing when the second lies
     /// beyond an unextended endpoint. Sample just the affected page region.
-    func sweptCircles(_ coords: [Double], bounds: CGRect, before: Bool, after: Bool,
+    func sweptCircles(_ coords: [Double], bounds: Rect2D, before: Bool, after: Bool,
                       stops: [ColorStop], opacity: Double) throws {
         let x0 = coords[0], y0 = coords[1], r0 = coords[2]
         let dx = coords[3] - x0, dy = coords[4] - y0, dr = coords[5] - r0
@@ -205,7 +204,7 @@ extension Interpreter {
             let r1 = coords[5]
             let left = min(x0 - r0, coords[3] - r1), top = min(y0 - r0, coords[4] - r1)
             let right = max(x0 + r0, coords[3] + r1), bottom = max(y0 + r0, coords[4] + r1)
-            region = region.intersection(CGRect(x: left, y: top, width: right - left, height: bottom - top))
+            region = region.intersection(Rect2D(x: left, y: top, width: right - left, height: bottom - top))
         }
         guard !region.isEmpty else { return }
         let page = region.applying(state.ctm).intersection(pageRect)
@@ -242,7 +241,7 @@ extension Interpreter {
             let y = (grid.minY + Double(row) + 0.5) / sy
             for column in 0..<width {
                 let x = (grid.minX + Double(column) + 0.5) / sx
-                let p = CGPoint(x: x, y: y).applying(inverse)
+                let p = Point2D(x: x, y: y).applying(inverse)
                 guard region.contains(p), let t = parameter(p.x - x0, p.y - y0) else { continue }
                 let color = ramp.evaluate(t)
                 let index = 4 * (row * width + column)
@@ -253,9 +252,9 @@ extension Interpreter {
         try appendShading(pixels, grid: grid, sx: sx, sy: sy, opacity: opacity)
     }
 
-    func shadingGrid(_ bounds: CGRect) throws -> (CGRect, Double, Double) {
+    func shadingGrid(_ bounds: Rect2D) throws -> (Rect2D, Double, Double) {
         let sx = scale?.width ?? 2, sy = scale?.height ?? 2
-        let grid = bounds.applying(CGAffineTransform(scaleX: sx, y: sy)).integral
+        let grid = bounds.applying(Affine2D(scaleX: sx, y: sy)).integral
         guard sx > 0, sy > 0, grid.width > 0, grid.height > 0,
               grid.width * grid.height <= Double(((64 << 20) - imageBytes) / 4) else {
             throw PDFUnsupported("shading image budget")
@@ -263,15 +262,15 @@ extension Interpreter {
         return (grid, sx, sy)
     }
 
-    func appendShading(_ pixels: [UInt8], grid: CGRect, sx: Double, sy: Double, opacity: Double) throws {
+    func appendShading(_ pixels: [UInt8], grid: Rect2D, sx: Double, sy: Double, opacity: Double) throws {
         let width = Int(grid.width), height = Int(grid.height)
         imageBytes += pixels.count
         let id = try ImageID(scope: scope, key: String(images.count), revision: 0)
         images.append(try ImageResource(id: id, width: width, height: height, rowBytes: width * 4,
                                         format: .premultipliedRGBA8, space: .sRGB, orientation: .up, bytes: pixels))
-        let placement = CGAffineTransform(a: grid.width / sx, b: 0, c: 0, d: grid.height / sy,
+        let placement = Affine2D(a: grid.width / sx, b: 0, c: 0, d: grid.height / sy,
                                           tx: grid.minX / sx, ty: grid.minY / sy)
-        try appendPaint(.image(id, try PDFGeometry.transform(placement), true), opacity: opacity)
+        try appendPaint(.image(id, try Geometry64.checked(placement), true), opacity: opacity)
     }
 
     private func meshRamp(_ fields: ResourceDict, channels: Int) throws -> PDFColorRamp {
@@ -377,7 +376,7 @@ private struct MeshPatch {
 
     /// Use one subdivision count for connected patches so their shared
     /// cubic edges have identical sample positions, including reversed edges.
-    func subdivisions(scale: CGSize?) -> Int {
+    func subdivisions(scale: Size2D?) -> Int {
         let pixels = SIMD2(Double(scale?.width ?? 2), Double(scale?.height ?? 2))
         var deviation = 0.0
         for i in 0...3 {
@@ -397,7 +396,7 @@ private struct MeshPatch {
         return n
     }
 
-    func append(_ steps: Int, vertices: inout [MeshVertex], triangles: inout [SIMD3<Int>], bounds: inout CGRect) {
+    func append(_ steps: Int, vertices: inout [MeshVertex], triangles: inout [SIMD3<Int>], bounds: inout Rect2D) {
         let net = (0..<16).map { control($0 / 4, $0 % 4) }
         let weights = (0...steps).map { i -> SIMD4<Double> in
             let t = Double(i) / Double(steps), s = 1 - t
@@ -413,8 +412,8 @@ private struct MeshPatch {
                 let u = Double(j) / Double(steps)
                 var xy = SIMD2<Double>.zero
                 for k in 0..<4 { xy += row[k] * weights[j][k] }
-                let point = CGPoint(x: xy.x, y: xy.y)
-                bounds = bounds.union(CGRect(origin: point, size: .zero))
+                let point = Point2D(x: xy.x, y: xy.y)
+                bounds = bounds.union(Rect2D(origin: point, size: .zero))
                 let index = vertices.count
                 vertices.append(MeshVertex(point: point, components: left * (1 - u) + right * u))
                 if i > 0 && j > 0 {

@@ -321,10 +321,10 @@ extension Interpreter {
                                 _ space: PDFStrokeSpace?, budget: inout Int) throws -> [PathElement2D] {
         budget -= path.count
         guard budget >= 0 else { throw PDFUnsupported("knockout stroke complexity") }
-        func transformed(_ points: [PathElement2D], by matrix: CGAffineTransform) throws -> [PathElement2D] {
-            return try Geometry64.apply(PDFGeometry.transform(matrix), to: points)
+        func transformed(_ points: [PathElement2D], by matrix: Affine2D) throws -> [PathElement2D] {
+            return try Geometry64.apply(Geometry64.checked(matrix), to: points)
         }
-        var forward = try space.map { try PDFGeometry.transform($0.userToPage) } ?? .identity
+        var forward = try space.map { try Geometry64.checked($0.userToPage) } ?? .identity
         var center = path
         if let space, space.hairline || space.adjust {
             // Native output has no target pixel grid. Never bake an
@@ -335,7 +335,7 @@ extension Interpreter {
                 center = try transformed(dashed, by: forward)
             }
             let resolved = try space.devicePen(center, width: style.width, scale: scale)
-            let inverse = try PDFGeometry.transform(resolved.pageToPen)
+            let inverse = try Geometry64.checked(resolved.pageToPen)
             center = try transformed(resolved.center, by: inverse)
             forward = inverse.inverted()
         } else {
@@ -370,9 +370,9 @@ extension Interpreter {
     // Soft masks modulate opacity over the entire image. A hard mask
     // instead excludes cells from the shape, even at zero group opacity.
     private func knockoutImage(_ id: ImageID, _ placement: Affine2D, nearest: Bool, budget: inout Int) throws -> PDFContour {
-        let t = try PDFGeometry.transform(placement)
+        let t = try Geometry64.checked(placement)
         guard hardKnockoutImages.contains(id) else {
-            return try PDFContour(rect: CGRect(x: 0, y: 0, width: 1, height: 1)).transformed(t)
+            return try PDFContour(rect: Rect2D(x: 0, y: 0, width: 1, height: 1)).transformed(t)
         }
         guard let index = Int(id.key), images.indices.contains(index) else {
             throw PDFUnsupported("knockout image resource")
@@ -391,11 +391,11 @@ extension Interpreter {
             }
             if first == 0 { return PDFContour() }
             guard first == 255 else { throw PDFUnsupported("fractional knockout mask") }
-            return try PDFContour(rect: CGRect(x: 0, y: 0, width: 1, height: 1)).transformed(t)
+            return try PDFContour(rect: Rect2D(x: 0, y: 0, width: 1, height: 1)).transformed(t)
         }
         let cells = PDFContour()
         let width = Double(image.width), height = Double(image.height)
-        let grid = CGAffineTransform(scaleX: 1 / width, y: 1 / height).concatenating(t)
+        let grid = Affine2D(scaleX: 1 / width, y: 1 / height).concatenating(t)
         for row in 0..<image.height {
             try Task.checkCancellation()
             var start: Int?
@@ -407,7 +407,7 @@ extension Interpreter {
                 } else if let left = start {
                     budget -= 5
                     guard budget >= 0 else { throw PDFUnsupported("knockout mask complexity") }
-                    cells.addRect(CGRect(x: left, y: row, width: x - left, height: 1))
+                    cells.addRect(Rect2D(x: Double(left), y: Double(row), width: Double(x - left), height: 1))
                     start = nil
                 }
             }
@@ -521,7 +521,7 @@ extension Interpreter {
                 }
             }
             if let covered, case .image(_, let placement, _) = commands[i] {
-                let bounds = CGRect(x: 0, y: 0, width: 1, height: 1).applying(try PDFGeometry.transform(placement))
+                let bounds = Rect2D(x: 0, y: 0, width: 1, height: 1).applying(try Geometry64.checked(placement))
                 if bounds.intersects(covered.boundingBox) {
                     guard i > start, case .clip(let path, let rule) = commands[i - 1] else {
                         throw PDFUnsupported("missing knockout image clip")

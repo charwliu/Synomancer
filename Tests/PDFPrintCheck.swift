@@ -21,10 +21,9 @@ extension PDFDocument: PDFRenderSource {}
         guard let page = try PDFDocumentRef(data: bytes as Data).page(at: 1) else {
             throw PDFUnsupported("square print page")
         }
-        let image = try PDFPrintPages.raster(page, dpi: 300) { _ in }
+        let image = try PDFPrintPages.raster(page, dpi: 300)
         guard image.width == 4096, image.height == 4096,
-              let data = image.dataProvider?.data, let pixels = CFDataGetBytePtr(data),
-              pixels[0] == 255, pixels[image.bytesPerRow * 2048 + 2048 * 4] == 0 else {
+              image.bytes[0] == 255, image.bytes[image.bytesPerRow * 2048 + 2048 * 4] == 0 else {
             throw PDFUnsupported("square print pixels")
         }
     }

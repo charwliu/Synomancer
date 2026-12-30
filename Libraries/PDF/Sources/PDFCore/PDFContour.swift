@@ -6,25 +6,25 @@ import Foundation
 /// inside a result produced by a boolean operation.
 final class PDFContour {
     private(set) var elements: [PathElement2D]
-    private(set) var boundingBox = CGRect.null
-    var boundingBoxOfPath: CGRect { boundingBox }
+    private(set) var boundingBox = Rect2D.null
+    var boundingBoxOfPath: Rect2D { boundingBox }
     var isEmpty: Bool { elements.isEmpty }
 
     init() { elements = [] }
     init(_ elements: [PathElement2D]) throws {
         self.elements = elements
         if !elements.isEmpty {
-            boundingBox = try PDFGeometry.rect(PathMeasure.bounds(of: elements,
+            boundingBox = try Geometry64.checked(PathMeasure.bounds(of: elements,
                 transformedBy: Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0)))
         }
     }
 
-    convenience init(rect: CGRect) {
+    convenience init(rect: Rect2D) {
         self.init()
         addRect(rect)
     }
 
-    func addRect(_ box: CGRect) {
+    func addRect(_ box: Rect2D) {
         guard !box.isEmpty else { return }
         boundingBox = boundingBox.union(box)
         elements += [.move(.init(x: box.minX, y: box.minY)), .line(.init(x: box.maxX, y: box.minY)),
@@ -36,7 +36,7 @@ final class PDFContour {
         boundingBox = boundingBox.union(path.boundingBox)
     }
 
-    func isRect(_ result: inout CGRect) -> Bool {
+    func isRect(_ result: inout Rect2D) -> Bool {
         guard elements.count == 5 || elements.count == 6, case .move(let a) = elements[0],
               case .line(let b) = elements[1], case .line(let c) = elements[2], case .line(let d) = elements[3],
               elements.last == .close, elements.count == 5 || elements[4] == .line(a),
@@ -47,8 +47,8 @@ final class PDFContour {
         return true
     }
 
-    func transformed(_ matrix: CGAffineTransform) throws -> PDFContour {
-        try PDFContour(Geometry64.apply(PDFGeometry.transform(matrix), to: elements))
+    func transformed(_ matrix: Affine2D) throws -> PDFContour {
+        try PDFContour(Geometry64.apply(Geometry64.checked(matrix), to: elements))
     }
 
     func normalized(using rule: FillRule) throws -> PDFContour {
@@ -110,20 +110,19 @@ final class PDFContour {
 }
 
 extension PathBuffer2D {
-    private func point(_ p: CGPoint) -> Point2D { Point2D(x: p.x, y: p.y) }
-    var currentPoint: CGPoint { CGPoint(x: cursor.x, y: cursor.y) }
-    var boundingBoxOfPath: CGRect {
-        get throws { try isEmpty ? .null : PDFGeometry.rect(bounds()) }
+    var currentPoint: Point2D { cursor }
+    var boundingBoxOfPath: Rect2D {
+        get throws { try isEmpty ? .null : Geometry64.checked(bounds()) }
     }
-    func move(to p: CGPoint) { append(.move(point(p))) }
-    func addLine(to p: CGPoint) { append(.line(point(p))) }
-    func addQuadCurve(to p: CGPoint, control: CGPoint) { append(.quad(point(control), point(p))) }
-    func addCurve(to p: CGPoint, control1: CGPoint, control2: CGPoint) {
-        append(.cubic(point(control1), point(control2), point(p)))
+    func move(to p: Point2D) { append(.move(p)) }
+    func addLine(to p: Point2D) { append(.line(p)) }
+    func addQuadCurve(to p: Point2D, control: Point2D) { append(.quad(control, p)) }
+    func addCurve(to p: Point2D, control1: Point2D, control2: Point2D) {
+        append(.cubic(control1, control2, p))
     }
     func closeSubpath() { append(.close) }
-    func addRect(_ rect: CGRect) {
-        rectangle(Rect2D(origin: point(rect.origin), size: Size2D(width: rect.width, height: rect.height)))
+    func addRect(_ rect: Rect2D) {
+        rectangle(rect.standardized)
     }
 }
 

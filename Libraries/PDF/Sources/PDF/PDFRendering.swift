@@ -4,7 +4,7 @@ import QuartzCore
 import os
 import Metal
 
-/// One allocation for Quartz, the immutable image and Metal. The provider
+/// One shared allocation for the immutable image and Metal. The provider
 /// keeps storage alive even after the cache has released its own reference.
 final class PDFSurface: @unchecked Sendable {
     static let metalEnabled = device != nil
@@ -55,18 +55,22 @@ final class PDFSurface: @unchecked Sendable {
         self.buffer = buffer
     }
 
-    static func draw(width: Int, height: Int, stride: Int, alpha: CGImageAlphaInfo,
-                     space: CGColorSpace, paint: (CGContext) throws -> Void) rethrows -> PDFSurface? {
+    static func copy(width: Int, height: Int, stride: Int, opaque: Bool, bytes: Data, rowBytes: Int) -> PDFSurface? {
+        guard width > 0, height > 0, width <= rowBytes / 4, width <= stride / 4,
+              height <= bytes.count / rowBytes, height <= Int.max / stride,
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let alpha: CGImageAlphaInfo = opaque ? .noneSkipLast : .premultipliedLast
         let length = stride * height
         guard let buffer = device?.makeBuffer(length: length, options: .storageModeShared),
               buffer.allocatedSize <= charge(length) else { return nil }
         let allocation = Storage(buffer)
-        if alpha == .premultipliedLast { memset(buffer.contents(), 0, length) }
-        guard let context = CGContext(data: buffer.contents(), width: width, height: height,
-                                      bitsPerComponent: 8, bytesPerRow: stride, space: space,
-                                      bitmapInfo: alpha.rawValue) else { return nil }
-        try paint(context)
-        context.flush()
+        bytes.withUnsafeBytes { source in
+            for y in 0..<height {
+                let row = buffer.contents().advanced(by: y * stride)
+                row.copyMemory(from: source.baseAddress!.advanced(by: y * rowBytes), byteCount: width * 4)
+                if stride > width * 4 { memset(row.advanced(by: width * 4), 0, stride - width * 4) }
+            }
+        }
         let storage = Unmanaged.passRetained(allocation)
         guard let provider = CGDataProvider(dataInfo: storage.toOpaque(), data: buffer.contents(), size: length,
                                              releaseData: { info, _, _ in
@@ -361,20 +365,6 @@ struct PDFOverlayKey: Hashable, Sendable {
 
     var stride: Int { (Int(crop.width) * 4 + 63) & ~63 }
     var bytes: Int { PDFSurface.charge(stride * Int(crop.height)) }
-}
-
-extension PDFOverlayKey {
-    func bitmap(_ draw: (CGContext) throws -> Void) rethrows -> PDFSurface? {
-        try PDFSurface.draw(width: Int(crop.width), height: Int(crop.height), stride: stride,
-                              alpha: .premultipliedLast, space: CGColorSpaceCreateDeviceRGB()) { context in
-            context.translateBy(x: -crop.minX, y: crop.maxY - paper.size.height)
-            let size = paper.bounds.size
-            let rotated = !paper.rotation.isMultiple(of: 180)
-            context.scaleBy(x: paper.size.width / (rotated ? size.height : size.width),
-                            y: paper.size.height / (rotated ? size.width : size.height))
-            try draw(context)
-        }
-    }
 }
 
 @MainActor protocol PDFRenderSource: AnyObject {

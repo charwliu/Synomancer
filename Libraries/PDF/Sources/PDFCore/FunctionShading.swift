@@ -1,4 +1,4 @@
-import CoreGraphics
+import GraphicsCore
 import Foundation
 
 /// A Type 1 shading maps a rectangular two-input function through Matrix
@@ -15,7 +15,7 @@ extension Interpreter {
         var bounds = area.applying(transform)
         if has(fields, "BBox") {
             let b = try numbers(list(fields, "BBox"), 4)
-            bounds = bounds.intersection(CGRect(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1]).standardized)
+            bounds = bounds.intersection(Rect2D(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1]).standardized)
         }
         guard !bounds.isEmpty else { return }
         let page = bounds.applying(ctm).intersection(pageRect)
@@ -46,7 +46,7 @@ extension Interpreter {
             let y = (grid.minY + Double(row) + 0.5) / sy
             for column in 0..<width {
                 let x = (grid.minX + Double(column) + 0.5) / sx
-                let point = CGPoint(x: x, y: y).applying(inverse)
+                let point = Point2D(x: x, y: y).applying(inverse)
                 guard bounds.contains(point) else { continue }
                 let p = point.applying(local)
                 guard area.contains(p) else { continue }
@@ -78,9 +78,9 @@ extension Interpreter {
     }
 }
 
-private func functionArea(_ ranges: [Double]) throws -> CGRect {
+private func functionArea(_ ranges: [Double]) throws -> Rect2D {
     guard ranges[0] < ranges[1], ranges[2] < ranges[3] else { throw PDFUnsupported("surface domain") }
-    return CGRect(x: ranges[0], y: ranges[2], width: ranges[1] - ranges[0], height: ranges[3] - ranges[2])
+    return Rect2D(x: ranges[0], y: ranges[2], width: ranges[1] - ranges[0], height: ranges[3] - ranges[2])
 }
 
 private struct SurfaceFunction {
@@ -88,7 +88,7 @@ private struct SurfaceFunction {
         case sampled(Data, bits: Int, width: Int, height: Int, encode: [Double], decode: [Double], cubic: Bool)
         case calculator(PDFCalculator)
     }
-    let input: CGRect
+    let input: Rect2D
     let limits: [Double]
     let body: Body
 
@@ -120,7 +120,7 @@ private struct SurfaceFunction {
         }
     }
 
-    func evaluate(_ point: CGPoint, into result: inout SIMD4<Double>, at offset: Int, budget: inout Int) throws {
+    func evaluate(_ point: Point2D, into result: inout SIMD4<Double>, at offset: Int, budget: inout Int) throws {
         let x = min(input.maxX, max(input.minX, point.x)), y = min(input.maxY, max(input.minY, point.y))
         let count = limits.count / 2
         switch body {

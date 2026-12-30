@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 import os
 import GraphicsCore
@@ -11,7 +10,7 @@ final class PageFont {
     let simple: Bool
     var widths = [Int: Double]()
     var defaultWidth = 1000.0
-    private(set) var outlineTransform = CGAffineTransform.identity
+    private(set) var outlineTransform = Affine2D.identity
     private(set) var subfonts: CIDFont.Subfonts?
     private var cff2 = false
     private(set) var indexedSimpleCFF = false
@@ -44,7 +43,7 @@ final class PageFont {
     fileprivate(set) var windowExtentRejects = 0
     // Same resolved CID and darkening bit as the outline cache. Bound both
     // caches together so a page of distinct glyphs cannot grow either forever.
-    fileprivate var windowBounds = [Int: CGRect]()
+    fileprivate var windowBounds = [Int: Rect2D]()
     let byteCount: Int
     private var standardEncoding = false
     private var symbolText: [Int: String]?
@@ -592,16 +591,16 @@ final class OutlineBatch {
     }
 
     fileprivate func visit(parallel: Bool = true, boundsFirst: Bool = false,
-                           _ body: (Entry, [PathElement2D]?, CGRect?) throws -> Void) throws {
+                           _ body: (Entry, [PathElement2D]?, Rect2D?) throws -> Void) throws {
         guard !entries.isEmpty else { return }
         let (fonts, original) = try require(font.source, "missing glyph outlines")
         let source = darken ? try require(font.darkened) : fonts
         let face = darken ? try require(font.darkFace) : original
         let bounds = boundsFirst ? font.boundsReader(darken: darken) : nil
-        typealias Sample = (path: [PathElement2D]?, bounds: CGRect?)
+        typealias Sample = (path: [PathElement2D]?, bounds: Rect2D?)
         @Sendable func read(_ glyph: GlyphID) throws -> Sample {
             if let box = bounds?(glyph) {
-                return (nil, CGRect(x: box.origin.x, y: box.origin.y,
+                return (nil, Rect2D(x: box.origin.x, y: box.origin.y,
                                     width: box.size.width, height: box.size.height))
             }
             return (try source.outline(glyph, in: face), nil)
@@ -650,7 +649,7 @@ final class OutlineBatch {
 final class WindowCID {
     private let batch: OutlineBatch
     private var pending = [Int: (GlyphID, [PathElement2D]?)]()
-    private var estimates = [Int: CGRect]()
+    private var estimates = [Int: Rect2D]()
 
     init(_ font: PageFont, darken: Bool) {
         batch = OutlineBatch(font, darken: darken)
@@ -692,8 +691,8 @@ final class WindowCID {
         }
     }
 
-    func lookup(_ code: Int, bytes: [UInt8], after offset: Int, transform: CGAffineTransform,
-                window: CGRect) throws -> (GlyphID, [PathElement2D]?)? {
+    func lookup(_ code: Int, bytes: [UInt8], after offset: Int, transform: Affine2D,
+                window: Rect2D) throws -> (GlyphID, [PathElement2D]?)? {
         let font = batch.font
         let k = try key(code)
         if let box = font.windowBounds[k] {
@@ -723,7 +722,7 @@ final class WindowCID {
         return result
     }
 
-    private func remember(_ box: CGRect, for key: Int) {
+    private func remember(_ box: Rect2D, for key: Int) {
         let font = batch.font
         if font.windowBounds[key] == nil {
             guard font.outlineBytes + PageFont.windowBoundCost <= 1 << 20 else { return }
@@ -732,7 +731,7 @@ final class WindowCID {
         font.windowBounds[key] = box
     }
 
-    private static func controlBounds(_ path: [PathElement2D]) -> CGRect {
+    private static func controlBounds(_ path: [PathElement2D]) -> Rect2D {
         var x0 = Double.infinity, y0 = Double.infinity
         var x1 = -Double.infinity, y1 = -Double.infinity
         func add(_ p: Point2D) {
@@ -749,7 +748,7 @@ final class WindowCID {
             case .close: break
             }
         }
-        return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+        return Rect2D(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
     }
 }
 
@@ -762,13 +761,12 @@ final class WindowCID {
 
     #if os(macOS)
     // Keep only an identity on reading runs. Never pin font data in search results.
-    func lookupFace(_ scope: SIMD2<UInt64>) -> (CGFont, Double)? {
+    func lookupFace(_ scope: SIMD2<UInt64>) -> (Data, Double)? {
         guard let entry = entries.values.first(where: { $0.0.readingFace.lookupScope == scope })?.0,
-              let src = entry.source, let file = src.fonts.fontFile(src.face),
-              let provider = CGDataProvider(data: file.data as CFData), let face = CGFont(provider) else { return nil }
+              let src = entry.source, let file = src.fonts.fontFile(src.face) else { return nil }
         let ascent = entry.metrics.ascent > 0 ? entry.metrics.ascent : 0.8
         let descent = entry.metrics.descent > 0 ? entry.metrics.descent : 0.2
-        return (face, ascent / (ascent + descent))
+        return (file.data, ascent / (ascent + descent))
     }
     #endif
 

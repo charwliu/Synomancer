@@ -1,4 +1,4 @@
-import CoreGraphics
+import GraphicsCore
 import Foundation
 
 /// CID-keyed CFF1 subsets store sparse CIDs in glyph order, not a CIDToGIDMap.
@@ -7,11 +7,11 @@ struct CIDFont {
     let data: Data
     var offset = 0
     private(set) var encoding = 0
-    private(set) var outlineTransform = CGAffineTransform.identity
+    private(set) var outlineTransform = Affine2D.identity
     struct Subfonts {
-        let matrices: [CGAffineTransform]
+        let matrices: [Affine2D]
         let selection: [UInt8]
-        var byteCount: Int { selection.count + matrices.count * MemoryLayout<CGAffineTransform>.stride }
+        var byteCount: Int { selection.count + matrices.count * MemoryLayout<Affine2D>.stride }
     }
     private(set) var subfonts: Subfonts?
     private var charset = 0
@@ -139,7 +139,7 @@ struct CIDFont {
         var strings = 0
         var charset = 0
         var encoding = 0
-        var transform: CGAffineTransform?
+        var transform: Affine2D?
         var array, selection: Int?
     }
 
@@ -190,9 +190,9 @@ struct CIDFont {
     }
 
     // The synthetic SFNT has 1000 units per em and HB returns y-down outlines.
-    private func normalized(_ m: CGAffineTransform?) -> CGAffineTransform {
+    private func normalized(_ m: Affine2D?) -> Affine2D {
         guard let m else { return .identity }
-        return CGAffineTransform(a: 1000 * m.a, b: -1000 * m.b, c: -1000 * m.c,
+        return Affine2D(a: 1000 * m.a, b: -1000 * m.b, c: -1000 * m.c,
                                  d: 1000 * m.d, tx: m.tx, ty: -m.ty)
     }
 
@@ -212,7 +212,7 @@ struct CIDFont {
             guard end > bounds.last!, end <= data.count else { throw PDFUnsupported("CFF FDArray bounds") }
             bounds.append(end)
         }
-        var matrices = [CGAffineTransform]()
+        var matrices = [Affine2D]()
         for i in 0..<count {
             let fd = try dictionary(bounds[i]..<bounds[i + 1], wrapped: false)
             if let local = fd.transform {

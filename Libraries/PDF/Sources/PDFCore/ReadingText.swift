@@ -4,10 +4,28 @@ import GraphicsCore
 
 /// Corners are in reading order in the top-left page coordinate system.
 public struct PDFTextQuad: Sendable, Equatable {
-    public let topLeft, topRight, bottomRight, bottomLeft: CGPoint
+    let leadingTop, trailingTop, trailingBottom, leadingBottom: Point2D
+    public var topLeft: CGPoint { leadingTop.platform }
+    public var topRight: CGPoint { trailingTop.platform }
+    public var bottomRight: CGPoint { trailingBottom.platform }
+    public var bottomLeft: CGPoint { leadingBottom.platform }
+
+    init(topLeft: Point2D, topRight: Point2D, bottomRight: Point2D, bottomLeft: Point2D, visible: Bool) {
+        leadingTop = topLeft
+        trailingTop = topRight
+        trailingBottom = bottomRight
+        leadingBottom = bottomLeft
+        self.visible = visible
+    }
+
+    init(topLeft: CGPoint, topRight: CGPoint, bottomRight: CGPoint, bottomLeft: CGPoint, visible: Bool) {
+        self.init(topLeft: Point2D(topLeft), topRight: Point2D(topRight), bottomRight: Point2D(bottomRight),
+                  bottomLeft: Point2D(bottomLeft), visible: visible)
+    }
     public let visible: Bool
 
-    public var points: [CGPoint] { [topLeft, topRight, bottomRight, bottomLeft] }
+    var vertices: [Point2D] { [leadingTop, trailingTop, trailingBottom, leadingBottom] }
+    public var points: [CGPoint] { vertices.map(\.platform) }
 
     func distance(to p: CGPoint) -> Double {
         var positive = false
@@ -35,11 +53,11 @@ struct ReadingGlyph {
     let text: String?
     let style: ReadingStyle
     let quad: PDFTextQuad
-    let start, end: CGPoint
-    let matrix: CGAffineTransform
+    let start, end: Point2D
+    let matrix: Affine2D
 
     init(
-        text: String?, face: ReadingFace, transform t: CGAffineTransform, width: Double, ascent: Double, descent: Double, visible: Bool,
+        text: String?, face: ReadingFace, transform t: Affine2D, width: Double, ascent: Double, descent: Double, visible: Bool,
         vertical: VerticalMetrics.Entry? = nil, glyphQuad: PDFTextQuad? = nil
     ) throws {
         self.text = text
@@ -47,27 +65,27 @@ struct ReadingGlyph {
         let top = ascent > 0 ? -ascent : -0.8
         let bottom = descent > 0 ? descent : 0.2
         let right = width == 0 ? 0.25 : width
-        let tl = CGPoint(x: 0, y: top).applying(t)
-        let tr = CGPoint(x: right, y: top).applying(t)
-        let br = CGPoint(x: right, y: bottom).applying(t)
-        let bl = CGPoint(x: 0, y: bottom).applying(t)
+        let tl = Point2D(x: 0, y: top).applying(t)
+        let tr = Point2D(x: right, y: top).applying(t)
+        let br = Point2D(x: right, y: bottom).applying(t)
+        let bl = Point2D(x: 0, y: bottom).applying(t)
         if let vertical {
             // The glyph itself stays upright. Reading order and selection edges follow the column.
             let direction: Double = vertical.advance > 0 ? -1 : 1
-            matrix = CGAffineTransform(a: 0, b: direction, c: -direction, d: 0,
+            matrix = Affine2D(a: 0, b: direction, c: -direction, d: 0,
                                        tx: vertical.x / 1000, ty: -vertical.y / 1000).concatenating(t)
-            start = CGPoint.zero.applying(matrix)
-            end = CGPoint(x: abs(vertical.advance) / 1000, y: 0).applying(matrix)
+            start = Point2D.zero.applying(matrix)
+            end = Point2D(x: abs(vertical.advance) / 1000, y: 0).applying(matrix)
             quad = direction > 0
                 ? PDFTextQuad(topLeft: tr, topRight: br, bottomRight: bl, bottomLeft: tl, visible: visible)
                 : PDFTextQuad(topLeft: bl, topRight: tl, bottomRight: tr, bottomLeft: br, visible: visible)
         } else {
             matrix = t
-            start = CGPoint.zero.applying(t)
-            end = CGPoint(x: width, y: 0).applying(t)
+            start = Point2D.zero.applying(t)
+            end = Point2D(x: width, y: 0).applying(t)
             quad = glyphQuad ?? PDFTextQuad(topLeft: tl, topRight: tr, bottomRight: br, bottomLeft: bl, visible: visible)
         }
-        guard quad.points.allSatisfy({ abs($0.x) <= 1e9 && abs($0.y) <= 1e9 }) else {
+        guard quad.vertices.allSatisfy({ abs($0.x) <= 1e9 && abs($0.y) <= 1e9 }) else {
             throw PDFUnsupported("text coordinates")
         }
     }
@@ -189,7 +207,8 @@ struct ReadingImageArea: Sendable {
 public struct PDFReadingPage: Sendable {
     let imageAreas: [ReadingImageArea]
     public let number: Int
-    public let size: CGSize
+    public let pageSize: Size2D
+    public var size: CGSize { pageSize.platform }
     public let text: String
     public let clusters: [PDFTextCluster]
     public let unmapped: Int
@@ -216,7 +235,7 @@ public struct PDFReadingPage: Sendable {
         self.imageAreas = imageAreas
         self.displayWidth = displayWidth
         self.number = number
-        self.size = size
+        self.pageSize = Size2D(size)
         self.identity = identity
         var replacements = [Int: PageSpan]()
         for span in spans where span.actualText != nil && !span.glyphRange.isEmpty {
@@ -290,7 +309,7 @@ public struct PDFReadingPage: Sendable {
                 merged.append(entry)
             }
         }
-        narrationRuns = try order?.runs(in: result, clusters: merged, spans: spans, size: size)
+        narrationRuns = try order?.runs(in: result, clusters: merged, spans: spans, size: pageSize)
         if order?.images.isEmpty == false {
             let textRuns = narrationRuns?.filter { $0.imageBounds == nil }
             taggedRuns = textRuns?.isEmpty == false ? textRuns : nil

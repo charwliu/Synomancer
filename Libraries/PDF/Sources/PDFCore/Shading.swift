@@ -5,7 +5,7 @@ import Foundation
 extension Interpreter {
     // Match ReaderPDFAnnotations.drawPattern's 24-point weave with
     // half-point bands. The appearance's own clips trim the outer cells.
-    func fillWeave(bounds: CGRect, base: CGAffineTransform) throws {
+    func fillWeave(bounds: Rect2D, base: Affine2D) throws {
         let visible = bounds.intersection(pageRect)
         guard !visible.isEmpty else { return }
         guard abs(base.a * base.d - base.b * base.c) > 1e-12 else { throw PDFUnsupported("weave matrix") }
@@ -24,10 +24,10 @@ extension Interpreter {
                 let t = base.translatedBy(x: Double(x * 24), y: Double(y * 24))
                 for i in 0..<4 {
                     let offset = 1.85 + Double(i) * 2.6
-                    bands.addPath(try PDFContour(rect: CGRect(x: offset, y: 0, width: 0.5, height: 12)).transformed(t))
-                    bands.addPath(try PDFContour(rect: CGRect(x: 12 + offset, y: 12, width: 0.5, height: 12)).transformed(t))
-                    bands.addPath(try PDFContour(rect: CGRect(x: 12, y: offset, width: 12, height: 0.5)).transformed(t))
-                    bands.addPath(try PDFContour(rect: CGRect(x: 0, y: 12 + offset, width: 12, height: 0.5)).transformed(t))
+                    bands.addPath(try PDFContour(rect: Rect2D(x: offset, y: 0, width: 0.5, height: 12)).transformed(t))
+                    bands.addPath(try PDFContour(rect: Rect2D(x: 12 + offset, y: 12, width: 0.5, height: 12)).transformed(t))
+                    bands.addPath(try PDFContour(rect: Rect2D(x: 12, y: offset, width: 12, height: 0.5)).transformed(t))
+                    bands.addPath(try PDFContour(rect: Rect2D(x: 0, y: 12 + offset, width: 12, height: 0.5)).transformed(t))
                 }
             }
         }
@@ -36,7 +36,7 @@ extension Interpreter {
 
     // Pattern space is anchored to the enclosing page or Form, independent
     // of subsequent cm operations used to construct the painted path.
-    func fillPattern(_ pattern: StreamPattern, bounds: CGRect, depth: Int) throws {
+    func fillPattern(_ pattern: StreamPattern, bounds: Rect2D, depth: Int) throws {
         let saved = state
         defer { state = saved }
         let fields = pattern.fields
@@ -61,7 +61,7 @@ extension Interpreter {
             }
             let local = try require(dict(fields, "Resources"), "tile resources")
             let b = try numbers(list(fields, "BBox"), 4)
-            let box = CGRect(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1]).standardized
+            let box = Rect2D(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1]).standardized
             let visible = bounds.intersection(pageRect)
             guard !visible.isEmpty, !box.isEmpty else { return }
             let area = visible.applying(transform.inverted())
@@ -134,7 +134,7 @@ extension Interpreter {
         var bounds = pageRect.applying(t.inverted())
         if has(fields, "BBox") {
             let box = try numbers(list(fields, "BBox"), 4)
-            bounds = bounds.intersection(CGRect(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1]).standardized)
+            bounds = bounds.intersection(Rect2D(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1]).standardized)
         }
         guard !bounds.isEmpty else { return }
         guard [bounds.minX, bounds.maxX, bounds.minY, bounds.maxY].allSatisfy({ abs($0) < 1e9 }) else {
@@ -149,13 +149,13 @@ extension Interpreter {
             guard length > 0 else { throw PDFUnsupported("zero-length shading") }
             geometry = .linear(start: a, end: b)
             if !before || !after {
-                let axis = CGAffineTransform(a: (b.x - a.x) / length, b: (b.y - a.y) / length,
+                let axis = Affine2D(a: (b.x - a.x) / length, b: (b.y - a.y) / length,
                                              c: (a.y - b.y) / length, d: (b.x - a.x) / length, tx: a.x, ty: a.y)
                 let box = bounds.applying(axis.inverted())
                 let lo = !before ? max(0, box.minX) : box.minX
                 let hi = !after ? min(length, box.maxX) : box.maxX
                 guard lo < hi else { return }
-                let strip = CGRect(x: lo, y: box.minY, width: hi - lo, height: box.height)
+                let strip = Rect2D(x: lo, y: box.minY, width: hi - lo, height: box.height)
                 path = try path.intersection(PDFContour(rect: strip).transformed(axis))
             }
         } else {
@@ -182,7 +182,7 @@ extension Interpreter {
         }
         guard !path.isEmpty else { return }
         let gradient = Gradient(geometry: geometry, stops: stops, interpolation: .sRGB,
-                                spread: .pad, toUser: try PDFGeometry.transform(t))
+                                spread: .pad, toUser: try Geometry64.checked(t))
         let elements = try path.transformed(t).elements
         try appendPaint(.path(elements, Paint(fill: .gradient(gradient))))
     }

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import GraphicsCore
 #if os(macOS)
 import AppKit
 #endif
@@ -187,7 +188,7 @@ public final class PDFDocument: NSObject, NSCopying {
     private var geometryBase: Data?
     private var turns = [Int: Int]()
 
-    private typealias PageBoxes = [Int: [PDFDisplayBox: CGRect]]
+    private typealias PageBoxes = [Int: [PDFDisplayBox: Rect2D]]
     private var boxes = PageBoxes()
 
     private func applying(_ boxes: PageBoxes, to base: Data) throws -> Data {
@@ -249,13 +250,13 @@ public final class PDFDocument: NSObject, NSCopying {
         try publish(geometryBase ?? source, turns: pending, boxes: boxes)
     }
 
-    fileprivate func setBounds(_ rect: CGRect, for box: PDFDisplayBox, on page: PDFPage) throws {
+    fileprivate func setBounds(_ rect: Rect2D, for box: PDFDisplayBox, on page: PDFPage) throws {
         guard allowsDocumentAssembly else { throw PDFReadOnly() }
         if rect == .zero {
             guard box != .mediaBox else { throw PDFUnsupported("required media box") }
         } else {
             guard rect.width > 0, rect.height > 0, max(rect.width, rect.height) < 1e6,
-                  box == .mediaBox || rect.intersects(page.bounds(for: .mediaBox))
+                  box == .mediaBox || rect.intersects(page.nativeBounds(for: .mediaBox))
             else { throw PDFUnsupported("page bounds") }
         }
         var pending = boxes
@@ -1052,13 +1053,17 @@ open class PDFPage: NSObject, NSCopying {
         return labels[index]
     }
     public func bounds(for box: PDFDisplayBox) -> CGRect {
-        if let pageRef { return pageRef.getBoxRect(box).intersection(pageRef.getBoxRect(.mediaBox)) }
+        nativeBounds(for: box).platform
+    }
+
+    func nativeBounds(for box: PDFDisplayBox) -> Rect2D {
+        if let pageRef { return pageRef.bounds2D(box).intersection(pageRef.bounds2D(.mediaBox)) }
         return .zero
     }
 
     /// Unrotated PDF user coordinates. A zero rectangle removes an optional page box.
     public func setBounds(_ bounds: CGRect, for box: PDFDisplayBox) {
-        try? editingDocument?.setBounds(bounds, for: box, on: self)
+        try? editingDocument?.setBounds(Rect2D(bounds), for: box, on: self)
     }
 
     public func readingPage() throws -> PDFReadingPage { try reader.text(index + 1) }

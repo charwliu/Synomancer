@@ -1,5 +1,5 @@
+import GraphicsCore
 import Foundation
-import CoreGraphics
 import PDFObjectStore
 
 /// Bind the requested quality to this authenticated revision. An unrelated
@@ -70,7 +70,7 @@ func drawingSource(_ bytes: Data, document: PDFDocumentRef, pages: ClosedRange<I
         let page = try require(store.object(ref).dictionary)
         let items = try require(store.resolve(require(page["Annots"])).array)
         guard items.count == count else { throw PDFUnsupported("print annotations") }
-        var forms = [(PDFObjectReference, CGAffineTransform)]()
+        var forms = [(PDFObjectReference, Affine2D)]()
         for (i, appearance) in visible {
             switch appearance {
             case .generated(let drawing, let transform):
@@ -165,7 +165,7 @@ private func stampForExport(_ ref: PDFObjectReference, stream: ResourceStream,
     return result
 }
 
-private func flatten(_ forms: [(PDFObjectReference, CGAffineTransform)], page: PDFDictionary,
+private func flatten(_ forms: [(PDFObjectReference, Affine2D)], page: PDFDictionary,
                      store: PDFObjectStore, patch: inout [String: Data], burnIn: Bool) throws {
     var ancestor = page
     var depth = 0

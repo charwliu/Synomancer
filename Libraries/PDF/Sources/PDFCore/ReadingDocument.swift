@@ -263,7 +263,8 @@ extension PDFPage {
     @_spi(PDFRendering) public func lookupFont(range: NSRange) -> (face: CGFont, size: Double, baseline: Double)? {
         guard range.location != NSNotFound, range.length > 0, let reading = try? readingPage(),
               let run = reading.styles.first(where: { NSIntersectionRange($0.range, range) == range }),
-              let scope = run.style.face.lookupScope, let (face, baseline) = reader.cache.lookupFace(scope) else { return nil }
+              let scope = run.style.face.lookupScope, let (bytes, baseline) = reader.cache.lookupFace(scope),
+              let provider = CGDataProvider(data: bytes as CFData), let face = CGFont(provider) else { return nil }
         return (face, run.style.size, baseline)
     }
 }

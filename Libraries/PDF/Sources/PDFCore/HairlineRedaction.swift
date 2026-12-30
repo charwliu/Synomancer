@@ -1,11 +1,10 @@
-import CoreGraphics
 @_spi(Rendering) import GraphicsCore
 
 /// Clip centerlines, never the painted width. A PDF hairline has no fixed
 /// page-space width. Expanding it to a filled outline would bake in a DPI.
 struct HairlineRedaction {
-    let clip: CGRect
-    let masks: [CGRect]
+    let clip: Rect2D
+    let masks: [Rect2D]
 
     func retained(_ path: PDFContour, pen: StrokeStyle, space: PDFStrokeSpace,
                   budget: inout Int) throws -> PDFContour {
@@ -19,18 +18,18 @@ struct HairlineRedaction {
             center = try PDFContour(Geometry64.apply(space.userToPage, to: pen.dashedPath(local)))
         }
         var result = [PathElement2D]()
-        func point2(_ p: CGPoint) -> Point2D { Point2D(x: p.x, y: p.y) }
-        var start = CGPoint.zero, current = CGPoint.zero
+        func point2(_ p: Point2D) -> Point2D { Point2D(x: p.x, y: p.y) }
+        var start = Point2D.zero, current = Point2D.zero
         var connected = false, intact = true
         var count = 0
 
         // Intersect the parameter range of a straight segment with the
         // clip and subtract the sorted union of masked intervals. This
         // emits one line per visible span, even with overlapping masks.
-        func cutLine(_ a: CGPoint, _ b: CGPoint) throws {
+        func cutLine(_ a: Point2D, _ b: Point2D) throws {
             let dx = b.x - a.x, dy = b.y - a.y
             guard dx.isFinite, dy.isFinite else { throw PDFUnsupported("hairline delta") }
-            func interval(_ rect: CGRect) -> ClosedRange<Double>? {
+            func interval(_ rect: Rect2D) -> ClosedRange<Double>? {
                 var lo: Double = 0, hi: Double = 1
                 func intersect(_ origin: Double, _ delta: Double, _ low: Double, _ high: Double) -> Bool {
                     if delta == 0 { return low <= origin && origin <= high }
@@ -43,10 +42,10 @@ struct HairlineRedaction {
                       intersect(a.y, dy, rect.minY, rect.maxY) else { return nil }
                 return lo...hi
             }
-            func point(_ t: Double) -> CGPoint {
+            func point(_ t: Double) -> Point2D {
                 if t == 0 { return a }
                 if t == 1 { return b }
-                return CGPoint(x: a.x + t * dx, y: a.y + t * dy)
+                return Point2D(x: a.x + t * dx, y: a.y + t * dy)
             }
             guard let visible = interval(clip) else {
                 connected = false
@@ -76,22 +75,22 @@ struct HairlineRedaction {
 
         // Test the convex hull's bounding box, including all control points.
         // Explicit comparisons also cover horizontal and vertical lines.
-        func append(_ points: [CGPoint], depth: Int = 0, closing: Bool = false) throws {
+        func append(_ points: [Point2D], depth: Int = 0, closing: Bool = false) throws {
             budget -= 1 + masks.count
             count += 1
             guard budget >= 0, count <= 500_000 else { throw PDFUnsupported("hairline clipping complexity") }
             if count.isMultiple(of: 1024) { try Task.checkCancellation() }
-            var box = CGRect.null
+            var box = Rect2D.null
             for p in points {
                 guard abs(p.x) <= 1e7, abs(p.y) <= 1e7 else {
                     throw PDFUnsupported("hairline coordinates")
                 }
-                box = box.union(CGRect(origin: p, size: .zero))
+                box = box.union(Rect2D(origin: p, size: .zero))
             }
-            func outside(_ r: CGRect) -> Bool {
+            func outside(_ r: Rect2D) -> Bool {
                 box.maxX < r.minX || box.minX > r.maxX || box.maxY < r.minY || box.minY > r.maxY
             }
-            func inside(_ r: CGRect) -> Bool {
+            func inside(_ r: Rect2D) -> Bool {
                 box.minX >= r.minX && box.maxX <= r.maxX && box.minY >= r.minY && box.maxY <= r.maxY
             }
             if outside(clip) || masks.contains(where: inside) {
@@ -129,7 +128,7 @@ struct HairlineRedaction {
             while row.count > 1 {
                 for index in 0..<(row.count - 1) {
                     let a = row[index], b = row[index + 1]
-                    row[index] = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+                    row[index] = Point2D(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
                 }
                 row.removeLast()
                 left.append(row[0])
@@ -142,21 +141,21 @@ struct HairlineRedaction {
         for element in center.elements {
             switch element {
             case .move(let point):
-                start = try PDFGeometry.point(point)
+                start = try Geometry64.checked(point)
                 current = start
                 connected = false
                 intact = true
             case .line(let point):
-                let end = try PDFGeometry.point(point)
+                let end = try Geometry64.checked(point)
                 try append([current, end])
                 current = end
             case .quad(let a, let point):
-                let end = try PDFGeometry.point(point)
-                try append([current, PDFGeometry.point(a), end])
+                let end = try Geometry64.checked(point)
+                try append([current, Geometry64.checked(a), end])
                 current = end
             case .cubic(let a, let b, let point):
-                let end = try PDFGeometry.point(point)
-                try append([current, PDFGeometry.point(a), PDFGeometry.point(b), end])
+                let end = try Geometry64.checked(point)
+                try append([current, Geometry64.checked(a), Geometry64.checked(b), end])
                 current = end
             case .close:
                 try append([current, start], closing: true)

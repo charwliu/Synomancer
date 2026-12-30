@@ -6,6 +6,11 @@ extension PDFStrokeSpace {
     /// complete page grid even when replaying a single off-origin tile.
     @_spi(PDFRendering) public func devicePen(_ center: [PathElement2D], width: Double, scale: CGSize) throws
         -> (center: [PathElement2D], pageToPen: Affine2D) {
+        try devicePen(center, width: width, scale: Size2D(scale))
+    }
+
+    func devicePen(_ center: [PathElement2D], width: Double, scale: Size2D) throws
+        -> (center: [PathElement2D], pageToPen: Affine2D) {
         guard scale.width.isFinite, scale.height.isFinite, scale.width > 0, scale.height > 0 else {
             throw PDFUnsupported("stroke device scale")
         }
@@ -22,13 +27,13 @@ extension PDFStrokeSpace {
             let fx = w / x, fy = h / y
             pen = try Geometry64.inverse(Affine2D(a: t.a * fx, b: t.b * fy, c: t.c * fx, d: t.d * fy, tx: 0, ty: 0))
         }
-        return (alignedLines(center, scale: scale, width: CGSize(width: w, height: h)), pen)
+        return (alignedLines(center, scale: scale, width: Size2D(width: w, height: h)), pen)
     }
 
     // Align parallel stroke edges to the absolute page grid. Each vertex
     // can receive its x and y from different segments, including the closing
     // edge of a rectangle. Leave curved subpaths continuous.
-    private func alignedLines(_ path: [PathElement2D], scale: CGSize, width: CGSize) -> [PathElement2D] {
+    private func alignedLines(_ path: [PathElement2D], scale: Size2D, width: Size2D) -> [PathElement2D] {
         var result = path
         func snap(_ value: Double, _ factor: Double, _ width: Double) -> Double {
             let phase = width.truncatingRemainder(dividingBy: 2) * 0.5

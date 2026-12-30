@@ -81,15 +81,15 @@ public struct PDFVectorStamp: Sendable, Equatable {
             let tip = min(frame.width * 0.24, frame.height * 0.62)
             let corner = min(frame.width * 0.16, frame.height * 0.23)
             let path = PathBuffer2D()
-            path.move(to: CGPoint(x: frame.minX, y: frame.midY))
-            path.addLine(to: CGPoint(x: frame.minX + tip, y: frame.maxY))
-            path.addLine(to: CGPoint(x: frame.maxX - corner, y: frame.maxY))
-            path.addQuadCurve(to: CGPoint(x: frame.maxX, y: frame.maxY - corner),
-                              control: CGPoint(x: frame.maxX, y: frame.maxY))
-            path.addLine(to: CGPoint(x: frame.maxX, y: frame.minY + corner))
-            path.addQuadCurve(to: CGPoint(x: frame.maxX - corner, y: frame.minY),
-                              control: CGPoint(x: frame.maxX, y: frame.minY))
-            path.addLine(to: CGPoint(x: frame.minX + tip, y: frame.minY))
+            path.move(to: Point2D(x: frame.minX, y: frame.midY))
+            path.addLine(to: Point2D(x: frame.minX + tip, y: frame.maxY))
+            path.addLine(to: Point2D(x: frame.maxX - corner, y: frame.maxY))
+            path.addQuadCurve(to: Point2D(x: frame.maxX, y: frame.maxY - corner),
+                              control: Point2D(x: frame.maxX, y: frame.maxY))
+            path.addLine(to: Point2D(x: frame.maxX, y: frame.minY + corner))
+            path.addQuadCurve(to: Point2D(x: frame.maxX - corner, y: frame.minY),
+                              control: Point2D(x: frame.maxX, y: frame.minY))
+            path.addLine(to: Point2D(x: frame.minX + tip, y: frame.minY))
             path.closeSubpath()
             let fill = name == "Witness" ? "1 0.92 0.53" : name == "InitialHere" ? "0.76 0.71 0.93" : "1 0.47 0.34"
             try border(path, fill: fill, stroke: line)

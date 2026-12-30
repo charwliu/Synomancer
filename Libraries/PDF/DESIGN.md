@@ -30,11 +30,17 @@ PDFRenderer 从 PDFDocumentRef 读取页面和资源。跨线程的屏幕修订�
 
 OCR、内容写入和批注读取使用 PDFObjectStore 的同一修订。PDFRendering SPI 通过 PDFPageRef 的 contentData()、resources(named:) 和 imageBounds() 访问页面内容、资源和未旋转用户空间中的图像范围。PDFObjectRef 的身份包含所属存储，不能跨修订复用。内容提取遵守复制权限。打开或认证失败时不调用系统解析器重试。已移除 renderingDocument 和 renderingPage，显式使用 CGPDF 句柄的调用方需迁移。
 
-PDFCore 原生模型和计算的浮点标量使用 Double。PDFKit 签名兼容和系统绘制适配边界保留必要的 CGFloat 转换。写入选项仍接受系统权限值。正文、图片、涂黑和受保护打印均由 PDFObjectStore.Writer 写入新文档。正文由 PDFShapedText 调用 GraphicsCoreHB 排版，以字形簇为单位嵌入轮廓和 Unicode 映射。图片使用无损采样和独立软蒙版。编辑时只合入新增资源与内容。涂黑只接收裁切、清理后的绘制指令，不导入原文件对象，直接生成细线、插值和渐变蒙版。受保护打印按权限栅格化后逐页写入文件，普通打印保留矢量对象。位图合成和系统打印界面仍使用系统适配。独立回归同时检查 PDFCore、PDFCatalogCore、PDFLabelCore 的目标文件和宿主源码。系统 PDF 解析仅用于 Tests/PDFKitAdapters 等对照测试。
+PDFCore 原生模型和计算的浮点标量使用 Double。PDFKit 签名兼容和系统绘制适配边界保留必要的 CGFloat 转换。写入选项仍接受系统权限值。正文、图片、涂黑和受保护打印均由 PDFObjectStore.Writer 写入新文档。正文由 PDFShapedText 调用 GraphicsCoreHB 排版，以字形簇为单位嵌入轮廓和 Unicode 映射。图片使用无损采样和独立软蒙版。编辑时只合入新增资源与内容。涂黑只接收裁切、清理后的绘制指令，不导入原文件对象，直接生成细线、插值和渐变蒙版。受保护打印按权限栅格化后逐页写入文件，普通打印保留矢量对象。打印面板和平台视图接收最终的图像或绘制指令。独立回归同时检查 PDFCore、PDFCatalogCore、PDFLabelCore 的目标文件和宿主源码。系统 PDF 解析仅用于 Tests/PDFKitAdapters 等对照测试。
 
 PDFCore 的解释器和写入端用 GraphicsCore.PathBuffer2D 记录子路径。描边和虚线展开由 StrokeStyle 处理。PathBoolean 按扫描带处理非零绕数和奇偶规则，裁切时将曲线离散为折线，按写入精度合并交点。涂黑先求保留区域，再输出清理后的几何和样本。几何运算失败时停止输出。位图涂黑按全页像素网格向外取整，相邻分块共用同一遮挡范围，导出时忽略 RGBX 的填充字节。受保护打印的渐变颜色和灰度遮罩直接在目标像素网格采样。
 
-RasterProfile 在 GraphicsCore 内通过 Little CMS 按渲染意图转换 ICC 数据。设备 CMYK 在 macOS 使用可读取的 Generic CMYK 配置，配置不可用时使用减色模型近似。CalGray 和 CalRGB 使用伽马、黑白点和矩阵转换到 sRGB。公开 PDFKit 兼容接口和宿主绘制回调仍接收平台类型。现有解释器、页面矩形和变换仍有 CGRect、CGPoint 和 CGAffineTransform，系统打印与旧位图回调仍通过 CGContext 接收绘制结果。
+RasterProfile 在 GraphicsCore 内通过 Little CMS 按渲染意图转换 ICC 数据。设备 CMYK 在 macOS 使用可读取的 Generic CMYK 配置，配置不可用时使用减色模型近似。CalGray 和 CalRGB 使用伽马、黑白点和矩阵转换到 sRGB。
+
+页面字典、解释器状态、字体和图片变换、移动与涂黑裁切均以 GraphicsCore 的 Point2D、Size2D、Rect2D、Affine2D 计算。PDFPageRef.bounds2D(_:) 返回未旋转用户空间的页面框。PageGeometry.bounds2D 是裁切框与媒体框的交集，pageTransform 将其映射到旋转后的左上角坐标，pageSize 为旋转后的尺寸。兼容调用方可继续读取 getBoxRect、userBounds、userToPage 和 size。PageGlyph.transform 现为 Affine2D。
+
+PDFPageRaster 将全页像素尺寸和分块左上角合并为一个 pageToPixels 变换。受保护打印先检查当前修订的权限和分辨率，使用 print 模式合成可打印批注。位图涂黑先展平可见批注，再以 omitted 模式取样。两者直接使用 PDFRenderer 返回的 sRGB RasterPixels。PDFPrintPages.raster 不再接收绘图闭包，PDFRedactedCopy 的 renderBody 接收 PDFPageRef 和 PDFPageRaster。驱动缺失或返回尺寸错误时停止导出。宿主调用 PDFMetalDocument.installPageDrawing() 注册驱动。
+
+分页调度器将正文和透明批注分块按目标行跨度复制到共享 Metal 缓冲区。单独使用 PDF 包且未安装驱动时，未加密的简易纯色填充页可用 GraphicsCore 路径采样，其他内容需安装驱动。已安装的驱动发生错误时不切换绘制路径。PDFKit 兼容绘制、系统打印目标、旧宿主 SPI 和部分编辑接口仍涉及平台类型。
 
 PDF 包和独立 MVG 构建使用 SwiftPM 6.1，关闭 GraphicsCore 的 AppleFontAccess。即使 EPUB 同时启用该选项，PDF 仍从 HBSystemFonts.pdf 读取字体文件，支持 TTC 和多语言回退。仅由系统注册且无可读字体文件的字体可能由其他字体替代。正文、批注预览和精确涂黑共用 HB 字形定位。Geometry64 处理仿射变换，RasterPixels 和 ImageDecoder 处理透明度、行跨度和 JPEG 解码。PDFGeometry 只在 PDFRendering SPI 暴露系统几何转换，公开 PDFKit 兼容签名保留平台类型。
 

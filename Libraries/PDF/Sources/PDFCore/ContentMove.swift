@@ -1,3 +1,4 @@
+import GraphicsCore
 import CoreGraphics
 import Foundation
 import PDFObjectStore
@@ -19,7 +20,7 @@ public struct PDFPageObject: Identifiable, Sendable {
 
 final class MovementIndex {
     struct VerticalPosition {
-        let before, after, line: CGAffineTransform
+        let before, after, line: Affine2D
     }
 
     struct Item {
@@ -28,8 +29,8 @@ final class MovementIndex {
         // single-operator SynomancerText span against the decoded glyphs.
         var mirror: Range<Int>?
         let glyphs: Range<Int>
-        let matrix: CGAffineTransform
-        let bounds: CGRect
+        let matrix: Affine2D
+        let bounds: Rect2D
         let kind: PDFPageObject.Kind
         let advance: Double
         let rise: Double
@@ -53,7 +54,7 @@ final class MovementIndex {
                 if let vertical {
                     // Tm changes both text matrices. Restore the original line, then
                     // use a vertical TJ adjustment to recover the post-show cursor.
-                    func set(_ m: CGAffineTransform) throws -> String {
+                    func set(_ m: Affine2D) throws -> String {
                         try [m.a, m.b, m.c, m.d, m.tx, m.ty].map(coordinate).joined(separator: " ") + " Tm"
                     }
                     let cursor = vertical.after.concatenating(vertical.line.inverted())
@@ -83,7 +84,7 @@ final class MovementIndex {
         items[last].mirror = span
     }
 
-    func add(bytes: Range<Int>, glyphs: Range<Int>, matrix: CGAffineTransform, bounds: CGRect,
+    func add(bytes: Range<Int>, glyphs: Range<Int>, matrix: Affine2D, bounds: Rect2D,
              kind: PDFPageObject.Kind, advance: Double = 0, rise: Double = 0,
              vertical: VerticalPosition? = nil, quote: QuotedText? = nil) {
         items.append(Item(bytes: bytes, glyphs: glyphs, matrix: matrix, bounds: bounds,
@@ -92,21 +93,21 @@ final class MovementIndex {
 }
 
 extension PDFEditingDocument {
-    private func movableContent(_ doc: PDFDocumentRef, _ page: Int) throws -> (MovementIndex, [ReadingGlyph], CGRect) {
+    private func movableContent(_ doc: PDFDocumentRef, _ page: Int) throws -> (MovementIndex, [ReadingGlyph], Rect2D) {
         guard doc.allowsCopying, (1...doc.numberOfPages).contains(page), let raw = doc.page(at: page) else {
             throw PDFUnsupported("object page")
         }
         let geometry = try PageGeometry(raw)
         let index = MovementIndex()
         let engine = try PageProgram.interpret(.stored(raw), geometry, PageFontCache(), nil, reading: true, movement: index)
-        return (index, engine.records, CGRect(origin: .zero, size: geometry.size))
+        return (index, engine.records, Rect2D(origin: .zero, size: geometry.pageSize))
     }
 
     public func pageObjects(page: Int) throws -> [PDFPageObject] {
         let (index, _, frame) = try movableContent(Self.open(data), page)
         return index.items.enumerated().compactMap { id, item in
             guard !item.bounds.isEmpty, frame.intersects(item.bounds) else { return nil }
-            return PDFPageObject(id: id, kind: item.kind, bounds: item.bounds, page: page, revision: revision)
+            return PDFPageObject(id: id, kind: item.kind, bounds: item.bounds.platform, page: page, revision: revision)
         }
     }
 
@@ -170,7 +171,7 @@ extension PDFEditingDocument {
             let new = proof.items[id]
             guard old.kind == new.kind, old.glyphs == new.glyphs,
                   (old.mirror == nil) == (new.mirror == nil),
-                  matches(old.bounds.origin, new.bounds.origin, ids.contains(id)),
+                  matches(old.bounds.origin.platform, new.bounds.origin.platform, ids.contains(id)),
                   abs(old.bounds.width - new.bounds.width) < 0.001,
                   abs(old.bounds.height - new.bounds.height) < 0.001 else { throw PDFUnsupported("object placement") }
         }

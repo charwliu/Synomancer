@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import GraphicsCore
 import os
 #if os(macOS)
 import AppKit
@@ -89,8 +90,7 @@ extension PDFAnnotation {
 
 extension PDFPage {
     public func transform(for box: PDFDisplayBox) -> CGAffineTransform {
-        let rect = bounds(for: box)
-        return PDFPagePreview.transform(rect, rotation: rotation)
+        PDFPagePreview.transform(nativeBounds(for: box), rotation: rotation).platform
     }
 
     func drawContents(with box: PDFDisplayBox, to context: CGContext) {
@@ -226,22 +226,22 @@ extension PDFPage {
     public let id: ObjectIdentifier
     public let label: String?
     private let page: PDFPageRef?
-    private let crop: CGRect
-    private let matrix: CGAffineTransform
+    private let crop: Rect2D
+    private let matrix: Affine2D
     private let overlay: (CGContext) -> Void
-    public var size: CGSize { crop.applying(matrix).size }
+    public var size: CGSize { crop.applying(matrix).size.platform }
 
     public init(id: ObjectIdentifier, label: String?, page: PDFPageRef?, crop: CGRect, rotation: Int,
                 overlay: @escaping (CGContext) -> Void) {
         self.id = id
         self.label = label
         self.page = page
-        self.crop = crop
-        self.matrix = Self.transform(crop, rotation: rotation)
+        self.crop = Rect2D(crop)
+        self.matrix = Self.transform(self.crop, rotation: rotation)
         self.overlay = overlay
     }
 
-    fileprivate static func transform(_ rect: CGRect, rotation: Int) -> CGAffineTransform {
+    fileprivate static func transform(_ rect: Rect2D, rotation: Int) -> Affine2D {
         guard !rect.isEmpty, !rect.isInfinite else { return .identity }
         switch (rotation % 360 + 360) % 360 {
         case 90: return .init(a: 0, b: -1, c: 1, d: 0, tx: -rect.minY, ty: rect.maxX)
@@ -257,8 +257,8 @@ extension PDFPage {
         context.clip(to: CGRect(origin: .zero, size: size))
         if let page {
             context.saveGState()
-            context.concatenate(matrix)
-            context.clip(to: crop)
+            context.concatenate(matrix.platform)
+            context.clip(to: crop.platform)
             if let draw = PDFPageDrawing.current {
                 try? draw(page, .mediaBox, .omitted, context)
             } else {

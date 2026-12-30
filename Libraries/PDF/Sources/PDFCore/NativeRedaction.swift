@@ -16,8 +16,8 @@ func strokePath(_ path: PDFContour, _ pen: StrokeStyle, _ space: PDFStrokeSpace?
 extension PageProgram {
     /// Rebuild from resolved paint operations. Never copy source streams, fonts,
     /// text strings, form resources or an image's original compressed bytes.
-    func writeRedacted(to output: any PDFPaintTarget, masks: [CGRect], style: PDFRedactedCopy.Style) throws {
-        let paper = CGRect(origin: .zero, size: geometry.size)
+    func writeRedacted(to output: any PDFPaintTarget, masks: [Rect2D], style: PDFRedactedCopy.Style) throws {
+        let paper = Rect2D(origin: .zero, size: geometry.pageSize)
         var clips = [RedactionClip(paper)]
         var budget = 20_000_000
         var maskPixels = 256 << 20
@@ -30,7 +30,7 @@ extension PageProgram {
                 output.beginTransparencyLayer(auxiliaryInfo: nil)
             }
         }
-        func hits(_ bounds: CGRect) throws -> [CGRect] {
+        func hits(_ bounds: Rect2D) throws -> [Rect2D] {
             budget -= masks.count
             guard budget >= 0 else { throw PDFUnsupported("native redaction complexity") }
             return masks.filter { $0.intersects(bounds) }
@@ -58,7 +58,7 @@ extension PageProgram {
                 output.fillPath(using: fillRule)
             }
         }
-        func emit(_ path: PDFContour, brush: Brush, rule: FillRule, clip: CGRect) throws {
+        func emit(_ path: PDFContour, brush: Brush, rule: FillRule, clip: Rect2D) throws {
             let bounds = path.boundingBoxOfPath
             guard clip.intersects(bounds) else { return }
             let cuts = try hits(bounds)
@@ -79,22 +79,22 @@ extension PageProgram {
             for cut in cuts {
                 budget -= pieces.count
                 guard budget >= 0 else { throw PDFUnsupported("redaction fragments") }
-                pieces = pieces.flatMap { piece -> [CGRect] in
+                pieces = pieces.flatMap { piece -> [Rect2D] in
                     let hole = piece.intersection(cut)
                     guard !hole.isEmpty else { return [piece] }
                     return [
-                        CGRect(x: piece.minX, y: piece.minY, width: piece.width, height: hole.minY - piece.minY),
-                        CGRect(x: piece.minX, y: hole.maxY, width: piece.width, height: piece.maxY - hole.maxY),
-                        CGRect(x: piece.minX, y: hole.minY, width: hole.minX - piece.minX, height: hole.height),
-                        CGRect(x: hole.maxX, y: hole.minY, width: piece.maxX - hole.maxX, height: hole.height)
+                        Rect2D(x: piece.minX, y: piece.minY, width: piece.width, height: hole.minY - piece.minY),
+                        Rect2D(x: piece.minX, y: hole.maxY, width: piece.width, height: piece.maxY - hole.maxY),
+                        Rect2D(x: piece.minX, y: hole.minY, width: hole.minX - piece.minX, height: hole.height),
+                        Rect2D(x: hole.maxX, y: hole.minY, width: piece.maxX - hole.maxX, height: hole.height)
                     ].filter { !$0.isEmpty }
                 }
             }
             guard !pieces.isEmpty else { return }
-            var rect = CGRect.zero
+            var rect = Rect2D.zero
             if path.isRect(&rect) {
                 if clips.last?.contour == nil && gradient == nil {
-                    output.fill(pieces)
+                    output.fill(pieces.map(\.platform))
                 } else {
                     let regions = PDFContour()
                     pieces.forEach(regions.addRect)
@@ -131,11 +131,11 @@ extension PageProgram {
             guard case .solid(let color) = paint.stroke, let pen = paint.style else {
                 throw PDFUnsupported("hairline paint")
             }
-            let forward = try trimmed ? CGAffineTransform.identity : PDFGeometry.transform(space.userToPage)
+            let forward = try trimmed ? Affine2D.identity : Geometry64.checked(space.userToPage)
             let inverse = forward.inverted()
             output.saveGState()
             defer { output.restoreGState() }
-            output.concatenate(forward)
+            output.concatenate(forward.platform)
             output.setStrokeColor(try PDFGeometry.color(color))
             output.setLineWidth(0)
             output.setLineCap(pen.startCap == .round ? .round : pen.startCap == .square ? .square : .butt)
@@ -146,14 +146,14 @@ extension PageProgram {
             output.strokePath()
         }
         func glyphPaths(_ glyph: PositionedGlyph, _ run: GlyphRun, _ paint: Paint,
-                        _ space: PDFStrokeSpace?) throws -> (PDFContour, PDFContour?, CGRect) {
+                        _ space: PDFStrokeSpace?) throws -> (PDFContour, PDFContour?, Rect2D) {
             let path = try outlinePath(glyph, in: run)
             let stroke = try paint.style.map { try strokePath(path, $0, space) }
             return (path, stroke, path.boundingBoxOfPath.union(stroke?.boundingBoxOfPath ?? .null))
         }
-        func procedureBounds(_ items: ArraySlice<PageCommand>) throws -> CGRect {
+        func procedureBounds(_ items: ArraySlice<PageCommand>) throws -> Rect2D {
             // Use the actual painted geometry, not a possibly inaccurate FontBBox.
-            var bounds = CGRect.null
+            var bounds = Rect2D.null
             for item in items {
                 try Task.checkCancellation()
                 let (drawing, space) = item.drawing
@@ -167,8 +167,8 @@ extension PageProgram {
                     }
                     bounds = bounds.union(box)
                 case .image(_, let transform, _):
-                    bounds = try bounds.union(CGRect(x: 0, y: 0, width: 1, height: 1)
-                        .applying(PDFGeometry.transform(transform)))
+                    bounds = try bounds.union(Rect2D(x: 0, y: 0, width: 1, height: 1)
+                        .applying(Geometry64.checked(transform)))
                 case .text(let run, let paint):
                     for glyph in run.glyphs {
                         bounds = try bounds.union(glyphPaths(glyph, run, paint, space).2)
@@ -179,7 +179,7 @@ extension PageProgram {
             }
             return bounds
         }
-        func paintCommand(_ item: PageCommand, in clip: CGRect) throws {
+        func paintCommand(_ item: PageCommand, in clip: Rect2D) throws {
             let (command, space) = item.drawing
             switch command {
             case .transformedStroke: throw PDFUnsupported("nested stroke space")
@@ -202,7 +202,7 @@ extension PageProgram {
                             guard !retained.isEmpty else { return }
                             output.saveGState()
                             defer { output.restoreGState() }
-                            if !clip.contains(bounds) { output.clip(to: clip) }
+                            if !clip.contains(bounds) { output.clip(to: clip.platform) }
                             try hairline(retained, paint, space, trimmed: true)
                         }
                     } else {
@@ -227,8 +227,8 @@ extension PageProgram {
                     }
                 }
             case .image(let id, let transform, let nearest):
-                let t = try PDFGeometry.transform(transform)
-                let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+                let t = try Geometry64.checked(transform)
+                let unit = Rect2D(x: 0, y: 0, width: 1, height: 1)
                 let bounds = unit.applying(t)
                 guard clip.intersects(bounds) else { return }
                 let cuts = try hits(bounds)
@@ -236,10 +236,10 @@ extension PageProgram {
                 guard (t.a == 0 && t.d == 0) || (t.b == 0 && t.c == 0),
                       abs(t.a * t.d - t.b * t.c) > 1e-12 else { throw PDFUnsupported("skewed image") }
                 let image = try resources.image(id)
-                let pixels = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-                let grid = t.inverted().concatenating(CGAffineTransform(scaleX: pixels.width, y: pixels.height))
+                let pixels = Rect2D(x: 0, y: 0, width: Double(image.width), height: Double(image.height))
+                let grid = t.inverted().concatenating(Affine2D(scaleX: pixels.width, y: pixels.height))
                 var bytes = image.bytes
-                func clear(_ area: CGRect) throws {
+                func clear(_ area: Rect2D) throws {
                     guard !area.isEmpty else { return }
                     let row = Int(area.width) * 4
                     budget -= Int(area.height)
@@ -262,10 +262,10 @@ extension PageProgram {
                     // Keep only samples contributing to the visible rectangle.
                     let visible = clip.intersection(bounds).applying(grid).integral.intersection(pixels)
                     guard !visible.isEmpty else { throw PDFUnsupported("image clip mapping") }
-                    try clear(CGRect(x: 0, y: 0, width: pixels.width, height: visible.minY))
-                    try clear(CGRect(x: 0, y: visible.maxY, width: pixels.width, height: pixels.height - visible.maxY))
-                    try clear(CGRect(x: 0, y: visible.minY, width: visible.minX, height: visible.height))
-                    try clear(CGRect(x: visible.maxX, y: visible.minY,
+                    try clear(Rect2D(x: 0, y: 0, width: pixels.width, height: visible.minY))
+                    try clear(Rect2D(x: 0, y: visible.maxY, width: pixels.width, height: pixels.height - visible.maxY))
+                    try clear(Rect2D(x: 0, y: visible.minY, width: visible.minX, height: visible.height))
+                    try clear(Rect2D(x: visible.maxX, y: visible.minY,
                                      width: pixels.width - visible.maxX, height: visible.height))
                 }
                 let active = try require(clips.last)
@@ -277,12 +277,12 @@ extension PageProgram {
                 guard budget >= 0 else { throw PDFUnsupported("redaction image clip budget") }
                 if shape?.isEmpty == true { return }
                 output.saveGState()
-                if !clip.contains(bounds) { output.clip(to: clip) }
+                if !clip.contains(bounds) { output.clip(to: clip.platform) }
                 if let shape {
                     try output.appendContour(shape)
                     output.clip(using: .winding)
                 }
-                output.concatenate(t)
+                output.concatenate(t.platform)
                 output.concatenate(CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1))
                 if let page = output as? PDFOutputPage {
                     // Keep the sanitized alpha plane independent of group opacity,
@@ -292,24 +292,24 @@ extension PageProgram {
                                                 stride: image.rowBytes, preserveAlpha: true)
                     }
                     try page.paintSamples(rgb, alpha: alpha, width: image.width, height: image.height,
-                                          interpolate: !nearest, in: unit)
+                                          interpolate: !nearest, in: unit.platform)
                 } else {
                     let pixels = try require(RasterPixels(width: image.width, height: image.height,
                                                           bytesPerRow: image.rowBytes, bytes: Data(bytes)))
-                    try require(output.bitmapTarget).paintPixels(pixels, in: unit, interpolate: !nearest)
+                    try require(output.bitmapTarget).paintPixels(pixels, in: unit.platform, interpolate: !nearest)
                 }
                 output.restoreGState()
             }
         }
-        func disjointRectangles(_ elements: [PathElement2D]) throws -> [CGRect]? {
-            var rectangles = [CGRect]()
+        func disjointRectangles(_ elements: [PathElement2D]) throws -> [Rect2D]? {
+            var rectangles = [Rect2D]()
             var start = 0
             for (index, element) in elements.enumerated() {
                 switch element {
                 case .move:
                     if index != start { return nil }
                 case .close:
-                    var box = CGRect.zero
+                    var box = Rect2D.zero
                     guard rectangles.count < 256,
                           try PDFContour(Array(elements[start...index])).isRect(&box),
                           !rectangles.contains(where: { !$0.intersection(box).isEmpty }) else { return nil }
@@ -388,7 +388,7 @@ extension PageProgram {
                             output.saveGState()
                             defer { output.restoreGState() }
                             if let output = output.bitmapTarget {
-                                try clean.clipPrintRamp(to: output, paper: paper, bounds: visible.boundingBoxOfPath,
+                                try clean.clipPrintRamp(to: output, paper: paper.platform, bounds: visible.boundingBoxOfPath.platform,
                                                         opacity: region.opacity, pixels: &maskPixels)
                             } else {
                                 try require(output as? PDFOutputPage).shade(clean, maskOpacity: region.opacity)
@@ -460,6 +460,6 @@ extension PageProgram {
         try replay(commands.indices, depth: 0)
         guard clips.count == 1 else { throw PDFUnsupported("unbalanced redaction stack") }
         output.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
-        if !masks.isEmpty { output.fill(masks) }
+        if !masks.isEmpty { output.fill(masks.map(\.platform)) }
     }
 }

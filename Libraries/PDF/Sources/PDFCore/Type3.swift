@@ -1,20 +1,19 @@
-import CoreGraphics
 import Foundation
 import GraphicsCore
 
 /// Editing runs can outlive the page cache. Keep the owner of the resource pointers alive.
 struct Type3Font {
     private let owner: ResourcePage
-    let transform: CGAffineTransform
-    let glyphBounds: CGRect
-    let bounds: CGRect
-    private let selectionMatrix: CGAffineTransform
-    private let selectionBounds: CGRect
+    let transform: Affine2D
+    let glyphBounds: Rect2D
+    let bounds: Rect2D
+    private let selectionMatrix: Affine2D
+    private let selectionBounds: Rect2D
     var translated: Bool { transform.tx != 0 || transform.ty != 0 }
 
-    static func offset(_ t: CGAffineTransform) -> CGPoint {
-        let linear = CGAffineTransform(a: t.a, b: t.b, c: t.c, d: t.d, tx: 0, ty: 0)
-        return CGPoint(x: t.tx, y: t.ty).applying(linear.inverted())
+    static func offset(_ t: Affine2D) -> Point2D {
+        let linear = Affine2D(a: t.a, b: t.b, c: t.c, d: t.d, tx: 0, ty: 0)
+        return Point2D(x: t.tx, y: t.ty).applying(linear.inverted())
     }
     let procedures: ResourceDict
     let resources: ResourceDict?
@@ -23,7 +22,7 @@ struct Type3Font {
         owner = page
         transform = try matrix(numbers(list(root, "FontMatrix"), 6))
         let box = try numbers(list(root, "FontBBox"), 4)
-        glyphBounds = CGRect(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1])
+        glyphBounds = Rect2D(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1])
         bounds = glyphBounds == .zero ? .zero : glyphBounds.applying(transform)
         // A normalized copy moves the origin into each CharProc. Keep the
         // original advance cell only when it agrees with the shifted box.
@@ -31,11 +30,10 @@ struct Type3Font {
         var cell = glyphBounds
         if glyphBounds != .zero, transform.tx == 0, transform.ty == 0,
            let values = try? numbers(list(root, "SynomancerType3Cell"), 6) {
-            var original = transform
-            original.tx = values[0]
-            original.ty = values[1]
+            let original = Affine2D(a: transform.a, b: transform.b, c: transform.c, d: transform.d,
+                                    tx: values[0], ty: values[1])
             let delta = Self.offset(original)
-            let box = CGRect(x: values[2], y: values[3], width: values[4] - values[2], height: values[5] - values[3])
+            let box = Rect2D(x: values[2], y: values[3], width: values[4] - values[2], height: values[5] - values[3])
             if abs(box.width - glyphBounds.width) < 1e-7, abs(box.height - glyphBounds.height) < 1e-7,
                abs(box.origin.x + delta.x - glyphBounds.origin.x) < 1e-7,
                abs(box.origin.y + delta.y - glyphBounds.origin.y) < 1e-7 {
@@ -50,26 +48,26 @@ struct Type3Font {
         guard !has(root, "Resources") || resources != nil else { throw PDFUnsupported("Type 3 resources") }
     }
 
-    func placement(_ text: CGAffineTransform) -> CGAffineTransform {
-        transform.concatenating(CGAffineTransform(scaleX: 1, y: -1)).concatenating(text)
+    func placement(_ text: Affine2D) -> Affine2D {
+        transform.concatenating(Affine2D(scaleX: 1, y: -1)).concatenating(text)
     }
 
-    func selection(_ text: CGAffineTransform, width: Double, ink: CGRect?, visible: Bool) -> PDFTextQuad? {
+    func selection(_ text: Affine2D, width: Double, ink: Rect2D?, visible: Bool) -> PDFTextQuad? {
         if glyphBounds == .zero {
             guard let ink, !ink.isEmpty else { return nil }
             return Self.quad(ink, left: ink.minX, right: ink.maxX, transform: placement(text), visible: visible)
         }
         let glyphBounds = selectionBounds
         guard glyphBounds.height > 0, width != 0 || glyphBounds.width > 0 else { return nil }
-        let t = selectionMatrix.concatenating(CGAffineTransform(scaleX: 1, y: -1)).concatenating(text)
+        let t = selectionMatrix.concatenating(Affine2D(scaleX: 1, y: -1)).concatenating(text)
         let left = width == 0 ? glyphBounds.minX : 0
         let right = width == 0 ? glyphBounds.maxX : width
         return Self.quad(glyphBounds, left: left, right: right, transform: t, visible: visible)
     }
 
-    private static func quad(_ glyphBounds: CGRect, left: Double, right: Double,
-                             transform t: CGAffineTransform, visible: Bool) -> PDFTextQuad {
-        func point(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: x, y: y).applying(t) }
+    private static func quad(_ glyphBounds: Rect2D, left: Double, right: Double,
+                             transform t: Affine2D, visible: Bool) -> PDFTextQuad {
+        func point(_ x: Double, _ y: Double) -> Point2D { Point2D(x: x, y: y).applying(t) }
         return PDFTextQuad(topLeft: point(left, glyphBounds.maxY), topRight: point(right, glyphBounds.maxY),
                            bottomRight: point(right, glyphBounds.minY), bottomLeft: point(left, glyphBounds.minY),
                            visible: visible)
@@ -128,9 +126,9 @@ extension PageFont {
 }
 
 extension Interpreter {
-    func type3Selection(_ font: PageFont, code: Int, text: CGAffineTransform, visible: Bool) throws -> PDFTextQuad? {
+    func type3Selection(_ font: PageFont, code: Int, text: Affine2D, visible: Bool) throws -> PDFTextQuad? {
         guard let face = font.type3 else { return nil }
-        var ink: CGRect?
+        var ink: Rect2D?
         // An all-zero FontBBox means unknown. Cache only the d1 rectangle,
         // without executing CharProcs or retaining their decoded paint streams.
         if face.glyphBounds == .zero, let source = try? font.procedure(code) {
@@ -141,7 +139,7 @@ extension Interpreter {
                 if let bytes = try? decoded(source) {
                     metricBytes += bytes.count
                     if let (_, v) = try? Type3Font.Body.header(bytes), v.count == 6, v[4] > v[2], v[5] > v[3] {
-                        ink = CGRect(x: v[2], y: v[3], width: v[4] - v[2], height: v[5] - v[3])
+                        ink = Rect2D(x: v[2], y: v[3], width: v[4] - v[2], height: v[5] - v[3])
                     }
                 }
                 procedureBounds[source] = ink ?? .null
@@ -150,7 +148,7 @@ extension Interpreter {
         return face.selection(text, width: font.widths[code] ?? 0, ink: ink, visible: visible)
     }
 
-    func drawProcedure(_ font: PageFont, _ type3: Type3Font, code: Int, transform: CGAffineTransform,
+    func drawProcedure(_ font: PageFont, _ type3: Type3Font, code: Int, transform: Affine2D,
                        resources: ResourceDict?, depth: Int) throws {
         let stream = try font.procedure(code)
         let body: Type3Font.Body

@@ -1,4 +1,4 @@
-import CoreGraphics
+import Foundation
 import GraphicsCore
 
 extension Interpreter {
@@ -18,13 +18,13 @@ extension Interpreter {
 
     struct Strike {
         let image: ImageID?
-        let placement: CGAffineTransform
+        let placement: Affine2D
         var contour: [PathElement2D]?
     }
 
     /// Resolve one bitmap strike per face, glyph and requested ppem. Keep the
     /// actual raster for fill and derive geometry only for stroke or clip.
-    func strike(_ glyph: GlyphID, face: FontID, transform: CGAffineTransform,
+    func strike(_ glyph: GlyphID, face: FontID, transform: Affine2D,
                 needsContour: Bool) throws -> Strike {
         let a = transform.a * (scale?.width ?? 1), b = transform.b * (scale?.height ?? 1)
         let c = transform.c * (scale?.width ?? 1), d = transform.d * (scale?.height ?? 1)
@@ -65,7 +65,7 @@ extension Interpreter {
                                     bytes: rgba, emBounds: bitmap.emBounds)
         } else { key.tint = nil }
         let box = bitmap.emBounds
-        let placement = CGAffineTransform(a: box.size.width, b: 0, c: 0, d: box.size.height,
+        let placement = Affine2D(a: box.size.width, b: 0, c: 0, d: box.size.height,
                                           tx: box.origin.x, ty: box.origin.y)
         var strike: Strike
         if let existing = strikes[key] {
@@ -113,7 +113,7 @@ private extension GlyphImage {
                 if x == start { x += 1; continue }
                 count += 1
                 guard count <= 100_000 else { throw PDFUnsupported("bitmap contour complexity") }
-                runs.addRect(CGRect(x: start, y: y, width: x - start, height: 1))
+                runs.addRect(Rect2D(x: Double(start), y: Double(y), width: Double(x - start), height: 1))
             }
         }
         let matrix = Affine2D(a: emBounds.size.width / Double(width), b: 0,

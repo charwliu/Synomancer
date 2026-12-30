@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 @_spi(PDFRendering) import GraphicsCore
 
@@ -58,9 +57,9 @@ extension Interpreter {
                 format: .premultipliedRGBA8, space: .sRGB, orientation: .up, bytes: bytes))
             stencilImages[key] = id
         }
-        let transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(state.ctm)
+        let transform = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(state.ctm)
         if state.insideKnockout { hardKnockoutImages.insert(id) }
-        try appendPaint(.image(id, try PDFGeometry.transform(transform), !smooth || imageQuality == .none),
+        try appendPaint(.image(id, try Geometry64.checked(transform), !smooth || imageQuality == .none),
                         opacity: state.insideKnockout ? tint.w : 1)
     }
 
@@ -191,8 +190,8 @@ extension Interpreter {
         }
         images.append(try ImageResource(id: id, width: width, height: height, rowBytes: width * 4,
             format: .premultipliedRGBA8, space: .sRGB, orientation: .up, bytes: rgba))
-        let transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(state.ctm)
-        try appendPaint(.image(id, try PDFGeometry.transform(transform), !smooth || imageQuality == .none), opacity: color.components.w)
+        let transform = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(state.ctm)
+        try appendPaint(.image(id, try Geometry64.checked(transform), !smooth || imageQuality == .none), opacity: color.components.w)
         return true
     }
 }

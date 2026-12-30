@@ -172,16 +172,16 @@ extension CGContext {
     public var path: CGPath? { try? PDFGeometry.path(current.elements) }
     public var isPathEmpty: Bool { current.isEmpty }
     public var boundingBoxOfPath: CGRect {
-        do { return try current.boundingBoxOfPath } catch { failure = error; return .null }
+        do { return try current.boundingBoxOfPath.platform } catch { failure = error; return .null }
     }
     public func beginPath() { current = PathBuffer2D() }
     public func closePath() { current.closeSubpath() }
-    public func move(to point: CGPoint) { current.move(to: point) }
-    public func addLine(to point: CGPoint) { current.addLine(to: point) }
+    public func move(to point: CGPoint) { current.move(to: Point2D(point)) }
+    public func addLine(to point: CGPoint) { current.addLine(to: Point2D(point)) }
     public func addCurve(to end: CGPoint, control1: CGPoint, control2: CGPoint) {
-        current.addCurve(to: end, control1: control1, control2: control2)
+        current.addCurve(to: Point2D(end), control1: Point2D(control1), control2: Point2D(control2))
     }
-    public func addRect(_ rect: CGRect) { current.addRect(rect) }
+    public func addRect(_ rect: CGRect) { current.addRect(Rect2D(rect)) }
     func appendElements(_ elements: [PathElement2D]) { current.append(contentsOf: elements) }
     public func addPath(_ path: CGPath) {
         do { appendElements(try PDFGeometry.path(path)) } catch { failure = error }

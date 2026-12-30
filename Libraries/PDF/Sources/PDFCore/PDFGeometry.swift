@@ -87,3 +87,28 @@ import GraphicsCore
         return try require(result.copy())
     }
 }
+
+extension Rect2D {
+    init(_ value: CGRect) {
+        self.init(x: value.origin.x, y: value.origin.y, width: value.size.width, height: value.size.height)
+    }
+    var platform: CGRect { CGRect(x: origin.x, y: origin.y, width: size.width, height: size.height) }
+}
+extension Point2D {
+    init(_ value: CGPoint) { self.init(x: value.x, y: value.y) }
+    var platform: CGPoint { CGPoint(x: x, y: y) }
+}
+extension Size2D {
+    init(_ value: CGSize) { self.init(width: value.width, height: value.height) }
+    var platform: CGSize { CGSize(width: width, height: height) }
+}
+extension Affine2D {
+    init(_ t: CGAffineTransform) { self.init(a: t.a, b: t.b, c: t.c, d: t.d, tx: t.tx, ty: t.ty) }
+    var platform: CGAffineTransform { CGAffineTransform(a: a, b: b, c: c, d: d, tx: tx, ty: ty) }
+}
+
+extension PageGeometry {
+    public var size: CGSize { pageSize.platform }
+    public var userBounds: CGRect { bounds2D.platform }
+    public var userToPage: CGAffineTransform { pageTransform.platform }
+}

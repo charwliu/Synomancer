@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 @_spi(Rendering) import GraphicsCore
 
@@ -12,7 +11,7 @@ struct StreamPattern {
     let fields: ResourceDict
     let source: ResourceStream?
     let resources: ResourceDict?
-    let base: CGAffineTransform
+    let base: Affine2D
 }
 
 enum PatternFill {
@@ -22,8 +21,8 @@ enum PatternFill {
 struct State {
     var weaveAngle: Double?
     var fillPattern: PatternFill?
-    var ctm = CGAffineTransform.identity
-    var readingClip = CGRect.infinite
+    var ctm = Affine2D.identity
+    var readingClip = Rect2D.infinite
     var intent = RasterProfile.Intent.relativeColorimetric
     var fillSpace = PaintSpace.gray, strokeSpace = PaintSpace.gray
     var fill = Brush.solid(try! SRGBA(0, 0, 0))
@@ -163,15 +162,15 @@ struct State {
     var clipsText: Bool { textMode >= 4 }
 }
 
-func matrix(_ v: [Double]) throws -> CGAffineTransform {
-    let t = CGAffineTransform(a: v[0], b: v[1], c: v[2], d: v[3], tx: v[4], ty: v[5])
+func matrix(_ v: [Double]) throws -> Affine2D {
+    let t = Affine2D(a: v[0], b: v[1], c: v[2], d: v[3], tx: v[4], ty: v[5])
     guard abs(t.a * t.d - t.b * t.c) > 1e-14 else { throw PDFUnsupported("singular matrix") }
     return t
 }
 
 final class Interpreter {
     var state = State()
-    var pageRect = CGRect.zero
+    var pageRect = Rect2D.zero
     var shadingStops = 0
     var meshVertices = 0
     var meshPixelBudget = 64 << 20
@@ -182,7 +181,7 @@ final class Interpreter {
     var maskDepth = 0
     var maskSamples = [ResourceStream: Data]()
     var stencilImages = [StencilImage: ImageID]()
-    var procedureBounds = [ResourceStream: CGRect]()
+    var procedureBounds = [ResourceStream: Rect2D]()
     var metricBytes = 0
     var procedures = [ResourceStream: Type3Font.Body]()
     var activeProcedures = Set<ResourceStream>()
@@ -192,7 +191,7 @@ final class Interpreter {
     var textClips = [Int: [TextClipGlyph]]()
     var procedureRanges = [Int: Int]()
     var commands = [PageCommand]()
-    var redactionCuts = [CGRect]()
+    var redactionCuts = [Rect2D]()
     private var knockoutCutBudget = 20_000_000
     var reading = false
     let layers: PageLayers
@@ -204,7 +203,7 @@ final class Interpreter {
     var glyphs = [PageGlyph]()
     var spans = [PageSpan]()
     var spanStreams = [Int: ResourceStream]()
-    var spanImages = [Int: CGRect]()
+    var spanImages = [Int: Rect2D]()
     var imageAreas = [ReadingImageArea]()
     private var enclosingImageSpan: Int?
     var images = [ImageResource]()
@@ -222,17 +221,17 @@ final class Interpreter {
     var profileBytes = 0
     var outlines = PageOutlines()
     var batches = [FontID: OutlineBatch]()
-    var visiblePage: CGRect?
-    var omittedImageTiles: [CGRect]? = []
+    var visiblePage: Rect2D?
+    var omittedImageTiles: [Rect2D]? = []
     var omittedPathCount = 0
     var omittedImageCount = 0
     var omittedFormCount = 0
     var omittedGlyphCount = 0
-    private var inkBounds = [FontID: [GlyphID: CGRect]]()
+    private var inkBounds = [FontID: [GlyphID: Rect2D]]()
 
-    private func outsideImage(_ window: CGRect) -> Bool {
+    private func outsideImage(_ window: Rect2D) -> Bool {
         let t = state.ctm
-        let box = CGRect(x: 0, y: 0, width: 1, height: 1).applying(t)
+        let box = Rect2D(x: 0, y: 0, width: 1, height: 1).applying(t)
         guard !box.intersects(window) else { return false }
         omittedImageCount += 1
         if t.a > 0, t.d < 0, t.b == 0, t.c == 0, case .solid(let color) = state.fill,
@@ -262,12 +261,17 @@ final class Interpreter {
     var allowImageReduction = false
     let cache: PageFontCache
     let page: ResourcePage
-    let scale: CGSize?
+    let scale: Size2D?
     private let greekingThreshold: Double
-    let imageQuality: CGInterpolationQuality
-    init(cache: PageFontCache, page: ResourcePage, scale: CGSize?, printing: Bool = false, displayZoom: Double? = nil) {
+    enum Sampling { case none, low, standard }
+    let imageQuality: Sampling
+    init(cache: PageFontCache, page: ResourcePage, scale: Size2D?, printing: Bool = false, displayZoom: Double? = nil) {
         greekingThreshold = printing || scale == nil ? 0 : PDFPageDrawing.greekingThreshold
-        imageQuality = printing || scale == nil ? .default : PDFPageDrawing.imageQuality
+        switch printing || scale == nil ? .default : PDFPageDrawing.imageQuality {
+        case .none: imageQuality = .none
+        case .low: imageQuality = .low
+        default: imageQuality = .standard
+        }
         layers = PageLayers(page, printing: printing, displayZoom: displayZoom)
         self.cache = cache
         self.page = page
@@ -309,7 +313,7 @@ final class Interpreter {
                            windowed: Bool) throws {
         // Only the page and ordinary Form invocations share the page window.
         // Pattern cells, Type 3 procedures and mask lists can be replayed elsewhere.
-        var window: CGRect? {
+        var window: Rect2D? {
             guard windowed, maskDepth == 0, !state.insideKnockout, state.softMask == nil else { return nil }
             return visiblePage
         }
@@ -320,7 +324,7 @@ final class Interpreter {
         var path = PathBuffer2D()
         var pendingPathUnits = 0
         var clip: FillRule?
-        var text = CGAffineTransform.identity
+        var text = Affine2D.identity
         var line = text
         var inside = false
         // All clipping glyphs in one text object form a single nonzero
@@ -331,7 +335,7 @@ final class Interpreter {
         if reading, let formStream, let info = resourceDictionary(formStream),
            let box = list(info, "BBox") {
             let b = try numbers(box, 4)
-            let rect = CGRect(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1])
+            let rect = Rect2D(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1])
             state.readingClip = state.readingClip.intersection(rect.applying(state.ctm))
         }
         func imageSpan() -> Int? {
@@ -341,11 +345,11 @@ final class Interpreter {
         func recordImage() {
             guard reading else { return }
             if case .solid(let color) = state.fill, color.components.w == 0 { return }
-            let bounds = CGRect(x: 0, y: 0, width: 1, height: 1).applying(state.ctm).intersection(state.readingClip)
+            let bounds = Rect2D(x: 0, y: 0, width: 1, height: 1).applying(state.ctm).intersection(state.readingClip)
             guard !bounds.isEmpty, !bounds.isInfinite else { return }
             let m = state.ctm
-            if m.a * m.d != m.b * m.c, let inverse = try? PDFGeometry.transform(m.inverted()),
-               let rect = try? PDFGeometry.rect(bounds) {
+            if m.a * m.d != m.b * m.c, let inverse = try? Geometry64.inverse(m),
+               let rect = try? Geometry64.checked(bounds) {
                 imageAreas.append(ReadingImageArea(bounds: rect, inverse: inverse))
             }
             if let index = imageSpan() { spanImages[index] = (spanImages[index] ?? .null).union(bounds) }
@@ -361,7 +365,7 @@ final class Interpreter {
         func show(_ items: [Operand]) throws {
             if state.fillPattern != nil && state.fillsText { throw PDFUnsupported("pattern text") }
             guard inside, let font = state.font else { throw PDFUnsupported("text state") }
-            let basis = font.outlineTransform.concatenating(CGAffineTransform(
+            let basis = font.outlineTransform.concatenating(Affine2D(
                 a: state.size * state.horizontal, b: 0, c: 0, d: -state.size, tx: 0, ty: state.rise
             )).concatenating(text).concatenating(state.ctm)
             let ppem = basis.d * (scale?.height ?? 0)
@@ -441,7 +445,7 @@ final class Interpreter {
                         guard expandedGlyphs < 50_000 else { throw PDFUnsupported("glyph budget") }
                         expandedGlyphs += 1
                         let metric = font.verticalMetric(for: code)
-                        let textPlacement = CGAffineTransform(
+                        let textPlacement = Affine2D(
                             a: state.size * state.horizontal, b: 0, c: 0, d: -state.size,
                             tx: -(metric?.x ?? 0) * state.size * state.horizontal / 1000,
                             ty: state.rise - (metric?.y ?? 0) * state.size / 1000
@@ -500,7 +504,7 @@ final class Interpreter {
                         // Advance and TJ adjustments precede culling. Widths alone
                         // cannot bound overhangs or glyphs with negative bearings.
                         if cidWindow == nil, let inkWindow, let outline, !outline.isEmpty {
-                            let bounds: CGRect
+                            let bounds: Rect2D
                             if let cached = inkBounds[face]?[id] {
                                 bounds = cached
                             } else {
@@ -519,7 +523,7 @@ final class Interpreter {
                             glyphs.append(PageGlyph(code: CIDEncoding.raw(code), id: id, transform: t, visible: visible))
                         }
                         if placeholder != nil, let outline, !outline.isEmpty {
-                            let box: CGRect
+                            let box: Rect2D
                             if let cached = inkBounds[face]?[id] {
                                 box = cached
                             } else {
@@ -537,7 +541,7 @@ final class Interpreter {
                             continue
                         }
                         var clipOutline = outline
-                        var bitmapBounds: CGRect?
+                        var bitmapBounds: Rect2D?
                         // Screen fills can choose their strike at replay time. For clipping,
                         // stroking and native export freeze its pixels and geometry together.
                         let freezeBitmap = outline == nil && (vector || scale == nil) && (visible || clips)
@@ -553,15 +557,15 @@ final class Interpreter {
                             let first = commands.count
                             if let image = bitmap.image {
                                 let placement = bitmap.placement.concatenating(t)
-                                bitmapBounds = CGRect(x: 0, y: 0, width: 1, height: 1).applying(placement)
+                                bitmapBounds = Rect2D(x: 0, y: 0, width: 1, height: 1).applying(placement)
                                 if visible, state.fillsText {
                                     guard case .solid(let color) = state.fill else { throw PDFUnsupported("bitmap fill") }
-                                    try appendPaint(.image(image, PDFGeometry.transform(placement), false),
+                                    try appendPaint(.image(image, Geometry64.checked(placement), false),
                                                     opacity: color.components.w)
                                 }
                             }
                             if visible, state.strokesText, let contour = bitmap.contour, !contour.isEmpty {
-                                let path = try Geometry64.apply(PDFGeometry.transform(t), to: contour)
+                                let path = try Geometry64.apply(Geometry64.checked(t), to: contour)
                                 let pen = try strokeStyle()
                                 let paint = try Paint(fill: nil, stroke: state.stroke, style: pen.style)
                                 try appendDrawing(.path(path, paint), space: pen.space)
@@ -574,7 +578,7 @@ final class Interpreter {
                         if clips, let outline = clipOutline {
                             if textClip == nil { textClip = PathBuffer2D() }
                             if !outline.isEmpty {
-                                let glyph = try Geometry64.apply(PDFGeometry.transform(t), to: outline)
+                                let glyph = try Geometry64.apply(Geometry64.checked(t), to: outline)
                                 textClip?.append(contentsOf: glyph)
                                 // A clip is a union of glyphs, not a single character.
                                 // Only semantic replay needs the individual outlines.
@@ -640,7 +644,7 @@ final class Interpreter {
             return try args.map { try $0.scalar() }
         }
         func one() throws -> Double { try nums(1)[0] }
-        func point(_ v: [Double], _ i: Int) -> CGPoint { CGPoint(x: v[i], y: v[i + 1]).applying(state.ctm) }
+        func point(_ v: [Double], _ i: Int) -> Point2D { Point2D(x: v[i], y: v[i + 1]).applying(state.ctm) }
         var compatibilityDepth = 0
         var operandStart = 0, firstEnd = 0, secondEnd = 0
         while let token = try lexer.next() {
@@ -786,7 +790,7 @@ final class Interpreter {
                 case "re":
                     let v = try nums(4)
                     for (i, p) in [(0.0, 0.0), (v[2], 0), (v[2], v[3]), (0, v[3])].enumerated() {
-                        let q = CGPoint(x: v[0] + p.0, y: v[1] + p.1).applying(state.ctm)
+                        let q = Point2D(x: v[0] + p.0, y: v[1] + p.1).applying(state.ctm)
                         if i == 0 { path.move(to: q) } else { path.addLine(to: q) }
                     }
                     path.closeSubpath()
@@ -996,7 +1000,7 @@ final class Interpreter {
                     if marks, hiddenAt == nil, depth == 0 {
                         corrections?.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm))
                         movement?.add(bytes: start..<lexer.i, glyphs: firstGlyph..<glyphCount,
-                                      matrix: state.ctm, bounds: CGRect(x: 0, y: 0, width: 1, height: 1).applying(state.ctm),
+                                      matrix: state.ctm, bounds: Rect2D(x: 0, y: 0, width: 1, height: 1).applying(state.ctm),
                                       kind: .image)
                     }
                     operandStart = lexer.i
@@ -1073,7 +1077,7 @@ final class Interpreter {
                     defer { enclosingImageSpan = enclosing }
                     let form = try object(resource, resources, depth, key: key, window: window)
                     if depth == 0, let movement {
-                        let bounds = form ?? CGRect(x: 0, y: 0, width: 1, height: 1).applying(state.ctm)
+                        let bounds = form ?? Rect2D(x: 0, y: 0, width: 1, height: 1).applying(state.ctm)
                         movement.add(bytes: start..<lexer.i, glyphs: firstGlyph..<glyphCount,
                                      matrix: state.ctm, bounds: bounds, kind: form == nil ? .image : .form)
                     }
@@ -1101,11 +1105,11 @@ final class Interpreter {
                state.size > 0, state.horizontal != 0 {
                 // Showing text changes only the translation of the text matrix.
                 let range = firstGlyph..<glyphCount
-                var bounds = CGRect.null
+                var bounds = Rect2D.null
                 var label = ""
                 for glyph in records[range] {
                     label += glyph.text ?? "�"
-                    for point in glyph.quad.points { bounds = bounds.union(CGRect(origin: point, size: .zero)) }
+                    for point in glyph.quad.vertices { bounds = bounds.union(Rect2D(origin: point, size: .zero)) }
                 }
                 let vertical = state.font?.verticalMetrics == nil ? nil
                     : MovementIndex.VerticalPosition(before: quote == nil ? beforeText : line, after: text, line: line)

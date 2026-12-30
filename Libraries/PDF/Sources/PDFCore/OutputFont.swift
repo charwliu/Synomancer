@@ -31,7 +31,7 @@ final class OutputFont {
         let key = "\(glyph):\(unicode):\(commands)"
         if let code = codes[key] { return code }
         guard entries.count < 255 else { return nil }
-        if let outline, !outline.isEmpty { box = box.union(try PDFContour(outline).boundingBox) }
+        if let outline, !outline.isEmpty { box = box.union(try PDFContour(outline).boundingBox.platform) }
         entries.append((width, try writer.stream(Data(commands.utf8)), unicode))
         codes[key] = entries.count
         return entries.count

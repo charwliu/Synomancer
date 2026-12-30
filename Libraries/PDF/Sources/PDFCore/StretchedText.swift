@@ -11,9 +11,9 @@ extension PDFPageRef {
         return try contentData().withUnsafeBytes { bytes in
             var lexer = Lexer(data: bytes)
             var operands = [Operand]()
-            var transform = CGAffineTransform.identity
+            var transform = Affine2D.identity
             var invisible = false
-            var stack = [(CGAffineTransform, Bool)]()
+            var stack = [(Affine2D, Bool)]()
             var depth = 0
             var cluster: Int?
             var sawText = false
@@ -39,7 +39,7 @@ extension PDFPageRef {
                 case "cm":
                     guard operands.count == 6 else { return [] }
                     let v = try operands.map { try $0.scalar() }
-                    transform = CGAffineTransform(a: v[0], b: v[1], c: v[2], d: v[3], tx: v[4], ty: v[5])
+                    transform = Affine2D(a: v[0], b: v[1], c: v[2], d: v[3], tx: v[4], ty: v[5])
                         .concatenating(transform)
                 case "Tr": invisible = try operands.last?.scalar() == 3
                 case "BMC", "BDC":
@@ -56,7 +56,7 @@ extension PDFPageRef {
                     guard sawText, depth == cluster else { continue }
                     guard points > 0, operands.count == 2 else { return [] }
                     points -= 1
-                    let point = try CGPoint(x: operands[0].scalar(), y: operands[1].scalar()).applying(transform)
+                    let point = try Point2D(x: operands[0].scalar(), y: operands[1].scalar()).applying(transform)
                     guard abs(point.x) < 1e7, abs(point.y) < 1e7 else { return [] }
                     if op == "m" { path.move(to: point) }
                     else if !path.isEmpty { path.addLine(to: point) }

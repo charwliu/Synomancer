@@ -1,3 +1,4 @@
+import GraphicsCore
 import Foundation
 import PDFLabelCore
 import PDFObjectStore
@@ -47,14 +48,14 @@ public struct PDFObjectRef {
         return n
     }
 
-    private var rectangle: CGRect? {
+    private var rectangle: Rect2D? {
         guard value.array?.count == 4, let x = self[0]?.number, let y = self[1]?.number,
               let right = self[2]?.number, let top = self[3]?.number,
               [x, y, right, top].allSatisfy({ abs($0) < 1e8 }) else { return nil }
-        return CGRect(x: x, y: y, width: right - x, height: top - y).standardized
+        return Rect2D(x: x, y: y, width: right - x, height: top - y).standardized
     }
 
-    fileprivate func box(_ key: String) -> CGRect? { self[key]?.rectangle }
+    fileprivate func box(_ key: String) -> Rect2D? { self[key]?.rectangle }
 }
 
 /// Immutable structural snapshot. Page numbers are one-based, as in a PDF
@@ -76,8 +77,8 @@ public final class PDFDocumentRef {
     private var cache = [Int: WeakPage]()
     struct Record {
         let ref: PDFObjectReference
-        let media: CGRect
-        let crop: CGRect
+        let media: Rect2D
+        let crop: Rect2D
         let rotation: Int32
     }
 
@@ -109,7 +110,7 @@ public final class PDFDocumentRef {
         info = store.trailer["Info"].flatMap { try? PDFObjectRef(store, $0) }
         guard let tree = catalog.value.dictionary?["Pages"] else { throw PDFUnsupported("page tree") }
         var visited = Set<PDFObjectReference>()
-        func visit(_ item: PDFValue, depth: Int, media: CGRect?, crop: CGRect?, angle: Int32) throws {
+        func visit(_ item: PDFValue, depth: Int, media: Rect2D?, crop: Rect2D?, angle: Int32) throws {
             guard depth < 64, visited.count < 100_000, let id = item.reference,
                   visited.insert(id).inserted else { throw PDFUnsupported("page tree cycle or limit") }
             let node = try PDFObjectRef(store, item)
@@ -123,7 +124,7 @@ public final class PDFDocumentRef {
                 for child in children { try visit(child, depth: depth + 1, media: media, crop: crop, angle: rotation) }
                 guard node["Count"]?.integer == records.count - before else { throw PDFUnsupported("page count") }
             case "Page":
-                let paper = media ?? CGRect(x: 0, y: 0, width: 612, height: 792)
+                let paper = media ?? Rect2D(x: 0, y: 0, width: 612, height: 792)
                 records.append(Record(ref: id, media: paper, crop: crop ?? paper, rotation: rotation))
             default: throw PDFUnsupported("page type")
             }
@@ -204,7 +205,9 @@ public final class PDFPageRef {
         self.record = record
     }
 
-    public func getBoxRect(_ box: PDFDisplayBox) -> CGRect {
+    public func getBoxRect(_ box: PDFDisplayBox) -> CGRect { bounds2D(box).platform }
+
+    public func bounds2D(_ box: PDFDisplayBox) -> Rect2D {
         switch box {
         case .mediaBox: record.media
         case .cropBox: record.crop

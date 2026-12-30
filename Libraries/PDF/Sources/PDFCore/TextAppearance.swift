@@ -61,19 +61,20 @@ struct TextAppearance {
                     }
                     remaining -= outline.count
                     guard remaining >= 0 else { throw PDFUnsupported("text outline budget") }
-                    func point(_ p: Point2D) -> CGPoint {
+                    func pointString(_ p: Point2D) throws -> String { try numberString(p.x) + " " + numberString(p.y) }
+                    func point(_ p: Point2D) -> Point2D {
                         let x = p.x * run.fontSize
                         let y = p.y * run.fontSize
                         let g = glyph.transform
                         let u = (g?.a ?? 1) * x + (g?.c ?? 0) * y + (g?.tx ?? 0) + glyph.position.x
                         let v = (g?.b ?? 0) * x + (g?.d ?? 1) * y + (g?.ty ?? 0) + glyph.position.y
                         let t = run.runToUser
-                        return CGPoint(
+                        return Point2D(
                             x: box.minX + 2 + offset + line.origin.x + t.a * u + t.c * v + t.tx,
                             y: box.minY + verticalInset + line.origin.y + t.b * u + t.d * v + t.ty
-                        ).applying(pageToUser)
+                        ).applying(Affine2D(pageToUser))
                     }
-                    var current = CGPoint.zero
+                    var current = Point2D.zero
                     for element in outline {
                         switch element {
                         case .move(let p):
@@ -88,8 +89,8 @@ struct TextAppearance {
                             let c = point(control)
                             let b = point(end)
                             ink?.addQuadCurve(to: b, control: c)
-                            func handle(_ a: CGPoint) -> CGPoint {
-                                CGPoint(x: (a.x + 2 * c.x) / 3, y: (a.y + 2 * c.y) / 3)
+                            func handle(_ a: Point2D) -> Point2D {
+                                Point2D(x: (a.x + 2 * c.x) / 3, y: (a.y + 2 * c.y) / 3)
                             }
                             stream += try
                                 "\(pointString(handle(current))) \(pointString(handle(b))) \(pointString(b)) c\n"
@@ -109,7 +110,7 @@ struct TextAppearance {
             }
         }
         paths = stream
-        inkBounds = try ink?.boundingBoxOfPath ?? .null
+        inkBounds = try ink?.boundingBoxOfPath.platform ?? .null
     }
 }
 

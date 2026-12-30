@@ -8,6 +8,34 @@ import PDFKit
 import QuartzCore
 import os.signpost
 
+// Legacy comparison clients still supply platform drawing closures.
+extension PDFSurface {
+    static func draw(width: Int, height: Int, stride: Int, alpha: CGImageAlphaInfo,
+                     space: CGColorSpace, paint: (CGContext) throws -> Void) rethrows -> PDFSurface? {
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: stride, space: space, bitmapInfo: alpha.rawValue),
+              let bytes = context.data else { return nil }
+        try paint(context)
+        context.flush()
+        return copy(width: width, height: height, stride: stride, opaque: alpha == .noneSkipLast,
+                    bytes: Data(bytes: bytes, count: stride * height), rowBytes: stride)
+    }
+}
+
+extension PDFOverlayKey {
+    func bitmap(_ draw: (CGContext) throws -> Void) rethrows -> PDFSurface? {
+        try PDFSurface.draw(width: Int(crop.width), height: Int(crop.height), stride: stride,
+                              alpha: .premultipliedLast, space: CGColorSpaceCreateDeviceRGB()) { context in
+            context.translateBy(x: -crop.minX, y: crop.maxY - paper.size.height)
+            let size = paper.bounds.size
+            let rotated = !paper.rotation.isMultiple(of: 180)
+            context.scaleBy(x: paper.size.width / (rotated ? size.height : size.width),
+                            y: paper.size.height / (rotated ? size.width : size.height))
+            try draw(context)
+        }
+    }
+}
+
 extension PDFDocument: PDFRenderSource {}
 
 enum PDFPreparation: Sendable { case ready, native, failed }

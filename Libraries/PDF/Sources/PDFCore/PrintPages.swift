@@ -1,3 +1,4 @@
+import GraphicsCore
 import CoreGraphics
 import Foundation
 import PDFObjectStore
@@ -30,9 +31,8 @@ public enum PDFPrintScalingMode: Int, Sendable {
         protectedDPI = protectedPrintDPI(pdf.catalog.store.source, matching: pdf)
     }
 
-    /// The overlay receives upright, cropped paper coordinates.
-    public static func raster(_ page: PDFPageRef, dpi: Double,
-                              overlay: (CGContext) throws -> Void) throws -> CGImage {
+    /// Printable appearances are composited into the same restricted raster.
+    public static func raster(_ page: PDFPageRef, dpi: Double) throws -> RasterPixels {
         guard dpi == 150 || dpi == 300 else { throw PDFUnsupported("printing denied") }
         let store = page.document.catalog.store
         if let security = store.authenticatedProtection {
@@ -41,23 +41,11 @@ public enum PDFPrintScalingMode: Int, Sendable {
             else { throw PDFUnsupported("printing denied") }
         }
         let geometry = try PageGeometry(page)
-        let size = geometry.size
+        let size = geometry.pageSize
         let scale = min(dpi / 72, 4096 / max(size.width, size.height))
         let width = max(1, Int(size.width * scale)), height = max(1, Int(size.height * scale))
-        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-        else { throw PDFUnsupported("print bitmap") }
-        context.setFillColor(gray: 1, alpha: 1)
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        context.scaleBy(x: Double(width) / size.width, y: Double(height) / size.height)
-        context.saveGState()
-        context.translateBy(x: 0, y: size.height)
-        context.scaleBy(x: 1, y: -1)
-        // Replay directly into the restricted bitmap. No plaintext PDF or text layer.
-        try replay(page, geometry: geometry, cache: PageFontCache(), in: context)
-        context.restoreGState()
-        try overlay(context)
-        return try require(context.makeImage(), "print image")
+        return try PDFPageRaster(geometry, annotations: .print, columns: width, rows: height,
+                                 x: 0, y: 0, width: width, height: height).render(page)
     }
 
     public init(_ data: Data, sizes expected: [CGSize]? = nil) throws {
@@ -203,8 +191,8 @@ public enum PDFPrintScalingMode: Int, Sendable {
         let rect = CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
         context.clip(to: rect)
         if let protectedDPI {
-            let image = try Self.raster(page, dpi: protectedDPI, overlay: { _ in })
-            context.draw(image, in: rect)
+            let pixels = try Self.raster(page, dpi: protectedDPI)
+            try context.paintPixels(pixels, in: rect, interpolate: true)
             return
         }
         context.translateBy(x: rect.minX, y: rect.maxY)

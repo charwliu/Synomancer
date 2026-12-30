@@ -1,12 +1,11 @@
 import Accelerate
-import CoreGraphics
 import Foundation
 @_spi(PDFRendering) import GraphicsCore
 
 extension Interpreter {
     /// Return the displayed clip bounds for a Form invocation.
     @discardableResult
-    func object(_ s: ResourceStream, _ resources: ResourceDict?, _ depth: Int, key: String? = nil, window: CGRect? = nil) throws -> CGRect? {
+    func object(_ s: ResourceStream, _ resources: ResourceDict?, _ depth: Int, key: String? = nil, window: Rect2D? = nil) throws -> Rect2D? {
         let d = try require(resourceDictionary(s))
         if has(d, "OC"), try !layerVisible(require(dict(d, "OC"))) { return nil }
         let subtype = name(d, "Subtype")
@@ -26,7 +25,7 @@ extension Interpreter {
                 state.ctm = try matrix(values).concatenating(state.ctm)
             }
             let b = try numbers(list(d, "BBox"), 4)
-            let rect = CGRect(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1])
+            let rect = Rect2D(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1])
             let ordinary = window != nil && !has(d, "Group")
             if ordinary, let window, !rect.isEmpty, !rect.applying(state.ctm).intersects(window) {
                 // Form BBox is a mandatory clip. Reject before reading its stream.
@@ -351,12 +350,12 @@ extension Interpreter {
                 try ImageResource(
                     id: id, width: width, height: height, rowBytes: width * 4, format: .premultipliedRGBA8, space: .sRGB, orientation: .up,
                     bytes: rgba))
-            let t = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(state.ctm)
+            let t = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(state.ctm)
             if state.insideKnockout {
                 if soft { softKnockoutImages.insert(id) }
                 else if has(d, "Mask") { hardKnockoutImages.insert(id) }
             }
-            try appendPaint(.image(id, try PDFGeometry.transform(t), !interpolate), opacity: color.components.w)
+            try appendPaint(.image(id, try Geometry64.checked(t), !interpolate), opacity: color.components.w)
         default: throw PDFUnsupported("XObject subtype")
         }
         return nil
@@ -368,8 +367,8 @@ extension Interpreter {
     /// A page-level clip or color must not leak into the annotation layer.
     func appearances(_ annotations: ResourceList, _ geometry: PageGeometry, printing: Bool, defaults: ResourceDict?,
                      displayZoom: Double?, collectBounds: Bool, pressed: Set<Int> = [], prefix: Int? = nil,
-                     excluding: Int?, only: Int?, explicitDraw: Bool) throws -> [Int: CGRect] {
-        var bounds = [Int: CGRect]()
+                     excluding: Int?, only: Int?, explicitDraw: Bool) throws -> [Int: Rect2D] {
+        var bounds = [Int: Rect2D]()
         previewingAppearance = !printing && displayZoom != nil
         defer { previewingAppearance = false }
         let viewport = displayZoom.map { (geometry, $0) }
@@ -386,13 +385,13 @@ extension Interpreter {
             let appearance = try annotationAppearance(item, printing: printing, defaults: defaults,
                                                      layers: layers, viewport: viewport, down: down,
                                                      explicitDraw: explicitDraw, footprint: { rect in
-                if collectBounds { bounds[i] = rect.applying(geometry.userToPage) }
+                if collectBounds { bounds[i] = rect.applying(geometry.pageTransform) }
             })
             var feedback: PageCommand?
             if highlighted, down == nil, try layers.allows(item),
                try !has(item, "F") || integer(item, "F") & (explicitDraw ? 3 : 35) == 0 {
                 let values = try numbers(list(item, "Rect"), 4)
-                let rect = CGRect(x: values[0], y: values[1], width: values[2] - values[0], height: values[3] - values[1])
+                let rect = Rect2D(x: values[0], y: values[1], width: values[2] - values[0], height: values[3] - values[1])
                 let shape = PDFContour()
                 shape.addRect(rect.standardized)
                 if mode == "O" {
@@ -400,7 +399,7 @@ extension Interpreter {
                     if !inner.isEmpty { shape.addRect(inner) }
                 }
                 let color = try invert ? SRGBA(1, 1, 1, 1) : SRGBA(0.15, 0.35, 0.8, 0.25)
-                feedback = try .path(shape.transformed(geometry.userToPage).elements, Paint(fill: .solid(color), rule: .evenOdd))
+                feedback = try .path(shape.transformed(geometry.pageTransform).elements, Paint(fill: .solid(color), rule: .evenOdd))
             }
             defer {
                 if let feedback {
@@ -423,15 +422,15 @@ extension Interpreter {
                         state.weaveAngle = angle.truncatingRemainder(dividingBy: 360) * .pi / 180
                     }
                 }
-                state.ctm = transform.concatenating(geometry.userToPage)
+                state.ctm = transform.concatenating(geometry.pageTransform)
                 try object(stream, nil, 0)
             case .generated(let drawing, let transform):
-                let t = transform.concatenating(geometry.userToPage)
+                let t = transform.concatenating(geometry.pageTransform)
                 state.ctm = t
                 state.fill = .solid(try SRGBA(0, 0, 0, drawing.fillAlpha))
                 state.stroke = .solid(try SRGBA(0, 0, 0, drawing.alpha))
                 commands.append(.save)
-                commands.append(.clip(try PDFContour(rect: drawing.rect).transformed(t).elements, .nonZero))
+                commands.append(.clip(try PDFContour(rect: Rect2D(drawing.rect)).transformed(t).elements, .nonZero))
                 try run(drawing.operations, nil, depth: 1, generated: true)
                 commands.append(.restore)
             }
@@ -445,8 +444,8 @@ extension Interpreter {
 }
 
 enum AnnotationAppearance {
-    case form(ResourceStream, String?, CGAffineTransform)
-    case generated(GeneratedAppearance, CGAffineTransform)
+    case form(ResourceStream, String?, Affine2D)
+    case generated(GeneratedAppearance, Affine2D)
 }
 
 func annotationStream(_ item: ResourceDict, key entry: String) -> (stream: ResourceStream, state: String?)? {
@@ -461,7 +460,7 @@ func annotationAppearance(_ item: ResourceDict, printing: Bool, defaults: Resour
                           layers: PageLayers, viewport: (PageGeometry, Double)? = nil,
                           down: (stream: ResourceStream, state: String?)? = nil,
                           explicitDraw: Bool = false,
-                          footprint: (CGRect) -> Void = { _ in }) throws -> AnnotationAppearance? {
+                          footprint: (Rect2D) -> Void = { _ in }) throws -> AnnotationAppearance? {
     let flags = has(item, "F") ? try integer(item, "F") : 0
     if printing {
         guard flags & 6 == 4 else { return nil }
@@ -488,24 +487,24 @@ func annotationAppearance(_ item: ResourceDict, printing: Bool, defaults: Resour
     }
     // Anchor the upper-left corner in PDF user space. NoZoom cancels
     // viewer magnification only. NoRotate also cancels page rotation.
-    func adjustment(_ rect: CGRect) throws -> CGAffineTransform {
+    func adjustment(_ rect: Rect2D) throws -> Affine2D {
         guard flags & 0x18 != 0, let (geometry, zoom) = viewport else { return .identity }
         guard zoom.isFinite, zoom > 0, (1 / zoom).isFinite else { throw PDFUnsupported("annotation zoom") }
         let scale = flags & 8 == 0 ? 1 : 1 / zoom
-        let origin = CGPoint(x: rect.minX, y: rect.maxY)
+        let origin = Point2D(x: rect.minX, y: rect.maxY)
         if flags & 16 == 0 {
-            return CGAffineTransform(translationX: origin.x, y: origin.y)
+            return Affine2D(translationX: origin.x, y: origin.y)
                 .scaledBy(x: scale, y: scale).translatedBy(x: -origin.x, y: -origin.y)
         }
-        let anchor = origin.applying(geometry.userToPage)
-        return CGAffineTransform(translationX: anchor.x, y: anchor.y)
+        let anchor = origin.applying(geometry.pageTransform)
+        return Affine2D(translationX: anchor.x, y: anchor.y)
             .scaledBy(x: scale, y: -scale).translatedBy(x: -origin.x, y: -origin.y)
-            .concatenating(geometry.userToPage.inverted())
+            .concatenating(geometry.pageTransform.inverted())
     }
     if !has(item, "AP") {
         let drawing = try GeneratedAppearance(item, defaults: defaults)
-        let adjusted = try adjustment(drawing.rect)
-        footprint(drawing.rect.applying(adjusted))
+        let adjusted = try adjustment(Rect2D(drawing.rect))
+        footprint(Rect2D(drawing.rect).applying(adjusted))
         return .generated(drawing, adjusted)
     }
     // An explicit appearance carries its own opacity. CA is used only
@@ -518,12 +517,12 @@ func annotationAppearance(_ item: ResourceDict, printing: Bool, defaults: Resour
     guard try layers.allows(d) else { return nil }
     let values = try numbers(list(item, "Rect"), 4)
     let box = try numbers(list(d, "BBox"), 4)
-    let rect = CGRect(x: values[0], y: values[1], width: values[2] - values[0], height: values[3] - values[1])
+    let rect = Rect2D(x: values[0], y: values[1], width: values[2] - values[0], height: values[3] - values[1])
         .standardized
     let t = has(d, "Matrix") ? try matrix(numbers(list(d, "Matrix"), 6)) : .identity
-    let mapped = CGRect(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1]).applying(t)
+    let mapped = Rect2D(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1]).applying(t)
     guard !rect.isEmpty, !mapped.isEmpty else { throw PDFUnsupported("appearance bounds") }
-    let transform = CGAffineTransform(translationX: rect.minX, y: rect.minY)
+    let transform = Affine2D(translationX: rect.minX, y: rect.minY)
         .scaledBy(x: rect.width / mapped.width, y: rect.height / mapped.height)
         .translatedBy(x: -mapped.minX, y: -mapped.minY)
     let adjusted = try adjustment(rect)

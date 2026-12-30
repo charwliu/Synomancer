@@ -1,3 +1,4 @@
+import GraphicsCore
 import CoreGraphics
 import Foundation
 import PDFObjectStore
@@ -32,7 +33,7 @@ struct QuotedText {
 final class CorrectionIndex {
     struct Image {
         let bytes: Range<Int>
-        let matrix: CGAffineTransform
+        let matrix: Affine2D
     }
     var images = [Image]()
 

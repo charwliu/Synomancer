@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import GraphicsCore
 import PDFObjectStore
 
 public struct PDFTaggedRun: Sendable {
@@ -110,9 +111,9 @@ struct ReadingStructure {
 
     struct Order {
         var items = [Int: Entry]()
-        var images = [(Entry, CGRect)]()
+        var images = [(Entry, Rect2D)]()
 
-        func runs(in text: String, clusters: [PDFTextCluster], spans: [PageSpan], size: CGSize) throws -> [PDFTaggedRun]? {
+        func runs(in text: String, clusters: [PDFTextCluster], spans: [PageSpan], size: Size2D) throws -> [PDFTaggedRun]? {
             let bytes = Array(text.utf8)
             var active = [Int]()
             var next = 0
@@ -147,12 +148,12 @@ struct ReadingStructure {
                 pieces.append((item.rank, PDFTaggedRun(range: first..<cluster.utf16.upperBound, paragraph: item.paragraph, rank: item.rank, imageBounds: nil,
                                                        alternative: item.alternative)))
             }
-            let crop = CGRect(origin: .zero, size: size)
+            let crop = Rect2D(origin: .zero, size: size)
             for (entry, bounds) in images {
                 let visible = bounds.intersection(crop)
                 guard !visible.isEmpty else { continue }
                 pieces.append((entry.rank, PDFTaggedRun(range: 0..<0, paragraph: entry.paragraph, rank: entry.rank,
-                                                        imageBounds: visible, alternative: entry.alternative)))
+                                                        imageBounds: visible.platform, alternative: entry.alternative)))
             }
             return pieces.sorted { ($0.rank, $0.run.range.lowerBound) < ($1.rank, $1.run.range.lowerBound) }.map(\.run)
         }

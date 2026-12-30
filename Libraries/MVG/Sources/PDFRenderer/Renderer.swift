@@ -494,7 +494,9 @@ public actor PDFMetalDocument {
     private static func record(_ program: PageProgram, pixels: CGSize, opaque: Bool = true) throws -> DisplayList {
         let rect = CGRect(origin: .zero, size: program.geometry.size)
         let recorder = try MVGRecorder(bounds: PDFGeometry.rect(rect), resources: program.resources)
-        let paper = try PDFGeometry.path(CGPath(rect: rect, transform: nil))
+        let outline = PathBuffer2D()
+        outline.rectangle(try PDFGeometry.rect(rect))
+        let paper = outline.elements
         try recorder.clip(paper, rule: .nonZero)
         if opaque { try recorder.draw(path: paper, paint: Paint(fill: .solid(SRGBA(1, 1, 1)))) }
         // A single mask list can be invoked repeatedly by another mask.
@@ -688,6 +690,7 @@ extension PDFMetalDocument {
     /// Bind synchronous PDFPage drawing and thumbnails to Metal. Device and
     /// pipeline creation stay lazy, including when the app opens an EPUB.
     public static func installPageDrawing() {
+        PDFPageRaster.install(renderRaster)
         PDFPageDrawing.install { page, box, annotations, context in
             try drawBitmap(page, box: box, annotations: annotations, in: context, opaque: false)
         }
@@ -746,6 +749,33 @@ extension PDFMetalDocument {
         }
 
         fileprivate let state = OSAllocatedUnfairLock(uncheckedState: State())
+    }
+
+    fileprivate static func renderRaster(_ page: PDFPageRef, _ grid: PDFPageRaster) throws -> RasterPixels {
+        let w = grid.width, h = grid.height
+        let size = CGSize(width: grid.fullSize.width, height: grid.fullSize.height)
+        let program = try PageProgram(page: page, geometry: grid.geometry, cache: PageFontCache(), pixels: size,
+                                      annotations: grid.annotations)
+        let list = try record(program, pixels: size, opaque: grid.opaque)
+        let request = try RenderRequest.pdfPage(pageToPixels: grid.pageToPixels,
+            region: PixelRegion(x: 0, y: 0, width: w, height: h), antialias: true)
+        let tile = try bitmapDriver.get().bitmapTile(list, request: request, scratchBytes: 128 << 20)
+        try Task.checkCancellation()
+        let format = tile.texture.pixelFormat
+        guard format == .rgba8Unorm || format == .bgra8Unorm else { throw PDFUnsupported("page raster format") }
+        var data = Data(count: w * h * 4)
+        try data.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            tile.texture.getBytes(bytes.baseAddress!, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+            if format == .bgra8Unorm {
+                for y in 0..<h {
+                    try Task.checkCancellation()
+                    for i in stride(from: y*w*4, to: (y+1)*w*4, by: 4) { bytes.swapAt(i, i+2) }
+                }
+            }
+        }
+        guard let result = RasterPixels(width: w, height: h, bytesPerRow: w*4, bytes: data)
+        else { throw PDFUnsupported("page raster dimensions") }
+        return result
     }
 
     public static func drawBody(_ page: PDFPageRef, in context: CGContext, opaque: Bool = true) throws {
@@ -1063,6 +1093,6 @@ extension PDFRedactedCopy {
     public init(source: Data, pageCount: Int, regions: [Int: [CGRect]], style: Style,
                 resolution: Resolution) throws {
         try self.init(source: source, pageCount: pageCount, regions: regions, style: style,
-                      resolution: resolution, renderBody: { try PDFMetalDocument.drawBody($0, in: $1) })
+                      resolution: resolution, renderBody: PDFMetalDocument.renderRaster)
     }
 }

@@ -1,3 +1,8 @@
+import enum GraphicsCore.Geometry64
+import class GraphicsCore.RasterPixels
+import struct GraphicsCore.Point2D
+import struct GraphicsCore.Rect2D
+import struct GraphicsCore.Affine2D
 import CoreGraphics
 import Metal
 import PDFCatalogCore
@@ -1120,7 +1125,39 @@ final class ProgramTests: XCTestCase {
     }
 
     #if os(macOS)
-    private func checkProtectedBitmapPrint(_ source: Data, check: (CGImage, PageGeometry) throws -> Void) throws {
+    func testNativeCropAndPageTransforms() throws {
+        for angle in [0, 90, 180, 270] {
+            let data = fixture("", rotation: angle, pageBoxes: "/MediaBox [-60 -20 180 160] /CropBox [-10 15 110 95]")
+            let page = try XCTUnwrap(PDFDocumentRef(data: data).page(at: 1))
+            let geometry = try PageGeometry(page)
+            let box: Rect2D = page.bounds2D(.cropBox)
+            let transform: Affine2D = geometry.pageTransform
+            XCTAssertEqual(box, geometry.bounds2D)
+            XCTAssertEqual(box.applying(transform), Rect2D(origin: .zero, size: geometry.pageSize))
+            let origin = box.origin.applying(transform)
+            let expected = [0: Point2D(x: 0, y: 80), 90: Point2D(x: 0, y: 0),
+                            180: Point2D(x: 120, y: 0), 270: Point2D(x: 80, y: 120)]
+            XCTAssertEqual(origin, expected[angle])
+            XCTAssertEqual(origin.applying(try GraphicsCore.Geometry64.inverse(transform)), box.origin)
+            XCTAssertEqual(page.getBoxRect(.cropBox), CGRect(x: -10, y: 15, width: 120, height: 80))
+        }
+    }
+
+    func testPageRasterRejectsWrongTileShape() throws {
+        let source = fixture("0 g 10 10 20 20 re f")
+        XCTAssertThrowsError(try PDFRedactedCopy(source: source, pageCount: 1,
+            regions: [1: [CGRect(x: 15, y: 15, width: 5, height: 5)]], style: .blackout,
+            resolution: .dpi600, renderBody: { _, grid in
+                XCTAssertEqual(grid.annotations, .omitted)
+                return try XCTUnwrap(RasterPixels(width: 1, height: 1, bytesPerRow: 4,
+                                                  bytes: Data(repeating: 255, count: 4)))
+            })) { error in
+            XCTAssertTrue(String(describing: error).contains("invalid page raster"))
+        }
+    }
+
+    private func checkProtectedBitmapPrint(_ source: Data, check: (RasterPixels, PageGeometry) throws -> Void) throws {
+        PDFMetalDocument.installPageDrawing()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -1145,15 +1182,15 @@ final class ProgramTests: XCTestCase {
             defer { XCTAssertNotNil(snapshot.documentRef) }
             XCTAssertTrue(snapshot.isEncrypted)
             XCTAssertFalse(snapshot.allowsCopying)
-            XCTAssertThrowsError(try PDFPrintPages.raster(page, dpi: 300) { _ in })
+            XCTAssertThrowsError(try PDFPrintPages.raster(page, dpi: 300))
             XCTAssertThrowsError(try vectorPrintSource(data))
             if permission == "none" {
-                XCTAssertThrowsError(try PDFPrintPages.raster(page, dpi: 150) { _ in })
+                XCTAssertThrowsError(try PDFPrintPages.raster(page, dpi: 150))
                 continue
             }
             let dpi = protectedPrintDPI(data, matching: doc)
             XCTAssertEqual(dpi, 150)
-            let image = try PDFPrintPages.raster(page, dpi: dpi) { _ in }
+            let image = try PDFPrintPages.raster(page, dpi: dpi)
             try check(image, PageGeometry(page))
         }
     }
@@ -1167,7 +1204,7 @@ final class ProgramTests: XCTestCase {
         try checkProtectedBitmapPrint(source) { image, _ in
             XCTAssertEqual(image.width, 166)
             XCTAssertEqual(image.height, 125)
-            let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+            let bytes = image.bytes
             func sample(_ x: Int) -> UInt8 {
                 bytes[44 * image.height / 60 * image.bytesPerRow + (x - 8) * image.width / 80 * 4]
             }
@@ -1188,7 +1225,7 @@ final class ProgramTests: XCTestCase {
         try checkProtectedBitmapPrint(source) { image, _ in
             XCTAssertEqual(image.width, 166)
             XCTAssertEqual(image.height, 125)
-            let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+            let bytes = image.bytes
             func sample(_ x: Int, _ y: Int) -> UInt8 {
                 bytes[(70 - y) * image.height / 60 * image.bytesPerRow + (x - 8) * image.width / 80 * 4]
             }
@@ -1228,7 +1265,7 @@ final class ProgramTests: XCTestCase {
                 try checkProtectedBitmapPrint(source) { image, page in
                     XCTAssertEqual(image.width, angle % 180 == 0 ? 166 : 125)
                     XCTAssertEqual(image.height, angle % 180 == 0 ? 125 : 166)
-                    let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+                    let bytes = image.bytes
                     for (x, y) in [(39, 24), (39, 34), (39, 48), (51, 34), (39, 56), (11, 40), (39, 16)] {
                         let point = CGPoint(x: x, y: y).applying(page.userToPage)
                         let column = Int(point.x * CGFloat(image.width) / page.size.width)
@@ -11525,7 +11562,7 @@ final class ProgramTests: XCTestCase {
             }
             #if os(macOS)
             try checkProtectedBitmapPrint(data) { image, _ in
-                let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+                let bytes = image.bytes
                 for x in [12, 24, 40, 56, 72, 84] {
                     let t = Double(x - 16) / 64
                     let opacity = x < 16 || x >= 80 ? 0 : (label == "both" ? t * t : t) * 0.25
@@ -11633,7 +11670,7 @@ final class ProgramTests: XCTestCase {
             }
             #if os(macOS)
             try checkProtectedBitmapPrint(data) { image, _ in
-                let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+                let bytes = image.bytes
                 for x in [12, 24, 40, 56, 72, 84] {
                     let index = (image.height / 2) * image.bytesPerRow + (x - 8) * image.width / 80 * 4
                     XCTAssertEqual(Double(bytes[index]), gray(Double(x)), accuracy: 2, "\(label) print x=\(x)")

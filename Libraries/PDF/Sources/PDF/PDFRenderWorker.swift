@@ -1,5 +1,4 @@
 @_spi(PDFRendering) import PDFCore
-import CoreGraphics
 import Foundation
 import os
 
@@ -35,23 +34,22 @@ actor PDFRenderWorker {
               let rotation = Int32(exactly: spec.rotation),
               let geometry = try? PageGeometry(page, box: box, rotation: rotation) else { return nil }
         let region = spec.sample
-        return try? PDFSurface.draw(width: Int(region.width), height: Int(region.height), stride: spec.stride,
-                                     alpha: .noneSkipLast, space: CGColorSpace(name: CGColorSpace.sRGB)!) { context in
-            context.saveGState()
-            context.setFillColor(gray: 1, alpha: 1)
-            context.fill(CGRect(origin: .zero, size: region.size))
-            context.restoreGState()
-            context.translateBy(x: -region.minX, y: region.maxY - spec.size.height)
-            context.scaleBy(x: spec.size.width / geometry.size.width, y: spec.size.height / geometry.size.height)
-            context.translateBy(x: 0, y: geometry.size.height)
-            context.scaleBy(x: 1, y: -1)
-            context.concatenate(geometry.userToPage)
-            let signpost = OSSignpostID(log: readerPDFRenderLog)
-            os_signpost(.begin, log: readerPDFRenderLog, name: "Raster", signpostID: signpost,
-                        "bytes=%d", spec.bytes)
-            defer { os_signpost(.end, log: readerPDFRenderLog, name: "Raster", signpostID: signpost) }
-            try PDFPageDrawing.replay(page, box: box, mode: .omitted, in: context)
-        }
+        let signpost = OSSignpostID(log: readerPDFRenderLog)
+        os_signpost(.begin, log: readerPDFRenderLog, name: "Raster", signpostID: signpost, "bytes=%d", spec.bytes)
+        defer { os_signpost(.end, log: readerPDFRenderLog, name: "Raster", signpostID: signpost) }
+        return surface(page, geometry, size: spec.size, region: region, stride: spec.stride, opaque: true)
+    }
+
+    private func surface(_ page: PDFPageRef, _ geometry: PageGeometry, size: CGSize, region: CGRect,
+                         stride: Int, opaque: Bool) -> PDFSurface? {
+        guard let columns = Int(exactly: size.width), let rows = Int(exactly: size.height),
+              let x = Int(exactly: region.minX), let y = Int(exactly: region.minY),
+              let width = Int(exactly: region.width), let height = Int(exactly: region.height),
+              let pixels = try? PDFPageRaster.tile(page, geometry: geometry, columns: columns, rows: rows,
+                                                   x: x, y: y, width: width, height: height, opaque: opaque)
+        else { return nil }
+        return PDFSurface.copy(width: width, height: height, stride: stride, opaque: opaque,
+                               bytes: pixels.bytes, rowBytes: pixels.bytesPerRow)
     }
 }
 
@@ -62,7 +60,8 @@ extension PDFRenderWorker {
             let signpost = OSSignpostID(log: readerPDFRenderLog)
             os_signpost(.begin, log: readerPDFRenderLog, name: "MarkupRaster", signpostID: signpost)
             defer { os_signpost(.end, log: readerPDFRenderLog, name: "MarkupRaster", signpostID: signpost) }
-            return try? key.bitmap { try PDFPageDrawing.replay(page, box: .mediaBox, mode: .omitted, in: $0) }
+            guard let geometry = try? PageGeometry(page, box: .mediaBox) else { return nil }
+            return surface(page, geometry, size: key.paper.size, region: key.crop, stride: key.stride, opaque: false)
         }
     }
 }

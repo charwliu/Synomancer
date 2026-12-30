@@ -870,12 +870,12 @@ struct AnnotationWriter {
         let previous = state?["SMask"]?.dictionary?["G"]?.reference
         // A new mask draws the original Form, including its Matrix. An existing
         // mask already works in local coordinates, so retain its wrapper Matrix.
-        let outer = previous == nil ? CGAffineTransform.identity : transform
+        let outer = previous == nil ? Affine2D.identity : transform
         let rotated = try store.stampMatrix([outer.a, outer.b, outer.c, outer.d, outer.tx, outer.ty], degrees: degrees)
         let placement = rotated == [1, 0, 0, 1, 0, 0] ? "" :
             try " /Matrix " + store.stampArray(rotated)
         let bounds = CGRect(x: values[0], y: values[1], width: values[2] - values[0],
-                            height: values[3] - values[1]).applying(previous == nil ? transform : .identity)
+                            height: values[3] - values[1]).applying(previous == nil ? transform.platform : .identity)
         guard !bounds.isEmpty else { throw PDFUnsupported("signature bounds") }
         let box = try "[\(pointString(bounds.origin)) \(pointString(CGPoint(x: bounds.maxX, y: bounds.maxY)))]"
         let mask: PDFObjectReference

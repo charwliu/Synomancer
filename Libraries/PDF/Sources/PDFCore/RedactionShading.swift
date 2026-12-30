@@ -1,21 +1,21 @@
-import CoreGraphics
+import Foundation
 @_spi(Rendering) import GraphicsCore
 
 extension Gradient {
     /// Half-plane or nested disk containing all parameters up to a stitch.
-    func maskPrefix(_ offset: Double, in bounds: CGRect) throws -> PDFContour {
-        var transform = try PDFGeometry.transform(toUser)
+    func maskPrefix(_ offset: Double, in bounds: Rect2D) throws -> PDFContour {
+        var transform = try Geometry64.checked(toUser)
         switch geometry {
         case .linear(let start, let end):
             let dx = end.x - start.x, dy = end.y - start.y
             let length = hypot(dx, dy)
             guard length > 0 else { throw PDFUnsupported("mask shading axis") }
-            transform = CGAffineTransform(a: dx / length, b: dy / length, c: -dy / length,
+            transform = Affine2D(a: dx / length, b: dy / length, c: -dy / length,
                                           d: dx / length, tx: start.x, ty: start.y).concatenating(transform)
             let box = bounds.applying(transform.inverted()).insetBy(dx: -1, dy: -1)
             let limit = min(box.maxX, length * offset)
             guard limit > box.minX else { return PDFContour() }
-            return try PDFContour(rect: CGRect(x: box.minX, y: box.minY, width: limit - box.minX, height: box.height)).transformed(transform)
+            return try PDFContour(rect: Rect2D(x: box.minX, y: box.minY, width: limit - box.minX, height: box.height)).transformed(transform)
         case .radial(let end, let outer, let start, let inner):
             let radius = inner + (outer - inner) * offset
             let x = start.x + (end.x - start.x) * offset
@@ -30,7 +30,7 @@ extension Gradient {
     /// Fill gaps from the new endpoints so the PDF cannot reveal hidden stops
     /// even if its clipping operators are subsequently removed.
     func retainingColors(in path: PDFContour, rule: FillRule, budget: inout Int) throws -> Gradient {
-        let inverse = try PDFGeometry.transform(toUser).inverted()
+        let inverse = try Geometry64.checked(toUser).inverted()
         let local = try path.transformed(inverse)
         var intervals = [ClosedRange<Double>]()
         let components = try local.components(rule)
@@ -41,7 +41,7 @@ extension Gradient {
             case .linear(let a, let b):
                 let dx = b.x - a.x, dy = b.y - a.y
                 let length = hypot(dx, dy)
-                let axis = CGAffineTransform(a: dx / length, b: dy / length, c: -dy / length,
+                let axis = Affine2D(a: dx / length, b: dy / length, c: -dy / length,
                                              d: dx / length, tx: a.x, ty: a.y).inverted()
                 let box = try component.transformed(axis).boundingBoxOfPath
                 guard box.minX.isFinite, box.maxX.isFinite else { throw PDFUnsupported("shading projection") }
@@ -99,7 +99,7 @@ extension Gradient {
     /// first disk touching this component and the first enclosing it.
     private func radialInterval(_ path: PDFContour, _ a: Point2D, _ r0: Double, _ b: Point2D, _ r1: Double,
                                 _ budget: inout Int) throws -> ClosedRange<Double> {
-        let scale = CGAffineTransform(scaleX: 1 / r1, y: 1 / r1)
+        let scale = Affine2D(scaleX: 1 / r1, y: 1 / r1)
         let normalized = try path.transformed(scale)
         let start = SIMD2(a.x / r1, a.y / r1), delta = SIMD2((b.x - a.x) / r1, (b.y - a.y) / r1)
         let inner = r0 / r1

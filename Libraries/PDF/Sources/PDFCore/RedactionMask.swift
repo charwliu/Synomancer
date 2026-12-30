@@ -1,4 +1,4 @@
-import CoreGraphics
+import Foundation
 import GraphicsCore
 
 /// A soft mask resolved into disjoint regions of constant or gradient coverage.
@@ -39,7 +39,7 @@ struct RedactionMask {
     private var needsRGB = false
     private var ramps = [Region]()
 
-    init(paper: CGRect, luminosity: Bool, budget: Int) {
+    init(paper: Rect2D, luminosity: Bool, budget: Int) {
         clip = PDFContour(rect: paper)
         self.luminosity = luminosity
         self.budget = budget
@@ -142,7 +142,7 @@ struct RedactionMask {
             count += 1
             guard count <= 50_000 else { throw PDFUnsupported("soft mask image complexity") }
             let path = paths[run.sample] ?? PDFContour()
-            path.addRect(CGRect(x: run.start, y: start, width: run.end - run.start, height: end - start))
+            path.addRect(Rect2D(x: Double(run.start), y: Double(start), width: Double(run.end - run.start), height: Double(end - start)))
             paths[run.sample] = path
             guard paths.count <= 256 else { throw PDFUnsupported("soft mask image levels") }
         }
@@ -165,7 +165,7 @@ struct RedactionMask {
             open = current
         }
         for (run, start) in open { try close(run, from: start, to: height) }
-        let matrix = try PDFGeometry.transform(placement).scaledBy(x: 1 / Double(width), y: 1 / Double(height))
+        let matrix = try Geometry64.checked(placement).scaledBy(x: 1 / Double(width), y: 1 / Double(height))
         for key in paths.keys.sorted() {
             let path = try require(paths[key]).transformed(matrix)
             try charge(clip)
@@ -288,10 +288,10 @@ struct RedactionMask {
         }
     }
 
-    mutating func resolve(_ mask: PDFSoftMask, cuts: [CGRect], nested: [Int: Resolved], resources: ResourceTable,
+    mutating func resolve(_ mask: PDFSoftMask, cuts: [Rect2D], nested: [Int: Resolved], resources: ResourceTable,
                           stroke: (PDFContour, StrokeStyle, PDFStrokeSpace?) throws -> PDFContour,
-                          glyph: (PositionedGlyph, GlyphRun, Paint, PDFStrokeSpace?) throws -> (PDFContour, PDFContour?, CGRect),
-                          procedureBounds: (ArraySlice<PageCommand>) throws -> CGRect)
+                          glyph: (PositionedGlyph, GlyphRun, Paint, PDFStrokeSpace?) throws -> (PDFContour, PDFContour?, Rect2D),
+                          procedureBounds: (ArraySlice<PageCommand>) throws -> Rect2D)
         throws -> (mask: Resolved, remaining: Int) {
         // Alpha masks are independent of blend color. Preserve coalescing
         // of equal-luminance image cells for ordinary source-over masks.
