@@ -211,7 +211,8 @@ extension ReaderPDFTranslation {
     static func text(for selection: PDFSelection) -> String {
         guard let document = selection.pages.first?.document, !document.isLocked, document.allowsCopying else { return "" }
         if let tagged = PDFTaggedSelection.content(for: selection, joining: ReaderTranslationText.append) {
-            return segmentedText(tagged.passages.map(\.text))
+            // A single tagged paragraph can contain several physical lines in one run.
+            return segmentedText(tagged.passages.map { ReaderTranslationText.normalize($0.text) })
         }
         if let text = ReaderPDFSelectionCopies.textWithoutOverlaps(in: selection) { return segmentedText([text]) }
         return segmentedText(passages(for: selection).map(\.text))

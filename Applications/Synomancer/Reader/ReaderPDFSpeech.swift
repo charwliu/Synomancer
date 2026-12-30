@@ -68,7 +68,7 @@ final class ReaderPDFSpeech {
             let margins = ReaderPDFTranslation.repeatedMargins(on: Array(neighbors), page: { index in
                 guard let page = document.page(at: index) else { return nil }
                 return ReaderPDFTranslation.displayed(page.bounds(for: .cropBox), rotation: page.rotation)
-            }, lines: { lines(on: $0) }, pageLabel: { self.document.page(at: $0)?.label })
+            }, lines: { lines(on: $0) }, pageLabel: { self.document.page(at: $0)?.label ?? String($0 + 1) })
             return margins[index].map { [index: $0] } ?? [:]
         }
     }
@@ -330,7 +330,7 @@ final class ReaderPDFSpeech {
 
     private static func pagePassages(_ passages: [PDFTaggedSelection.Passage], on page: PDFPage) -> [Passage] {
         passages.flatMap { part -> [Passage] in
-            guard let text = spokenText(part.text) else { return [] }
+            guard let text = spokenText(ReaderTranslationText.normalize(part.text)) else { return [] }
             let bounds = part.ranges.flatMap { _, range in
                 (page.selection(for: NSRange(range))?.selectionsByLine() ?? []).map { $0.bounds(for: page) }
             }

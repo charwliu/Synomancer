@@ -223,6 +223,11 @@ private final class PDFScroller: UIScrollView {
     }
     public var displaysPageBreaks = true { didSet { if oldValue != displaysPageBreaks { layoutDocumentView() } } }
     public var displaysAsBook = false { didSet { if oldValue != displaysAsBook { layoutDocumentView() } } }
+    /// Keep mixed-size facing pages together at a common spine, including
+    /// during continuous scrolling. Single cover and tail pages stay centered.
+    public var alignsPagesAtSpine = false {
+        didSet { if oldValue != alignsPagesAtSpine { layoutDocumentView() } }
+    }
     public var displaysRTL = false { didSet { if oldValue != displaysRTL { layoutDocumentView() } } }
     public var pageBreakMargins = PDFEdgeInsets(top: 4.75, left: 4, bottom: 4.75, right: 4) {
         didSet { layoutDocumentView() }
@@ -440,7 +445,7 @@ private final class PDFScroller: UIScrollView {
     }
 
     private var horizontal: Bool { displayDirection == .horizontal && layoutMode == .singlePageContinuous }
-    private var fixedSpread: Bool { layoutMode == .twoUpContinuous && (document?.pageCount ?? 0) > 2 }
+    private var fixedSpread: Bool { layoutMode == .twoUpContinuous && (alignsPagesAtSpine || (document?.pageCount ?? 0) > 2) }
 
     private func measureColumns() {
         columns = Columns()
@@ -466,6 +471,9 @@ private final class PDFScroller: UIScrollView {
         // PDFKit rounds the complete row before zooming. Continuous row
         // heights keep fractional points so long documents do not drift.
         if fixedSpread {
+            if alignsPagesAtSpine {
+                return CGSize(width: 2 * columns.widest + x, height: height + y)
+            }
             // First column centered in the widest slot, last column
             // ending at the outer edge of the widest trailing page.
             return CGSize(width: ceil(columns.widest * 1.5 + columns.trailing / 2 + 2 * x), height: height + y)
@@ -543,7 +551,11 @@ private final class PDFScroller: UIScrollView {
             for (position, pair) in pages.enumerated() {
                 let (i, size) = pair
                 let w = size.width * scale, h = size.height * scale
-                if fixedSpread {
+                if fixedSpread && alignsPagesAtSpine {
+                    let spine = (m.left + columns.widest) * scale
+                    let onLeft = position == 0
+                    x = spine - (pages.count == 1 ? w / 2 : (onLeft ? w : 0))
+                } else if fixedSpread {
                     let column: CGFloat = pages.count == 1 ? 0.5 : CGFloat(displaysRTL ? 1 - position : position)
                     let middle = (column + 0.5) * columns.widest + column * gap + m.left
                     x = (displaysRTL ? width - middle * scale : middle * scale) - w / 2

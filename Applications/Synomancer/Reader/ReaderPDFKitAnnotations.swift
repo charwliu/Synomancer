@@ -808,8 +808,9 @@ extension ReaderPDFAnnotations {
             annotation.endPoint = local(endpoints[1], in: mark.bounds)
             annotation.endLineStyle = .openArrow
         case .highlight, .underline, .strikeOut, .squiggly:
+            // PDFCore writes markup from its quads. Even a zero-width /BS
+            // would request an unsupported border edit on a Squiggly.
             annotation.quadrilateralPoints = markupQuadrilaterals(for: mark).map { value(for: local($0, in: bounds)) }
-            if mark.kind == .squiggly { annotation.border = border(width: 0) }
         case .note:
             break
         case .stamp:
@@ -966,7 +967,9 @@ extension ReaderPDFAnnotations {
         guard page.document?.allowsCopying == true, let source = page.string as NSString?, source.length > 0 else { return [] }
         let covered = marks.filter(\.kind.isTextMarkup).compactMap { mark -> (id: String, ranges: [NSRange])? in
             let ranges = markupTextRegions(for: mark).flatMap { region -> [NSRange] in
-                guard let selection = page.selection(for: region) else { return [] }
+                // Adjacent glyph advances can overlap a selection edge by rounding error.
+                let inset = min(0.01, region.width / 4, region.height / 4)
+                guard let selection = page.selection(for: region.insetBy(dx: inset, dy: inset)) else { return [] }
                 return (0..<selection.numberOfTextRanges(on: page)).compactMap { index in
                     let range = selection.range(at: index, on: page)
                     guard range.location < source.length, range.length > 0,
@@ -1050,7 +1053,7 @@ extension ReaderPDFAnnotations {
         if let raw = style.noteIcon, let icon = PDFTextAnnotationIconType(rawValue: raw) { annotation.iconType = icon }
         if let raw = style.startLine, let line = PDFLineStyle(rawValue: raw) { annotation.startLineStyle = line }
         if let raw = style.endLine, let line = PDFLineStyle(rawValue: raw) { annotation.endLineStyle = line }
-        if let width = style.lineWidth {
+        if !mark.kind.isTextMarkup, let width = style.lineWidth {
             let nativeBorder = border(width: width)
             if let raw = style.borderStyle, let mode = PDFBorderStyle(rawValue: raw) { nativeBorder.style = mode }
             nativeBorder.dashPattern = style.dashPattern?.map { NSNumber(value: Double($0)) }

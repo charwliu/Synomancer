@@ -4239,6 +4239,11 @@ struct ReaderLibraryTests {
         let cjk = PDFDocument(url: url)!
         let cjkSelection = cjk.selectionForEntireDocument!
         precondition(ReaderPDFTranslation.text(for: cjkSelection) == "我们乘坐火车，又看见火车进站。\n明天继续旅行。")
+        let speech = try expect(ReaderPDFSpeech(document: cjk, recognition: [:], selection: cjkSelection,
+                                                origin: .selection))
+        let firstParagraph = try expect(speech.segment(after: speech.stream().position))
+        let nextParagraph = try expect(speech.segment(after: firstParagraph.end))
+        precondition(firstParagraph.text == "我们乘坐火车，又看见火车进站。" && nextParagraph.text == "明天继续旅行。")
         print("Tagged PDF translation preserved author order, cross-page paragraphs, partial selections and safe fallback")
     }
 
@@ -4690,16 +4695,24 @@ struct ReaderLibraryTests {
 
     @MainActor
     private static func checkPDFMixedSpreads() async throws {
-        let document = PDFDocument()
+        // The viewport is one shared surface. Give each page a distinct
+        // grayscale value to detect a blank, stale or incorrectly placed page.
+        let bytes = NSMutableData()
+        let consumer = try expect(CGDataConsumer(data: bytes))
+        var media = CGRect(x: 0, y: 0, width: 400, height: 600)
+        let context = try expect(CGContext(consumer: consumer, mediaBox: &media, nil))
+        func shade(_ index: Int) -> CGFloat { CGFloat(index + 1) / 11 }
         for index in 0..<9 {
             let landscape = (3...6).contains(index)
-            let box = CGRect(x: 0, y: 0, width: landscape ? 600 : 400, height: landscape ? 400 : 600)
-            let page = PDFPage()
-            page.setBounds(box, for: .mediaBox)
-            page.setBounds(box, for: .cropBox)
-            if index == 7 { page.rotation = 90 }
-            document.insert(page, at: index)
+            var box = CGRect(x: 0, y: 0, width: landscape ? 600 : 400, height: landscape ? 400 : 600)
+            context.beginPage(mediaBox: &box)
+            context.setFillColor(red: shade(index), green: shade(index), blue: shade(index), alpha: 1)
+            context.fill(box)
+            context.endPage()
         }
+        context.closePDF()
+        let document = try expect(PDFDocument(data: bytes as Data))
+        document.page(at: 7)?.rotation = 90
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 980, height: 390),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -4710,6 +4723,19 @@ struct ReaderLibraryTests {
         view.document = document
         view.observePositionScroll(true)
         defer { view.observePositionScroll(false) }
+        let host = try expect(view.documentView)
+        func displays(_ page: PDFPage, in paper: CGRect) -> Bool {
+            let visible = paper.intersection(view.bounds)
+            guard visible.width > 6, visible.height > 6 else { return false }
+            let point = CGPoint(x: visible.midX, y: visible.midY)
+            let rect = host.convert(CGRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4), from: view)
+            guard let bitmap = host.bitmapImageRepForCachingDisplay(in: rect) else { return false }
+            host.cacheDisplay(in: rect, to: bitmap)
+            guard let color = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)
+            else { return false }
+            // Compare the calibrated RGB sample directly, without converting to sRGB.
+            return color.alphaComponent > 0.95 && abs(color.redComponent - shade(document.index(for: page))) < 0.04
+        }
         for cover in [false, true] {
             view.displaysAsBook = cover
             view.configureReadingLayout(.twoUpContinuous)
@@ -4726,7 +4752,6 @@ struct ReaderLibraryTests {
                     view.go(toAdjacentReaderPage: document.page(at: index)!, viewport: nil)
                     view.layoutSubtreeIfNeeded()
                     try await Task.sleep(for: .milliseconds(40))
-                    let host = try expect(view.documentView)
                     var left: CGRect?
                     for number in pages {
                         let page = document.page(at: number)!
@@ -4737,11 +4762,7 @@ struct ReaderLibraryTests {
                         }
                         left = paper
                         let point = CGPoint(x: paper.midX, y: paper.midY)
-                        let rendered = host.subviews.contains { child in
-                            guard let layer = child.layer else { return false }
-                            let actual = view.convert(layer.frame, from: host)
-                            return abs(actual.midX - paper.midX) < 1 && abs(actual.midY - paper.midY) < 1
-                        }
+                        let rendered = displays(page, in: paper)
                         guard rendered, view.page(for: point, nearest: false) === page,
                               abs(view.scaleFactor - initial) < 0.001, paper.minX >= -1,
                               paper.maxX <= view.bounds.width + 1, paper.width > 0,
@@ -4753,8 +4774,7 @@ struct ReaderLibraryTests {
                 }
             }
         }
-        // Check live layers immediately, before a deferred viewport update can hide a gap.
-        let host = try expect(view.documentView)
+        // Check the visible portion of each page during scrolling.
         view.scrollToPositionFraction(0)
         for direction in [-1, 1] {
             for _ in 0..<30 {
@@ -4762,12 +4782,7 @@ struct ReaderLibraryTests {
                 for page in view.visiblePages {
                     let paper = view.convert(page.bounds(for: .cropBox), from: page).standardized
                     guard paper.intersection(view.bounds).height > 10 else { continue }
-                    let aligned = host.subviews.contains { child in
-                        guard let layer = child.layer else { return false }
-                        let actual = view.convert(layer.frame, from: host)
-                        return abs(actual.midX - paper.midX) < 1 && abs(actual.midY - paper.midY) < 1
-                    }
-                    guard aligned else {
+                    guard displays(page, in: paper) else {
                         print("Spread separated while panning", document.index(for: page), paper)
                         exit(EXIT_FAILURE)
                     }
@@ -6779,18 +6794,19 @@ struct ReaderLibraryTests {
             try copy.write(to: URL(fileURLWithPath: target), options: .atomic)
         }
         let navigable = PDFDocument()
-        navigable.insert(page, at: 0)
+        try navigable.insertPage(page, at: 0)
+        let inserted = try expect(navigable.page(at: 0))
         let link = PDFAnnotation(bounds: CGRect(x: 240, y: 50, width: 40, height: 12), forType: .link, withProperties: nil)
-        link.destination = PDFDestination(page: page, at: CGPoint(x: 70, y: 180))
-        page.addAnnotation(link)
+        link.destination = PDFDestination(page: inserted, at: CGPoint(x: 70, y: 180))
+        inserted.addAnnotation(link)
         let outline = PDFOutline()
         let section = PDFOutline()
         section.label = "SENSITIVE"
         section.destination = link.destination
         outline.insertChild(section, at: 0)
         navigable.outlineRoot = outline
-        page.rotation = 90
-        let rotated = try ReaderPDFPageContent.preciseCopy(of: navigable.dataRepresentation()!, pages: pages, regions: [mask], style: .erase)
+        inserted.rotation = 90
+        let rotated = try ReaderPDFPageContent.preciseCopy(of: expect(navigable.dataRepresentation()), pages: pages, regions: [mask], style: .erase)
         let reopened = PDFDocument(data: rotated)!
         precondition(reopened.page(at: 0)!.annotations.count == 1 && reopened.outlineRoot?.child(at: 0)?.destination != nil)
         precondition(reopened.outlineRoot?.child(at: 0)?.label != "SENSITIVE" && !reopened.string!.contains("SENSITIVE"))
@@ -8110,9 +8126,22 @@ struct ReaderLibraryTests {
         precondition(CGPDFDictionaryGetDictionary(dictionary!, "AP", &appearance))
         var normal: CGPDFStreamRef?
         precondition(CGPDFDictionaryGetStream(appearance!, "N", &normal))
-        var format = CGPDFDataFormat.raw
-        let bytes = try expect(CGPDFStreamCopyData(try expect(normal), &format) as Data?)
-        precondition(String(decoding: bytes, as: UTF8.self).contains("BT"))
+        // The normal appearance can draw outlined glyphs instead of a BT/ET
+        // text object. Require the red text inside the reopened text box.
+        let bitmap = try expect(CGContext(data: nil, width: 500, height: 500, bitsPerComponent: 8,
+                                         bytesPerRow: 2000, space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        savedText.draw(with: .cropBox, in: bitmap)
+        let pixels = try expect(bitmap.data).assumingMemoryBound(to: UInt8.self)
+        let interior = reopenedCallout.bounds.insetBy(dx: 3, dy: 3).intersection(crop)
+        var redPixels = 0
+        for y in Int(interior.minY)..<Int(interior.maxY) {
+            for x in Int(interior.minX)..<Int(interior.maxX) {
+                let offset = (bitmap.height - 1 - y) * bitmap.bytesPerRow + x * 4
+                if pixels[offset] > 128 && pixels[offset + 1] < 64 && pixels[offset + 2] < 64 { redPixels += 1 }
+            }
+        }
+        precondition(redPixels > 30, "Missing red callout text after reopening")
         print("Callout text exports as vector glyphs, with editable leader, polyline and cloud geometry after reopen")
     }
 
@@ -9940,7 +9969,23 @@ struct ReaderLibraryTests {
         }
         if let diagnostics { try exportedBytes.write(to: diagnostics.appending(path: "native-export.pdf")) }
         print("Exported recreated annotations")
-        let exportedIDs = exportedPage.annotations.compactMap { $0.value(forAnnotationKey: .name) as? String }
+        // The locked note and form field are preserved independently of the
+        // library's adopted marks. Either can have a native /NM of its own.
+        let sourceDocument = try expect(PDFDocument(data: sourceBytes))
+        let sourcePage = try expect(sourceDocument.page(at: 0))
+        for original in sourcePage.annotations where original.fieldName == "FixtureField" || original.contents == "Locked original" {
+            let matches = exportedPage.annotations.filter {
+                $0.type == original.type && $0.bounds == original.bounds && $0.contents == original.contents
+                    && $0.fieldName == original.fieldName && $0.widgetStringValue == original.widgetStringValue
+            }
+            guard matches.count == 1, let preserved = matches.first,
+                  preserved.value(forAnnotationKey: .name) as? String == original.value(forAnnotationKey: .name) as? String else {
+                throw ReaderFailure.storage("Export changed a protected annotation")
+            }
+        }
+        let adopted = exportedPage.annotations.filter { $0.fieldName != "FixtureField" && $0.contents != "Locked original" }
+        let exportedIDs = adopted.compactMap { $0.value(forAnnotationKey: .name) as? String }
+        precondition(exportedPage.annotations.count == current.count + 2 && adopted.count == current.count)
         precondition(exportedIDs.count == current.count && Set(exportedIDs) == Set(current.map(\.id)))
         precondition(!exportedPage.annotations.contains { $0.contents == deleted.contents || $0.contents == initial.contents })
         precondition(exportedPage.annotations.contains { $0.contents == edited.contents })
@@ -40364,7 +40409,9 @@ struct ReaderLibraryTests {
     private static func checkPDFFigureNarration(in document: PDFDocument, pageIndex: Int) throws {
         precondition(pageIndex > 0 && pageIndex + 1 < document.pageCount)
         let figure = document.page(at: pageIndex)!
-        precondition(figure.string?.trimmingCharacters(in: .whitespacesAndNewlines) == "\u{FFFC}")
+        // PDFCore may omit the object replacement character for a tagged figure.
+        let text = (figure.string ?? "").replacingOccurrences(of: "\u{FFFC}", with: "")
+        precondition(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         let previous = document.page(at: pageIndex - 1)!
         let selection = previous.selection(for: previous.bounds(for: .cropBox))!
         let reader = ReaderPDFSpeech(document: document, recognition: [:], selection: selection, origin: .fromSelection)!
@@ -40386,7 +40433,8 @@ struct ReaderLibraryTests {
     @MainActor
     private static func checkPDFChapterArtworkNarration(in document: PDFDocument, pageIndex: Int) throws -> String {
         let page = document.page(at: pageIndex)!
-        precondition(page.string?.contains("\u{FFFC}") == true)
+        let text = (page.string ?? "").replacingOccurrences(of: "\u{FFFC}", with: "")
+        precondition(!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         let selection = page.selection(for: page.bounds(for: .cropBox))!
         let reader = ReaderPDFSpeech(document: document, recognition: [:], selection: selection, origin: .selection)!
         var cursor = reader.stream().position
@@ -40597,8 +40645,11 @@ struct ReaderLibraryTests {
             _ = rule.update(fields, previous: &previous)
             first.widgetStringValue = amount
             second.widgetStringValue = "7.25"
-            precondition(!rule.update(fields, previous: &previous).isEmpty)
+            // PDFCore recalculates dependent fields synchronously. The host's
+            // reconciliation must not report a second write for the same total.
             precondition(result.widgetStringValue == total)
+            precondition(rule.update(fields, previous: &previous).isEmpty)
+            precondition(previous["QuantityA"] == amount && previous["QuantityB"] == "7.25")
             first.widgetStringValue = "3.456"
             _ = rule.update(fields, previous: &previous)
             precondition(first.widgetStringValue == amount && result.widgetStringValue == total)

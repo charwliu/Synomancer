@@ -2296,6 +2296,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     }
 
     func configureReadingLayout(_ mode: PDFDisplayMode) {
+        alignsPagesAtSpine = true
         spreadHeight = nil
         finishNativeTurn()
         #if os(macOS)
