@@ -81,7 +81,7 @@
     "painting/reftests/paint-context-002.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "painting/reftests/paint-context-003.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "painting/reftests/paint-context-004.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
-    "painting/reftests/paint-context-006.svg": {"status": "match", "absolute": 171, "outliers": 2, "different": 12, "alpha": 162, "peak": 88},
+    "painting/reftests/paint-context-006.svg": {"status": "match", "absolute": 162, "outliers": 2, "different": 3, "alpha": 162, "peak": 88},
     "painting/reftests/paint-context-007.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "painting/reftests/paint-context-008.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "painting/reftests/paint-fill-a98-rgb.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},

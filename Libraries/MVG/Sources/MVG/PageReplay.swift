@@ -317,7 +317,12 @@ final class PageReplay {
         switch brush {
         case .solid(let color):
             paint = .solid(color.faded(opacity))
-            if stroke == nil {
+            // A quarter turn preserves the pen. Rotate the glyph in Double
+            // before narrowing its outline, just as for a glyph-local rotation.
+            // Keep scaled or sheared strokes in their original pen space.
+            let quarterTurn = glyphOutline && abs(matrix.a) <= Double.ulpOfOne &&
+                abs(matrix.d) <= Double.ulpOfOne && abs(matrix.b) == 1 && matrix.c == -matrix.b
+            if stroke == nil || quarterTurn {
                 // Apply the crop in the shader after subdivision. Narrow the
                 // same device point to Float for both the page and its crops.
                 placement = gridPlacement

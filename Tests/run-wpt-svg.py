@@ -706,6 +706,53 @@ def verify_ahem(name, image):
         raise ValueError("Unexpected Ahem RGBA: " + name)
 
 
+def verify_auto_overlap(test, reference):
+    # At scale 0.6 the auto start square begins at (220.8, 148.8).
+    # Its 15-unit side spans 14.4px. Only the reference paints it
+    # again inside a 10-unit (9.6px) clip. Integrate both edge areas.
+    def area(side):
+        widths = np.clip(np.minimum(np.arange(1, 12), .8 + side) -
+                         np.maximum(np.arange(11), .8), 0, 1)
+        return np.outer(widths, widths)
+
+    base, extra = area(14.4), area(9.6)
+    for image, coverage in ((test, base), (reference, extra + base * (1 - extra))):
+        expected = np.rint(coverage[:, :, None] * [128, 0, 128, 255]).astype(np.uint8)
+        if not np.array_equal(image[148:159, 220:231], expected):
+            raise ValueError("Unexpected auto marker overlap")
+
+
+def add_context_control(run):
+    # Unroll the two markers in device coordinates. A quarter turn maps
+    # (30, 200) to (290, 105) and rotates the letter from -45 to +45.
+    # Use the host's absolute ramp and a stroke-only glyph, without a clip.
+    source = run / "context-control.svg"
+    source.write_text("""<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600">
+      <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="150" x2="690">
+        <stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+      </linearGradient></defs>
+      <rect x="90" y="75" width="400" height="100" fill="url(#g)"/>
+      <rect x="150" y="125" width="540" height="400" fill="url(#g)"/>
+      <text x="290" y="105" font-size="96" rotate="45" fill="none" stroke="black">A</text>
+    </svg>""")
+    manifest = run / "jobs.json"
+    jobs = json.loads(manifest.read_text())
+    target = run / f"{len(jobs)}.rgba"
+    jobs.append(dict(source=source.as_uri(), width=800, height=600,
+                     textFont=checked_text_font("Arial.ttf")))
+    manifest.write_text(json.dumps(jobs, indent=2))
+    return target
+
+
+def verify_context_clip(test, reference, control):
+    # The marker starts at y=75. Its host and nested content have no
+    # other ink above that line. Check both full pages, including Alpha.
+    if not np.array_equal(reference, control) or not control[74, :, 3].any():
+        raise ValueError("Unexpected unclipped letter or host gradient")
+    if test[:75].any() or not np.array_equal(test[75:], control[75:]):
+        raise ValueError("Unexpected marker viewport or rotated glyph stroke")
+
+
 def compare(pairs, jobs, ahem_cases=()):
     results = {}
     for name, ref in pairs.items():
@@ -721,14 +768,7 @@ def compare(pairs, jobs, ahem_cases=()):
             results[name] = dict(status="error", errors=errors)
             continue
         if name == "painting/marker-005.svg":
-            # Only the reference overpaints the auto start square. Its
-            # coincident 20% edge gives 1 - 0.8**2 coverage.
-            if [int(im[148, 224, 3]) for im in images] != [51, 92]:
-                raise ValueError("Unexpected auto marker overlap")
-        if name == "painting/reftests/paint-context-006.svg":
-            # The reference's separate A extends above the marker viewport.
-            if images[0][:75, :, 3].any() or not images[1][74, :, 3].any():
-                raise ValueError("Unexpected marker text clipping")
+            verify_auto_overlap(*images)
         if name in FONT_TESTS:
             for image in images:
                 verify_text_geometry(name, image)
@@ -768,7 +808,7 @@ def diagnosis(name):
     if name == "painting/marker-005.svg":
         return "reference-auto-marker-overpaint"
     if name == "painting/reftests/paint-context-006.svg":
-        return "marker-glyph-clip-and-rounding"
+        return "reference-unclipped-marker-glyph"
     if name in ("painting/marker-007.svg", "painting/marker-008.svg"):
         return "marker-rounding"
     for prefix, group in (
@@ -850,11 +890,17 @@ def main():
         raise SystemExit("WPT inputs, references or viewports changed")
     if args.inventory:
         return
+    control = add_context_control(run)
     render(run, args.ipad, args.skip_build, args.package)
     ahem_cases = {name for name in pairs if uses_ahem(ET.parse(folder / name).getroot())}
     if len(ahem_cases) != 21:
         raise SystemExit("Pinned Ahem inventory changed")
     results = compare(pairs, jobs, ahem_cases)
+    name = "painting/reftests/paint-context-006.svg"
+    def rgba(path):
+        return np.fromfile(path, np.uint8).reshape(600, 800, 4)
+    verify_context_clip(rgba(jobs[name][0].with_suffix(".rgba")),
+                        rgba(jobs[pairs[name]][0].with_suffix(".rgba")), rgba(control))
     # Emit a candidate in the run directory only. Never rewrite the checked-in baseline.
     write_report(run / "results.json", header, results)
     check(run, baseline["cases"], results)

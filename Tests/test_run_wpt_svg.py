@@ -1,5 +1,6 @@
 """Offline tests for selection and the Metal baseline gate."""
 import base64
+import hashlib
 import json
 from pathlib import Path
 import runpy
@@ -367,11 +368,48 @@ class WPTTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(name, image)
 
+    def test_marker_overlap_and_rotated_stroke(self):
+        check = self.runner["verify_auto_overlap"]
+        test = np.zeros((160, 232, 4), np.uint8)
+        area = test[148:159, 220:231]
+        area[:] = (128, 0, 128, 255)
+        area[0] = area[:, 0] = (26, 0, 26, 51)
+        area[0, 0] = (5, 0, 5, 10)
+        ref = test.copy()
+        area = ref[148:159, 220:231]
+        area[0, 1:10] = area[1:10, 0] = (46, 0, 46, 92)
+        area[0, 0] = (10, 0, 10, 20)
+        area[0, 10] = area[10, 0] = (34, 0, 34, 67)
+        check(test, ref)
+        with self.assertRaises(ValueError):
+            check(ref, ref)
+        with self.assertRaises(ValueError):
+            check(test, test)
+
+        check = self.runner["verify_context_clip"]
+        ref = np.zeros((90, 360, 4), np.uint8)
+        ref[74, 355:358, 3] = (1, 73, 88)
+        ref[81, 343] = (67, 0, 37, 255)
+        test = ref.copy()
+        test[:75] = 0
+        check(test, ref, ref)
+        with self.assertRaises(ValueError):
+            check(ref, ref, ref)
+        test[81, 343, 0] -= 1
+        with self.assertRaises(ValueError):
+            check(test, ref, ref)
+
     def test_baseline_consistency(self):
-        report = json.loads(self.runner["BASELINE"].read_text())
+        frozen = self.runner["BASELINE"].read_bytes()
+        self.assertEqual(hashlib.sha256(frozen).hexdigest(),
+                         "073ce0885780158061b6a8bee3e027b810b80915af524c68da0e97ca227d85ae")
+        report = json.loads(frozen)
         self.assertEqual(report["revision"], self.runner["REVISION"])
         self.assertEqual(report["digest"], self.runner["DIGEST"])
         self.assertEqual(len(report["cases"]), 293)
+        self.assertEqual({r["status"] for r in report["cases"].values()}, {"match"})
+        self.assertEqual({k: r["different"] for k, r in report["cases"].items() if r["different"]},
+                         {"painting/marker-005.svg": 21, "painting/reftests/paint-context-006.svg": 3})
         for name, row in report["cases"].items():
             if row.get("different") != 0:
                 self.assertNotEqual(self.runner["diagnosis"](name), "unclassified", name)
