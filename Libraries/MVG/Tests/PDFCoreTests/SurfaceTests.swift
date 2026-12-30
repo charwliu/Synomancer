@@ -290,6 +290,47 @@ final class SurfaceTests: XCTestCase {
         }
     }
 
+    @MainActor func testFittedRefillInBothDirections() async throws {
+        let doc = try PDFMetalDocument(data: fixture(content))
+        let size = CGSize(width: 768, height: 160)
+        let bounds = CGRect(x: 0, y: 0, width: 768, height: 640)
+        func page(_ y: CGFloat) -> ScreenPage {
+            ScreenPage(number: 1, box: .mediaBox, rotation: 0, frame: bounds.offsetBy(dx: 0, dy: -y),
+                       visible: CGRect(origin: CGPoint(x: 0, y: y), size: size))
+        }
+        XCTAssertNil(PDFMetalDocument.fittedStrip(bounds.insetBy(dx: 0, dy: 1), in: bounds))
+        XCTAssertNil(PDFMetalDocument.fittedStrip(bounds, in: CGRect(x: 0, y: 0, width: 768, height: 3000)))
+        let full = ScreenPage(number: 1, box: .mediaBox, rotation: 0, frame: bounds, visible: bounds)
+        let reference = try await ScreenFrame.render([full], size: bounds.size, document: doc, previous: nil)
+        let expected = try await pixels(reference)
+        for start: CGFloat in [0, 480] {
+            let step: CGFloat = start == 0 ? 1 : -1
+            let initial = try await ScreenFrame.render([page(start)], size: size, document: doc, previous: nil)
+            let next = page(start + step * 64)
+            XCTAssertNil(initial.refill(from: [page(start)], to: [page(start + step)]))
+            XCTAssertNil(initial.refill(from: [next], to: [page(start + step * 60)]))
+            let request = try XCTUnwrap(initial.refill(from: [page(start)], to: [next]))
+            let old = try XCTUnwrap(initial.windows[1])
+            let window = try await doc.screenViewport(page: 1, box: .mediaBox, rotation: 0, pixels: bounds.size,
+                visible: request.visible, previous: old, mode: .screen, finishFitted: true)
+            XCTAssertEqual(window.tiles.count, 2)
+            XCTAssertTrue(window.tiles.first?.texture === old.tiles.first?.texture)
+            XCTAssertEqual(window.tiles.last?.region.height, 224)
+            XCTAssertTrue(window.tiles.reduce(0) { $0 + $1.texture.allocatedSize } <= ScreenFrame.neighborAllocationLimit)
+            let result = ScreenFrame(size: size, pages: [request], windows: [1: window])
+            let hit = try XCTUnwrap(initial.addingNeighbor(result, for: [next]))
+            XCTAssertNil(hit.refill(from: [next], to: [page(start + step * 80)]))
+            let image = try await pixels(hit.preview([full], size: bounds.size))
+            XCTAssertEqual(image.count, expected.count)
+            for i in image.indices {
+                let x = i % 768, y = i / 768
+                let ink = (64..<704).contains(x) && (240..<560).contains(y)
+                let color: UInt32 = ink ? (x < 384 ? 0xffff0000 : 0xff0000ff) : 0xffffffff
+                guard image[i] == color, image[i] == expected[i] else { return XCTFail("Refill pixel at \(x), \(y)") }
+            }
+        }
+    }
+
     func testOnlyMatchingFinalCanFollowZoomPreview() {
         for finalFirst in [true, false] {
             var queue = ScreenSubmissions()

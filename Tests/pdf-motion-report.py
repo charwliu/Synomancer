@@ -99,12 +99,41 @@ def trace_summary(path, name, events, verify=False):
     return hits
 
 
-def report(path, prefix, expected_hits=None):
+def refill_summary(path, name, events, verify):
+    starts, costs, ready, hits = {}, {}, {}, []
+    for _, event, page, value in events("MOTION"):
+        t = float(value)
+        if event == "refill":
+            starts[page] = t
+            costs.pop(page, None)
+            ready.pop(page, None)
+        elif event == "refillBytes":
+            if verify and (page not in starts or not 0 < t <= 9 * 2**20):
+                raise ValueError(f"{path}: invalid fitted texture cost {t} on page {page}")
+            costs[page] = int(t)
+        elif event == "refilled":
+            if verify and (page not in costs or page not in starts or t < starts[page]):
+                raise ValueError(f"{path}: invalid refill completion on page {page}")
+            ready[page] = t
+        elif event == "refillHit":
+            if page not in ready or page not in starts or page not in costs or t < ready[page]:
+                if verify:
+                    raise ValueError(f"{path}: unmatched refill on page {page}")
+                continue
+            end = ready.pop(page)
+            print(path.name, name, f"refill_page={page}", f"fitted_bytes={costs[page]}",
+                  f"refill_ms={(end-starts.pop(page))*1000:.3f}",
+                  f"ready_to_use_ms={(t-end)*1000:.3f}", file=sys.stderr)
+            hits.append(int(page))
+    return hits
+
+
+def report(path, prefix, expected_hits=None, expected_refills=None):
     log = path.read_text()
     phases = log.split("BEGIN ")[1:]
     if len(phases) != 3 or "\nPASS " not in log:
         raise ValueError(f"{path}: incomplete run")
-    hits = []
+    hits, refills = [], []
     for phase in phases:
         timed, separator, jump = phase.partition("\nREPOSITION")
         if separator:
@@ -127,6 +156,7 @@ def report(path, prefix, expected_hits=None):
                 raise ValueError(f"{path}: duplicate {tag} callback in {name}")
             return result
 
+        refills.extend(refill_summary(path, name, events, verify=expected_refills is not None))
         hits.extend(trace_summary(path, name, events, verify=expected_hits is not None))
         ticks = events("TICK")
         start = float(ticks[0][4])
@@ -141,6 +171,14 @@ def report(path, prefix, expected_hits=None):
         shown = {i: float(row[2]) for i, row in displays.items() if float(row[2]) > 0}
         times = sorted(t for t in shown.values() if start <= t <= stop)
         gaps = sorted((b - a) * 1000 for a, b in zip(times, times[1:]))
+        if name == "scroll" and gaps:
+            # Count intervals by the start of the gap so a stall that crosses
+            # the cutoff is still attributed to the initial scroll.
+            early = [(b - a, a - start) for a, b in zip(times, times[1:]) if a - start < 0.150]
+            if early:
+                duration, offset = max(early)
+                print(path.name, name, f"first150_max_ms={duration*1000:.2f}",
+                      f"gap_start_ms={offset*1000:.2f}", file=sys.stderr)
         p95 = gaps[math.ceil(0.95 * len(gaps)) - 1] if gaps else math.nan
         period = statistics.median(float(row[3]) for row in ticks)
         missed = sum(max(0, round(gap / (1000 * period)) - 1) for gap in gaps)
@@ -171,6 +209,8 @@ def report(path, prefix, expected_hits=None):
               f"skipped={len(frames)-len(shown)}", f"partial={partial}",
               f"empty={empty}", f"no_ink={white}", f"peak_MiB={int(end[5])/2**20:.2f}")
 
+    if expected_refills is not None and refills != expected_refills:
+        raise ValueError(f"{path}: expected refill hits {expected_refills}, got {refills}")
     if expected_hits is not None and hits != expected_hits:
         raise ValueError(f"{path}: expected prefetch hits {expected_hits}, got {hits}")
 
@@ -181,7 +221,9 @@ if __name__ == "__main__":
     parser.add_argument("--reference", help="Prefix of pdftoppm -gray -scale-to 1200 outputs (NNN pages)")
     parser.add_argument("--expect-prefetch", type=lambda s: [int(x) for x in s.split(",")],
                         help="Ordered page numbers in a motionTrace run, e.g. 26,27,28,29")
+    parser.add_argument("--expect-refill", type=lambda s: [int(x) for x in s.split(",")],
+                        help="Ordered current-page refill hits in a motionTrace run, e.g. 25")
     parser.add_argument("logs", type=Path, nargs="+")
     args = parser.parse_args()
     for path in args.logs:
-        report(path, args.reference, args.expect_prefetch)
+        report(path, args.reference, args.expect_prefetch, args.expect_refill)

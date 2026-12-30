@@ -95,6 +95,16 @@ extension PDFMetalDocument {
                                  visible: visible, previous: previous, mode: .screen)
     }
 
+    // Finish a fitted page from one edge only. Both tiles share an integral
+    // boundary, so translucent pixels at the seam are composited exactly once.
+    package nonisolated static func fittedStrip(_ old: CGRect, in bounds: CGRect) -> CGRect? {
+        guard !old.isEmpty, bounds.contains(old), old.width == bounds.width,
+              old.height < bounds.height, bounds.width * bounds.height <= 2_097_152,
+              old.minY == 0 || old.maxY == bounds.maxY else { return nil }
+        return CGRect(x: 0, y: old.minY == 0 ? old.maxY : 0,
+                      width: bounds.width, height: bounds.height - old.height)
+    }
+
     private nonisolated static func panStrip(_ old: CGRect, visible: CGRect, limit: CGRect) -> CGRect? {
         guard old.intersects(visible), !old.contains(visible) else { return nil }
         let needed = old.union(visible)
@@ -113,7 +123,7 @@ extension PDFMetalDocument {
 
     package func screenViewport(page: Int, box: CGPDFBox, rotation: Int32, pixels: CGSize,
                                 visible: CGRect, previous: Viewport?, mode: AnnotationMode,
-                                tileLimit: Int? = nil, extendTrimmed: Bool = true,
+                                tileLimit: Int? = nil, extendTrimmed: Bool = true, finishFitted: Bool = false,
                                 prepared: (@Sendable () -> Void)? = nil) async throws -> Viewport {
         try Task.checkCancellation()
         let bounds = CGRect(origin: .zero, size: pixels)
@@ -132,8 +142,10 @@ extension PDFMetalDocument {
             if previous.coverage.contains(grid ? area : visible) { return previous }
             // Extend a tight zoom window once. Keep a single non-overlapping
             // strip; a diagonal move or another miss returns to normal coverage.
-            if extendTrimmed, previous.trimmed, !grid, area.contains(previous.coverage),
-               let strip = Self.panStrip(previous.coverage, visible: visible, limit: area) {
+            let finish = finishFitted && visible == bounds && previous.tiles.count == 1
+            let extend = extendTrimmed && previous.trimmed && !grid && area.contains(previous.coverage)
+            if let strip = finish ? Self.fittedStrip(previous.coverage, in: bounds)
+                : (extend ? Self.panStrip(previous.coverage, visible: visible, limit: area) : nil) {
                 let work = try await preparePage(page: page, box: box, rotation: rotation,
                                                  pixels: pixels, region: strip, annotations: mode,
                                                  displayZoom: nil, coverage: strip)

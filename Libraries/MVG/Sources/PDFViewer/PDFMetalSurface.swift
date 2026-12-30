@@ -145,6 +145,25 @@ struct ScreenFrame: Sendable {
         return bounds
     }
 
+    // Start while there is still overscan for live scrolling. Ignore tiny
+    // movements near the initial position and motion away from the missing edge.
+    func refill(from old: [ScreenPage], to next: [ScreenPage]) -> ScreenPage? {
+        guard next.count == 1, let page = next.first, page.revision == nil,
+              page.visible.width == page.frame.width,
+              let prior = old.first(where: { $0.number == page.number }),
+              prior.frame.minX == page.frame.minX, prior.frame.size == page.frame.size,
+              let window = windows[page.number], window.pageSize == page.frame.size,
+              window.tiles.count == 1, window.coverage.contains(page.visible) else { return nil }
+        let bounds = CGRect(origin: .zero, size: page.frame.size)
+        guard let strip = PDFMetalDocument.fittedStrip(window.coverage, in: bounds) else { return nil }
+        let down = strip.minY > 0
+        let remaining = down ? strip.minY - page.visible.maxY : page.visible.minY - strip.maxY
+        guard remaining <= 208, down ? prior.frame.minY > page.frame.minY : prior.frame.minY < page.frame.minY
+        else { return nil }
+        return ScreenPage(number: page.number, box: page.box, rotation: page.rotation,
+                          frame: page.frame, visible: bounds, mode: page.mode)
+    }
+
     // Only speculate inside the last half viewport of a fitted column.
     static func neighbor(from old: [ScreenPage], to next: [ScreenPage]) -> Int? {
         guard next.count == 1, let page = next.first, page.revision == nil,
@@ -172,7 +191,7 @@ struct ScreenFrame: Sendable {
               window.coverage.contains(page.visible) else { return nil }
         var combined = windows
         combined[page.number] = window
-        let result = Self(size: size, pages: pages + [page], windows: combined).preview(next, size: size)
+        let result = Self(size: size, pages: pages.filter { $0.number != page.number } + [page], windows: combined).preview(next, size: size)
         return result.coversViewport(next) ? result : nil
     }
 
@@ -495,7 +514,7 @@ final class PDFMetalSurface: MTKView {
     private var compositor: ScreenCompositor?
     private var source: CGPDFDocument?
     private var neighborWork: Task<Void, Never>?
-    private var neighborFrame: ScreenFrame?
+    private var neighborFrame: (frame: ScreenFrame, isRefill: Bool)?
     private var neighborNumber: Int?
 
     private func dropNeighbor() {
@@ -505,7 +524,8 @@ final class PDFMetalSurface: MTKView {
         neighborNumber = nil
     }
 
-    private func prepareNeighbor(_ number: Int, size: CGSize, lookup: (Int) -> ScreenPage?) {
+    private func prepareNeighbor(_ number: Int, size: CGSize, previous: ScreenFrame.Window? = nil,
+                                 lookup: (Int) -> ScreenPage?) {
         guard number > 0, number != neighborNumber, let setup else { return }
         dropNeighbor()
         guard let page = lookup(number), page.revision == nil,
@@ -515,18 +535,19 @@ final class PDFMetalSurface: MTKView {
         // Deferred viewport replay has no page lookup. Leave the slot free
         // so the next live scroll sample can start the same request.
         neighborNumber = number
-        motionProbe?("prefetch", number, CACurrentMediaTime())
+        motionProbe?(previous == nil ? "prefetch" : "refill", number, CACurrentMediaTime())
         neighborWork = Task { [weak self] in
             guard let (doc, _) = try? await setup.value, !Task.isCancelled,
                   let window = try? await doc.screenViewport(page: number, box: page.box,
                       rotation: page.rotation, pixels: page.frame.size, visible: page.visible,
-                      previous: nil, mode: page.mode), !Task.isCancelled,
+                      previous: previous, mode: page.mode, finishFitted: previous != nil), !Task.isCancelled,
                   let self, self.neighborNumber == number else { return }
             let cost = window.tiles.reduce(0) { $0 + $1.texture.allocatedSize }
-            self.motionProbe?("bytes", number, Double(cost))
+            self.motionProbe?(previous == nil ? "bytes" : "refillBytes", number, Double(cost))
             guard cost <= ScreenFrame.neighborAllocationLimit else { return }
-            self.neighborFrame = ScreenFrame(size: size, pages: [page], windows: [number: window])
-            self.motionProbe?("prefetched", number, CACurrentMediaTime())
+            let frame = ScreenFrame(size: size, pages: [page], windows: [number: window])
+            self.neighborFrame = (frame, previous != nil)
+            self.motionProbe?(previous == nil ? "prefetched" : "refilled", number, CACurrentMediaTime())
         }
     }
 
@@ -590,7 +611,7 @@ final class PDFMetalSurface: MTKView {
     }
 
     func update(document: CGPDFDocument, base: PDFPage.ScreenRevision, pages: [ScreenPage], size: CGSize,
-                lookup: (Int) -> ScreenPage? = { _ in nil }) {
+                continuousColumn: Bool = false, lookup: (Int) -> ScreenPage? = { _ in nil }) {
         if source !== document { reset(); source = document }
         deferredViewport = nil
         guard pages != requested || drawableSize != size else { return }
@@ -600,10 +621,12 @@ final class PDFMetalSurface: MTKView {
         }
         let neighbor = vertical ? ScreenFrame.neighbor(from: requested, to: pages) : nil
         var preview = cached?.preview(pages, size: size)
-        if let number = neighborNumber, number != neighbor {
-            if vertical, let neighborFrame, let hit = cached?.addingNeighbor(neighborFrame, for: pages) {
+        let refill = continuousColumn && vertical ? preview?.refill(from: requested, to: pages) : nil
+        if let number = neighborNumber, number != (refill?.number ?? neighbor) || (refill != nil && neighborFrame != nil) {
+            if vertical, let neighborFrame, let hit = cached?.addingNeighbor(neighborFrame.frame, for: pages) {
                 preview = hit
-                motionProbe?("hit", number, CACurrentMediaTime())
+                // The old margin may already be exhausted by the time this result is used.
+                motionProbe?(neighborFrame.isRefill ? "refillHit" : "hit", number, CACurrentMediaTime())
             }
             dropNeighbor()
         }
@@ -645,13 +668,17 @@ final class PDFMetalSurface: MTKView {
         // available at the requested resolution. Present this frame once.
         if extendZoomWindow, var frame = pending,
            (spread && frame.coversSpread(pages)) || (pan && frame.coversViewport(pages)) {
-            if let neighbor, let current = pages.first, let window = frame.windows[current.number],
-               window.coverage.contains(CGRect(origin: .zero, size: current.frame.size)) {
+            if let current = pages.first, let window = frame.windows[current.number],
+               (neighbor != nil || refill != nil) {
                 // Drop the trailing page before allocating another page.
                 if frame.windows.count > 1 {
                     frame = ScreenFrame(size: size, pages: pages, windows: [current.number: window])
                 }
-                prepareNeighbor(neighbor, size: size, lookup: lookup)
+                if window.coverage.contains(CGRect(origin: .zero, size: current.frame.size)) {
+                    if let neighbor { prepareNeighbor(neighbor, size: size, lookup: lookup) }
+                } else if let refill {
+                    prepareNeighbor(current.number, size: size, previous: window) { _ in refill }
+                }
             }
             frame.isPreview = false
             cached = frame
