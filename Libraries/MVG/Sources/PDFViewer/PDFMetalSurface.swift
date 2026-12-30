@@ -17,6 +17,13 @@ struct ScreenFrame: Sendable {
     let windows: [Int: Window]
     var isPreview = false
 
+    var isZoomPreview: Bool {
+        isPreview && pages.contains { page in
+            guard let window = windows[page.number] else { return false }
+            return window.pageSize != page.frame.size
+        }
+    }
+
     /// Keep only the intersection between the old raster and the new view.
     /// In particular, never reuse another page's texture as a zoom preview.
     func preview(_ pages: [ScreenPage], size: CGSize) -> Self {
@@ -229,6 +236,34 @@ final class ScreenCompositor: Sendable {
     }
 }
 
+// The compositor uses one ordered Metal queue. Allow one final drawable
+// behind its own zoom preview, never behind another request or final frame.
+struct ScreenSubmissions {
+    private var count = 0
+    private var zoomGeneration: Int?
+    private(set) var submitted = 0
+    var busy: Bool { count != 0 }
+
+    func allows(generation: Int, preview: Bool) -> Bool {
+        !busy || (!preview && zoomGeneration == generation)
+    }
+
+    mutating func begin(zoomPreview: Int?) -> Int {
+        count += 1
+        submitted += 1
+        zoomGeneration = zoomPreview
+        return submitted
+    }
+
+    // A delayed zero-time preview callback must not requeue stale pixels.
+    mutating func finish(_ id: Int) -> Bool {
+        count -= 1
+        guard id == submitted else { return false }
+        zoomGeneration = nil
+        return true
+    }
+}
+
 /// One persistent transparent, viewport-sized layer between paper and selection.
 @MainActor
 final class PDFMetalSurface: MTKView {
@@ -271,13 +306,13 @@ final class PDFMetalSurface: MTKView {
     private var pending: ScreenFrame?
     private var generation = 0
     private var retries = 0
-    private var submitting = false
+    private var submissions = ScreenSubmissions()
     private var requested = [ScreenPage]()
     private(set) var active = Set<Int>()
     var changed: (() -> Void)?
     private(set) var presented = 0
     private(set) var lastPresentationTime = 0.0
-    private(set) var submitted = 0
+    var submitted: Int { submissions.submitted }
 
     #if os(macOS)
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -332,7 +367,7 @@ final class PDFMetalSurface: MTKView {
         #endif
         // Hiding a live Metal layer between pages can discard the next
         // drawable even after the GPU finishes the composition.
-        let attached = visible && !isHidden && !submitting && refreshLink == nil && presented > 0
+        let attached = visible && !isHidden && !submissions.busy && refreshLink == nil && presented > 0
         let spread = attached && pages.count > 1 && cached?.size == size
         let replace = attached && cached?.canReplaceInPlace(with: pages, size: size) == true
         generation &+= 1
@@ -343,6 +378,7 @@ final class PDFMetalSurface: MTKView {
         refreshLink?.invalidate()
         refreshLink = nil
         pending = cached?.preview(pages, size: size)
+        let zoom = attached && pending?.isZoomPreview == true
         active = Set(pages.map(\.number))
         // Across disjoint spreads, submit a transparent preview instead of
         // detaching the layer. The paper below stays visible, and no old
@@ -380,7 +416,8 @@ final class PDFMetalSurface: MTKView {
                 if self.active.isEmpty {
                     self.pending = nil
                     self.isHidden = true
-                } else if replace || spread, !self.submitting, self.refreshLink == nil, self.window != nil {
+                } else if replace || spread || zoom, self.submissions.allows(generation: token, preview: false),
+                          self.refreshLink == nil, self.window != nil {
                     // Called after asynchronous preparation, outside layout and
                     // draw callbacks. MTKView.draw() manages drawable lifetime.
                     self.draw()
@@ -423,7 +460,8 @@ final class PDFMetalSurface: MTKView {
     }
 
     override func draw(_ rect: CGRect) {
-        guard !submitting, refreshLink == nil, let frame = pending, let compositor, window != nil else { return }
+        guard refreshLink == nil, let frame = pending, let compositor, window != nil,
+              submissions.allows(generation: generation, preview: frame.isPreview) else { return }
         let drawTime = observe == nil ? 0 : CACurrentMediaTime()
         guard let drawable = currentDrawable else {
             guard retries < 8 else { fallback(); return }
@@ -435,11 +473,12 @@ final class PDFMetalSurface: MTKView {
             fallback()
             return
         }
-        submitting = true
-        submitted += 1
         let token = generation
         pending = nil
-        let id = submitted
+        // Leave room for the displayed drawable. A two-buffer layer may
+        // otherwise block the main thread in currentDrawable.
+        let zoom = frame.isZoomPreview && drawable.layer.maximumDrawableCount >= 3
+        let id = submissions.begin(zoomPreview: zoom ? token : nil)
         let observer = observe
         if let observer {
             let request = requestedAt, ready = readyAt, commit = CACurrentMediaTime()
@@ -454,7 +493,10 @@ final class PDFMetalSurface: MTKView {
             Task { @MainActor in
                 guard let self else { return }
                 observer?(.display(id: id, presented: time, callback: callback, main: CACurrentMediaTime()))
-                self.submitting = false
+                guard self.submissions.finish(id) else {
+                    if !self.submissions.busy, self.pending != nil { self.requestDisplay() }
+                    return
+                }
                 if self.generation == token, time > 0, !frame.isPreview {
                     self.lastPresentationTime = time
                     self.presented += 1

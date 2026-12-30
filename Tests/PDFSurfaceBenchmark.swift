@@ -263,6 +263,7 @@ func prepare() throws -> Data {
         print("MVG_BITMAP", view.draws - old)
         guard view.metalSurface!.isHidden else { exit(7) }
     }
+    print("POOL", (view.metalSurface?.layer as? CAMetalLayer)?.maximumDrawableCount ?? 0)
     print("PASS", footprint())
 }
 #if os(macOS)

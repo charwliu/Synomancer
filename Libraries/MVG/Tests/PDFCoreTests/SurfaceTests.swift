@@ -103,13 +103,18 @@ final class SurfaceTests: XCTestCase {
         let pages = [page(1, -39, -5, 96, 80), page(2, 61, 3, 96, 80)]
         let frame = try await ScreenFrame.render(pages, size: size, document: document, previous: nil)
         let preview = frame.preview([page(1, 3, 4, 48, 40), page(2, 60, -9, 144, 120)], size: size)
-        for candidate in [frame, preview] {
+        XCTAssertTrue(preview.isZoomPreview)
+        XCTAssertTrue(!frame.preview(pages, size: size).isZoomPreview)
+        let final = try await ScreenFrame.render(preview.pages, size: size, document: document, previous: frame)
+        XCTAssertTrue(!final.isZoomPreview)
+        XCTAssertEqual(final.windows.count, 2)
+        for candidate in [frame, preview, final] {
             let actual = try await pixels(candidate)
             let reference = try await pixels(candidate, preferCompute: false)
             for i in actual.indices {
                 let x = i % 113, y = i / 113
                 var expected: UInt32 = 0
-                if candidate.isPreview {
+                if candidate.pages == preview.pages {
                     if x >= 60 { expected = 0xff00ff00 }
                     if (3..<51).contains(x), (4..<44).contains(y) { expected = 0xffffffff }
                     if (7..<47).contains(x), (19..<39).contains(y) { expected = x < 27 ? 0xffff0000 : 0xff0000ff }
@@ -149,6 +154,26 @@ final class SurfaceTests: XCTestCase {
                 let expected: UInt32 = x < 96 ? left : (x >= 104 ? right : 0)
                 guard actual[i] == expected else { return XCTFail("Incorrect spread pixel at \(i)") }
             }
+        }
+    }
+
+    func testOnlyMatchingFinalCanFollowZoomPreview() {
+        for finalFirst in [true, false] {
+            var queue = ScreenSubmissions()
+            let preview = queue.begin(zoomPreview: 7)
+            XCTAssertFalse(queue.allows(generation: 8, preview: false))
+            XCTAssertFalse(queue.allows(generation: 7, preview: true))
+            XCTAssertTrue(queue.allows(generation: 7, preview: false))
+            let final = queue.begin(zoomPreview: nil)
+            XCTAssertFalse(queue.allows(generation: 7, preview: false))
+            XCTAssertEqual(queue.finish(finalFirst ? final : preview), finalFirst)
+            XCTAssertTrue(queue.busy)
+            XCTAssertFalse(queue.allows(generation: 8, preview: true))
+            XCTAssertEqual(queue.finish(finalFirst ? preview : final), !finalFirst)
+            XCTAssertFalse(queue.busy)
+            let ordinary = queue.begin(zoomPreview: nil)
+            XCTAssertFalse(queue.allows(generation: 8, preview: false))
+            XCTAssertTrue(queue.finish(ordinary))
         }
     }
 
