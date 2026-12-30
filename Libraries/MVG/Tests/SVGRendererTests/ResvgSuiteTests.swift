@@ -2288,6 +2288,55 @@ extension ResvgSuiteTests {
         }
     }
 
+    private func checkMorphologySpiral(_ pixels: [UInt8]) {
+        // The leftmost column in both dilation windows is x=47 in the
+        // source group. Only their bottom row (y=9) touches the blue stroke.
+        // Invert x on the outer parallel of the yellow cubic, integrating
+        // the uncovered fraction rather than flattening the stroke.
+        typealias Point = SIMD2<Double>
+        let a = Point(39.942, 36.68), b = Point(39.942, 18.402)
+        let c = Point(54.526, 3.585), d = Point(72.518, 3.585)
+        let radius = 7.1711 / 2
+        func outer(_ t: Double) -> Point {
+            let u = 1 - t
+            let left = a * (u * u * u) + b * (3 * u * u * t)
+            let right = c * (3 * u * t * t) + d * (t * t * t)
+            let v = (b - a) * (u * u) + (c - b) * (2 * u * t) + (d - c) * (t * t)
+            return left + right + Point(v.y, -v.x) * (radius / hypot(v.x, v.y))
+        }
+        func uncovered(_ x: Int) -> Double {
+            var sum = 0.0
+            for i in 0..<512 {
+                let px = Double(x) + (Double(i) + 0.5) / 512
+                var lo = 0.0, hi = 1.0
+                for _ in 0..<36 {
+                    let t = (lo + hi) / 2
+                    if outer(t).x < px { lo = t } else { hi = t }
+                }
+                sum += min(1, max(0, outer(hi).y - 9))
+            }
+            return sum / 512
+        }
+        let blueCoverage = 10 - (13.539 - radius)
+        let inputs = (47...53).map { x -> Double in
+            let gap = uncovered(x)
+            let alpha = (1 - gap) + gap * blueCoverage
+            let blue = gap * blueCoverage / alpha
+            let linear = blue <= 0.04045 ? blue / 12.92 : pow((blue + 0.055) / 1.055, 2.4)
+            return linear * alpha
+        }
+        // A fully covered yellow sample supplies R, G and A. Only blue
+        // comes from the partially covered intersection.
+        for (x, y, r) in [(83, 167, 1), (340, 165, 3)] {
+            let blue = inputs.prefix(2 * r + 1).max()!
+            let encoded = blue <= 0.0031308 ? 12.92 * blue : 1.055 * pow(blue, 1 / 2.4) - 0.055
+            let expected = UInt8((255 * encoded).rounded())
+            XCTAssertEqual(expected, 38)
+            let k = (y * 480 + x) * 4
+            XCTAssertEqual(Array(pixels[k..<k+4]), [255, 255, expected, 255], "spiral \(x),\(y)")
+        }
+    }
+
     private func checkMorphologyStar(_ pixels: [UInt8]) {
         // Absolute vertices from morphologySource, before the use translation.
         // Construct both miter outlines by intersecting adjacent offset lines.
@@ -2371,6 +2420,7 @@ extension ResvgSuiteTests {
     private func checkW3CMorphology(_ pixels: [UInt8]) {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C morphology size") }
         checkMorphologyStar(pixels)
+        checkMorphologySpiral(pixels)
         // Across this horizontal strip only the top stroke of the white
         // rectangle contributes. Its premultiplied channels are monotone
         // from transparent to blue to white, so each extremum is an endpoint.
@@ -4182,6 +4232,7 @@ extension ResvgSuiteTests {
                 regions += [(11, 23, w - 11), (11, 119, w - 11)]
             }
             if name == "filters-morph-01-f.svg" {
+                regions += [(73, 153, 31), (327, 151, 31)]
                 for x in [135, 390] { regions += [(x, 59, 44), (x, 199, 44)] }
             }
             if name == "painting-render-01-b.svg" { regions += [(35, 61, 312), (35, 141, 312)] }

@@ -9710,6 +9710,32 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testMorphologyChangingRadiusStroke() async throws {
+        // Two adjacent cubics from the spiral, traversed in either direction.
+        // Only the first arc in the forward path intersects the rectangle here.
+        let paths = [
+            "M39.942 36.68 C39.942 18.402 54.526 3.585 72.518 3.585 C86.912 3.585 98.579 15.439 98.579 30.06",
+            "M98.579 30.06 C98.579 15.439 86.912 3.585 72.518 3.585 C54.526 3.585 39.942 18.402 39.942 36.68"
+        ]
+        for (index, path) in paths.enumerated() {
+            let drawing = try scene("""
+            <svg width="112" height="64">
+              <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="112" height="64">
+                <feMorphology operator="dilate" radius="1"/>
+              </filter>
+              <g stroke-width="7.1711" filter="url(#f)" fill="none">
+                <rect x="3.585" y="13.539" width="77.818" height="40" stroke="#6666ff"/>
+                <path d="\(path)" stroke="yellow"/>
+              </g>
+            </svg>
+            """)
+            let bytes = try await compare(drawing, label: "spiral direction \(index)",
+                replayRegions: [PixelRegion(x: 41, y: 5, width: 19, height: 23)])
+            let k = (8 * 112 + 48) * 4
+            XCTAssertEqual(Array(bytes[k..<k+4]), [255, 255, 38, 255])
+        }
+    }
+
     func testLinearMorphologyFractionalEdge() async throws {
         // The last red column covers 1/512 of a pixel. Dilation can take
         // red from this column and alpha from the adjacent opaque black.

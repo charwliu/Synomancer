@@ -99,6 +99,7 @@ struct PathTagData {
 struct NeighboringSegment {
     bool do_join;
     bool returns_to_start;
+    bool cubic;
     float2 tangent;
 };
 
@@ -1115,7 +1116,16 @@ NeighboringSegment read_neighboring_segment(uint ix, bool round_join,
     if (!is_stroke_cap_marker_1 && !(round_join && is_closed)) {
         tangent = cubic_start_tangent(pts.p0, pts.p1, pts.p2, pts.p3);
     }
-    return {do_join, pts.returns_to_start, tangent};
+    return {do_join, pts.returns_to_start, !is_stroke_cap_marker_1 &&
+            (tag.tag_byte & PATH_TAG_SEG_TYPE) == PATH_TAG_CUBICTO && any(pts.p1 != pts.p0), tangent};
+}
+
+// Adjacent quarter arcs with unequal radii have parallel but unequal
+// handles at the join. Reject degenerate handles and ordinary arc roundoff.
+static bool smooth_handle_change(float2 u, float2 v) {
+    float a = length(u), b = length(v);
+    return min(a, b) > TANGENT_THRESH && abs(a - b) > 0.01f * max(a, b) &&
+           dot(u, v) > 0.9999f * a * b;
 }
 
 /**
@@ -1247,13 +1257,24 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
                 // Only the inner offset at a sharp cubic junction
                 // needs the extra knots. Never look across subpath markers.
                 float2 cornerTurn = float2(0);
+                bool changingArc = false;
                 if (seg_type == PATH_TAG_CUBICTO) {
+                    // Test both ends so reversing the subpath preserves the
+                    // device-space tolerance. Use actual cubic handles here,
+                    // not the substitute tangents used for degenerate caps.
+                    float2 startHandle = pts.p1 - pts.p0, endHandle = pts.p3 - pts.p2;
+                    float span = length(startHandle) * length(endHandle);
+                    bool quarter = span > DERIV_THRESH_SQUARED &&
+                                   abs(dot(startHandle, endHandle)) <= 0.0001f * span;
+                    changingArc = quarter && neighbor.cubic && smooth_handle_change(endHandle, neighbor.tangent);
                     if (ix > 0u) {
                         PathTagData prior = compute_tag_monoid(ix - 1u, config, scene, tag_monoids);
                         if ((prior.tag_byte & PATH_TAG_SEG_TYPE) != 0u &&
                             (prior.tag_byte & PATH_TAG_SUBPATH_END) == 0u &&
                             prior.monoid.path_ix == path_ix) {
                             CubicPoints prev = read_path_segment(prior, true, scene, pathdata_base);
+                            if (quarter && (prior.tag_byte & PATH_TAG_SEG_TYPE) == PATH_TAG_CUBICTO &&
+                                smooth_handle_change(prev.p3 - prev.p2, startHandle)) changingArc = true;
                             float2 dir = cubic_end_tangent(prev.p0, prev.p1, prev.p2, prev.p3);
                             if (dot(dir, tan_start) <= 0.0f) cornerTurn.x = dir.x * tan_start.y - dir.y * tan_start.x;
                         }
@@ -1263,6 +1284,7 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
                     }
                 }
                 float strokeTol = (style_flags & STYLE_FLAGS_SMALL_CIRCLE) ? 1.0f / 512.0f : 0.03125f;
+                if (changingArc) strokeTol = 1.0f / 2048.0f;
                 flatten_euler(
                     pts, path_ix, transform, offset, pts.p0 + n_start, pts.p3 + n_prev, config, bump, lines, bbox, cornerTurn, strokeTol);
                 flatten_euler(
