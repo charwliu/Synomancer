@@ -1678,7 +1678,7 @@ actor ReaderLibrary {
                 book.pdfEncrypted = document.isEncrypted || document.isLocked
                 if !document.isLocked {
                     book.applyPublicationMetadata(.init(title: document.title, author: document.author,
-                                                        coverPreview: document.readerCover.flatMap(Self.pdfCover)))
+                                                        coverPreview: document.cover.flatMap(Self.pdfCover)))
                 }
             }
         }
@@ -1810,10 +1810,9 @@ actor ReaderLibrary {
             recordCompletedAnnotationImport(in: &book)
             return
         }
-        let annotations = try ReaderPDFAnnotationSource(source)
         let inkOnly = book.nativePDFDrawingAnnotationsAdopted == true
         for index in 0..<source.pageCount {
-            try annotations.forEachAnnotation(on: index + 1) { annotation, dictionary in
+            try source.forEachAnnotation(on: index + 1) { annotation, dictionary in
                 guard let mark = ReaderPDFAnnotations.importedMark(annotation, in: dictionary,
                                                                   index: index, scope: book.generation) else { return }
                 let hasGeometry = mark.callout != nil || mark.vertexShape != nil || mark.shapeStyle?.cloud != nil
@@ -2851,8 +2850,6 @@ actor ReaderLibrary {
                 guard try source.verifiesSnapshot(unindexed) else { throw AnnotationIssue.identity }
             }
             let unindexedPages = Set(unindexed.values)
-            let annotations = try ReaderPDFAnnotationSource(source)
-            let baseAnnotations = try base.map(ReaderPDFAnnotationSource.init)
             var initialMarks = [String: ReaderPDFMark]()
             if unindexedRevision, !unindexed.isEmpty {
                 // An older revision can contain file-only edits. Compare the live
@@ -2862,9 +2859,8 @@ actor ReaderLibrary {
                 catch { throw AnnotationIssue.originalAccess }
                 if Self.pdfIdentity(data).fingerprint == scope.bookID,
                    let original = PDFCatalogSource(url: url, data: data) {
-                    let originals = try ReaderPDFAnnotationSource(original)
                     for page in Set(imported.map(\.pageIndex)) where (0..<original.pageCount).contains(page) {
-                        try originals.forEachAnnotation(on: page + 1) { record, dictionary in
+                        try original.forEachAnnotation(on: page + 1) { record, dictionary in
                             if let initial = ReaderPDFAnnotations.importedMark(record, in: dictionary, index: page, scope: scope),
                                live[initial.id] != nil { initialMarks[initial.id] = initial }
                         }
@@ -2877,8 +2873,8 @@ actor ReaderLibrary {
                 // Window exports can round Rect coordinates. Only adopt a drawing
                 // after matching it against the immutable book on the same page.
                 var originals = [String: PDFCatalogAnnotation]()
-                if let base, let baseAnnotations, original < base.pageCount {
-                    try baseAnnotations.forEachAnnotation(on: original + 1) { record, dictionary in
+                if let base, original < base.pageCount {
+                    try base.forEachAnnotation(on: original + 1) { record, dictionary in
                         originals[record.identity] = record
                         guard record.subtype == "Stamp", dictionary["AP"]?.keys != nil,
                               let old = ReaderPDFAnnotations.importedMark(record, in: dictionary, index: original, scope: scope),
@@ -2887,7 +2883,7 @@ actor ReaderLibrary {
                     }
                 }
                 var unsupported = false
-                try annotations.forEachAnnotation(on: index + 1) { record, dictionary in
+                try source.forEachAnnotation(on: index + 1) { record, dictionary in
                     guard !unsupported else { return }
                     if let name = record.name, unindexed[name] == index + 1, let mark = live[name] {
                         guard var embedded = ReaderPDFAnnotations.importedMark(record, in: dictionary, index: original, scope: scope)
@@ -7481,11 +7477,10 @@ actor ReaderLibrary {
         let live = Dictionary(uniqueKeysWithValues: marks.map { ($0.id, $0) })
         let embedded = Dictionary(grouping: revision.embeddedAnnotations ?? [], by: \.pageID)
         var adopted: [String: ReaderPDFMark] = [:]
-        let annotations = try ReaderPDFAnnotationSource(document)
         for (index, pageID) in order.ids.enumerated() {
             try Task.checkCancellation()
             let manifest = Dictionary(uniqueKeysWithValues: (embedded[pageID] ?? []).map { ($0.name, $0) })
-            try annotations.forEachAnnotation(on: index + 1) { annotation, dictionary in
+            try document.forEachAnnotation(on: index + 1) { annotation, dictionary in
                 guard let native = ReaderPDFAnnotations.importedMark(annotation, in: dictionary,
                                                                     index: index, scope: book.generation) else { return }
                 let snapshot = annotation.name.flatMap { manifest[$0] }
@@ -8090,7 +8085,7 @@ actor ReaderLibrary {
             if entry.format == .epub {
                 return EPUBImport.readCoverPreview(in: try EPUBPackage(file: url))
             }
-            return PDFCatalogSource(url: url)?.readerCover.flatMap(Self.pdfCover)
+            return PDFCatalogSource(url: url)?.cover.flatMap(Self.pdfCover)
         }
         try Task.checkCancellation()
         guard let preview, revision == partitionRevision,
@@ -10399,7 +10394,7 @@ final class ReaderCoverCache: Sendable {
             case .epub:
                 data = EPUBImport.readCoverPreview(in: try EPUBPackage(file: local), tier: tier)
             case .pdf:
-                data = PDFCatalogSource(url: local)?.readerCover.flatMap { ReaderLibrary.pdfCover($0, tier: tier) }
+                data = PDFCatalogSource(url: local)?.cover.flatMap { ReaderLibrary.pdfCover($0, tier: tier) }
             case .azw3, .mobi:
                 data = try KindleFile(file: local).source.coverPreview { ReaderPublicationMetadata.makeCoverPreview($0, tier: tier) }
             }
@@ -10439,12 +10434,5 @@ final class ReaderCoverCache: Sendable {
             total += size
             if total > 128 * 1024 * 1024 { try? FileManager.default.removeItem(at: file) }
         }
-    }
-}
-
-private extension PDFCatalogSource {
-    var readerCover: PDFPageRef? {
-        guard permitsUnencryptedCopying else { return nil }
-        return try? PDFDocumentRef(data: sourceData).page(at: 1)
     }
 }

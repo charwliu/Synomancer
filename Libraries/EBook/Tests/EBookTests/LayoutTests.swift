@@ -9,6 +9,7 @@ import SVG
 import MVGCG
 import EBookStyles
 import PDFKit
+import class PDFCore.PDFDocumentRef
 #if os(macOS)
 import AppKit
 #else
@@ -5463,6 +5464,13 @@ extension LayoutTests {
 }
 
 extension LayoutTests {
+    private func contours(for page: PDFPage) throws -> EBookPDFTextContours? {
+        let document = try XCTUnwrap(page.document)
+        let source = try PDFDocumentRef(data: XCTUnwrap(document.dataRepresentation()))
+        let native = try XCTUnwrap(source.page(at: document.index(for: page) + 1))
+        return try EBookPDFTextContours(glyphs: native.stretchedTextContours())
+    }
+
     private func renderedPDF(_ layout: EBookLayout, size: CGSize, copies: Int = 1) throws -> PDFDocument {
         let data = NSMutableData()
         var mediaBox = CGRect(origin: .zero, size: size)
@@ -5528,7 +5536,7 @@ extension LayoutTests {
         }
         XCTAssertEqual(selection.pages.count, 3)
         for (index, page) in selection.pages.enumerated() {
-            let contours = try XCTUnwrap(EBookPDFTextContours(page: XCTUnwrap(page.pageRef)))
+            let contours = try XCTUnwrap(self.contours(for: page))
             let lines = selection.selectionsByLine().filter { $0.pages.first === page }.map { $0.bounds(for: page) }
             XCTAssertEqual(lines.count, [2, 3, 1][index])
             let extra = CGRect(x: 10, y: 5, width: 30, height: 12)
@@ -5547,7 +5555,7 @@ extension LayoutTests {
         let page = try XCTUnwrap(document.page(at: 0))
         let width = Int(size.width), height = Int(size.height)
         let rendered = try rgba(width, height) { page.draw(with: .mediaBox, to: $0) }
-        let contours = try XCTUnwrap(EBookPDFTextContours(page: XCTUnwrap(page.pageRef)))
+        let contours = try XCTUnwrap(self.contours(for: page))
         // Dragging either end of a curved word must retain every individual
         // glyph, including the narrow advances at the steep end of the bend.
         let bend = try XCTUnwrap(document.findString("Bend", withOptions: []).first)
@@ -5723,7 +5731,7 @@ extension LayoutTests {
         XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
         let document = try renderedPDF(layout, size: size)
         let page = try XCTUnwrap(document.page(at: 0))
-        XCTAssertNil(EBookPDFTextContours(page: try XCTUnwrap(page.pageRef)))
+        XCTAssertNil(try contours(for: page))
         XCTAssertEqual(page.string?.trimmingCharacters(in: .whitespacesAndNewlines), "Quartz River 2026 中文 office")
         let matches = document.findString("River", withOptions: [])
         XCTAssertEqual(matches.count, 1)

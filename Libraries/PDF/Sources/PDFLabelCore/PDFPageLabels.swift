@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 
 // Source page references retain their original document and page number after a move or copy.
@@ -40,16 +39,6 @@ public enum PDFPageLabels {
 
     public typealias LabelRange = (index: Int, rule: Rule)
 
-    public static func read(pageCount: Int, pageAt: (Int) -> CGPDFPage?) throws(LabelError) -> [LabelRange] {
-        var sources: [ObjectIdentifier: [LabelRange]] = [:]
-        return try combine(pageCount: pageCount) { index throws(LabelError) in
-            guard let page = pageAt(index), let source = page.document else { return nil }
-            let key = ObjectIdentifier(source)
-            if sources[key] == nil { sources[key] = try rules(in: source) }
-            return (page.pageNumber - 1, sources[key] ?? [])
-        }
-    }
-
     package static func combine(pageCount: Int, sourceAt: (Int) throws(LabelError) -> (Int, [LabelRange])?) throws(LabelError) -> [LabelRange] {
         var ranges = [LabelRange]()
         var previous: Rule?
@@ -78,62 +67,6 @@ public enum PDFPageLabels {
             else { upper = middle }
         }
         return lower == 0 ? nil : ranges[lower - 1]
-    }
-
-    private static func rules(in source: CGPDFDocument) throws(LabelError) -> [LabelRange] {
-        var root: CGPDFDictionaryRef?
-        guard let catalog = source.catalog, CGPDFDictionaryGetDictionary(catalog, "PageLabels", &root),
-              let root else { return [] }
-        var nodes = [root]
-        var visited = Set<CGPDFDictionaryRef>()
-        var starts: [Int: Rule] = [:]
-        var nodesLeft = 100_000
-        var prefixBudget = 8 << 20
-        while let node = nodes.popLast() {
-            guard visited.insert(node).inserted else { throw LabelError.unsupportedPDFEdit }
-            var children: CGPDFArrayRef?
-            if CGPDFDictionaryGetArray(node, "Kids", &children), let children {
-                nodesLeft -= CGPDFArrayGetCount(children)
-                guard nodesLeft >= 0 else { throw LabelError.unsupportedPDFEdit }
-                for i in 0..<CGPDFArrayGetCount(children) {
-                    var child: CGPDFDictionaryRef?
-                    guard CGPDFArrayGetDictionary(children, i, &child), let child else { throw LabelError.unsupportedPDFEdit }
-                    nodes.append(child)
-                }
-            }
-            var nums: CGPDFArrayRef?
-            guard CGPDFDictionaryGetArray(node, "Nums", &nums), let nums else { continue }
-            let count = CGPDFArrayGetCount(nums)
-            guard count.isMultiple(of: 2) else { throw LabelError.unsupportedPDFEdit }
-            for i in stride(from: 0, to: count, by: 2) {
-                var index = 0
-                var label: CGPDFDictionaryRef?
-                guard CGPDFArrayGetInteger(nums, i, &index), (0..<source.numberOfPages).contains(index), starts[index] == nil,
-                      CGPDFArrayGetDictionary(nums, i + 1, &label), let label else { throw LabelError.unsupportedPDFEdit }
-                var name: UnsafePointer<CChar>?
-                let style = CGPDFDictionaryGetName(label, "S", &name) ? name.map { String(cString: $0) } : nil
-                guard style.map({ ["D", "r", "R", "a", "A"].contains($0) }) ?? true else { throw LabelError.unsupportedPDFEdit }
-                var start = 1
-                if style != nil { CGPDFDictionaryGetInteger(label, "St", &start) }
-                guard start >= 1 else { throw LabelError.unsupportedPDFEdit }
-                var text: CGPDFStringRef?
-                var prefix: Data?
-                if CGPDFDictionaryGetString(label, "P", &text), let text, let bytes = CGPDFStringGetBytePtr(text) {
-                    let length = CGPDFStringGetLength(text)
-                    prefixBudget -= length
-                    guard length <= 4096, prefixBudget >= 0 else { throw LabelError.unsupportedPDFEdit }
-                    prefix = Data(bytes: bytes, count: length)
-                }
-                let decoded = text.flatMap { CGPDFStringCopyTextString($0) as String? }
-                starts[index] = Rule(text: decoded, style: style, prefix: prefix, start: start)
-            }
-        }
-        return starts.map { (index: $0.key, rule: $0.value) }.sorted { $0.index < $1.index }
-    }
-
-    /// Physical page order, retaining duplicate labels after page copies.
-    public static func display(in source: CGPDFDocument) throws(LabelError) -> [String] {
-        try display(pageCount: source.numberOfPages, ranges: rules(in: source))
     }
 
     package static func display(pageCount: Int, ranges: [LabelRange]) throws(LabelError) -> [String] {

@@ -37,7 +37,7 @@ public typealias PDFThumbnailImage = UIImage
         driver.withLock { if $0 == nil { $0 = draw } }
     }
 
-    static func replay(_ page: PDFPageRef, box: PDFDisplayBox, mode: AnnotationMode, in context: CGContext) throws {
+    public static func replay(_ page: PDFPageRef, box: PDFDisplayBox, mode: AnnotationMode, in context: CGContext) throws {
         let geometry = try PageGeometry(page, box: box)
         let program = try PageProgram(source: .stored(page), geometry: geometry, cache: PageFontCache(),
                                       annotations: mode, redactionCuts: [])

@@ -42,6 +42,9 @@ extension PDFDisplayMode {
 
 #if !PDF_DIRECT_TEST
 import PDFLabelCore
+#if !READER_LIBRARY_TESTS
+@_spi(PDFRendering) import class PDFCore.PDFDocumentRef
+#endif
 
 extension PDFPageLabels {
     public static func read(in document: PDFDocument) throws(LabelError) -> [LabelRange] {
@@ -49,7 +52,9 @@ extension PDFPageLabels {
         do { return try document.documentRef?.labelRanges() ?? [] }
         catch { throw LabelError.unsupportedPDFEdit }
         #else
-        try read(pageCount: document.pageCount) { document.page(at: $0)?.pageRef }
+        guard let data = document.dataRepresentation() else { throw LabelError.unsupportedPDFEdit }
+        do { return try PDFDocumentRef(data: data).labelRanges() }
+        catch { throw LabelError.unsupportedPDFEdit }
         #endif
     }
 }

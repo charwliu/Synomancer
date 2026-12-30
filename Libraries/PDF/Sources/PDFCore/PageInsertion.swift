@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import PDFCatalogCore
 import PDFLabelCore
 import PDFObjectStore
 

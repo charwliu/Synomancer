@@ -1,3 +1,4 @@
+@_spi(PDFRendering) import GraphicsCoreCG
 @_spi(PDFRendering) import PDFCore
 import Foundation
 #if os(macOS)
@@ -90,21 +91,17 @@ final class ReaderPDFPrintJob: NSObject {
     }
 
     private func writeBitmaps(_ document: any ReaderPrintSource, dpi: CGFloat) async throws {
-        guard let consumer = CGDataConsumer(url: url as CFURL),
-              let output = CGContext(consumer: consumer, mediaBox: nil, nil) else { throw Self.preparationError }
-        defer { output.closePDF() }
+        guard let output = GraphicsPDFCanvas.ImageFile(url: url) else { throw Self.preparationError }
+        defer { output.close() }
         for index in 0..<document.pageCount {
             try Task.checkCancellation()
             try autoreleasepool {
                 guard let source = document.printPage(at: index) else { throw Self.preparationError }
-                var paper = CGRect(origin: .zero, size: try PageGeometry(source).size)
+                let paper = CGRect(origin: .zero, size: try PageGeometry(source).size)
                 let printable = try PDFPrintPages.raster(source, dpi: dpi) { context in
                     try document.drawPrintAnnotations(at: index, in: context)
                 }
-                let mediaBox = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
-                output.beginPDFPage([kCGPDFContextMediaBox: mediaBox] as CFDictionary)
-                output.draw(printable, in: paper)
-                output.endPDFPage()
+                try output.append(printable, in: paper)
             }
             await Task.yield()
         }

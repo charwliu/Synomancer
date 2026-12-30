@@ -51,8 +51,6 @@ source Tests/build-ebook-modules.sh
 module_dir="$build_dir/EBook"
 module_flags=(-enable-testing -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache")
 build_ebook_modules "$module_dir" "${module_flags[@]}"
-build_reader_module "$module_dir" PDF PDFCatalogCore "${module_flags[@]}"
-ebook_flags+=("$module_dir/libPDFCatalogCore.a")
 build_reader_module "$module_dir" PDF PDFLabelCore "${module_flags[@]}"
 ebook_flags+=("$module_dir/libPDFLabelCore.a")
 # PDFCore is linked even for EPUB session tests. Mirror its SwiftPM CMap bundle.
@@ -67,6 +65,8 @@ import Foundation
 extension Bundle { static var module: Bundle { .main } }
 SWIFT
 build_reader_module "$module_dir" PDF PDFCore "${module_flags[@]}" "$module_dir/PDFResources.swift"
+build_reader_module "$module_dir" PDF PDFCatalogCore "${module_flags[@]}"
+ebook_flags+=("$module_dir/libPDFCatalogCore.a")
 ebook_flags+=("$module_dir/libPDFObjectStore.a" "$module_dir/libPDFCore.a")
 # Standalone swiftc does not synthesize SwiftPM's resource bundle accessor.
 # Keep MVGPresentation vertex and fragment functions out of MVG's compute kernel scan.

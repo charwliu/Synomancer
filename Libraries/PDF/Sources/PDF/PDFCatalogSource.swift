@@ -1,4 +1,4 @@
 import PDFCatalogCore
 
 public typealias PDFCatalogSource = PDFCatalogCore.PDFCatalogSource
-public typealias PDFCatalogAnnotation = PDFCatalogCore.PDFCatalogAnnotation
+@_exported import struct PDFCore.PDFCatalogAnnotation

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 mode=${1:-mac}
 out=.build/PDFRenderingTestsQA
 mkdir -p "$out"
-sources=(-D PDF_DIRECT_TEST Libraries/PDF/Sources/PDFLabelCore/PDFPageStops.swift Libraries/PDF/Sources/PDF/PDF{Presentation,Rendering,PageLayout}.swift Tests/PDFKitAdapters/PDF{KitLayout,PageBuffer}.swift Tests/ReaderPDFRenderingTests.swift Tests/ReaderPDFMetalTests.swift)
+sources=(-D PDF_DIRECT_TEST Libraries/PDF/Sources/PDFLabelCore/PDFPageStops.swift Libraries/PDF/Sources/PDF/PDF{Presentation,Rendering,PageLayout}.swift Tests/PDFKitAdapters/PDF{KitLayout,PageBuffer,RenderWorker}.swift Tests/ReaderPDFRenderingTests.swift Tests/ReaderPDFMetalTests.swift)
 if [[ ${PDF_FRAME_TRACE:-0} == 1 ]]; then sources+=(-D PDF_FRAME_TRACE); fi
 case "$mode" in
     mac)

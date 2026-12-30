@@ -1,3 +1,1 @@
-import PDFCatalogCore
-
-public typealias PDFFormula = PDFCatalogCore.PDFFormula
+@_exported import struct PDFCore.PDFFormula

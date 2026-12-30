@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import PDFCatalogCore
 import PDFObjectStore
 
 /// Paths and insertion slots describe the tree before the edit. Pages are one-based.

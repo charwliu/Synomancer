@@ -78,7 +78,7 @@ import PDFCore
                 throw PDFUnsupported("reopen library marks")
             }
             var checked = false
-            try ReaderPDFAnnotationSource(reopened).forEachAnnotation(on: number) { record, dictionary in
+            try reopened.forEachAnnotation(on: number) { record, dictionary in
                 guard record.name == marks[1].id else { return }
                 let imported = ReaderPDFAnnotations.importedMark(record, in: dictionary, index: number - 1, scope: scope)
                 precondition(imported?.completed == true && imported?.reviewer == "Reader" && imported?.contents == "已校对 ✓")

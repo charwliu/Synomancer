@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import PDFObjectStore
-import PDFCatalogCore
 
 struct FieldNode {
     let node: PDFObjectRef
@@ -117,6 +116,13 @@ extension PDFDocumentRef {
     /// A calculation plan authorizes only its validated field transactions.
     /// Validate other action chains as data without executing them.
     func inspectFields(calculation: inout PDFFormCalculation?) throws -> Bool? {
+        var inspection = PDFCatalogInspection()
+        let result = try inspectFields(into: &inspection)
+        calculation = inspection.calculation
+        return result
+    }
+
+    fileprivate func inspectFields(into inspection: inout PDFCatalogInspection) throws -> Bool? {
         var scan: CalculationScan<StoredField>?
         var budget = 100_000, entries = 1_000_000
         var visited = Set<PDFObjectReference>()
@@ -216,7 +222,11 @@ extension PDFDocumentRef {
             for i in 0..<count {
                 if i.isMultiple(of: 256) { try Task.checkCancellation() }
                 guard var field = items[i], let kind = field["Subtype"]?.name else { return false }
-                guard kind == "Widget" else { continue }
+                guard kind == "Widget" else {
+                    if kind != "Link" { inspection.hasLibraryAnnotations = true }
+                    continue
+                }
+                inspection.hasForms = true
                 if scan != nil {
                     guard let id = field.reference, scan?.record(id, page: number, index: i) == true else { return false }
                 }
@@ -231,7 +241,26 @@ extension PDFDocumentRef {
                 }
             }
         }
-        calculation = scan?.completed
+        inspection.calculation = scan?.completed
         return scan == nil
+    }
+}
+
+/// A value-only decision from the same field and action scan used by editing.
+public struct PDFCatalogInspection: Sendable {
+    public private(set) var allowsEditing = false
+    public fileprivate(set) var hasLibraryAnnotations = false
+    public fileprivate(set) var calculation: PDFFormCalculation?
+    fileprivate var hasForms = false
+    public var linksOnly: Bool { allowsEditing && !hasForms && !hasLibraryAnnotations }
+
+    fileprivate init() {}
+
+    package init(reference: PDFDocumentRef?) throws {
+        try Task.checkCancellation()
+        guard let reference, !reference.isEncrypted, (1...100_000).contains(reference.numberOfPages) else { return }
+        hasForms = reference.catalog.value.dictionary?["AcroForm"] != nil
+        let allowed = try reference.inspectFields(into: &self)
+        allowsEditing = allowed == true
     }
 }

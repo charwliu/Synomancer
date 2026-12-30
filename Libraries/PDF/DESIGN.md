@@ -16,7 +16,7 @@
 
 带有自研页面引用的解释器及 PDFRenderer 的页面和批注层从同一修订解析资源。页面沿父节点继承资源。Form 和 Type 3 字形使用本地资源字典，省略时沿用调用处资源，离开后恢复外层。平铺图案使用自身字典，软蒙版的透明组按 Form 处理。嵌入字体、字宽、CID 到字形映射、编码和 ToUnicode 的继承流、批注正常和按下外观的状态流共用对象索引。CMap 最多八层、解码后合计 4 MiB，拒绝循环。旧文件仅允许无加密、无过滤器的原始 FontFile2 使用 Length1 补足缺失的 Length，并校验流尾。
 
-计算表单以对象号和代次核对字段、子控件、计算顺序与页面位置。公式可来自字符串或解码后不超过 4096 字节的流。两种读取入口共用 PDFCatalogCore 的公式和依赖校验器。只允许已验证的字段事务，保存重开后重新核对计划和字段值。计算校验失败时保持只读。
+计算表单以对象号和代次核对字段、子控件、计算顺序与页面位置。公式可来自字符串或解码后不超过 4096 字节的流。目录与编辑入口共用 PDFCore 的字段检查、公式和依赖校验器。只允许已验证的字段事务，保存重开后重新核对计划和字段值。计算校验失败时保持只读。
 
 [解释器资源](Sources/PDFCore/Resource.swift) 在页面入口选择来源。以 PDFPageRef 创建 PageProgram 或从具备原生引用的 PDFReadingSnapshot 读取文本时，页面、字典、数组、流和可选内容均来自 PDFObjectStore。直接对象用所属修订、所在间接对象和字节范围区分。读取标记结构时，按页面、Form 流引用和 MCID 匹配，保留角色映射、段落和替代文本。无效的结构树整体弃用。页面编译过程中不混用两套资源来源。
 
@@ -28,7 +28,11 @@ PDFRenderer 从 PDFDocumentRef 读取页面和资源。跨线程的屏幕修订�
 
 OCR、内容写入和批注读取使用 PDFObjectStore 的同一修订。PDFRendering SPI 通过 PDFPageRef 的 contentData()、resources(named:) 和 imageBounds() 访问页面内容、资源和未旋转用户空间中的图像范围。PDFObjectRef 的身份包含所属存储，不能跨修订复用。内容提取遵守复制权限。打开或认证失败时不调用系统解析器重试。已移除 renderingDocument 和 renderingPage，显式使用 CGPDF 句柄的调用方需迁移。
 
-PDFCore 原生模型和计算的浮点标量使用 Double。PDFKit 签名兼容和系统绘制适配边界保留必要的 CGFloat 转换。写入选项仍接受系统权限值。涂黑导出的系统绘图上下文由 [GraphicsPDFCanvas](../GraphicsCore/Sources/GraphicsCoreCG/GraphicsPDFCanvas.swift) 管理，只接收清理后的绘制指令。PDFCore 通过 PDFObjectStore 处理输出资源并验证页数。独立回归检查 PDFCore.o 的未定义符号，防止直接引入 CGPDF 调用。独立的 PDFCatalogCore、电子书轮廓适配和测试对照可以使用系统解析器。
+PDFCore 原生模型和计算的浮点标量使用 Double。PDFKit 签名兼容和系统绘制适配边界保留必要的 CGFloat 转换。写入选项仍接受系统权限值。涂黑导出的系统绘图上下文由 [GraphicsPDFCanvas](../GraphicsCore/Sources/GraphicsCoreCG/GraphicsPDFCanvas.swift) 管理，只接收清理后的绘制指令。PDFCore 通过 PDFObjectStore 处理输出资源并验证页数。独立回归同时检查 PDFCore、PDFCatalogCore、PDFLabelCore 的目标文件和宿主源码。系统 PDF 解析仅用于 Tests/PDFKitAdapters 等对照测试。
+
+PDFCatalogCore 依赖 PDFCore，并重新导出批注、表单与检查结果类型。PDFCatalogSource 的 documentRef、cover 和批注回调分别使用 PDFDocumentRef、PDFPageRef 和 PDFObjectRef。目录和书库共用同一份修订，锁定文件没有页面引用，已认证的加密文件仍禁止目录导入批注和封面。页码树由 PDFDocumentRef 解析，PDFLabelCore 负责编号规则与合并。
+
+宿主通过 [StretchedText](Sources/PDFCore/StretchedText.swift) 从带结构树的页面提取曲线文字轮廓。仅接受带 MCID 的标记区间内不可见文字后绘制的折线填充。遇到内联图像或不平衡的图形状态时保留普通选区，不扫描图像字节。EBookSystemRenderer 负责选区与轮廓匹配。
 
 [打印](Sources/PDFCore/PrintPages.swift) 从 PDFDocumentRef 和 PDFPageRef 构造页面程序，使用打印事件决定图层和批注可见性。页面程序将矢量路径、字形轮廓和图像写入打印上下文。普通打印文件重建文档根和页树，按裁切框及旋转变换内容流，复用原始文字和共享字体，排除历史修订、交互批注和文档动作。绘制资源反向引用页面等不能直接复制的对象时，改用页面程序重绘并从行框估算搜索文字的基线。受保护页面只在权限允许时绘入位图，核对认证修订和高质量打印权限，限制在 150 或 300 DPI，最长边不超过 4096 像素。打印 SPI 的页面参数使用 PDFPageRef，质量核对使用 PDFDocumentRef。PDFKit 风格的公开打印入口保持不变。
 
@@ -1146,7 +1150,7 @@ let updated = document.dataRepresentation(options: [
 
 已移除的 SwiftUI 阅读器曾持有一份不可变阅读快照和一个编辑会话。阅读、选词、跨页拖选、搜索与批注使用从 1 开始的页码，坐标以裁切和旋转后的页面左上角为原点。字符位置只对创建它的修订有效。点击目录和链接可以跳到页对象对应的当前页，外部链接只开放 HTTP 与 HTTPS，由用户点击打开。选择 MVG 时绘制失败直接报告错误，不自动切换到 Quartz。
 
-[PDFLabelCore](Sources/PDFLabelCore/PDFPageLabels.swift) 解析页码树，旧阅读器与独立阅读器共享解析规则。独立阅读器的页码按钮打开当前绘制后端生成的缩略图，输入物理页序或完整印刷页码可筛选。页码重复或印刷页码与物理页序冲突时列出全部匹配页。无效页码树不阻止按物理页序阅读。
+[PDFLabelCore](Sources/PDFLabelCore/PDFPageLabels.swift) 组合原生页码规则，旧阅读器与独立阅读器共享解析规则。独立阅读器的页码按钮打开当前绘制后端生成的缩略图，输入物理页序或完整印刷页码可筛选。页码重复或印刷页码与物理页序冲突时列出全部匹配页。无效页码树不阻止按物理页序阅读。
 
 宿主的页面显示菜单提供当前文件副本入口。ReaderBookView 直接创建 PDFViewer。选中修订时，宿主先取得本地或云端修订文件，按稳定页面标识换算起始页。目标页被删除时按阅读进度定位。窗口保留打开时的书库版本，收到其他窗口的修订切换通知时不会更改编辑会话的写入目标。即使新旧修订的内容相同，旧窗口也不能向新修订写入。工具栏可切换绘制后端。文件编辑使用 PDF 内的批注和书库批注快照。译稿底本预览按已核对的版本只读打开，不创建编辑器，也不提供写回和批注同步。
 
@@ -1176,29 +1180,29 @@ let updated = document.dataRepresentation(options: [
 
 笔记内嵌 PDF 页以原始版本或指定修订的页标识绑定。PDFCatalogSource 检查页数、加密与复制权限。预览在阅读租约内读取已核验的文件快照，按旋转后的裁切区调用 PDFMetalDocument 输出 PNG。返回前复核书库分区、笔记状态、文件标识和页序。下载历史页时只接受绑定版本。运行 `bash Tests/run-reader-library-tests.sh --pdf-embeds` 验证裁切旋转、权限、替换文件、重排与备份恢复。运行 `bash Tests/run-reader-library-tests.sh --pdf-embed-books output/pdf/*.pdf` 核对样书首页、中间页和末页在重开后生成相同的图片。
 
-整书翻译的目录、正文和原文定位使用 PDFReadingDocument 和 CGPDF。ReadingLines 依据字形和 ActualText 聚合行片段，按裁切区过滤，在栏间留白处拆分，逆变换回未旋转的 PDF 用户坐标。宿主再按栏分组、匹配题注。没有可用正文时才使用 OCR 缓存或 Vision。原阅读器的选区翻译和翻译结果显示仍有 PDFKit 依赖。运行 `bash Tests/run-reader-library-tests.sh --pdf-translation-books output/pdf/*.pdf` 可检查有文字的整书样本。
+整书翻译的目录、正文和原文定位使用 PDFReadingDocument 和 PDFPageRef。ReadingLines 依据字形和 ActualText 聚合行片段，按裁切区过滤，在栏间留白处拆分，逆变换回未旋转的 PDF 用户坐标。宿主再按栏分组、匹配题注。没有可用正文时才使用 OCR 缓存或 Vision。原阅读器的选区翻译和翻译结果显示仍有 PDFKit 依赖。运行 `bash Tests/run-reader-library-tests.sh --pdf-translation-books output/pdf/*.pdf` 可检查有文字的整书样本。
 
 独立阅读器可用 Identity-H、ToUnicode 和字体描述符读取未嵌入字形的 CIDFontType2 隐藏 OCR 层。不可见文字参与搜索与选择，绘制时仅推进文字矩阵。缺失轮廓的可见文字仍报告错误。
 
 独立阅读器的“识别当前页”使用 MVG 生成不含批注的页面位图，按当前修订的原生词框去重。[OCR 写入器](Sources/PDFCore/OCRTextLayer.swift) 按未旋转的 PDF 坐标追加隐藏文字，保留原有资源和批注。重开验证后才进入撤销记录。加密只读会话不提供写入。
 
-原阅读器的 OCR 通过 CGPDF 打开文件并检查复制权限。加密文档只在解锁会话中识别。独立解析器按字形位置和词间距提取原生词框，供 Vision 区域结果去重。遇到无法解释的页面时保留识别结果，可能与原生文字重复。OCR 输入位图仍由 Core Graphics 生成。缓存版本 4 保留旧版读取能力，按页与区域刷新。运行 `bash Tests/run-reader-library-tests.sh --pdf-recognition` 验证真实 Vision 识别、缓存升级和加密文档权限。
+阅读器的 OCR 通过 PDFReadingSnapshot 打开文件并检查复制权限。加密文档只在解锁会话中识别。独立解析器按字形位置和词间距提取原生词框，供 Vision 区域结果去重。遇到无法解释的页面时保留识别结果，可能与原生文字重复。OCR 输入位图由 PDFMetalDocument 绘制。缓存版本 4 保留旧版读取能力，按页与区域刷新。运行 `bash Tests/run-reader-library-tests.sh --pdf-recognition` 验证真实 Vision 识别、缓存升级和加密文档权限。
 
 [全文搜索](../../Applications/Synomancer/Reader/ReaderPDFSearch.swift) 使用 PDFReadingSnapshot 提取原生文字。索引版本升为 4，旧偏移不会用于新查询。行和词携带原页的 UTF-16 区间，覆盖重复文字、跨行 ActualText 和补充平面字符。分栏投影保留不连续片段，阻止跨栏误匹配。曲线文字的跨页搜索只在带结构树的文件中扫描轮廓页。带字宽、描述符和 ToUnicode 的内嵌 Type 1 字体可以独立提取文字，显示可见字形仍需可用轮廓。
 
 书内 AI 和知识库使用独立页面核对原文、页标识、指纹和复制权限，生成带区域的引用。旧阅读窗口仍使用 PDFSelection 显示选区，如果两个引擎的页文字仅有空白差异，按非空白字符顺序映射。多栏页面内容顺序不同时，在同页匹配原文，再用独立引擎的首字形中心核对候选选区。没有唯一命中时拒绝跳转。跨行引用保存去除排版间隙后的原始区间，重开时核对文字摘要。运行 `bash Tests/run-reader-library-tests.sh --pdf-search-pages` 验证换行、分栏、跨页和旧窗口定位，使用 `--pdf-citation-books output/pdf/*.pdf` 逐页核对样书的搜索命中、上下文、引用重开和旧引用兼容性。
 
-书库知识索引和书内 AI 搜索共用 CGPDF 的 OCR 缓存读取路径。读取前检查复制权限、加密状态、页数及页标识唯一性。按原始用户坐标过滤不属于当前页或超出裁切框的文字，只在确定阅读顺序时使用页面旋转角。知识库引用重新核对文字、区域及修订后直接使用 OCR 坐标。原生文字选区和旧窗口显示仍依赖 PDFKit。运行 `bash Tests/run-reader-library-tests.sh --pdf-cached-ocr output/pdf/*.pdf` 验证四种旋转、偏移裁切框、无效页映射、知识库引用和样书逐页模拟缓存。真实识别另由 `--pdf-recognition` 检查。
+书库知识索引和书内 AI 搜索共用 PDFDocumentRef 的 OCR 缓存读取路径。读取前检查复制权限、加密状态、页数及页标识唯一性。按原始用户坐标过滤不属于当前页或超出裁切框的文字，只在确定阅读顺序时使用页面旋转角。知识库引用重新核对文字、区域及修订后直接使用 OCR 坐标。原生文字选区和旧窗口显示仍依赖 PDFKit。运行 `bash Tests/run-reader-library-tests.sh --pdf-cached-ocr output/pdf/*.pdf` 验证四种旋转、偏移裁切框、无效页映射、知识库引用和样书逐页模拟缓存。真实识别另由 `--pdf-recognition` 检查。
 
-[PDFCatalogCore](Sources/PDFCatalogCore/PDFCatalogSource.swift) 是独立的 SwiftPM 产品，使用 Core Graphics、Foundation 和 JavaScriptCore。书库和独立阅读器共享[文档检查](Sources/PDFCatalogCore/PDFCatalogInspection.swift)。书库检查元数据、加密状态、封面权限与逐页批注类型。只有链接或静态控件的普通 PDF 可直接完成批注检查。书库导入原生批注、补录旧版几何数据和将修订替换为原件时，使用同一份 CGPDF 文档读取批注。
+[PDFCatalogCore](Sources/PDFCatalogCore/PDFCatalogSource.swift) 是独立的 SwiftPM 产品，通过 PDFCore 使用 PDFObjectStore。书库和独立阅读器共享[文档检查](Sources/PDFCore/NativeFields.swift)。书库检查元数据、加密状态、封面权限与逐页批注类型。只有链接或静态控件的普通 PDF 可直接完成批注检查。书库导入原生批注、补录旧版几何数据和将修订替换为原件时，使用同一个 PDFDocumentRef读取批注。
 
-[原生批注导入](Sources/PDFCatalogCore/PDFCatalogAnnotation.swift) 在过滤控件、链接、锁定条目和审阅回复前，统计整页 Annots 数组中的 NM。唯一且非空的名称作为标识，其余使用原始数组下标。导入保留未旋转 PDF 用户坐标，按回复链的时间和原始下标选取最新审阅状态。未支持的条目不转换为书库标记。宿主读取文字标记、便签、墨迹、图形、文字框、引线及印章，保留已有记录与删除历史。替换原件时先按修订清单匹配，再按旧物理页和原始标识查找来源。文字框仅从 DA 和 DS 恢复基础字体、大小和颜色，缺少字体时可能和原作者设置不同。旧阅读窗口的批注对象和导出仍使用 PDFKit。
+[原生批注导入](Sources/PDFCore/PDFCatalogAnnotation.swift) 在过滤控件、链接、锁定条目和审阅回复前，统计整页 Annots 数组中的 NM。唯一且非空的名称作为标识，其余使用原始数组下标。导入保留未旋转 PDF 用户坐标，按回复链的时间和原始下标选取最新审阅状态。未支持的条目不转换为书库标记。宿主读取文字标记、便签、墨迹、图形、文字框、引线及印章，保留已有记录与删除历史。替换原件时先按修订清单匹配，再按旧物理页和原始标识查找来源。文字框仅从 DA 和 DS 恢复基础字体、大小和颜色，缺少字体时可能和原作者设置不同。旧阅读窗口的批注对象和导出仍使用 PDFKit。
 
 运行 `bash Tests/run-reader-library-tests.sh --pdf-native-import` 核对混合批注、重复名称、编辑删除与回复，`--pdf-version-management` 检查版本替换。独立目录客户端也会重新打开样书批注副本并检查八类标记。
 
 检查同时遍历 AcroForm 字段树与页面控件的父链，识别无可见控件的签名字段和未登记的控件。只读取动作字典，不执行动作。签名标记、XFA、无法解析的计算顺序、未支持的脚本、表单提交或导入等会使独立阅读器进入只读状态，书库不将其标记为已迁移。循环、损坏或超过遍历预算的字段也按只读处理。检查不验证数字签名。旧阅读器仍保留受限表单计算、引用创建、朗读和打印等 PDFKit 路径。运行 `bash Tests/run-reader-library-tests.sh --pdf-calculated-form` 核对导入、保护和旧计算路径。
 
-[计算表单](Sources/PDFCore/FormTransaction.swift) 支持最多 64 步 CO 计算，要求每个具名顶层文本字段只有一个页面控件。可使用合并控件或单独的子控件。检查字段与页面的对应关系，确认字段名称唯一、公式引用存在、所有计算动作都在 CO 中。仅运行应用内置的 [PDFFormula 解析器](Sources/PDFCatalogCore/PDFFormula.swift)，将 PDF 中的表达式作为数据传入。支持受限算术、字段引用、汇总函数、定点格式和两位小数输入检查。其他动作、密码控件、共享控件及复杂层级的计算表单保持只读。
+[计算表单](Sources/PDFCore/FormTransaction.swift) 支持最多 64 步 CO 计算，要求每个具名顶层文本字段只有一个页面控件。可使用合并控件或单独的子控件。检查字段与页面的对应关系，确认字段名称唯一、公式引用存在、所有计算动作都在 CO 中。仅运行应用内置的 [PDFFormula 解析器](Sources/PDFCore/PDFFormula.swift)，将 PDF 中的表达式作为数据传入。支持受限算术、字段引用、汇总函数、定点格式和两位小数输入检查。其他动作、密码控件、共享控件及复杂层级的计算表单保持只读。
 
 计算表单只允许填写输入字段。保存前按 CO 顺序更新结果和外观，重新读取并核对字段位置、公式和全部字段值，成功后发布单次可撤销修订。编辑器拒绝直接修改结果、旋转、页面重组、正文纠错和 OCR 写入。普通表单保留原有编辑能力。
 
@@ -1289,7 +1293,7 @@ let updated = document.dataRepresentation(options: [
 
 [PDF 包](Package.swift) 提供 PDFCore、PDFCatalogCore、PDFLabelCore 和旧阅读器使用的 PDF 产品。PDFObjectStore 是包内目标。PDFCore 的独立调用方只需检出 PDF 和 GraphicsCore 两个包。运行 `bash Tests/run-pdf-core.sh` 可在隔离目录验证这一依赖关系、保存重开和 PDFKit 链接检查。
 
-[PDFRenderer](../MVG/Package.swift) 是 MVG 包的可选渲染产品。它通过 PDFRendering SPI 访问页面命令缓存、批注模式和打印操作。PDFCore 通过 PDFObjectStore 读取页面和嵌套资源流，存量 CGPDF 页面入口保留借用句柄的解码路径。受限词法器逐条检查操作符。页面命令、字形定位和带 MCID 或 ActualText 原始字节的标记区间可独立检查。嵌入式 WinAnsi 或 MacRoman TrueType、Identity-H CIDFontType2 和样书使用的 CIDFontType0C 通过 GraphicsCoreHB 按字形编号读取轮廓。普通 JPEG 和 JPEG 2000 均通过 GraphicsCore 解码。未指定 Decode 的 8 位 ICC 灰度与 RGB 图像可直接转换为 sRGB 上传到 MVG。图像 Intent 优先于图形状态中的 ri。图像和画笔共享页内 ICC 缓存和预算。独立阅读器提供页面标签、链接和批注编辑，旧阅读器的交互仍依赖 PDFKit。
+[PDFRenderer](../MVG/Package.swift) 是 MVG 包的可选渲染产品。它通过 PDFRendering SPI 访问页面命令缓存、批注模式和打印操作。PDFCore 通过 PDFObjectStore 读取页面和嵌套资源流，页面入口统一使用 PDFPageRef。受限词法器逐条检查操作符。页面命令、字形定位和带 MCID 或 ActualText 原始字节的标记区间可独立检查。嵌入式 WinAnsi 或 MacRoman TrueType、Identity-H CIDFontType2 和样书使用的 CIDFontType0C 通过 GraphicsCoreHB 按字形编号读取轮廓。普通 JPEG 和 JPEG 2000 均通过 GraphicsCore 解码。未指定 Decode 的 8 位 ICC 灰度与 RGB 图像可直接转换为 sRGB 上传到 MVG。图像 Intent 优先于图形状态中的 ri。图像和画笔共享页内 ICC 缓存和预算。独立阅读器提供页面标签、链接和批注编辑，旧阅读器的交互仍依赖 PDFKit。
 
 PDFMetalDocument 按修订持有文档，按页码、裁切框、旋转和输出像素尺寸缓存最近一页的编译结果。MVG 直接栅格化路径与源图像。两个库 target 都不导入 PDFKit 或 Core Text。旧 PDF 包仍可单独构建。旧阅读器曾默认使用 Quartz。旧阅读器选择 MVG 后，PDFView 保留布局、手势和命中，原生瓦片暂停正文绘制。视口的所有页完成后一起提交，跨页边界或大范围跳转可能短暂显示底色。不支持的指令、字体或设备错误会显示诊断并提供手动切回 Quartz 的按钮。动态表单、复杂透明组、竖排字体、Type 3、加密文件解锁和全部交互高亮尚未达到替换原路径的条件。
 

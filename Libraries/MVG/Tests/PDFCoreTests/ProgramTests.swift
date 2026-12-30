@@ -95,6 +95,31 @@ func program(_ data: Data) throws -> PageProgram {
 }
 
 final class ProgramTests: XCTestCase {
+    func testCatalogAndContourRevision() throws {
+        let content = "q 2 0 0 3 5 7 cm /Span << /MCID 0 >> BDC BT 3 Tr (x) Tj ET 1 2 m 4 2 l 4 5 l h f EMC Q"
+        let bytes = fixture(content, annotation: "/Annots [<< /Subtype /Text /Rect [1 2 3 4] /NM (a) >>]",
+                            catalog: "/StructTreeRoot << /Type /StructTreeRoot >>")
+        let catalog = try XCTUnwrap(PDFCatalogSource(url: URL(fileURLWithPath: "/unused"), data: bytes))
+        let page = try XCTUnwrap(catalog.cover)
+        let inspection = try catalog.inspection()
+        XCTAssertTrue(inspection.allowsEditing && inspection.hasLibraryAnnotations && !inspection.linksOnly)
+        XCTAssertTrue(try catalog.verifiesSnapshot(["a": 1]))
+        XCTAssertFalse(try catalog.verifiesSnapshot(["a": 2]))
+        var count = 0
+        try catalog.forEachAnnotation(on: 1) { record, item in
+            count += 1
+            XCTAssertEqual(item, page.dictionary["Annots"]?[record.index])
+        }
+        XCTAssertEqual(count, 1)
+        let paths = try page.stretchedTextContours()
+        XCTAssertEqual(paths.count, 1)
+        XCTAssertEqual(paths.first?.boundingBoxOfPath, CGRect(x: 7, y: 13, width: 6, height: 9))
+        for invalid in [content + " Q", content.replacingOccurrences(of: "3 Tr", with: "0 Tr")] {
+            let doc = try PDFDocumentRef(data: fixture(invalid, catalog: "/StructTreeRoot << >>"))
+            XCTAssertTrue(try XCTUnwrap(doc.page(at: 1)).stretchedTextContours().isEmpty)
+        }
+    }
+
     func testNativeWriterResourcesAndRotatedOCR() throws {
         let body = "q 12 0 0 8 20 30 cm /Im Do Q"
         let data = fixture(body, rotation: 90, annotation: "/Flag true /Text (abc) /Alias 8 0 R")

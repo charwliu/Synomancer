@@ -13,7 +13,7 @@ let package = Package(
     dependencies: [.package(path: "../GraphicsCore")],
     targets: [
         .target(name: "PDFLabelCore"),
-        .target(name: "PDFCatalogCore"),
+        .target(name: "PDFCatalogCore", dependencies: ["PDFCore"]),
         .binaryTarget(
             name: "OpenSSL",
             url: "https://github.com/krzyzanowskim/OpenSSL/releases/download/4.1.1000/OpenSSL.xcframework.zip",
@@ -21,11 +21,11 @@ let package = Package(
         ),
         .target(name: "PDFObjectStore", dependencies: ["OpenSSL"]),
         .target(name: "PDFCore", dependencies: [
-            "PDFObjectStore", "PDFCatalogCore", "PDFLabelCore", "GraphicsCore",
+            "PDFObjectStore", "PDFLabelCore", "GraphicsCore",
             .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
             .product(name: "GraphicsCoreHB", package: "GraphicsCore")
         ], resources: [.copy("CMaps"), .copy("OpenSSL-LICENSE.txt")]),
-        .target(name: "PDF", dependencies: ["PDFLabelCore", "PDFCatalogCore"]),
-        .testTarget(name: "PDFTests", dependencies: ["PDF"])
+        .target(name: "PDF", dependencies: ["PDFLabelCore", "PDFCatalogCore", "PDFCore"]),
+        .testTarget(name: "PDFTests", dependencies: ["PDF", "PDFCore"])
     ]
 )

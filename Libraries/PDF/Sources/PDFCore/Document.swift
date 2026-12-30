@@ -3,7 +3,6 @@ import Foundation
 #if os(macOS)
 import AppKit
 #endif
-import PDFCatalogCore
 import PDFLabelCore
 import PDFObjectStore
 import Security

@@ -1815,10 +1815,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         guard let selection, selection.color == nil, let document, !document.isLocked,
               let first = selection.pages.first, first.document === document,
               let source = first.pageRef?.document, source.catalog["StructTreeRoot"]?.keys != nil,
-              !source.isEncrypted, source.allowsCopying,
-              let bytes = first.screenBase?.bytes else { return }
+              !source.isEncrypted, source.allowsCopying else { return }
 
-        var contourDocument: CGPDFDocument?
         let selecting = !presentingSearch
         var overlays: [PDFPage: SelectionOverlay] = [:]
         var lines: [PDFPage: [PDFSelection]]?
@@ -1831,14 +1829,9 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
                 continue
             }
             if contourPage !== page {
-                // EBookSystemRenderer takes a system page only for stretched text contours.
-                if contourDocument == nil, let provider = CGDataProvider(data: bytes as CFData) {
-                    contourDocument = CGPDFDocument(provider)
-                }
-                guard let native = page.pageRef, native.document === source,
-                      let ref = contourDocument?.page(at: native.pageNumber) else { return }
+                guard let native = page.pageRef, native.document === source else { return }
                 contourPage = page
-                pageContours = EBookPDFTextContours(page: ref)
+                pageContours = try? EBookPDFTextContours(glyphs: native.stretchedTextContours())
             }
             if lines == nil {
                 lines = Dictionary(grouping: selection.selectionsByLine().filter { !$0.pages.isEmpty }) { $0.pages[0] }

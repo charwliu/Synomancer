@@ -56,7 +56,7 @@ final class PDFSurface: @unchecked Sendable {
     }
 
     static func draw(width: Int, height: Int, stride: Int, alpha: CGImageAlphaInfo,
-                     space: CGColorSpace, paint: (CGContext) -> Void) -> PDFSurface? {
+                     space: CGColorSpace, paint: (CGContext) throws -> Void) rethrows -> PDFSurface? {
         let length = stride * height
         guard let buffer = device?.makeBuffer(length: length, options: .storageModeShared),
               buffer.allocatedSize <= charge(length) else { return nil }
@@ -65,7 +65,7 @@ final class PDFSurface: @unchecked Sendable {
         guard let context = CGContext(data: buffer.contents(), width: width, height: height,
                                       bitsPerComponent: 8, bytesPerRow: stride, space: space,
                                       bitmapInfo: alpha.rawValue) else { return nil }
-        paint(context)
+        try paint(context)
         context.flush()
         let storage = Unmanaged.passRetained(allocation)
         guard let provider = CGDataProvider(dataInfo: storage.toOpaque(), data: buffer.contents(), size: length,
@@ -294,64 +294,6 @@ struct PDFPanHistory {
     }
 }
 
-/// The original document stays with the caller. Each slot serializes its
-/// own drawing handle, including while a cancelled Quartz draw drains.
-private actor PDFRenderWorker {
-    private var session: UUID?
-    private var document: CGPDFDocument?
-    private var scopedURL: URL?
-
-    func close(_ id: UUID) {
-        guard id == session else { return }
-        document = nil
-        session = nil
-        scopedURL?.stopAccessingSecurityScopedResource()
-        scopedURL = nil
-    }
-
-    func draw(_ spec: PDFRaster, url: URL) -> PDFSurface? {
-        autoreleasepool { rasterize(spec, url: url) }
-    }
-
-    private func rasterize(_ spec: PDFRaster, url: URL) -> PDFSurface? {
-        if session != spec.session {
-            if let session { close(session) }
-            session = spec.session
-            if url.startAccessingSecurityScopedResource() { scopedURL = url }
-            document = CGPDFDocument(url as CFURL)
-        }
-        guard let document, document.isUnlocked else { return nil }
-        guard !Task.isCancelled, let page = document.page(at: spec.index + 1),
-              let box = CGPDFBox(rawValue: Int32(spec.box)) else { return nil }
-        let region = spec.sample
-        let rotation = Int32(spec.rotation) - page.rotationAngle
-        // Normalize the rotated box explicitly. Quartz can center an
-        // unscaled page inside a larger destination rectangle.
-        let bounds = page.getBoxRect(box).intersection(page.getBoxRect(.mediaBox))
-        guard !bounds.isEmpty else { return nil }
-        let transform = page.getDrawingTransform(box, rect: bounds, rotate: rotation, preserveAspectRatio: true)
-        let mapped = bounds.applying(transform).standardized
-        guard !mapped.isEmpty else { return nil }
-        guard !Task.isCancelled else { return nil }
-        return PDFSurface.draw(width: Int(region.width), height: Int(region.height), stride: spec.stride,
-                                     alpha: .noneSkipLast, space: CGColorSpace(name: CGColorSpace.sRGB)!) { context in
-            context.saveGState()
-            context.setFillColor(gray: 1, alpha: 1)
-            context.fill(CGRect(origin: .zero, size: region.size))
-            context.restoreGState()
-            context.translateBy(x: -region.minX, y: region.maxY - spec.size.height)
-            context.scaleBy(x: spec.size.width / mapped.width, y: spec.size.height / mapped.height)
-            context.translateBy(x: -mapped.minX, y: -mapped.minY)
-            context.concatenate(transform)
-            let signpost = OSSignpostID(log: readerPDFRenderLog)
-            os_signpost(.begin, log: readerPDFRenderLog, name: "Raster", signpostID: signpost,
-                        "bytes=%d", spec.bytes)
-            context.drawPDFPage(page)
-            os_signpost(.end, log: readerPDFRenderLog, name: "Raster", signpostID: signpost)
-        }
-    }
-}
-
 /// A transparent overlay is independent of the paper. Only simple markup with
 /// fully described geometry and color may survive the current presentation.
 struct PDFOverlayKey: Hashable, Sendable {
@@ -422,28 +364,15 @@ struct PDFOverlayKey: Hashable, Sendable {
 }
 
 extension PDFOverlayKey {
-    func bitmap(_ draw: (CGContext) -> Void) -> PDFSurface? {
-        PDFSurface.draw(width: Int(crop.width), height: Int(crop.height), stride: stride,
+    func bitmap(_ draw: (CGContext) throws -> Void) rethrows -> PDFSurface? {
+        try PDFSurface.draw(width: Int(crop.width), height: Int(crop.height), stride: stride,
                               alpha: .premultipliedLast, space: CGColorSpaceCreateDeviceRGB()) { context in
             context.translateBy(x: -crop.minX, y: crop.maxY - paper.size.height)
             let size = paper.bounds.size
             let rotated = !paper.rotation.isMultiple(of: 180)
             context.scaleBy(x: paper.size.width / (rotated ? size.height : size.width),
                             y: paper.size.height / (rotated ? size.width : size.height))
-            draw(context)
-        }
-    }
-}
-
-private extension PDFRenderWorker {
-    func drawMarkup(_ key: PDFOverlayKey, recording: Data) -> PDFSurface? {
-        autoreleasepool {
-            guard let provider = CGDataProvider(data: recording as CFData),
-                  let document = CGPDFDocument(provider), let page = document.page(at: 1) else { return nil }
-            let signpost = OSSignpostID(log: readerPDFRenderLog)
-            os_signpost(.begin, log: readerPDFRenderLog, name: "MarkupRaster", signpostID: signpost)
-            defer { os_signpost(.end, log: readerPDFRenderLog, name: "MarkupRaster", signpostID: signpost) }
-            return key.bitmap { $0.drawPDFPage(page) }
+            try draw(context)
         }
     }
 }

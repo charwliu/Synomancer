@@ -25,7 +25,7 @@ let package = Package(
         .library(name: "BookCompression", targets: ["BookCompression"])
     ],
     dependencies: [.package(path: "../SwiftMath"), .package(path: "../CSS"),
-                   .package(path: "../GraphicsCore"), .package(path: "../SVG"), .package(path: "../MVG")],
+                   .package(path: "../GraphicsCore"), .package(path: "../SVG"), .package(path: "../MVG"), .package(path: "../PDF")],
     targets: [
         .target(name: "BookCompression"),
         .target(name: "PublicationCore", dependencies: ["GraphicsCore"]),
@@ -56,6 +56,7 @@ let package = Package(
         ]),
         .testTarget(name: "EBookTests",
                     dependencies: ["GraphicsCore", "EBook", "BookCompression", "EBookStyles", "EBookLayout",
+                                   .product(name: "PDFCore", package: "PDF"),
                                    "EBookSystemRenderer", "EBookRenderer", "EBookMVGRenderer", .product(name: "MVG", package: "MVG"),
                                    "SVG", .product(name: "MVGCG", package: "MVG")],
                     resources: [.copy("Fixtures")])

@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 @_spi(PDFRendering) import GraphicsCoreCG
-import PDFCatalogCore
 import PDFObjectStore
 
 /// A new document with no source objects or text layer. Page numbers start at one. Both input rectangles

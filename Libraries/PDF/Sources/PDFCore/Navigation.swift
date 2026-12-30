@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import PDFCatalogCore
 import GraphicsCoreCG
 import struct GraphicsCore.Point2D
 

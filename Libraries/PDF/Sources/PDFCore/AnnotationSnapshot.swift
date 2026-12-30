@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import PDFCatalogCore
 import PDFObjectStore
 
 /// Library snapshots use one-based page numbers and original PDF user coordinates.
@@ -143,7 +142,7 @@ public struct PDFNativeSnapshot: Sendable {
         let flags = try has(item, "F") ? integer(item, "F") : 0
         let rect = try numbers(list(item, "Rect"), 4)
         let box = CGRect(x: rect[0], y: rect[1], width: rect[2] - rect[0], height: rect[3] - rect[1]).standardized
-        guard name(item, "Subtype") == original.subtype, PDFCatalogSource.snapshotSubtypes.contains(original.subtype),
+        guard name(item, "Subtype") == original.subtype, PDFCatalogAnnotation.snapshotSubtypes.contains(original.subtype),
               original.flags == flags, flags & (64 | 128 | 512) == 0,
               !has(item, "A"), !has(item, "AA"),
               string(item, "NM") == original.name, box == original.bounds,
@@ -275,7 +274,7 @@ extension PDFEditingDocument {
                 if let expected = removing[id] {
                     let flags = try has(item, "F") ? integer(item, "F") : 0
                     guard n == expected, removed.insert(id).inserted, flags & (64 | 128 | 512) == 0,
-                          let kind = name(item, "Subtype"), PDFCatalogSource.snapshotSubtypes.contains(kind),
+                          let kind = name(item, "Subtype"), PDFCatalogAnnotation.snapshotSubtypes.contains(kind),
                           !has(item, "Parent"), !has(item, "StructParent") else {
                         throw PDFUnsupported("snapshot mismatch")
                     }

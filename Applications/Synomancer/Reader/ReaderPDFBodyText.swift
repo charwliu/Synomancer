@@ -1,3 +1,4 @@
+@_spi(PDFRendering) import GraphicsCoreCG
 import CoreGraphics
 import CoreText
 import Foundation
@@ -293,20 +294,14 @@ extension ReaderPDFBodyText {
         let bottom = origins[lines.count - 1].y + offset - CTFontGetDescent(font)
         guard top <= page.maxY + 0.5, bottom >= page.minY - 0.5 else { throw ReaderFailure.pdfTextBoxOverflow }
 
-        let data = NSMutableData()
-        var box = page
-        guard let consumer = CGDataConsumer(data: data as CFMutableData),
-              let context = CGContext(consumer: consumer, mediaBox: &box, nil) else {
-            throw ReaderFailure.unsupportedPDFBodyText
+        guard let canvas = GraphicsPDFCanvas() else { throw ReaderFailure.unsupportedPDFBodyText }
+        try canvas.drawPage(in: page) { context in
+            for (line, origin) in zip(lines, origins) {
+                context.textPosition = CGPoint(x: edit.frame.minX + origin.x, y: origin.y + offset)
+                CTLineDraw(line, context)
+            }
         }
-        context.beginPDFPage(nil)
-        for (line, origin) in zip(lines, origins) {
-            context.textPosition = CGPoint(x: edit.frame.minX + origin.x, y: origin.y + offset)
-            CTLineDraw(line, context)
-        }
-        context.endPDFPage()
-        context.closePDF()
-        return data as Data
+        return canvas.finish()
     }
 
     #if os(macOS)

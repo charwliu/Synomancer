@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import PDFCatalogCore
 import PDFObjectStore
 
 /// One occurrence in the page stream. A Form includes all its nested drawings.

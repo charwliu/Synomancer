@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import PDFCatalogCore
 import PDFObjectStore
 
 /// A single direct image invocation. Bounds use displayed page points, origin at top left.

@@ -1,3 +1,4 @@
+@_spi(PDFRendering) import GraphicsCoreCG
 import BookCompression
 import CoreGraphics
 import CoreText
@@ -864,18 +865,12 @@ extension ReaderPDFPageContent {
         let scale = min(1, Double(maximumSide) / Double(max(width, height)))
         let pixelWidth = max(1, Int((Double(width) * scale).rounded()))
         let pixelHeight = max(1, Int((Double(height) * scale).rounded()))
-        var box = CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight)
-        let blank = NSMutableData()
-        guard let consumer = CGDataConsumer(data: blank),
-              let writer = CGContext(consumer: consumer, mediaBox: &box, nil) else {
-            throw ReaderFailure.unsupportedPDFEdit
-        }
-        writer.beginPDFPage(nil)
-        writer.endPDFPage()
-        writer.closePDF()
+        let box = CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight)
+        guard let blank = GraphicsPDFCanvas() else { throw ReaderFailure.unsupportedPDFEdit }
+        try blank.drawPage(in: box) { _ in }
 
         // Render the isolated image without paper so its transparency mask survives editing.
-        var output = try IncrementalPDF(source: blank as Data)
+        var output = try IncrementalPDF(source: blank.finish())
         let drawing = Data("q \(pixelWidth) 0 0 \(pixelHeight) 0 0 cm /Image Do Q\n".utf8)
         try output.writeImageContent(drawing, resource: (resources, id.name, "Image"), on: 0)
         let bytes = try output.finish()
@@ -966,19 +961,14 @@ extension ReaderPDFPageContent {
         let scale = min((sideways ? region.height : region.width) / width,
                         (sideways ? region.width : region.height) / height)
         let imageSize = CGSize(width: width * scale, height: height * scale)
-        let generated = NSMutableData()
-        var box = geometry?.userBounds ?? region
-        guard let consumer = CGDataConsumer(data: generated as CFMutableData),
-              let context = CGContext(consumer: consumer, mediaBox: &box, nil)
-        else { throw ReaderFailure.unsupportedPDFEdit }
-        context.beginPDFPage(nil)
-        context.translateBy(x: region.midX, y: region.midY)
-        context.rotate(by: Double(rotation) * .pi / 180)
-        context.draw(image, in: CGRect(x: -imageSize.width / 2, y: -imageSize.height / 2,
-                                       width: imageSize.width, height: imageSize.height))
-        context.endPDFPage()
-        context.closePDF()
-        return generated as Data
+        guard let canvas = GraphicsPDFCanvas() else { throw ReaderFailure.unsupportedPDFEdit }
+        try canvas.drawPage(in: geometry?.userBounds ?? region) { context in
+            context.translateBy(x: region.midX, y: region.midY)
+            context.rotate(by: Double(rotation) * .pi / 180)
+            context.draw(image, in: CGRect(x: -imageSize.width / 2, y: -imageSize.height / 2,
+                                           width: imageSize.width, height: imageSize.height))
+        }
+        return canvas.finish()
     }
 }
 

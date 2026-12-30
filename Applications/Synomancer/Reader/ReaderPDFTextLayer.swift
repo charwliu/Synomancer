@@ -1,3 +1,4 @@
+@_spi(PDFRendering) import GraphicsCoreCG
 import CoreGraphics
 import CoreText
 import Foundation
@@ -1566,9 +1567,7 @@ extension ReaderPDFPageContent {
         guard let doc = PDFDocument(data: source), !ReaderPDFEditing.isProtected(doc), doc.allowsDocumentChanges,
               doc.pageCount == pages.count, Set(pages).count == pages.count, !regions.isEmpty,
               regions.count <= 10000, regions.allSatisfy({ pages.contains($0.pageID) }) else { throw failure }
-        let bytes = NSMutableData()
-        guard let consumer = CGDataConsumer(data: bytes as CFMutableData),
-              let out = CGContext(consumer: consumer, mediaBox: nil, nil) else { throw failure }
+        guard let canvas = GraphicsPDFCanvas() else { throw failure }
         let grouped = Dictionary(grouping: regions, by: \.pageID)
         var expected = [String]()
         var links = [(Int, CGRect, Int, CGPoint)]()
@@ -1579,78 +1578,77 @@ extension ReaderPDFPageContent {
             guard let page = doc.page(at: index), let ref = page.pageRef else { throw failure }
             let crop = page.bounds(for: .cropBox)
             let sideways = !page.rotation.isMultiple(of: 180)
-            var paper = CGRect(origin: .zero, size: sideways ? CGSize(width: crop.height, height: crop.width) : crop.size)
+            let paper = CGRect(origin: .zero, size: sideways ? CGSize(width: crop.height, height: crop.width) : crop.size)
             guard !paper.isEmpty, paper.width <= 14400, paper.height <= 14400 else { throw failure }
             let transform = try PDFMetalDocument.bodyTransform(ref, fitting: paper)
             transforms.append(transform)
             let masks = try (grouped[id] ?? []).map { try $0.clipped(to: page) }
-            out.beginPDFPage([kCGPDFContextMediaBox: Data(bytes: &paper, count: MemoryLayout<CGRect>.size)] as CFDictionary)
-            out.saveGState()
-            out.concatenate(transform)
-            let content = try ReaderPDFBodyText.pageContent(ref)
-            var expansion = ArtworkExpansion()
-            try rebuildArtwork(content, page: ref, into: out, crop: crop, masks: masks, style: style,
-                               expansion: &expansion, pixelBudget: &pixelBudget, failure: failure)
-            let shows = try PDFBodyTextShows(expansion.text, page: ref)
-            var used = Set<Range<Int>>()
-            var retained = ""
-            let text = (page.string ?? "") as NSString
-            guard text.length <= 500_000, masks.count <= 10_000_000 / max(1, text.length) else { throw failure }
-            let lines = page.selection(for: crop)?.selectionsByLine() ?? []
-            for line in lines {
-                try Task.checkCancellation()
-                let bounds = line.bounds(for: page)
-                guard !ReaderPDFBodyText.comparable(line.string ?? "").isEmpty else { continue }
-                let matches = try shows.line(near: bounds)
-                guard let base = matches.first, matches.allSatisfy({ used.insert($0.operand).inserted }),
-                      let ink = base.foreground else { throw failure }
-                for match in matches {
-                    if let clip = expansion.textClips[match.operand.lowerBound], !clip.contains(bounds) { throw failure }
-                }
-                out.setFillColor(red: ink.red, green: ink.green, blue: ink.blue, alpha: 1)
-                for part in 0..<line.numberOfTextRanges(on: page) {
-                    let range = line.range(at: part, on: page)
-                    guard range.location >= 0, range.location <= text.length, range.length <= text.length - range.location else { throw failure }
-                    var cursor = range.location
-                    while cursor < NSMaxRange(range) {
-                        let glyph = text.rangeOfComposedCharacterSequence(at: cursor)
-                        guard glyph.location == cursor, NSMaxRange(glyph) <= NSMaxRange(range) else { throw failure }
-                        cursor = NSMaxRange(glyph)
-                        let value = text.substring(with: glyph)
-                        if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
-                        guard let selection = page.selection(for: glyph) else { throw failure }
-                        let box = selection.bounds(for: page)
-                        guard !box.isEmpty, crop.contains(box) else { throw failure }
-                        if masks.contains(where: { $0.intersects(box) }) { continue }
-                        let font = CTFontCreateWithName("Helvetica" as CFString, 16, nil)
-                        let run = CTLineCreateWithAttributedString(NSAttributedString(string: value, attributes: [
-                            NSAttributedString.Key(kCTFontAttributeName as String): font,
-                            NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true
-                        ]))
-                        let width = CTLineGetTypographicBounds(run, nil, nil, nil)
-                        guard width > 0 else { throw failure }
-                        out.textMatrix = CGAffineTransform(scaleX: box.width / width,
-                            y: box.height / (CTFontGetAscent(font) + CTFontGetDescent(font)))
-                        out.textPosition = CGPoint(x: box.minX, y: base.origin.y)
-                        CTLineDraw(run, out)
-                        retained += value
+            try canvas.drawPage(in: paper) { out in
+                out.saveGState()
+                out.concatenate(transform)
+                let content = try ReaderPDFBodyText.pageContent(ref)
+                var expansion = ArtworkExpansion()
+                try rebuildArtwork(content, page: ref, into: out, crop: crop, masks: masks, style: style,
+                                   expansion: &expansion, pixelBudget: &pixelBudget, failure: failure)
+                let shows = try PDFBodyTextShows(expansion.text, page: ref)
+                var used = Set<Range<Int>>()
+                var retained = ""
+                let text = (page.string ?? "") as NSString
+                guard text.length <= 500_000, masks.count <= 10_000_000 / max(1, text.length) else { throw failure }
+                let lines = page.selection(for: crop)?.selectionsByLine() ?? []
+                for line in lines {
+                    try Task.checkCancellation()
+                    let bounds = line.bounds(for: page)
+                    guard !ReaderPDFBodyText.comparable(line.string ?? "").isEmpty else { continue }
+                    let matches = try shows.line(near: bounds)
+                    guard let base = matches.first, matches.allSatisfy({ used.insert($0.operand).inserted }),
+                          let ink = base.foreground else { throw failure }
+                    for match in matches {
+                        if let clip = expansion.textClips[match.operand.lowerBound], !clip.contains(bounds) { throw failure }
+                    }
+                    out.setFillColor(red: ink.red, green: ink.green, blue: ink.blue, alpha: 1)
+                    for part in 0..<line.numberOfTextRanges(on: page) {
+                        let range = line.range(at: part, on: page)
+                        guard range.location >= 0, range.location <= text.length, range.length <= text.length - range.location else { throw failure }
+                        var cursor = range.location
+                        while cursor < NSMaxRange(range) {
+                            let glyph = text.rangeOfComposedCharacterSequence(at: cursor)
+                            guard glyph.location == cursor, NSMaxRange(glyph) <= NSMaxRange(range) else { throw failure }
+                            cursor = NSMaxRange(glyph)
+                            let value = text.substring(with: glyph)
+                            if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+                            guard let selection = page.selection(for: glyph) else { throw failure }
+                            let box = selection.bounds(for: page)
+                            guard !box.isEmpty, crop.contains(box) else { throw failure }
+                            if masks.contains(where: { $0.intersects(box) }) { continue }
+                            let font = CTFontCreateWithName("Helvetica" as CFString, 16, nil)
+                            let run = CTLineCreateWithAttributedString(NSAttributedString(string: value, attributes: [
+                                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                                NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true
+                            ]))
+                            let width = CTLineGetTypographicBounds(run, nil, nil, nil)
+                            guard width > 0 else { throw failure }
+                            out.textMatrix = CGAffineTransform(scaleX: box.width / width,
+                                y: box.height / (CTFontGetAscent(font) + CTFontGetDescent(font)))
+                            out.textPosition = CGPoint(x: box.minX, y: base.origin.y)
+                            CTLineDraw(run, out)
+                            retained += value
+                        }
                     }
                 }
+                guard used.count == shows.shows.count else { throw failure }
+                expected.append(ReaderPDFBodyText.comparable(retained))
+                for annotation in page.annotations where !masks.contains(where: { $0.intersects(annotation.bounds) }) {
+                    guard annotation.type == "Link", let target = annotation.destination ?? (annotation.action as? PDFActionGoTo)?.destination,
+                          let targetPage = target.page, pages.indices.contains(doc.index(for: targetPage)) else { continue }
+                    links.append((index, annotation.bounds.applying(transform), doc.index(for: targetPage), target.point))
+                }
+                out.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
+                for mask in masks { out.fill(mask) }
+                out.restoreGState()
             }
-            guard used.count == shows.shows.count else { throw failure }
-            expected.append(ReaderPDFBodyText.comparable(retained))
-            for annotation in page.annotations where !masks.contains(where: { $0.intersects(annotation.bounds) }) {
-                guard annotation.type == "Link", let target = annotation.destination ?? (annotation.action as? PDFActionGoTo)?.destination,
-                      let targetPage = target.page, pages.indices.contains(doc.index(for: targetPage)) else { continue }
-                links.append((index, annotation.bounds.applying(transform), doc.index(for: targetPage), target.point))
-            }
-            out.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
-            for mask in masks { out.fill(mask) }
-            out.restoreGState()
-            out.endPDFPage()
         }
-        out.closePDF()
-        guard let native = PDFDocument(data: bytes as Data) else { throw failure }
+        guard let native = PDFDocument(data: canvas.finish()) else { throw failure }
         // PDFKit needs a new owning document to serialize cross-page destinations.
         let clean = PDFDocument()
         for n in pages.indices {

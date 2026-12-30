@@ -16,10 +16,13 @@ for root in sys.argv[1:]:
         if re.search(r"\bimport\s+(?:\w+\s+)?PDFKit\b", path.read_text()):
             sys.exit(f"Unexpected PDFKit import in {path}. Keep comparison adapters in Tests/PDFKitAdapters.")
 # Preserve PDFKit write-option mask compatibility.
-for path in pathlib.Path("Libraries/PDF/Sources/PDFCore").rglob("*.swift"):
-    for token in re.findall(r"\bk?CGPDF\w+", path.read_text()):
-        if token != "CGPDFAccessPermissions":
-            sys.exit(f"System PDF parser dependency in {path}: {token}")
+for base in ["Libraries/PDF/Sources", "Applications/Synomancer", "Libraries/EBook/Sources/EBookSystemRenderer/EBookPDFTextContours.swift"]:
+    root = pathlib.Path(base)
+    for path in ([root] if root.is_file() else root.rglob("*.swift")):
+        code = re.sub(r"//.*", "", path.read_text())
+        for token in re.findall(r"\b(?:k?CGPDF\w+|drawPDFPage|beginPDFPage|endPDFPage|closePDF)\b", code):
+            if token != "CGPDFAccessPermissions" or path.name != "WriteOptions.swift":
+                sys.exit(f"System PDF dependency in {path}: {token}")
 PYTHON
 if grep -En 'drawPDFPage|PDFDrawingBackend|[.]quartz' "$pkg"/Sources/{PDFRenderer,PDFViewer}/*.swift \
     Applications/Synomancer/Reader/{ReaderLibrary,ReaderPDFRecognition,ReaderPDFContentWriter}.swift \
@@ -41,9 +44,9 @@ PDF_PRINT_SAMPLES="$(cd output/pdf && pwd -P)" PDF_PRINT_OUTPUT="$out" \
 swift build --package-path "$pkg" -c release --jobs 5
 build=$PWD/$pkg/.build
 bin=$build/release
-xcrun nm -u "$bin/PDFCore.o" > "$out/pdfcore-imports.txt"
+xcrun nm -u "$bin"/{PDFCore,PDFCatalogCore,PDFLabelCore}.o > "$out/pdfcore-imports.txt"
 if grep -E '_(k)?CGPDF' "$out/pdfcore-imports.txt"; then
-    echo "Unexpected direct CGPDF dependency in PDFCore" >&2
+    echo "Unexpected direct CGPDF dependency in PDF libraries" >&2
     exit 1
 fi
 # Compile the client independently of the Quartz/PDFKit comparison executable.
@@ -60,8 +63,8 @@ done
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
     -I "$bin" "${flags[@]}" Applications/Synomancer/Reader/ReaderCitedPDFView.swift \
     Tests/PDFViewerSmoke.swift "${viewer[@]}" -lc++ -licucore -lz -o "$bin/PDFViewerSmoke"
-xcrun swiftc -parse-as-library -swift-version 6 -O -package-name pdf Libraries/PDF/Sources/PDFCatalogCore/*.swift \
-    Tests/PDFCatalogCheck.swift -o "$bin/PDFCatalogCheck"
+xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" -I "$bin" "${flags[@]}" \
+    Tests/PDFCatalogCheck.swift "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFCatalogCheck"
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
     -I "$bin" "${flags[@]}" Applications/Synomancer/Reader/ReaderPDFRecognition.swift \
     Tests/PDFRecognitionCheck.swift "${viewer[@]}" -lc++ -licucore -lz -o "$bin/PDFRecognitionCheck"
@@ -81,7 +84,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-ma
     Tests/PDFTextCheck.swift "$out"/libSwiftText{PDF,}.a \
     "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFTextCheck"
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
-    -I "$bin" "${flags[@]}" Libraries/PDF/Sources/PDF/PDFRendering.swift \
+    -I "$bin" "${flags[@]}" Libraries/PDF/Sources/PDF/PDF{Rendering,RenderWorker}.swift \
     Applications/Synomancer/Reader/ReaderPDFPrinting.swift Applications/Synomancer/Utilities/AppInterfaceLanguage.swift \
     Tests/PDFPrintCheck.swift "${core[@]}" "$bin/MVG.o" "$bin/PDFRenderer.o" -lc++ -licucore -lz -o "$bin/PDFPrintCheck"
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \

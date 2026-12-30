@@ -295,3 +295,23 @@ extension PDFObjectRef: Hashable {
         return nil
     }
 }
+
+extension PDFPageLabels {
+    public static func read(pageCount: Int, pageAt: (Int) -> PDFPageRef?) throws(LabelError) -> [LabelRange] {
+        var sources = [ObjectIdentifier: (PDFDocumentRef, [LabelRange])]()
+        return try combine(pageCount: pageCount) { index throws(LabelError) in
+            guard let page = pageAt(index) else { return nil }
+            let key = ObjectIdentifier(page.document)
+            if sources[key] == nil {
+                do { sources[key] = (page.document, try page.document.labelRanges()) }
+                catch { throw LabelError.unsupportedPDFEdit }
+            }
+            return (page.pageNumber - 1, sources[key]?.1 ?? [])
+        }
+    }
+
+    public static func display(in source: PDFDocumentRef) throws(LabelError) -> [String] {
+        do { return try display(pageCount: source.numberOfPages, ranges: source.labelRanges()) }
+        catch { throw LabelError.unsupportedPDFEdit }
+    }
+}

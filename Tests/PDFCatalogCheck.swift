@@ -1,3 +1,4 @@
+import PDFCatalogCore
 import CoreGraphics
 import Foundation
 
@@ -53,6 +54,10 @@ import Foundation
             canvas.closePDF()
             let source = PDFCatalogSource(url: file)!
             let locked = password?.isEmpty == false
+            if let reference = source.documentRef {
+                let direct = try PDFCatalogInspection(reference)
+                precondition(direct.linksOnly == (password == nil))
+            }
             precondition(source.isEncrypted == (password != nil) && source.isLocked == locked)
             precondition(source.permitsUnencryptedCopying == (password == nil))
             precondition(source.pageCount == (locked ? 0 : 1))

@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import PDFObjectStore
-import PDFCatalogCore
 
 // Apply metadata, geometry and navigation in one replacement of the
 // original annotation. Unchanged fields retain their authored encoding.

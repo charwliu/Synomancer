@@ -10087,13 +10087,10 @@ struct ReaderLibraryTests {
                 precondition(found.insert(mark.id).inserted)
                 precondition(abs(record.bounds.width - mark.bounds.width) < 0.001)
                 precondition(abs(record.bounds.minX - mark.bounds.minX) < 0.001)
-                var appearance: CGPDFDictionaryRef?
-                precondition(CGPDFDictionaryGetDictionary(dictionary, "AP", &appearance))
+                precondition(dictionary["AP"]?.kind == .dictionary)
                 if mark.kind == .ink {
-                    var border: CGPDFDictionaryRef?
-                    var width: CGFloat = 0
-                    precondition(CGPDFDictionaryGetDictionary(dictionary, "BS", &border))
-                    precondition(CGPDFDictionaryGetNumber(border!, "W", &width) && width == 5)
+                    precondition(dictionary["BS"]?.kind == .dictionary)
+                    precondition(dictionary["BS"]?["W"]?.number == 5)
                 }
             }
             precondition(found == Set(expected.map(\.id)))
@@ -10113,14 +10110,12 @@ struct ReaderLibraryTests {
             try reopened.forEachAnnotation(on: 1) { record, dictionary in
                 guard let mark = movedMarks.first(where: { $0.id == record.name }) else { return }
                 precondition(recovered.insert(mark.id).inserted)
-                var ap: CGPDFDictionaryRef?
-                precondition(CGPDFDictionaryGetDictionary(dictionary, "AP", &ap))
-                precondition(CGPDFDictionaryGetStream(ap!, "N", nil))
+                precondition(dictionary["AP"]?.kind == .dictionary)
+                precondition(dictionary["AP"]?["N"]?.kind == .stream)
                 if mark.isHandwrittenSignature {
-                    var value: CGPDFInteger = 0
-                    signed = CGPDFDictionaryGetInteger(dictionary, "ReaddleSignType", &value) && value == 1
-                    precondition(CGPDFDictionaryGetInteger(dictionary, "SynoSignType", &value) && value == 1)
-                    precondition(!CGPDFDictionaryGetInteger(dictionary, "SignType", &value))
+                    signed = dictionary["ReaddleSignType"]?.integer == 1
+                    precondition(dictionary["SynoSignType"]?.integer == 1)
+                    precondition(dictionary["SignType"]?.integer == nil)
                 }
             }
             precondition(signed && recovered == Set(movedMarks.map(\.id)))
@@ -10637,11 +10632,8 @@ struct ReaderLibraryTests {
                 var preserved = false
                 try PDFCatalogSource(url: file)!.forEachAnnotation(on: 1) { record, dictionary in
                     guard record.name == stamp.id else { return }
-                    var vendor: CGPDFStringRef?
-                    var ap: CGPDFDictionaryRef?
-                    preserved = CGPDFDictionaryGetString(dictionary, "Vendor", &vendor)
-                        && CGPDFStringCopyTextString(vendor!) as String? == "keep"
-                        && CGPDFDictionaryGetDictionary(dictionary, "AP", &ap) && CGPDFDictionaryGetStream(ap!, "N", nil)
+                    preserved = dictionary["Vendor"]?.text == "keep"
+                        && dictionary["AP"]?.kind == .dictionary && dictionary["AP"]?["N"]?.kind == .stream
                 }
                 precondition(preserved)
                 if round == 0 {

@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import PDFCatalogCore
 import struct GraphicsCore.Point2D
 
 public typealias PDFAnnotationReview = PDFCatalogAnnotation.Review
@@ -494,13 +493,6 @@ extension PDFPageRef {
 
 extension PDFPageRef {
     @_spi(PDFRendering) public func reviewReplies() -> (parents: [Int: Int], states: [Int: PDFAnnotationReview]) {
-        guard let records = dictionary["Annots"], let count = records.value.array?.count,
-              count <= 1_000_000 else { return ([:], [:]) }
-        var indices = [ResourceDict: Int]()
-        for i in 0..<count {
-            if let entry = records[i] { indices[.stored(entry)] = i }
-        }
-        let result = Self.reviews(indices)
-        return (result.parents, result.history.compactMapValues { $0.last })
+        PDFCatalogAnnotation.reviewReplies(in: dictionary)
     }
 }

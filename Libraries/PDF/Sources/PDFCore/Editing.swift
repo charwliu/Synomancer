@@ -3,7 +3,6 @@ import GraphicsCoreCG
 import struct GraphicsCore.Rect2D
 import Foundation
 import PDFObjectStore
-import PDFCatalogCore
 
 public struct PDFReadOnly: Error {}
 

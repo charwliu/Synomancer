@@ -2,7 +2,6 @@ import CoreGraphics
 import Foundation
 @_spi(Rendering) import GraphicsCore
 import GraphicsCoreCG
-import PDFCatalogCore
 #if os(macOS)
 import AppKit
 public typealias PDFAnnotationFont = NSFont

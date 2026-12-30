@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import PDFObjectStore
-import PDFCatalogCore
 
 public struct PDFBodyRun: Identifiable, Sendable {
     public let id: Int

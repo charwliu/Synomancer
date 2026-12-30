@@ -33,7 +33,6 @@ struct ReaderPDFAnnotationChanges {
         var seen = Set<String>()
         var edits = [ReaderPDFMarkEdit]()
         var budget = 1_000_000
-        let annotations = try ReaderPDFAnnotationSource(catalog)
         for (offset, number) in indices.enumerated() {
             try Task.checkCancellation()
             guard let number else { continue }
@@ -44,7 +43,7 @@ struct ReaderPDFAnnotationChanges {
                 pageID = selected[number - 1]
             } else { pageID = ReaderPDFAnchor.originalID(at: number - 1) }
             guard pages.insert(pageID).inserted else { throw Failure.invalid }
-            try annotations.forEachAnnotation(on: offset + 1, inspectName: { name in
+            try catalog.forEachAnnotation(on: offset + 1, inspectName: { name in
                 budget -= 1
                 guard budget >= 0 else { throw Failure.invalid }
                 if byName[name] != nil || UUID(uuidString: name) != nil {
@@ -80,29 +79,5 @@ struct ReaderPDFAnnotationChanges {
         }
         self.edits = edits
         self.embedded = embedded
-    }
-}
-
-/// Keep annotation indices tied to the exact bytes inspected by the catalog.
-struct ReaderPDFAnnotationSource {
-    private let catalog: PDFCatalogSource
-    private let document: PDFDocumentRef
-
-    init(_ catalog: PDFCatalogSource) throws {
-        guard !catalog.isLocked, !catalog.isEncrypted else { throw ReaderFailure.unsupportedPDFEdit }
-        self.catalog = catalog
-        document = try PDFDocumentRef(data: catalog.sourceData)
-        guard document.numberOfPages == catalog.pageCount else { throw ReaderFailure.unsupportedPDFEdit }
-    }
-
-    func forEachAnnotation(on number: Int, inspectName: ((String) throws -> Void)? = nil,
-                           _ visit: (PDFCatalogAnnotation, PDFObjectRef) throws -> Void) throws {
-        let items = document.page(at: number)?.dictionary["Annots"]
-        try catalog.forEachAnnotation(on: number, inspectName: inspectName) { record, _ in
-            guard let item = items?[record.index], item["Subtype"]?.name == record.subtype else {
-                throw ReaderFailure.unsupportedPDFEdit
-            }
-            try visit(record, item)
-        }
     }
 }

@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-@_spi(PDFFormEditing) import PDFCatalogCore
 
 /// Value-only input for a host script. Passwords and hidden controls never
 /// cross the script boundary. Page numbers are one-based, annotation IDs zero-based.

@@ -34,7 +34,7 @@ final class AnnotationReviewTests: XCTestCase {
             XCTAssertEqual(item.author, "Writer")
             XCTAssertEqual(item.identifier, "mark")
             XCTAssertEqual(item.contents, "Original")
-            let pdf = try XCTUnwrap(CGPDFDocument(try XCTUnwrap(CGDataProvider(data: saved as CFData))))
+            let pdf = try PDFDocumentRef(data: saved)
             let reviews = PDFCatalogAnnotation.reviewReplies(in: try XCTUnwrap(pdf.page(at: 1)?.dictionary))
             XCTAssertEqual(reviews.states[0]?.state, state)
             XCTAssertEqual(reviews.states[0]?.completed, state == .completed)
@@ -74,7 +74,7 @@ final class AnnotationReviewTests: XCTestCase {
         XCTAssertEqual(remaining.first?.contents, "Ordinary")
         XCTAssertNil(remaining.first?.replyTo)
         XCTAssertNil(remaining.first?.review)
-        let pdf = try XCTUnwrap(CGPDFDocument(try XCTUnwrap(CGDataProvider(data: deleted as CFData))))
+        let pdf = try PDFDocumentRef(data: deleted)
         XCTAssertTrue(PDFCatalogAnnotation.reviewReplies(in: try XCTUnwrap(pdf.page(at: 1)?.dictionary)).parents.isEmpty)
     }
 

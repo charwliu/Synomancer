@@ -1,4 +1,3 @@
-import EBookSystemRenderer
 import Foundation
 import CoreGraphics
 import PDFCore
@@ -260,15 +259,14 @@ actor ReaderPDFSearchPages {
         let needle = ReaderSearchText.normalize(query)
         guard needle.count > 1 else { return [] }
         let pdf = try openDocument()
-        guard pdf.count > 1, let source = CGPDFDocument(file as CFURL), source.numberOfPages == pdf.count,
-              !source.isEncrypted, source.allowsCopying, let catalog = source.catalog,
-              CGPDFDictionaryGetDictionary(catalog, "StructTreeRoot", nil) else { return [] }
+        guard pdf.count > 1, let source = pdf.documentRef, source.numberOfPages == pdf.count,
+              !source.isEncrypted, source.allowsCopying, source.catalog["StructTreeRoot"]?.keys != nil else { return [] }
         if curvedPages == nil {
             var pages = IndexSet()
             for index in 0..<pdf.count {
                 try Task.checkCancellation()
                 try await PDFRenderScheduler.shared.waitForForeground()
-                if let ref = source.page(at: index + 1), EBookPDFTextContours(page: ref) != nil {
+                if let ref = source.page(at: index + 1), (try? ref.stretchedTextContours().isEmpty) == false {
                     pages.insert(index)
                 }
             }

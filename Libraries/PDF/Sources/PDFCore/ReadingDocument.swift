@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import PDFLabelCore
-import PDFCatalogCore
 import PDFObjectStore
 
 public enum PDFOpenError: Error, Equatable {
