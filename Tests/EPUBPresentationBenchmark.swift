@@ -107,7 +107,11 @@ private struct EBookMetalPatch {
     // Compare presentations on an attached surface, separately from cold window activation.
     let surface = EBookDrawable.makeSurface()
     surface.frame = view.bounds
-    precondition(!surface.isHidden && !surface.framebufferOnly && surface.isPaused)
+    #if os(iOS)
+    precondition(surface.framebufferOnly)
+    if check { surface.framebufferOnly = false }
+    #endif
+    precondition(!surface.isHidden && surface.isPaused)
     precondition((surface.layer as? CAMetalLayer)?.maximumDrawableCount == 3)
     view.addSubview(surface)
     surface.drawableSize = CGSize(width: 1280, height: 1024)

@@ -281,14 +281,12 @@ struct EBookTextureSlice: View {
         var retryCount = 0
 
         #if os(iOS)
-        override func didMoveToWindow() { super.didMoveToWindow(); remount() }
         override func layoutSubviews() { super.layoutSubviews(); displayPage() }
         #else
-        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); remount() }
         override func layout() { super.layout(); displayPage() }
         #endif
 
-        private func remount() {
+        override func windowChanged(attached: Bool) {
             scheduler.detach()
             viewports.detach()
             rect = .null

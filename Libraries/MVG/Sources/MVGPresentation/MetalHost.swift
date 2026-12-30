@@ -10,16 +10,12 @@ import MetalKit
     private final class Refresh: NSObject {
         weak var owner: MVGMetalHost?
         @MainActor @objc func tick(_ link: CADisplayLink) {
-            guard let owner, owner.hasPendingFrame, let window = owner.window else {
+            guard let owner, owner.hasPendingFrame, owner.window != nil else {
                 link.invalidate()
                 owner?.refreshLink = nil
                 return
             }
-            #if os(macOS)
-            guard window.occlusionState.contains(.visible) else { return }
-            #else
-            guard window.windowScene?.activationState == .foregroundActive else { return }
-            #endif
+            guard owner.canPresent else { return }
             link.invalidate()
             owner.refreshLink = nil
             owner.requestDisplay()
@@ -29,6 +25,35 @@ import MetalKit
     #if os(macOS)
     public final override func hitTest(_ point: NSPoint) -> NSView? { nil }
     #endif
+
+    // Both hosts invalidate tickets on every native window transition.
+    // A detached host must never keep a display link alive.
+    #if os(macOS)
+    public final override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        transition()
+    }
+    #else
+    public final override func didMoveToWindow() {
+        super.didMoveToWindow()
+        transition()
+    }
+    #endif
+
+    private func transition() {
+        cancelRefresh()
+        windowChanged(attached: window != nil)
+    }
+
+    open func windowChanged(attached: Bool) {}
+
+    public final var canPresent: Bool {
+        #if os(macOS)
+        window?.occlusionState.contains(.visible) == true
+        #else
+        window?.isHidden == false && window?.windowScene?.activationState == .foregroundActive
+        #endif
+    }
 
     public enum Delivery { case composite, manual }
 
@@ -43,7 +68,7 @@ import MetalKit
         (layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         layer?.isOpaque = false
         #else
-        framebufferOnly = delivery == .composite
+        framebufferOnly = true
         isOpaque = false
         backgroundColor = .clear
         isUserInteractionEnabled = false

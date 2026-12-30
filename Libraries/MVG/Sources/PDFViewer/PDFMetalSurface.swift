@@ -7,6 +7,7 @@ import MetalKit
 // the first frame after idle. Admission and retirement are surface-local.
 struct ScreenSubmissions {
     private var scheduler = MVGFrameScheduler()
+    mutating func detach() { scheduler.detach() }
     var submitted: Int { scheduler.submitted }
     var busy: Bool { scheduler.busy }
 
@@ -77,6 +78,19 @@ final class PDFMetalSurface: MVGMetalHost {
     private(set) var lastPresentationTime = 0.0
     var submitted: Int { submissions.submitted }
 
+    override func windowChanged(attached: Bool) {
+        submissions.detach()
+        if attached {
+            if pending != nil { requestDisplay() }
+            else if work == nil, !requested.isEmpty {
+                requested = []
+                changed?()
+            }
+        } else {
+            pageWindow.trimCache()
+        }
+    }
+
     func reset(for document: PDFDocumentRef? = nil) {
         generation &+= 1
         cancelRefresh()
@@ -118,14 +132,9 @@ final class PDFMetalSurface: MVGMetalHost {
         continuing = pan || scaling
         requestedAt = observe == nil ? 0 : CACurrentMediaTime()
         readyAt = 0
-        #if os(macOS)
-        let visible = window?.occlusionState.contains(.visible) == true
-        #else
-        let visible = window?.isHidden == false && window?.windowScene?.activationState == .foregroundActive
-        #endif
         // Hiding a live Metal layer between pages can discard the next
         // drawable even after the GPU finishes the composition.
-        let attached = visible && !isHidden && !submissions.busy && !awaitingRefresh && presented > 0
+        let attached = canPresent && !isHidden && !submissions.busy && !awaitingRefresh && presented > 0
         let spread = attached && pages.count > 1 && cached?.size == size
         let column = attached && cached?.canReplaceColumn(with: pages, size: size) == true
         let replace = column || (attached && cached?.canReplaceInPlace(with: pages, size: size) == true)
@@ -133,7 +142,7 @@ final class PDFMetalSurface: MVGMetalHost {
         work?.cancel()
         work = nil
         requested = pages
-        drawableSize = size
+        if drawableSize != size { drawableSize = size }
         retries = 0
         cancelRefresh()
         guard let viewport = try? pageWindow.request(pages, size: size) else {
@@ -175,7 +184,25 @@ final class PDFMetalSurface: MVGMetalHost {
             pending = nil
         } else if let pending, !pending.pages.isEmpty || spread {
             if observe != nil { readyAt = CACurrentMediaTime() }
+            #if os(macOS)
+            if scaling && !incomplete && !isHidden && canPresent {
+                // Leave layout before drawing. Collapse same-turn changes and let
+                // the presentation callback handle a saturated queue.
+                let ticket = generation
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == ticket, self.pending?.isZoomPreview == true else { return }
+                    if self.submissions.allows(generation: ticket, preview: true, stream: true) {
+                        self.draw()
+                    } else {
+                        self.requestDisplay()
+                    }
+                }
+            } else {
+                requestDisplay()
+            }
+            #else
             requestDisplay()
+            #endif
         } else {
             pending = nil
             if !replace { isHidden = true }
@@ -315,6 +342,16 @@ final class PDFMetalSurface: MVGMetalHost {
                     self.presented += 1
                 }
             }
+            #if os(macOS)
+            // A presentation returned a drawable. Submit the newest covered
+            // zoom preview before AppKit coalesces another display cycle.
+            if let next = self.pending, next.isZoomPreview, self.continuing,
+               self.canPresent, !self.awaitingRefresh, next.coversPreview(self.requested),
+               self.submissions.allows(generation: self.generation, preview: true, stream: true) {
+                self.draw()
+                return
+            }
+            #endif
             if self.pending != nil { self.requestDisplay() }
         }
     }

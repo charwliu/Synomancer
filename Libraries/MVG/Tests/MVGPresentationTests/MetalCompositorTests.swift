@@ -102,7 +102,12 @@ final class MetalCompositorTests: XCTestCase {
         let layer = try XCTUnwrap(host.layer as? CAMetalLayer)
         XCTAssertFalse(host.isHidden || host.enableSetNeedsDisplay || host.autoResizeDrawable)
         XCTAssertTrue(host.isPaused)
-        XCTAssertFalse(host.framebufferOnly || layer.isOpaque)
+        XCTAssertFalse(layer.isOpaque)
+        #if os(macOS)
+        XCTAssertFalse(host.framebufferOnly)
+        #else
+        XCTAssertTrue(host.framebufferOnly)
+        #endif
         XCTAssertEqual(layer.maximumDrawableCount, 3)
         XCTAssertEqual(layer.colorspace?.name, CGColorSpace.sRGB)
         #if os(macOS)

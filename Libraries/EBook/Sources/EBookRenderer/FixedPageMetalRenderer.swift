@@ -613,60 +613,27 @@ import EBookLayout
     private var active: [UUID: Job] = [:]
     private var pressure: MVGCachePressure?
     private let limit: Int
-    private var entries: [(key: Key, output: Output, cost: Int, unusedNeighbor: Bool)] = []
-    public private(set) var cachedBytes = 0
+    private let entries: MVGTextureCache<Key, (output: Output, extra: Int)>
+    private let history: MVGTextureCache<ObjectIdentifier, ScrollFrame>
+    public var cachedBytes: Int { entries.bytes + history.bytes }
     public private(set) var pageHits = 0
     public private(set) var prefetches = 0
     public private(set) var promotions = 0
+    public private(set) var reusedPixels = 0
 
-    private func store(_ output: Output, for key: Key, adjacent: Bool) {
-        guard let tile = output.tile else { return }
+    @discardableResult
+    private func store(_ output: Output, for key: Key, adjacent: Bool) -> Bool {
+        guard let tile = output.tile else { return false }
         let imageBytes = output.image.bytesPerRow * output.image.height
         var allocation = MVGTextureBudget()
         allocation.include(tile.texture)
-        allocation.include(bytes: output.sharesImageStorage ? max(0, imageBytes - allocation.bytes) : imageBytes)
-        allocation.include(bytes: key.imageBytes)
-        let cost = allocation.bytes
-        guard cost <= limit else { return }
-        // A speculative result may replace older neighbors, never the visible page.
-        if adjacent, let last = entries.last, last.cost > limit - cost { return }
-        // On reversal keep both outer neighbors of a hot pair. Otherwise
-        // every turn evicts the opposite unused texture and redraws it.
-        // Return to three slots when navigation advances. Never raise the byte cap.
-        let reversing = adjacent && entries.count == 3 && entries[0].unusedNeighbor
-            && !entries[1].unusedNeighbor && !entries[2].unusedNeighbor
-        let slots = reversing ? 4 : 3
-        while entries.count >= slots || cachedBytes > limit - cost {
-            cachedBytes -= entries.removeFirst().cost
-        }
-        entries.insert((key, output, cost, adjacent), at: adjacent ? max(0, entries.count - 1) : entries.count)
-        cachedBytes += cost
-    }
-
-    private var history = [ScrollFrame]()
-    public private(set) var reusedPixels = 0
-
-    private func retain(_ frame: ScrollFrame) {
-        var budget = MVGTextureBudget()
-        frame.account(in: &budget)
-        guard budget.bytes <= limit else { return }
-        if let previous = history.last(where: { $0.image !== frame.image }) {
-            var combined = budget
-            previous.account(in: &combined)
-            if combined.bytes <= limit {
-                history = [previous, frame]
-                cachedBytes = combined.bytes
-                return
-            }
-        }
-        history = [frame]
-        cachedBytes = budget.bytes
+        let extra = output.sharesImageStorage ? max(0, imageBytes - allocation.bytes) : imageBytes
+        return entries.store((output, extra + key.imageBytes), for: key, prefetch: adjacent)
     }
 
     private func purge() {
         history.removeAll()
         entries.removeAll()
-        cachedBytes = 0
     }
 
     private func submit(_ frame: Frame, on renderer: EBookMetalPageRenderer,
@@ -686,6 +653,13 @@ import EBookLayout
     public init(renderer: EBookMetalPageRenderer? = nil, pageBudget: Int = 144 << 20) {
         engine = renderer
         limit = max(0, pageBudget)
+        entries = MVGTextureCache(limit: pageBudget, capacity: 3) { entry, budget in
+            if let tile = entry.output.tile { budget.include(tile.texture) }
+            budget.include(bytes: entry.extra)
+        }
+        history = MVGTextureCache(limit: pageBudget, capacity: 2) { frame, budget in
+            frame.account(in: &budget)
+        }
         pressure = MVGCachePressure { [weak self] in self?.trimCache() }
     }
 
@@ -742,7 +716,7 @@ import EBookLayout
 
     public func prefetch(_ frame: Frame) {
         guard let engine, pending == nil, history.isEmpty, let key = Key(frame),
-              !entries.contains(where: { $0.key == key }), speculative?.key != key else { return }
+              entries.canPrefetch(key, pending: speculative?.key) else { return }
         speculative?.job.cancel()
         let token = generation
         let task = submit(frame, on: engine, priority: .utility)
@@ -751,8 +725,7 @@ import EBookLayout
             let result = await task.result
             guard let self, self.generation == token, self.speculative?.job == task else { return }
             self.speculative = nil
-            if case .success(let output) = result {
-                self.store(output, for: key, adjacent: true)
+            if case .success(let output) = result, self.store(output, for: key, adjacent: true) {
                 self.prefetches += 1
             }
         }
@@ -770,7 +743,7 @@ import EBookLayout
         if case .viewport(let viewport) = frame, limit > 0 {
             if !entries.isEmpty { purge() }
             if let geometry = ScrollFrame.Geometry(viewport) {
-                update = ScrollFrame.Update(geometry, history: history)
+                update = ScrollFrame.Update(geometry, history: history.values)
             }
         } else if !history.isEmpty { purge() }
         let key = limit > 0 ? Key(frame) : nil
@@ -789,10 +762,7 @@ import EBookLayout
         invalidate()
         let token = generation
         defer { if token == generation { pending = nil } }
-        if let key, let i = entries.firstIndex(where: { $0.key == key }) {
-            var hit = entries.remove(at: i)
-            hit.unusedNeighbor = false
-            entries.append(hit)
+        if let key, let hit = entries.promote(key) {
             pageHits += 1
             path = .mvg
             return hit.output.image
@@ -824,7 +794,7 @@ import EBookLayout
             if let scroll = output.scroll, let update {
                 let bounds = scroll.geometry.bounds
                 reusedPixels = Int(bounds.width * bounds.height - update.exposed.width * update.exposed.height)
-                retain(scroll)
+                history.store(scroll, for: ObjectIdentifier(scroll.image))
             }
             if let key { store(output, for: key, adjacent: false) }
             path = .mvg

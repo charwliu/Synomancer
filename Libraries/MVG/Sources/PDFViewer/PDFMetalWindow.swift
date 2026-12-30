@@ -355,7 +355,21 @@ extension ScreenFrame: MVGTextureFrame {
 @MainActor
 final class PDFMetalWindow {
     private var pressure: MVGCachePressure?
-    var cached: ScreenFrame?
+    private let cache = MVGTextureCache<Int, (frame: ScreenFrame, isRefill: Bool)>(
+        limit: (96 << 20) + ScreenFrame.neighborAllocationLimit, capacity: 2
+    ) { entry, budget in
+        for window in entry.frame.windows.values {
+            for tile in window.tiles { budget.include(tile.texture) }
+        }
+    }
+    // Slot zero is the displayed spread. Positive keys are PDF page numbers.
+    var cached: ScreenFrame? {
+        get { cache.peek(0)?.frame }
+        set {
+            if let newValue { cache.store((newValue, false), for: 0) }
+            else { cache.remove(0) }
+        }
+    }
 
     init() {
         pressure = MVGCachePressure { [weak self] in self?.trimCache() }
@@ -425,7 +439,9 @@ final class PDFMetalWindow {
     private var setup: Task<(PDFMetalDocument, ScreenCompositor), Error>?
     private(set) var document: PDFDocumentRef?
     private var neighborWork: Task<Void, Never>?
-    private var neighborFrame: (frame: ScreenFrame, isRefill: Bool)?
+    private var neighborFrame: (frame: ScreenFrame, isRefill: Bool)? {
+        neighborNumber.flatMap { cache.peek($0) }
+    }
     private(set) var neighborNumber: Int?
 
     func preview(from requested: [ScreenPage], to pages: [ScreenPage], size: CGSize,
@@ -449,13 +465,13 @@ final class PDFMetalWindow {
     private func dropNeighbor() {
         neighborWork?.cancel()
         neighborWork = nil
-        neighborFrame = nil
+        if let neighborNumber { cache.remove(neighborNumber) }
         neighborNumber = nil
     }
 
     func prepareNeighbor(_ number: Int, size: CGSize, previous: ScreenFrame.Window? = nil,
                          probe: ((String, Int, Double) -> Void)?, lookup: (Int) -> ScreenPage?) {
-        guard number > 0, number != neighborNumber, let setup else { return }
+        guard number > 0, cache.canPrefetch(number, pending: neighborNumber), let setup else { return }
         dropNeighbor()
         guard let page = lookup(number), page.revision == nil,
               page.frame.width <= size.width,
@@ -466,6 +482,12 @@ final class PDFMetalWindow {
         neighborNumber = number
         probe?(previous == nil ? "prefetch" : "refill", number, CACurrentMediaTime())
         neighborWork = Task { [weak self] in
+            defer {
+                if !Task.isCancelled, let self, self.neighborNumber == number {
+                    self.neighborWork = nil
+                    if self.neighborFrame == nil { self.neighborNumber = nil }
+                }
+            }
             guard let (doc, _) = try? await setup.value, !Task.isCancelled,
                   let window = try? await doc.screenViewport(page: number, box: page.box,
                       rotation: page.rotation, pixels: page.frame.size, visible: page.visible,
@@ -477,7 +499,7 @@ final class PDFMetalWindow {
             probe?(previous == nil ? "bytes" : "refillBytes", number, Double(cost))
             guard cost <= ScreenFrame.neighborAllocationLimit else { return }
             let frame = ScreenFrame(size: size, pages: [page], windows: [number: window])
-            self.neighborFrame = (frame, previous != nil)
+            guard self.cache.store((frame, previous != nil), for: number, prefetch: true) else { return }
             probe?(previous == nil ? "prefetched" : "refilled", number, CACurrentMediaTime())
         }
     }

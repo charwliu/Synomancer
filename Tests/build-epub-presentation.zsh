@@ -18,13 +18,16 @@ python3 "$root/Tests/prepare-epub-presentation.py" "$out/Probe.swift"
 )
 products="$derived/Build/Products/Release$extra"
 maps="$derived/Build/Intermediates.noindex/GeneratedModuleMaps$extra"
+# A previous test build may have left instrumented Quartz products in Release.
+objects=("$products"/{BookCompression,CHarfBuzz,CImageCodec,CSS,CTextBoundary,EBook,EBookLayout,EBookRenderer,EBookRendering,EBookStyles,EPUBCore,GraphicsCore,GraphicsCoreHB,KindleCore,KindleKF8,KindleMOBI,MVG,MVGPresentation,PublicationCore,SVG,SVGHBText,SVGRenderer,SwiftMathCore}.o)
+if [[ $1 == pad ]]; then objects+=("$products/GraphicsCoreCJK.o"); fi
 flags=()
 for module in CImageCodec CHarfBuzz CTextBoundary; do
     flags+=(-Xcc "-fmodule-map-file=$maps/$module.modulemap")
 done
 xcrun --sdk "$sdk" swiftc -swift-version 6 -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" \
     -O -whole-module-optimization -target "$target" -package-name ebook -parse-as-library \
-    -I "$products" -F "$products" "${flags[@]}" "$out/Probe.swift" "$products"/*.o \
+    -I "$products" -F "$products" "${flags[@]}" "$out/Probe.swift" "${objects[@]}" \
     -lc++ -licucore -lz -framework CoreText -o "$out/EPUB"
 for bundle in "$products"/*.bundle; do
     ditto "$bundle" "$out/${bundle:t}"

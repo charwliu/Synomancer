@@ -67,3 +67,46 @@ final class PresentationTests: XCTestCase {
     }
 
 }
+
+extension PresentationTests {
+    @MainActor func testTextureCacheAdmissionAndReversal() {
+        let cache = MVGTextureCache<Int, Int>(limit: 40, capacity: 3) { $1.include(bytes: $0) }
+        XCTAssertTrue(cache.store(10, for: 1))
+        XCTAssertTrue(cache.store(10, for: 0, prefetch: true))
+        XCTAssertFalse(cache.canPrefetch(0, pending: nil))
+        XCTAssertFalse(cache.canPrefetch(2, pending: 2))
+        XCTAssertTrue(cache.store(10, for: 2))
+        XCTAssertTrue(cache.store(10, for: 3, prefetch: true))
+        XCTAssertEqual(cache.bytes, 40)
+        XCTAssertEqual(cache.promote(0), 10)
+        XCTAssertFalse(cache.store(31, for: 4, prefetch: true))
+        XCTAssertEqual(cache.bytes, 40)
+        XCTAssertTrue(cache.store(30, for: 4, prefetch: true))
+        XCTAssertEqual(cache.peek(0), 10)
+        XCTAssertNil(cache.peek(3))
+        cache.remove(4)
+        XCTAssertEqual(cache.bytes, 10)
+        cache.removeAll()
+        XCTAssertTrue(cache.isEmpty)
+        XCTAssertEqual(cache.bytes, 0)
+    }
+
+    @MainActor func testCacheReplacementAndIsolation() {
+        func make() -> MVGTextureCache<Int, Int> {
+            MVGTextureCache(limit: 12, capacity: 2) { $1.include(bytes: $0) }
+        }
+        let first = make(), second = make()
+        let warm = MVGTextureCache<Int, Int>(limit: 0, capacity: 2) { $1.include(bytes: $0) }
+        XCTAssertTrue(warm.canPrefetch(1, pending: nil))
+        XCTAssertFalse(warm.store(1, for: 1, prefetch: true))
+        XCTAssertTrue(warm.isEmpty)
+        first.store(7, for: 0)
+        first.store(5, for: 1, prefetch: true)
+        XCTAssertFalse(first.store(13, for: 0))
+        XCTAssertEqual(first.peek(0), 7)
+        XCTAssertTrue(first.store(8, for: 0))
+        XCTAssertNil(first.peek(1))
+        XCTAssertEqual(first.bytes, 8)
+        XCTAssertNil(second.peek(0))
+    }
+}
