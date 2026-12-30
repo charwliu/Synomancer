@@ -8005,9 +8005,9 @@ final class ProgramTests: XCTestCase {
         try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAYAAADwdn+XAAAAFklEQVR4nGNgYPj/Hz8mCEYNGPoGAAAAj3+B7iugUgAAAABJRU5ErkJggg==")).write(to: url)
         let imported = try ViewerModel.imageAction(url, pageSize: CGSize(width: 80, height: 60), signature: true)
         guard case .imageStamp(let frame, let stamp, true, 0) = imported else { return XCTFail("image import") }
-        XCTAssertEqual(frame, CGRect(x: 24, y: 22, width: 32, height: 16))
+        XCTAssertEqual(frame, Rect2D(x: 24, y: 22, width: 32, height: 16))
         try Data("broken".utf8).write(to: url)
-        XCTAssertThrowsError(try ViewerModel.imageAction(url, pageSize: frame.size, signature: false))
+        XCTAssertThrowsError(try ViewerModel.imageAction(url, pageSize: frame.size.platform, signature: false))
         let signature = try PDFStampImage(image, tint: CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 0.5))
         let data = fixture("0 1 0 rg 8 10 80 60 re f")
         let box = CGRect(x: 20, y: 10, width: 40, height: 40)
@@ -13900,6 +13900,57 @@ extension ProgramTests {
                 XCTAssertEqual(view.currentSelection?.string, clicks == 2 ? "def\nghi" : "abc def\nghi jkl")
             }
         }
+    }
+
+    func testNativeArtworkMasksAndMarkedBounds() throws {
+        PDFMetalDocument.installPageDrawing()
+        let paper = Rect2D(x: 12, y: -10, width: 80, height: 64)
+        let mask = Rect2D(x: 12, y: 22, width: 80, height: 32)
+        let output = try PDFOutput()
+        try output.drawPage(in: paper) { target in
+            try target.composite(in: paper, width: 160, height: 128, clearing: [mask]) { scratch in
+                scratch.setFillColor(gray: 0, alpha: 1)
+                scratch.fill(paper)
+            }
+        }
+        let sheet = try XCTUnwrap(PDFDocumentRef(data: output.finish()).page(at: 1))
+        let bounds = try XCTUnwrap(PDFPageRaster.markedBounds(sheet, in: paper))
+        XCTAssertEqual(bounds.minX, paper.minX, accuracy: 0.1)
+        XCTAssertEqual(bounds.minY, paper.minY, accuracy: 0.1)
+        XCTAssertEqual(bounds.maxX, paper.maxX, accuracy: 0.1)
+        XCTAssertEqual(bounds.maxY, mask.minY, accuracy: 0.1)
+        let tile = try PDFPageRaster.tile(sheet, geometry: PageGeometry(sheet), columns: 160, rows: 128,
+                                          x: 0, y: 0, width: 160, height: 128, opaque: false)
+        XCTAssertEqual(tile.bytes[32 * tile.bytesPerRow + 4 * 80 + 3], 0)
+        XCTAssertEqual(tile.bytes[96 * tile.bytesPerRow + 4 * 80 + 3], 255)
+    }
+
+    func testNativePrintReplayAndEditGeometry() throws {
+        let pages = try PDFPrintPages(fixture("0 g 8 10 80 60 re f"))
+        let paper = Rect2D(x: 0, y: 0, width: 120, height: 160)
+        let output = try PDFOutput()
+        try output.drawPage(in: paper) { target in
+            try pages.render(0, in: paper, context: target, scalingMode: .pageScaleToFit, autoRotate: true)
+        }
+        let document = try PDFDocumentRef(data: output.finish())
+        let sheet = try XCTUnwrap(document.page(at: 1))
+        XCTAssertEqual(sheet.bounds2D(.mediaBox), paper)
+        let program = try PageProgram(source: .stored(sheet), geometry: PageGeometry(sheet),
+                                      cache: PageFontCache(), annotations: .omitted, redactionCuts: [])
+        let paths = program.commands.compactMap { command -> Rect2D? in
+            guard case .path(let path, _) = command else { return nil }
+            return try? PDFContour(path).boundingBox
+        }
+        XCTAssertEqual(paths, [paper])
+        let edit = PDFPageEdit.square(CGRect(x: 1, y: 2, width: 30, height: 25), width: 2, color: .red)
+        guard case .square(let frame, _, _) = edit else { return XCTFail("square") }
+        XCTAssertEqual(frame, Rect2D(x: 1, y: 2, width: 30, height: 25))
+        let start = Point2D(x: 1, y: 2)
+        let end = Point2D(x: 12, y: 3)
+        let line = PDFPageEdit.line(from: start, to: end, arrow: true, width: 1, color: .red)
+        guard case .line(let a, let b, _, _, _) = line else { return XCTFail("line") }
+        XCTAssertEqual(a, start)
+        XCTAssertEqual(b, end)
     }
 
     func testPrintScalingAndOrientation() throws {

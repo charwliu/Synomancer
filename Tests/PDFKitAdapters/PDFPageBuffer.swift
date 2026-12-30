@@ -1,12 +1,76 @@
 #if READER_LIBRARY_TESTS
 import AppKit
 import PDFCore
+import GraphicsCore
 import PDFViewer
 #else
 import PDFKit
 #endif
 import QuartzCore
+import Metal
 import os.signpost
+
+private func tilePoint(_ point: CGPoint) -> Point2D { .init(x: point.x, y: point.y) }
+private func tileSize2D(_ size: CGSize) -> Size2D { .init(width: size.width, height: size.height) }
+private func tileBox(_ rect: CGRect) -> Rect2D {
+    .init(origin: tilePoint(rect.origin), size: tileSize2D(rect.size))
+}
+private func platformBox(_ rect: Rect2D) -> CGRect {
+    CGRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+}
+
+extension PDFRaster {
+    var bounds: CGRect { platformBox(pageBounds) }
+    var size: CGSize { CGSize(width: pixelSize.width, height: pixelSize.height) }
+    var region: CGRect { platformBox(displayRect) }
+    var sample: CGRect { platformBox(sampleRect) }
+
+    init(session: UUID, index: Int, box: Int, bounds: CGRect, rotation: Int, size: CGSize,
+         region: CGRect, sample: CGRect, tileSize: Int, bleed: Int) {
+        self.init(session: session, index: index, box: box, pageBounds: tileBox(bounds),
+                  rotation: rotation, pixelSize: tileSize2D(size), displayRect: tileBox(region),
+                  sampleRect: tileBox(sample), tileSize: tileSize, bleed: bleed)
+    }
+
+    static func tiles(size: CGSize, visible: CGRect, edge: Int = 512, bleed: Int = 2) -> [(CGRect, CGRect)] {
+        pixelTiles(size: tileSize2D(size), visible: tileBox(visible), edge: edge, bleed: bleed)
+            .map { (platformBox($0.0), platformBox($0.1)) }
+    }
+}
+
+extension PDFOverlayKey {
+    var crop: CGRect { platformBox(cropRect) }
+    init(paper: PDFRaster, crop: CGRect, marks: [Mark], transient: [Appearance]?, owner: UUID? = nil) {
+        self.init(paper: paper, cropRect: tileBox(crop), marks: marks, transient: transient, owner: owner)
+    }
+}
+
+// The PDFKit comparison layers require stable image identities while mounted.
+// Weak entries keep unmounted layers from pinning Metal allocations.
+@MainActor private let comparisonImages = NSMapTable<PDFSurface, CGImage>.weakToWeakObjects()
+
+extension PDFSurface {
+    @MainActor var comparisonImage: CGImage? {
+        if let existing = comparisonImages.object(forKey: self) { return existing }
+        let storage = Unmanaged.passRetained(self)
+        guard let provider = CGDataProvider(dataInfo: storage.toOpaque(), data: buffer.contents(),
+                                            size: bytesPerRow * height, releaseData: { info, _, _ in
+            if let info { Unmanaged<PDFSurface>.fromOpaque(info).release() }
+        }) else { storage.release(); return nil }
+        let alpha: CGImageAlphaInfo = opaque ? .noneSkipLast : .premultipliedLast
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                                  bytesPerRow: bytesPerRow, space: space, bitmapInfo: .init(rawValue: alpha.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return nil }
+        comparisonImages.setObject(image, forKey: self)
+        return image
+    }
+}
+
+extension PDFRenderScheduler {
+    func image(_ key: PDFRaster) -> CGImage? { surface(key)?.comparisonImage }
+}
 
 // Legacy comparison clients still supply platform drawing closures.
 extension PDFSurface {
@@ -61,12 +125,13 @@ public final class PDFPageBuffer {
     final class Tile: Equatable {
         static func == (lhs: Tile, rhs: Tile) -> Bool { lhs === rhs }
         weak var host: CALayer?
-        weak var image: CGImage?
+        weak var surface: PDFSurface?
+        @MainActor var image: CGImage? { surface?.comparisonImage }
         var frame = CGRect.zero
         var ink: Tile?
-        init(host: CALayer, image: CGImage) {
+        init(host: CALayer, surface: PDFSurface) {
             self.host = host
-            self.image = image
+            self.surface = surface
         }
     }
 
@@ -1306,10 +1371,10 @@ public final class PDFPageBuffer {
 
         // Freeze path elements rather than retaining mutable PDFKit paths.
         // Keep subpath boundaries, control points and close commands.
-        private static func elements(_ path: CGPath, previous: [CGFloat]?) -> [CGFloat] {
+        private static func elements(_ path: CGPath, previous: [Double]?) -> [Double] {
             // PDFKit paths may mutate in place. Compare coordinates directly
             // and only copy the matching prefix on the first difference.
-            var result: [CGFloat] = []
+            var result: [Double] = []
             var matched = 0
             func append(_ value: CGFloat) {
                 if result.isEmpty, let previous, matched < previous.count {
@@ -1344,7 +1409,7 @@ public final class PDFPageBuffer {
 
         private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
 
-        static func appearance(_ item: PDFAnnotation, kind: String?, priorPaths: [[CGFloat]]) -> PDFOverlayKey.Appearance {
+        static func appearance(_ item: PDFAnnotation, kind: String?, priorPaths: [[Double]]) -> PDFOverlayKey.Appearance {
             let border = item.border
             let text = kind == "FreeText" || kind == "Text" || type(of: item) != PDFAnnotation.self
             let font = text ? item.font : nil
@@ -1354,22 +1419,25 @@ public final class PDFPageBuffer {
             let simple = markup && type(of: item) == PDFAnnotation.self && !stream
             let rgb = simple ? color.converted(to: sRGB,
                                               intent: .defaultIntent, options: nil)?.components : nil
+            let stroke = border.map {
+                PDFOverlayKey.Stroke(style: $0.style.rawValue,
+                                     dash: ($0.dashPattern as? [NSNumber] ?? []).map(\.doubleValue))
+            }
+            let line = kind == "Line" ? PDFOverlayKey.Line(
+                start: tilePoint(item.startPoint), end: tilePoint(item.endPoint),
+                startStyle: item.startLineStyle.rawValue, endStyle: item.endLineStyle.rawValue) : nil
+            let paths: [[Double]] = kind == "Ink" ? (item.paths ?? []).enumerated().map { index, path in
+                elements(path.cgPath, previous: index < priorPaths.count ? priorPaths[index] : nil)
+            } : []
+            func components(_ values: [CGFloat]?) -> [Double] { (values ?? []).map { Double($0) } }
             return .init(identity: ObjectIdentifier(item), kind: kind, modified: item.modificationDate,
-                         bounds: item.bounds, contents: item.contents, color: rgb ?? color.components ?? [],
-                         fill: item.interiorColor?.cgColor.components ?? [], lineWidth: border?.lineWidth ?? 0,
-                         stroke: border.map { .init(style: $0.style.rawValue,
-                             dash: ($0.dashPattern as? [NSNumber] ?? []).map(\.doubleValue)) },
-                         line: kind == "Line" ? .init(start: item.startPoint, end: item.endPoint,
-                             startStyle: item.startLineStyle.rawValue, endStyle: item.endLineStyle.rawValue) : nil,
-                         paths: kind == "Ink" ? (item.paths ?? []).enumerated().map { index, path in
-                             elements(path.cgPath, previous: index < priorPaths.count ? priorPaths[index] : nil)
-                         } : [],
-                         font: font?.fontName, fontSize: font?.pointSize ?? 0,
+                         bounds: tileBox(item.bounds), contents: item.contents, color: components(rgb ?? color.components),
+                         fill: components(item.interiorColor?.cgColor.components), lineWidth: Double(border?.lineWidth ?? 0),
+                         stroke: stroke, line: line, paths: paths, font: font?.fontName, fontSize: Double(font?.pointSize ?? 0),
                          alignment: kind == "FreeText" ? item.alignment.rawValue : nil,
                          icon: kind == "Text" ? item.iconType.rawValue : nil,
-                         ink: text ? item.fontColor?.cgColor.components ?? [] : [],
-                         points: markup || text ? points(item) : [], stream: stream,
-                         simple: rgb != nil)
+                         ink: text ? components(item.fontColor?.cgColor.components) : [],
+                         points: markup || text ? points(item).map(tilePoint) : [], stream: stream, simple: rgb != nil)
         }
 
         struct Snapshot: Equatable {
@@ -1389,7 +1457,7 @@ public final class PDFPageBuffer {
             func extent(in spec: PDFRaster) -> CGRect {
                 // Preserve the whole sample for custom, rotated or offset
                 // appearances whose drawing bounds cannot be inferred safely.
-                let bounds = appearance.bounds
+                let bounds = platformBox(appearance.bounds)
                 guard bounded, spec.rotation == 0, spec.bounds.origin == .zero,
                       !bounds.isEmpty, !bounds.isInfinite else { return .infinite }
                 let sx = spec.size.width / spec.bounds.width
@@ -1603,18 +1671,18 @@ public final class PDFPageBuffer {
                 back.append(layer)
                 continue
             }
-            guard let image = scheduler.image(spec) else { discardBack(); return }
+            guard let surface = scheduler.surface(spec) else { discardBack(); return }
             let core = spec.region
-            let layer = Tile(host: root, image: image)
+            let layer = Tile(host: root, surface: surface)
             guard position(layer, spec: spec, in: view) else { discardBack(); return }
             if let plan = plans[spec] {
-                guard let image = scheduler.overlay(plan.key, ticket: id, draw: { plan.draw(box: view.displayBox) }) else {
+                guard let surface = scheduler.renderOverlay(plan.key, ticket: id, draw: { plan.draw(box: view.displayBox) }) else {
                     discardBack()
                     return
                 }
                 let visible = plan.key.crop.intersection(core)
                 if !visible.isEmpty {
-                    let ink = Tile(host: root, image: image)
+                    let ink = Tile(host: root, surface: surface)
                     ink.frame = Self.overlayFrame(visible, core: core, size: layer.frame.size)
                     layer.ink = ink
                 }
@@ -1664,11 +1732,11 @@ public final class PDFPageBuffer {
     }
 
     private func intact(_ layer: Tile, spec: PDFRaster, plan: MarkPlan?) -> Bool {
-        guard let paper = scheduler.image(spec), layer.image === paper else { return false }
+        guard let paper = scheduler.surface(spec), layer.surface === paper else { return false }
         guard let plan else { return layer.ink == nil }
         let visible = plan.key.crop.intersection(spec.region)
         if visible.isEmpty { return layer.ink == nil }
-        guard let ink = layer.ink, let image = scheduler.overlayImage(plan.key), ink.image === image else { return false }
+        guard let ink = layer.ink, let image = scheduler.surface(plan.key), ink.surface === image else { return false }
         let expected = Self.overlayFrame(visible, core: spec.region, size: layer.frame.size)
         return ink.frame.insetBy(dx: -0.001, dy: -0.001).contains(expected)
             && expected.insetBy(dx: -0.001, dy: -0.001).contains(ink.frame)
@@ -2303,7 +2371,7 @@ public final class PDFPageBuffer {
                     let edge = PDFRaster.leadingEdge(from: previous, to: keys, depth: depth)
                     // Guard tiles are optional. Never displace another viewport's
                     // working set or delay the visible group for them.
-                    let missing = edge.filter { self.scheduler.image($0) == nil }
+                    let missing = edge.filter { self.scheduler.surface($0) == nil }
                     keep.formUnion(edge)
                     if !missing.isEmpty, missing.reduce(0, { $0 + $1.bytes }) <= self.budget - self.scheduler.used,
                        let ticket = self.scheduler.reserve(missing, url: url, owner: self.owner, speculative: true) {
@@ -2325,8 +2393,8 @@ extension PDFPageBuffer {
         var result = Set<Int>()
         for spread in visible.values where !spread.submitting && spread.canvas?.presented == true {
             guard let keys = spread.displayed, keys.count == spread.layers.count else { continue }
-            for (key, tile) in zip(keys, spread.layers) where tile.image != nil {
-                if tile.ink?.image != nil || !spread.marks.contains(where: { $0.paper == key }) {
+            for (key, tile) in zip(keys, spread.layers) where tile.surface != nil {
+                if tile.ink?.surface != nil || !spread.marks.contains(where: { $0.paper == key }) {
                     result.insert(key.index)
                 }
             }

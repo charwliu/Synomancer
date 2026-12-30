@@ -1,67 +1,25 @@
 @_spi(Rendering) import GraphicsCore
-import CoreGraphics
 import Foundation
 import PDFObjectStore
 
-/// Internal bridge for the host's sanitized artwork replay and bitmap compositor.
-@_spi(PDFRendering) public protocol PDFPaintTarget: AnyObject {
-    var bitmapTarget: CGContext? { get }
-    var ctm: CGAffineTransform { get }
-    var path: CGPath? { get }
-    var isPathEmpty: Bool { get }
-    var boundingBoxOfPath: CGRect { get }
+/// Resolved page replay shares geometry and paint semantics with the file writer.
+protocol PDFReplayTarget: AnyObject {
     func saveGState()
     func restoreGState()
-    func concatenate(_ t: CGAffineTransform)
-    func beginPath()
-    func closePath()
-    func move(to point: CGPoint)
-    func addLine(to point: CGPoint)
-    func addCurve(to end: CGPoint, control1: CGPoint, control2: CGPoint)
-    func addRect(_ rect: CGRect)
-    func addPath(_ path: CGPath)
-    func replacePathWithStrokedPath()
-    func drawPath(using mode: CGPathDrawingMode)
-    func strokePath()
-    func fill(_ rect: CGRect)
-    func fill(_ rects: [CGRect])
-    func fillPath(using rule: CGPathFillRule)
-    func clip(using rule: CGPathFillRule)
-    func clip(to rect: CGRect)
-    func setFillColor(_ color: CGColor)
-    func setStrokeColor(_ color: CGColor)
-    func setFillColor(gray: CGFloat, alpha: CGFloat)
-    func setStrokeColor(gray: CGFloat, alpha: CGFloat)
-    func setFillColor(red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat)
-    func setStrokeColor(red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat)
-    func setAlpha(_ alpha: CGFloat)
-    func setLineWidth(_ width: CGFloat)
-    func setLineCap(_ cap: CGLineCap)
-    func setLineJoin(_ join: CGLineJoin)
-    func setMiterLimit(_ limit: CGFloat)
-    func setLineDash(phase: CGFloat, lengths: [CGFloat])
-    func beginTransparencyLayer(auxiliaryInfo: CFDictionary?)
+    func concatenate(_ t: Affine2D)
+    func appendContour(_ path: PDFContour) throws
+    func fill(_ boxes: [Rect2D])
+    func clip(to box: Rect2D)
+    func fillContour(_ rule: FillRule)
+    func clipContour(_ rule: FillRule)
+    func beginGroup(opacity: Double?, blend: PDFPaintBlend?)
     func endTransparencyLayer()
-    func paintImage(_ image: CGImage, in rect: CGRect) throws
-}
-
-extension CGContext {
-    func paintPixels(_ pixels: RasterPixels, in box: CGRect, interpolate: Bool) throws {
-        guard pixels.space == .sRGB, !pixels.isMask else { throw PDFUnsupported("print pixel format") }
-        let provider = try require(CGDataProvider(data: pixels.bytes as CFData))
-        let image = try require(CGImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8,
-            bitsPerPixel: 32, bytesPerRow: pixels.bytesPerRow, space: try require(CGColorSpace(name: CGColorSpace.sRGB)),
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-            provider: provider, decode: nil, shouldInterpolate: interpolate, intent: .defaultIntent))
-        draw(image, in: box)
-    }
-}
-
-@_spi(PDFRendering) extension CGContext: PDFPaintTarget {
-    public var bitmapTarget: CGContext? { self }
-    @_spi(PDFRendering) public func paintImage(_ image: CGImage, in rect: CGRect) throws {
-        draw(image, in: rect)
-    }
+    func setPaint(_ color: SRGBA, stroke: Bool)
+    func hairline(_ pen: StrokeStyle, trimmed: Bool)
+    func strokePath()
+    func shade(_ ramp: Gradient, maskOpacity: Double?) throws
+    func applyRamp(_ ramp: Gradient, paper: Rect2D, bounds: Rect2D, opacity: Double, pixels: inout Int) throws
+    func paintPixels(_ pixels: RasterPixels, in box: Rect2D, interpolate: Bool) throws
 }
 
 @_spi(PDFRendering) public final class PDFOutput {
@@ -71,7 +29,7 @@ extension CGContext {
     public init(url: URL? = nil) throws { writer = try PDFObjectStore.Writer(url: url) }
     public var byteCount: Int { writer.byteCount }
 
-    public func drawPage(in bounds: CGRect, _ draw: (PDFOutputPage) throws -> Void) throws {
+    public func drawPage(in bounds: Rect2D, _ draw: (PDFOutputPage) throws -> Void) throws {
         guard !active, !failed, !bounds.isEmpty else { throw PDFUnsupported("invalid output page") }
         active = true
         defer { active = false }
@@ -91,8 +49,7 @@ extension CGContext {
     }
 }
 
-@_spi(PDFRendering) public final class PDFOutputPage: PDFPaintTarget {
-    public var bitmapTarget: CGContext? { nil }
+@_spi(PDFRendering) public final class PDFOutputPage: PDFReplayTarget {
     struct Frame {
         var painted = false
         var commands = ""
@@ -117,14 +74,14 @@ extension CGContext {
     }
 
     private struct State {
-        var transform = CGAffineTransform.identity
+        var transform = Affine2D.identity
         var width = 1.0
-        var cap = CGLineCap.butt
-        var join = CGLineJoin.miter
+        var cap = LineCap.butt
+        var join = LineJoin.miter
         var miter = 10.0
     }
     let writer: PDFObjectStore.Writer
-    let bounds: CGRect
+    let bounds: Rect2D
     var frame = Frame()
     private var groups = [(parent: Frame, opacity: Double?, blend: PDFPaintBlend?)]()
     private var state = State()
@@ -134,7 +91,7 @@ extension CGContext {
     private var states = [String: String]()
     var fonts = [OutputFont]()
 
-    fileprivate init(_ writer: PDFObjectStore.Writer, _ bounds: CGRect) {
+    fileprivate init(_ writer: PDFObjectStore.Writer, _ bounds: Rect2D) {
         self.writer = writer
         self.bounds = bounds
     }
@@ -153,103 +110,117 @@ extension CGContext {
         return token
     }
     private var box: String { [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY].map { n($0) }.joined(separator: " ") }
-    public var ctm: CGAffineTransform { state.transform }
+    var transform: Affine2D { state.transform }
     public func saveGState() { stack.append(state); emit("q") }
     public func restoreGState() {
         guard let last = stack.popLast() else { failure = PDFUnsupported("output stack"); return }
-        if !current.isEmpty, last.transform != ctm { failure = PDFUnsupported("path across transforms") }
+        if !current.isEmpty, last.transform != transform { failure = PDFUnsupported("path across transforms") }
         state = last
         // Empty groups must not reveal their position among sorted mask levels.
         if frame.commands.hasSuffix("q\n") { frame.commands.removeLast(2) }
         else { emit("Q") }
     }
-    public func concatenate(_ t: CGAffineTransform) {
+    public func concatenate(_ t: Affine2D) {
         // A path is checked against the redaction region in its original CTM.
         guard current.isEmpty else { failure = PDFUnsupported("transform during path"); return }
-        state.transform = t.concatenating(ctm)
+        state.transform = t.concatenating(transform)
         emit("\(n(t.a)) \(n(t.b)) \(n(t.c)) \(n(t.d)) \(n(t.tx)) \(n(t.ty)) cm")
     }
-    public var path: CGPath? { try? PDFGeometry.path(current.elements) }
     public var isPathEmpty: Bool { current.isEmpty }
-    public var boundingBoxOfPath: CGRect {
-        do { return try current.boundingBoxOfPath.platform } catch { failure = error; return .null }
-    }
     public func beginPath() { current = PathBuffer2D() }
     public func closePath() { current.closeSubpath() }
-    public func move(to point: CGPoint) { current.move(to: Point2D(point)) }
-    public func addLine(to point: CGPoint) { current.addLine(to: Point2D(point)) }
-    public func addCurve(to end: CGPoint, control1: CGPoint, control2: CGPoint) {
-        current.addCurve(to: Point2D(end), control1: Point2D(control1), control2: Point2D(control2))
-    }
-    public func addRect(_ rect: CGRect) { current.addRect(Rect2D(rect)) }
     func appendElements(_ elements: [PathElement2D]) { current.append(contentsOf: elements) }
-    public func addPath(_ path: CGPath) {
-        do { appendElements(try PDFGeometry.path(path)) } catch { failure = error }
+    public func move(to point: Point2D) { current.move(to: point) }
+    public func addLine(to point: Point2D) { current.addLine(to: point) }
+    public func addCurve(to end: Point2D, control1: Point2D, control2: Point2D) {
+        current.addCurve(to: end, control1: control1, control2: control2)
     }
-    public func replacePathWithStrokedPath() {
-        do {
-            let cap: LineCap = state.cap == .round ? .round : state.cap == .square ? .square : .butt
-            let join: LineJoin = state.join == .round ? .round : state.join == .bevel ? .bevel : .miter
-            let pen = try StrokeStyle(width: state.width, join: join, startCap: cap, endCap: cap, miterLimit: state.miter)
-            let outline = try pen.strokeOutline(current.elements)
-            beginPath()
-            appendElements(outline)
-        } catch { failure = error }
+    public func addRect(_ rect: Rect2D) { current.addRect(rect) }
+    public func rectangle() throws -> Rect2D? {
+        var box = Rect2D.zero
+        return try PDFContour(current.elements).isRect(&box) ? box : nil
     }
+    public func paintBounds(stroking: Bool) throws -> Rect2D {
+        guard !current.isEmpty else { throw PDFUnsupported("empty artwork path") }
+        let box = try current.boundingBoxOfPath
+        guard stroking else { return box }
+        let outline = try strokeOutline()
+        guard !outline.isEmpty else { return box }
+        return try box.union(PDFContour(outline).boundingBox)
+    }
+    public func finishPath(fill: Bool, evenOdd: Bool, stroke: Bool) {
+        if fill { paint(stroke ? (evenOdd ? "B*" : "B") : (evenOdd ? "f*" : "f")) }
+        else if stroke { strokePath() }
+        else { beginPath() }
+    }
+    public func clipPath(evenOdd: Bool) { clipContour(evenOdd ? .evenOdd : .nonZero) }
+
+    private func strokeOutline() throws -> [PathElement2D] {
+        let pen = try StrokeStyle(width: state.width, join: state.join, startCap: state.cap,
+                                  endCap: state.cap, miterLimit: state.miter)
+        return try pen.strokeOutline(current.elements)
+    }
+
     private func paint(_ op: String) {
         if !current.isEmpty, !op.hasPrefix("W") { frame.painted = true }
         do { emit(try outputPath(current.elements) + op) } catch { failure = error }
         beginPath()
     }
-    public func drawPath(using mode: CGPathDrawingMode) {
-        switch mode {
-        case .fill: paint("f")
-        case .eoFill: paint("f*")
-        case .stroke: paint("S")
-        case .fillStroke: paint("B")
-        case .eoFillStroke: paint("B*")
-        @unknown default: failure = PDFUnsupported("path operation")
+    func setPaint(_ color: SRGBA, stroke: Bool) {
+        let c = color.components
+        if stroke { setStrokeColor(red: c.x, green: c.y, blue: c.z, alpha: c.w) }
+        else { setFillColor(red: c.x, green: c.y, blue: c.z, alpha: c.w) }
+    }
+    func hairline(_ pen: StrokeStyle, trimmed: Bool) {
+        setLineWidth(0)
+        capStyle(pen.startCap)
+        joinStyle(pen.join)
+        setMiterLimit(pen.miterLimit)
+        if !trimmed { setLineDash(phase: pen.phase, lengths: pen.dash) }
+    }
+    func fillContour(_ rule: FillRule) { paint(rule == .evenOdd ? "f*" : "f") }
+    func clipContour(_ rule: FillRule) { paint(rule == .evenOdd ? "W* n" : "W n") }
+    func appendContour(_ path: PDFContour) { appendElements(path.elements) }
+    func applyRamp(_ ramp: Gradient, paper: Rect2D, bounds: Rect2D, opacity: Double, pixels: inout Int) throws {
+        try shade(ramp, maskOpacity: opacity)
+    }
+    func paintPixels(_ pixels: RasterPixels, in box: Rect2D, interpolate: Bool) throws {
+        let (rgb, alpha) = try pixels.bytes.withUnsafeBytes {
+            try RasterPixels.unassociatedSamples(width: pixels.width, height: pixels.height, rgba: $0,
+                                                  stride: pixels.bytesPerRow, preserveAlpha: true)
         }
+        try paintSamples(rgb, alpha: alpha, width: pixels.width, height: pixels.height, interpolate: interpolate, in: box)
     }
     public func strokePath() { paint("S") }
-    public func fillPath(using rule: CGPathFillRule) { paint(rule == .evenOdd ? "f*" : "f") }
-    public func clip(using rule: CGPathFillRule) { paint(rule == .evenOdd ? "W* n" : "W n") }
-    private func rectangle(_ r: CGRect) -> String { "\(n(r.minX)) \(n(r.minY)) \(n(r.width)) \(n(r.height)) re" }
-    public func clip(to rect: CGRect) { emit(rectangle(rect) + " W n") }
-    public func fill(_ rect: CGRect) {
+    private func rectangle(_ r: Rect2D) -> String { "\(n(r.minX)) \(n(r.minY)) \(n(r.width)) \(n(r.height)) re" }
+    public func clip(to rect: Rect2D) { emit(rectangle(rect) + " W n") }
+    public func fill(_ rect: Rect2D) {
         guard !rect.isEmpty else { return }
         frame.painted = true
         emit(rectangle(rect) + " f")
     }
-    public func fill(_ rects: [CGRect]) {
+    public func fill(_ rects: [Rect2D]) {
         guard !rects.isEmpty else { return }
         frame.painted = true
         for r in rects { emit(rectangle(r)) }
         emit("f")
     }
-    public func setLineWidth(_ width: CGFloat) { state.width = width; emit("\(n(width)) w") }
-    public func setLineCap(_ cap: CGLineCap) { state.cap = cap; emit("\(cap.rawValue) J") }
-    public func setLineJoin(_ join: CGLineJoin) { state.join = join; emit("\(join.rawValue) j") }
-    public func setMiterLimit(_ limit: CGFloat) { state.miter = limit; emit("\(n(limit)) M") }
-    public func setLineDash(phase: CGFloat, lengths: [CGFloat]) {
+    public func setLineWidth(_ width: Double) { state.width = width; emit("\(n(width)) w") }
+    func capStyle(_ cap: LineCap) { state.cap = cap; emit("\(cap == .round ? 1 : cap == .square ? 2 : 0) J") }
+    func joinStyle(_ join: LineJoin) { state.join = join; emit("\(join == .round ? 1 : join == .bevel ? 2 : 0) j") }
+    public func setMiterLimit(_ limit: Double) { state.miter = limit; emit("\(n(limit)) M") }
+    public func setLineDash(phase: Double, lengths: [Double]) {
         emit("[\(lengths.map { n($0) }.joined(separator: " "))] \(n(phase)) d")
     }
-    public func setFillColor(gray: CGFloat, alpha: CGFloat) { emit("\(n(gray)) g"); opacity(alpha, "ca") }
-    public func setStrokeColor(gray: CGFloat, alpha: CGFloat) { emit("\(n(gray)) G"); opacity(alpha, "CA") }
-    public func setFillColor(red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) {
+    public func setFillColor(gray: Double, alpha: Double) { emit("\(n(gray)) g"); opacity(alpha, "ca") }
+    public func setStrokeColor(gray: Double, alpha: Double) { emit("\(n(gray)) G"); opacity(alpha, "CA") }
+    public func setFillColor(red: Double, green: Double, blue: Double, alpha: Double) {
         emit("\(n(red)) \(n(green)) \(n(blue)) rg")
         opacity(alpha, "ca")
     }
-    public func setStrokeColor(red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) {
+    public func setStrokeColor(red: Double, green: Double, blue: Double, alpha: Double) {
         emit("\(n(red)) \(n(green)) \(n(blue)) RG")
         opacity(alpha, "CA")
-    }
-    public func setFillColor(_ color: CGColor) { colorValue(color, fill: true) }
-    public func setStrokeColor(_ color: CGColor) { colorValue(color, fill: false) }
-    private func colorValue(_ color: CGColor, fill: Bool) {
-        guard let c = color.components, c.count == 4 else { failure = PDFUnsupported("output RGB"); return }
-        if fill { setFillColor(red: c[0], green: c[1], blue: c[2], alpha: c[3]) }
-        else { setStrokeColor(red: c[0], green: c[1], blue: c[2], alpha: c[3]) }
     }
     private func opacity(_ alpha: Double, _ key: String) {
         // Isolated content starts at full opacity. Explicitly reset the
@@ -258,7 +229,7 @@ extension CGContext {
             graphicsState("/\(key) \(n(alpha))")
         }
     }
-    public func setAlpha(_ alpha: CGFloat) {
+    public func setAlpha(_ alpha: Double) {
         graphicsState("/ca \(n(alpha)) /CA \(n(alpha))")
     }
     func graphicsState(_ entry: String) {
@@ -268,7 +239,7 @@ extension CGContext {
             emit("/\(name) gs")
         } catch { failure = error }
     }
-    public func beginTransparencyLayer(auxiliaryInfo: CFDictionary?) {
+    public func beginTransparencyLayer() {
         beginGroup(opacity: nil)
     }
     func beginGroup(opacity: Double?, blend: PDFPaintBlend? = nil) {
@@ -297,20 +268,51 @@ extension CGContext {
         let name = frame.bind("XObject", ref)
         emit("/\(name) Do")
     }
-    public func paintImage(_ image: CGImage, in rect: CGRect) throws {
-        let (rgb, alpha) = try PDFStampImage.samples(image)
-        try paintSamples(rgb, alpha: alpha, width: image.width, height: image.height,
-                         interpolate: image.shouldInterpolate, in: rect)
+    /// Render only the reconstructed artwork. Never transfer the scratch
+    /// stream or its resource graph into the destination document.
+    public func composite(in box: Rect2D, width: Int, height: Int, clearing masks: [Rect2D],
+                          draw: (PDFOutputPage) throws -> Void) throws {
+        guard width > 0, height > 0, width <= 16_000_000 / height, masks.count <= 10_000,
+              box.width > 0, box.height > 0 else { throw PDFUnsupported("artwork dimensions") }
+        let scratch = try PDFOutput()
+        try scratch.drawPage(in: box, draw)
+        let page = try require(PDFDocumentRef(data: scratch.finish()).page(at: 1))
+        let geometry = try PageGeometry(page)
+        let grid = try PDFPageRaster(geometry, annotations: .omitted, columns: width, rows: height,
+                                     x: 0, y: 0, width: width, height: height, opaque: false)
+        // Compute bounds on the exact target grid, rounding every touched
+        // pixel outward. Account for the top-down row order of RasterPixels.
+        let scale = Affine2D(scaleX: Double(width) / box.width, y: Double(height) / box.height)
+        let toPixels = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: -box.minX, ty: box.maxY).concatenating(scale)
+        let pagePixels = Rect2D(origin: .zero, size: grid.fullSize)
+        let pixels = try grid.render(page)
+        var bytes = pixels.bytes
+        try bytes.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+            for mask in masks {
+                try Task.checkCancellation()
+                let cut = try Geometry64.checked(mask).intersection(box)
+                guard !cut.isEmpty else { continue }
+                let area = try Geometry64.checked(cut.applying(toPixels)).integral.intersection(pagePixels)
+                guard !area.isEmpty else { throw PDFUnsupported("artwork mask") }
+                for row in Int(area.minY)..<Int(area.maxY) {
+                    let offset = row * pixels.bytesPerRow + 4 * Int(area.minX)
+                    memset(buffer.baseAddress! + offset, 0, 4 * Int(area.width))
+                }
+            }
+        }
+        let sanitized = try require(RasterPixels(width: width, height: height,
+                                                 bytesPerRow: pixels.bytesPerRow, bytes: bytes))
+        try paintRaster(sanitized, in: box)
     }
 
-    public func paintRaster(_ pixels: RasterPixels, in rect: CGRect) throws {
+    public func paintRaster(_ pixels: RasterPixels, in rect: Rect2D) throws {
         guard pixels.space == .sRGB else { throw PDFUnsupported("output image color space") }
         let (rgb, alpha) = try pixels.unassociatedSamples()
         try paintSamples(rgb, alpha: alpha, width: pixels.width, height: pixels.height, interpolate: false, in: rect)
     }
 
     func paintSamples(_ rgb: [UInt8], alpha: [UInt8]?, width: Int, height: Int,
-                      interpolate: Bool, in rect: CGRect) throws {
+                      interpolate: Bool, in rect: Rect2D) throws {
         let ref = try PDFStampImage.writeImage(width: width, height: height,
             rgb: PDFStampImage.compress(rgb), mask: alpha.map(PDFStampImage.compress),
             jpeg: false, interpolate: interpolate, append: writer.append)

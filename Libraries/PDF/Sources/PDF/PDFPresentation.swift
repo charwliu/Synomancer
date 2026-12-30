@@ -1,3 +1,6 @@
+#if !PDF_DIRECT_TEST
+import GraphicsCore
+#endif
 import QuartzCore
 #if os(macOS)
 import AppKit
@@ -6,6 +9,37 @@ public typealias PDFWindow = NSWindow
 import UIKit
 public typealias PDFWindow = UIWindow
 #endif
+
+// Convert view coordinates once when entering the page layout model.
+private func layoutRect(_ rect: CGRect) -> Rect2D {
+    Rect2D(origin: .init(x: rect.minX, y: rect.minY), size: .init(width: rect.width, height: rect.height))
+}
+
+#if os(macOS)
+extension PDFSidebarPlacement {
+    public mutating func update(viewportWidth: CGFloat, page: CGRect, insets: PDFSidebarInsets,
+                                scrollbarWidth: CGFloat = 0, centering: Bool = false) {
+        update(viewportWidth: viewportWidth, page: layoutRect(page), insets: insets,
+               scrollbarWidth: scrollbarWidth, centering: centering)
+    }
+}
+#endif
+
+extension PDFFitMode {
+    public func factor(current: CGFloat, row: CGSize, viewport: CGSize) -> CGFloat? {
+        factor(current: Double(current), row: Size2D(width: row.width, height: row.height),
+               viewport: Size2D(width: viewport.width, height: viewport.height)).map { CGFloat($0) }
+    }
+}
+
+extension PDFPanDirection {
+    public init(movement: CGPoint) {
+        self.init(movement: Point2D(x: movement.x, y: movement.y))
+    }
+    public func distance(in movement: CGPoint) -> CGFloat {
+        distance(in: Point2D(x: movement.x, y: movement.y))
+    }
+}
 
 /// A clock lives only for the duration of a burst. A stalled display link
 /// (e.g. an occluded window) must not strand a final position or a rollback.
@@ -465,9 +499,16 @@ final class PDFMetalPresenter: NSObject {
 final class PDFMetalCanvas {
     struct Patch {
         let surface: PDFSurface
-        let source: CGRect
-        let destination: CGRect
+        let source: Rect2D
+        let destination: Rect2D
         let overlay: Bool
+
+        init(surface: PDFSurface, source: CGRect, destination: CGRect, overlay: Bool) {
+            self.surface = surface
+            self.source = layoutRect(source)
+            self.destination = layoutRect(destination)
+            self.overlay = overlay
+        }
     }
 
     private final class Pipeline {
@@ -831,14 +872,14 @@ final class PDFMetalCanvas {
         encoder.setRenderPipelineState(pipeline.state)
         for patch in patches {
             let pixels = patch.surface.buffer
-            let image = patch.surface.image
+            let image = patch.surface
             let rect = patch.destination
             let crop = patch.source
             let geometry = [
-                Float((rect.minX - frame.minX) * 2 / frame.width - 1),
-                Float(1 - (rect.minY - frame.minY) * 2 / frame.height),
-                Float(rect.width * 2 / frame.width), Float(-rect.height * 2 / frame.height),
-                Float(crop.minX), Float(crop.minY), Float(crop.width), Float(crop.height)
+                Float((rect.origin.x - frame.minX) * 2 / frame.width - 1),
+                Float(1 - (rect.origin.y - frame.minY) * 2 / frame.height),
+                Float(rect.size.width * 2 / frame.width), Float(-rect.size.height * 2 / frame.height),
+                Float(crop.origin.x), Float(crop.origin.y), Float(crop.size.width), Float(crop.size.height)
             ]
             geometry.withUnsafeBytes { encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 0) }
             var layout = SIMD4<UInt32>(UInt32(image.width), UInt32(image.height),

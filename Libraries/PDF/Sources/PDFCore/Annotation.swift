@@ -362,7 +362,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         guard let panel else { return originalPanel == nil ? nil : .remove }
         if original != nil, panel === originalPanel, panel.bounds == panel.original?.bounds,
            panel.isOpen == panel.originalOpen { return nil }
-        return .write(try PopupWindow(bounds: panel.bounds, open: panel.isOpen))
+        return .write(try PopupWindow(bounds: Rect2D(panel.bounds), open: panel.isOpen))
     }
 
     private var vectorDesign: PDFVectorStamp?
@@ -2041,7 +2041,7 @@ extension PDFPage {
             mark.defaultStyle = metadata.text("DS", limit: 8192)
             mark.originalDefaultStyle = mark.defaultStyle
             if kind == "FreeText", let (frame, style, _) = try? StyledText.read(item) {
-                mark.bounds = frame
+                mark.bounds = frame.platform
                 mark.textBoxStyle = style
                 if let css = mark.defaultStyle, css == (try? StyledText.DefaultStyle.automatic.resolve(style)) {
                     mark.generatedDefaultStyle = true
@@ -2283,7 +2283,7 @@ extension PDFPage {
                 let preserveBounds = original?.bounds == mark.bounds
                 let metadataOnly = !changed && !comment && !recolor && !mark.changedBorder && preserveBounds
                 if metadataOnly && metadata.isEmpty { continue }
-                let box = mark.bounds.applying(try reader.geometry(index + 1).userToPage)
+                let box = Rect2D(mark.bounds).applying(try reader.geometry(index + 1).pageTransform)
                 var edit: PDFEdit
                 switch target {
                 case .extra(let action):
@@ -2291,14 +2291,14 @@ extension PDFPage {
                         edit = PDFEdit(page: index + 1, action: .reshapeLink(index: original.index, in: box, to: nil))
                         if changed { edit.linkPatch.replacementAction = try action.encodedAction() }
                     } else {
-                        edit = PDFEdit(page: index + 1, action: .actionLink(in: try PDFGeometry.rect(box), action: action))
+                        edit = PDFEdit(page: index + 1, action: .actionLink(in: box, action: action))
                     }
                 case .named(let name):
                     if let original {
                         edit = PDFEdit(page: index + 1, action: .reshapeLink(index: original.index, in: box, to: nil))
                         if changed { edit.linkPatch.replacementAction = try name.encodedAction() }
                     } else {
-                        edit = PDFEdit(page: index + 1, action: .namedLink(in: try PDFGeometry.rect(box), name: name))
+                        edit = PDFEdit(page: index + 1, action: .namedLink(in: box, name: name))
                     }
                 case .link(let link, let point, let zoom):
                     if let original {
@@ -2306,7 +2306,7 @@ extension PDFPage {
                     } else {
                         edit = PDFEdit(page: index + 1, action: .link(in: box, to: link))
                     }
-                    edit.landing = point
+                    edit.landing = point.map(Point2D.init)
                     edit.zoom = zoom
                 case nil:
                     guard let original, !changed else { throw PDFUnsupported("missing link target") }
@@ -2354,7 +2354,7 @@ extension PDFPage {
                     edit.metadata = metadata
                     if mark.rotation != mark.sourceRotation || mark.bounds != original.bounds {
                         let turn = (mark.rotation - mark.sourceRotation + 360) % 360
-                        edit.stampTurn = (mark.bounds.applying(try reader.geometry(index + 1).userToPage), turn == 270 ? -90 : turn)
+                        edit.stampTurn = (Rect2D(mark.bounds).applying(try reader.geometry(index + 1).pageTransform), turn == 270 ? -90 : turn)
                     }
                     if mark.color != original.color {
                         guard mark.isHandwrittenSignature else {
@@ -2402,7 +2402,7 @@ extension PDFPage {
                     edit.metadata = metadata
                     edit.markupStyle = style
                     edit.noteIcon = icon
-                    edit.commentTranslation = translation
+                    edit.commentTranslation = translation.map(Size2D.init)
                     edits.append(edit)
                 } else if let translation {
                     var edit = PDFEdit(page: index + 1, action: .move(index: original.index, by: translation))

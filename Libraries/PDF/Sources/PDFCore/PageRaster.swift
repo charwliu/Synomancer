@@ -33,6 +33,35 @@ import os
         driver.withLock { if $0 == nil { $0 = draw } }
     }
 
+    /// Measure visible marks against transparency in unrotated page coordinates.
+    public static func markedBounds(_ page: PDFPageRef, in box: Rect2D) throws -> Rect2D? {
+        let geometry = try PageGeometry(bounds: Geometry64.checked(box), rotation: 0)
+        let scale = 1024 / max(box.width, box.height)
+        guard scale.isFinite else { throw PDFUnsupported("mark scale") }
+        let width = max(1, Int(ceil(box.width * scale))), height = max(1, Int(ceil(box.height * scale)))
+        let request = try Self(geometry, annotations: .omitted, columns: width, rows: height,
+                               x: 0, y: 0, width: width, height: height, opaque: false)
+        let pixels = try request.render(page)
+        var left = width, right = -1, top = height, bottom = -1
+        try pixels.bytes.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            for y in 0..<height {
+                try Task.checkCancellation()
+                let row = y * pixels.bytesPerRow
+                for x in 0..<width where bytes[row + 4 * x + 3] != 0 {
+                    left = min(left, x)
+                    right = max(right, x)
+                    top = min(top, y)
+                    bottom = y
+                }
+            }
+        }
+        guard right >= left else { return nil }
+        let marked = Rect2D(x: Double(left), y: Double(top), width: Double(right + 1 - left),
+                            height: Double(bottom + 1 - top))
+        let matrix = geometry.pageTransform.concatenating(request.pageToPixels)
+        return try marked.applying(Geometry64.inverse(matrix)).intersection(box)
+    }
+
     /// Render an unprotected worker tile. Printing uses the authenticated DPI gate instead.
     public static func tile(_ page: PDFPageRef, geometry: PageGeometry, columns: Int, rows: Int,
                             x: Int, y: Int, width: Int, height: Int, opaque: Bool) throws -> RasterPixels {

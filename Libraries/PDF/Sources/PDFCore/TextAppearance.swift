@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 @_spi(Rendering) import GraphicsCore
 @_spi(PDFText) import GraphicsCoreHB
@@ -9,9 +8,9 @@ import PDFObjectStore
 /// viewing a copy does not require the author's fonts.
 struct TextAppearance {
     let paths: String
-    let inkBounds: CGRect
+    let inkBounds: Rect2D
 
-    init(text: String, box: CGRect, pageToUser: CGAffineTransform, requested: Double, shrink: Bool,
+    init(text: String, box: Rect2D, pageToUser: Affine2D, requested: Double, shrink: Bool,
          alignment: Int = 0, multiline: Bool = false, measure: Bool = false,
          flexibleVerticalPadding: Bool = false,
          families: [String] = ["Helvetica", "PingFang SC", "SF Arabic"]) throws {
@@ -72,7 +71,7 @@ struct TextAppearance {
                         return Point2D(
                             x: box.minX + 2 + offset + line.origin.x + t.a * u + t.c * v + t.tx,
                             y: box.minY + verticalInset + line.origin.y + t.b * u + t.d * v + t.ty
-                        ).applying(Affine2D(pageToUser))
+                        ).applying(pageToUser)
                     }
                     var current = Point2D.zero
                     for element in outline {
@@ -110,7 +109,7 @@ struct TextAppearance {
             }
         }
         paths = stream
-        inkBounds = try ink?.boundingBoxOfPath.platform ?? .null
+        inkBounds = try ink?.boundingBoxOfPath ?? .null
     }
 }
 
@@ -121,8 +120,8 @@ extension PDFObjectStore {
         let values = try coords.map { v in try require(Double(String(decoding: v.raw, as: UTF8.self))) }
         let width = abs(values[2] - values[0])
         let height = abs(values[3] - values[1])
-        let box = CGRect(x: 0, y: 0, width: width, height: height)
-        var transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: height)
+        let box = Rect2D(x: 0, y: 0, width: width, height: height)
+        var transform = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: height)
         var size = min(12, max(4, height - 6))
         var paint = "0 g"
         if let style = widget["SynomancerText"]?.array, widget["Subtype"]?.name == "FreeText" {
@@ -136,10 +135,9 @@ extension PDFObjectStore {
             guard m.prefix(4).allSatisfy({ [-1, 0, 1].contains($0) }),
                 m[0] == -m[3], m[1] == m[2], abs(m[0]) + abs(m[1]) == 1
             else { throw PDFUnsupported("free text orientation") }
-            transform = CGAffineTransform(a: m[0], b: m[1], c: m[2], d: m[3], tx: 0, ty: 0)
-            let frame = CGRect(origin: .zero, size: box.applying(transform.inverted()).size).applying(transform)
-            transform.tx = -frame.minX
-            transform.ty = -frame.minY
+            transform = Affine2D(a: m[0], b: m[1], c: m[2], d: m[3], tx: 0, ty: 0)
+            let frame = Rect2D(origin: .zero, size: box.applying(transform.inverted()).size).applying(transform)
+            transform = transform.concatenating(Affine2D(translationX: -frame.minX, y: -frame.minY))
             size = m[4]
             let components = try rgb.map(scalar)
             guard components.allSatisfy({ (0...1).contains($0) }) else { throw PDFUnsupported("free text color") }

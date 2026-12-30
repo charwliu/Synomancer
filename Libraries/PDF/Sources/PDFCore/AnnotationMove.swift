@@ -1,4 +1,4 @@
-import CoreGraphics
+import GraphicsCore
 import Foundation
 import PDFObjectStore
 
@@ -54,7 +54,7 @@ extension PDFObjectStore {
         return "[\(body)]"
     }
 
-    func stampPlacement(_ fields: PDFDictionary, box: CGRect, degrees: Int) throws -> [String: Data] {
+    func stampPlacement(_ fields: PDFDictionary, box: Rect2D, degrees: Int) throws -> [String: Data] {
         let rect = try stampArray([box.minX, box.minY, box.maxX, box.maxY])
         var patch = ["Rect": Data(rect.utf8)]
         // A resize only changes Rect. Preserve the AP reference and omit
@@ -73,8 +73,8 @@ extension PDFObjectStore {
 
     /// The normal appearance is fitted to Rect by the PDF viewer. Translate
     /// only page-space geometry so authored appearance streams stay untouched.
-    func movedAnnotation(_ fields: PDFDictionary, by delta: CGSize, pageToUser map: CGAffineTransform,
-                         size: CGSize, appearance: Data?, metadata: [String: Data] = [:]) throws -> Data {
+    func movedAnnotation(_ fields: PDFDictionary, by delta: Size2D, pageToUser map: Affine2D,
+                         size: Size2D, appearance: Data?, metadata: [String: Data] = [:]) throws -> Data {
         guard delta.width.isFinite, delta.height.isFinite, delta != .zero,
               fields["A"] == nil, fields["AA"] == nil,
               fields["Path"] == nil, fields["Measure"] == nil else {
@@ -85,7 +85,7 @@ extension PDFObjectStore {
               (kind == "PolyLine" || kind == "Polygon") == (fields["Vertices"] != nil) else {
             throw PDFUnsupported("annotation geometry")
         }
-        let offset = CGPoint(x: map.a * delta.width + map.c * delta.height,
+        let offset = Point2D(x: map.a * delta.width + map.c * delta.height,
                              y: map.b * delta.width + map.d * delta.height)
         var budget = 131_072
         func translate(_ value: PDFValue, key: String) throws -> Data {
@@ -98,10 +98,10 @@ extension PDFObjectStore {
             switch key {
             case "Rect":
                 guard points.count == 4 else { throw PDFUnsupported("annotation rectangle") }
-                let rectangle = CGRect(x: points[0], y: points[1], width: points[2] - points[0],
+                let rectangle = Rect2D(x: points[0], y: points[1], width: points[2] - points[0],
                                        height: points[3] - points[1]).standardized.applying(map.inverted())
                 let target = rectangle.offsetBy(dx: delta.width, dy: delta.height)
-                guard !target.isEmpty, CGRect(origin: .zero, size: size).insetBy(dx: -0.00001, dy: -0.00001)
+                guard !target.isEmpty, Rect2D(origin: .zero, size: size).insetBy(dx: -0.00001, dy: -0.00001)
                         .contains(target) else { throw PDFUnsupported("annotation outside page") }
             case "QuadPoints":
                 guard points.count.isMultiple(of: 8) else { throw PDFUnsupported("annotation quads") }

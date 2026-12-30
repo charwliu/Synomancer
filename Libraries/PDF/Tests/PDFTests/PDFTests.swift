@@ -1,5 +1,7 @@
 @_spi(PDFRendering) import PDFCore
 import CoreGraphics
+import Metal
+import GraphicsCore
 @testable import PDF
 import XCTest
 
@@ -29,6 +31,21 @@ final class PDFTests: XCTestCase {
         XCTAssertTrue(try PDFPageLabels.read(pageCount: 1) { _ in page }.isEmpty)
     }
 
+    func testNativeTileGridClipsBleedAndExcludesTouchingEdges() {
+        let size = Size2D(width: 1050, height: 700)
+        let clip = Rect2D(origin: .init(x: 512, y: 0), size: .init(width: 512, height: 512))
+        let tiles = PDFRaster.pixelTiles(size: size, visible: clip)
+        XCTAssertEqual(tiles.count, 1)
+        XCTAssertEqual(tiles.first?.0, clip)
+        XCTAssertEqual(tiles.first?.1, Rect2D(origin: .init(x: 510, y: 0), size: .init(width: 516, height: 514)))
+        let last = Rect2D(origin: .init(x: 1024, y: 512), size: .init(width: 100, height: 300))
+        let edge = PDFRaster.pixelTiles(size: size, visible: last)
+        XCTAssertEqual(edge.first?.0.size, Size2D(width: 26, height: 188))
+        XCTAssertEqual(edge.first?.1.size, Size2D(width: 28, height: 190))
+        XCTAssertTrue(PDFRaster.pixelTiles(size: size, visible: clip, edge: 0).isEmpty)
+        XCTAssertTrue(PDFRaster.pixelTiles(size: size, visible: clip, edge: 1).isEmpty)
+    }
+
     @MainActor func testNativeWorkerRotatedTiles() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -44,14 +61,20 @@ final class PDFTests: XCTestCase {
         for (angle, x, y) in [(0, 0, 32), (90, 0, 0), (180, 32, 0), (270, 32, 32)] {
             let tile = CGRect(x: x, y: y, width: 32, height: 32)
             let spec = PDFRaster(session: session, index: 0, box: PDFDisplayBox.mediaBox.rawValue,
-                                 bounds: paper, rotation: angle, size: paper.size, region: tile, sample: tile,
+                                 pageBounds: try PDFGeometry.rect(paper), rotation: angle,
+                                 pixelSize: try PDFGeometry.rect(paper).size,
+                                 displayRect: try PDFGeometry.rect(tile), sampleRect: try PDFGeometry.rect(tile),
                                  tileSize: 32, bleed: 0)
             let result = await worker.draw(spec, url: url)
-            let image = try XCTUnwrap(result?.image)
-            let bytes = try XCTUnwrap(image.dataProvider?.data)
-            let pixels = try XCTUnwrap(CFDataGetBytePtr(bytes))
-            XCTAssertEqual(pixels[0], 255)
-            XCTAssertEqual(pixels[16 * image.bytesPerRow + 16 * 4], 0)
+            let surface = try XCTUnwrap(result)
+            XCTAssertEqual(surface.width, Int(tile.width))
+            XCTAssertEqual(surface.height, Int(tile.height))
+            XCTAssertTrue(surface.opaque)
+            withExtendedLifetime(surface) {
+                let pixels = surface.buffer.contents().assumingMemoryBound(to: UInt8.self)
+                XCTAssertEqual(pixels[0], 255)
+                XCTAssertEqual(pixels[16 * surface.bytesPerRow + 16 * 4], 0)
+            }
         }
         await worker.close(session)
     }

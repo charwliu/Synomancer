@@ -1,5 +1,4 @@
 import GraphicsCore
-import CoreGraphics
 import Foundation
 import PDFObjectStore
 
@@ -13,20 +12,20 @@ public enum PDFPrintScalingMode: Int, Sendable {
     private let lock = NSLock()
     private let document: PDFDocumentRef
     private let fonts = PageFontCache()
-    public let sizes: [CGSize]
+    public let pageSizes: [Size2D]
     private let protectedDPI: Double?
 
-    fileprivate init(protected source: PDFDocument) throws {
+    init(protected source: PDFDocument) throws {
         guard source.isEncrypted, source.allowsPrinting, !source.isLocked, let pdf = source.documentRef else {
             throw PDFUnsupported("printing denied")
         }
-        var sizes = [CGSize]()
+        var sizes = [Size2D]()
         for index in 0..<source.pageCount {
             try Task.checkCancellation()
             try source.validatePrintBody(at: index)
-            sizes.append(try PageGeometry(require(pdf.page(at: index + 1))).size)
+            sizes.append(try PageGeometry(require(pdf.page(at: index + 1))).pageSize)
         }
-        self.sizes = sizes
+        self.pageSizes = sizes
         document = pdf
         protectedDPI = protectedPrintDPI(pdf.catalog.store.source, matching: pdf)
     }
@@ -48,16 +47,16 @@ public enum PDFPrintScalingMode: Int, Sendable {
                                  x: 0, y: 0, width: width, height: height).render(page)
     }
 
-    public init(_ data: Data, sizes expected: [CGSize]? = nil) throws {
+    public init(_ data: Data, pageSizes expected: [Size2D]? = nil) throws {
         let source = try PDFDocumentRef(data: data)
         guard expected == nil || source.numberOfPages == expected?.count else {
             throw PDFUnsupported("invalid print job")
         }
-        var sizes = [CGSize]()
+        var sizes = [Size2D]()
         for i in 0..<source.numberOfPages {
             try Task.checkCancellation()
             guard let page = source.page(at: i + 1) else { throw PDFUnsupported("print page") }
-            let actual = try PageGeometry(page).size
+            let actual = try PageGeometry(page).pageSize
             if let size = expected?[i], !(abs(actual.width - size.width) < 0.01 && abs(actual.height - size.height) < 0.01) {
                 throw PDFUnsupported("print dimensions")
             }
@@ -66,7 +65,7 @@ public enum PDFPrintScalingMode: Int, Sendable {
         let flattened = try vectorPrintSource(data)
         document = flattened == data ? source : try PDFDocumentRef(data: flattened)
         protectedDPI = nil
-        self.sizes = sizes
+        self.pageSizes = sizes
     }
 
     /// Emit only printed marks. The source may contain an incremental history
@@ -82,13 +81,13 @@ public enum PDFPrintScalingMode: Int, Sendable {
         try render(to: staged)
         try Task.checkCancellation()
         let result = try PDFDocumentRef(data: Data(contentsOf: staged, options: .mappedIfSafe))
-        guard result.numberOfPages == sizes.count else {
+        guard result.numberOfPages == pageSizes.count else {
             throw PDFUnsupported("incomplete print job")
         }
-        for (index, size) in sizes.enumerated() {
+        for (index, size) in pageSizes.enumerated() {
             try Task.checkCancellation()
             let page = try require(result.page(at: index + 1))
-            let actual = page.getBoxRect(.mediaBox)
+            let actual = page.bounds2D(.mediaBox)
             guard abs(size.width - actual.width) < 0.01, abs(size.height - actual.height) < 0.01 else {
                 throw PDFUnsupported("print dimensions")
             }
@@ -108,12 +107,12 @@ public enum PDFPrintScalingMode: Int, Sendable {
         guard protectedDPI == nil else { throw PDFUnsupported("protected vector job") }
         lock.lock()
         defer { lock.unlock() }
-        let sheets = try sizes.enumerated().map { index, size in
+        let sheets = try pageSizes.enumerated().map { index, size in
             try Task.checkCancellation()
             let page = try require(document.page(at: index + 1))
             let geometry = try PageGeometry(page)
-            let t = geometry.userToPage.concatenating(
-                CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: size.height))
+            let t = geometry.pageTransform.concatenating(
+                Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: size.height))
             let matrix = try [t.a, t.b, t.c, t.d, t.tx, t.ty].map(numberString).joined(separator: " ")
             let box = try "[0 0 \(numberString(size.width)) \(numberString(size.height))]"
             // A path-only stream with no name operands cannot invoke any
@@ -130,22 +129,22 @@ public enum PDFPrintScalingMode: Int, Sendable {
         }
         // Produce a fresh page graph containing only printed artwork. Keep
         // searchable text in the upright coordinate system of the new sheets.
-        let artwork = try PDFRedactedCopy.resolvedLayers(document, pages: 1...sizes.count, annotations: .print)
+        let artwork = try PDFRedactedCopy.resolvedLayers(document, pages: 1...pageSizes.count, annotations: .print)
         var lines = [Int: [PDFOCRLine]]()
         let reader = PDFReadingSnapshot(reference: document)
-        for number in 1...sizes.count {
+        for number in 1...pageSizes.count {
             try Task.checkCancellation()
             let geometry = try reader.geometry(number)
-            let toPaper = geometry.userToPage.concatenating(
-                CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: geometry.size.height))
+            let toPaper = geometry.pageTransform.concatenating(
+                Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: geometry.pageSize.height))
             let text = try reader.text(number)
             let fragments = try text.lines(geometry: geometry)
             if !fragments.isEmpty {
                 lines[number] = fragments.map { line in
                     let box = line.bounds
                     let baseline = box.minY + box.height * 0.2
-                    return PDFOCRLine(text: line.text, start: CGPoint(x: box.minX, y: baseline).applying(toPaper),
-                                      end: CGPoint(x: box.maxX, y: baseline).applying(toPaper), height: box.height)
+                    return PDFOCRLine(text: line.text, start: Point2D(x: box.minX, y: baseline).applying(toPaper),
+                                      end: Point2D(x: box.maxX, y: baseline).applying(toPaper), height: box.height)
                 }
             }
         }
@@ -154,25 +153,20 @@ public enum PDFPrintScalingMode: Int, Sendable {
     }
 
     private static func replay(_ page: PDFPageRef, geometry: PageGeometry, cache: PageFontCache,
-                               in context: CGContext) throws {
+                               in context: any PDFReplayTarget) throws {
         let program = try PageProgram(source: .stored(page), geometry: geometry, cache: cache, annotations: .print, redactionCuts: [])
         try program.writeRedacted(to: context, masks: [], style: .erase)
     }
 
-    public func draw(_ index: Int, in paper: CGRect, context: CGContext,
-                     scalingMode: PDFPrintScalingMode = .pageScaleDownToFit, autoRotate: Bool = true) {
-        try? render(index, in: paper, context: context, scalingMode: scalingMode, autoRotate: autoRotate)
-    }
-
-    private func render(_ index: Int, in paper: CGRect, context: CGContext,
+    func render(_ index: Int, in paper: Rect2D, context: any PDFReplayTarget,
                         scalingMode: PDFPrintScalingMode, autoRotate: Bool) throws {
         // UIKit may call the page renderer off the main actor.
         lock.lock()
         defer { lock.unlock() }
-        guard sizes.indices.contains(index), let page = document.page(at: index + 1), !paper.isEmpty else {
+        guard pageSizes.indices.contains(index), let page = document.page(at: index + 1), !paper.isEmpty else {
             throw PDFUnsupported("print page")
         }
-        let size = sizes[index]
+        let size = pageSizes[index]
         let rotate = autoRotate && ((size.width > size.height) != (paper.width > paper.height))
         let width = rotate ? paper.height : paper.width
         let height = rotate ? paper.width : paper.height
@@ -185,18 +179,18 @@ public enum PDFPrintScalingMode: Int, Sendable {
         context.saveGState()
         defer { context.restoreGState() }
         context.clip(to: paper)
-        context.translateBy(x: paper.midX, y: paper.midY)
-        if rotate { context.rotate(by: .pi / 2) }
-        context.scaleBy(x: scale, y: scale)
-        let rect = CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
+        let placement = rotate
+            ? Affine2D(a: 0, b: scale, c: -scale, d: 0, tx: paper.midX, ty: paper.midY)
+            : Affine2D(a: scale, b: 0, c: 0, d: scale, tx: paper.midX, ty: paper.midY)
+        context.concatenate(try Geometry64.checked(placement))
+        let rect = Rect2D(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
         context.clip(to: rect)
         if let protectedDPI {
             let pixels = try Self.raster(page, dpi: protectedDPI)
             try context.paintPixels(pixels, in: rect, interpolate: true)
             return
         }
-        context.translateBy(x: rect.minX, y: rect.maxY)
-        context.scaleBy(x: 1, y: -1)
+        context.concatenate(Affine2D(a: 1, b: 0, c: 0, d: -1, tx: rect.minX, ty: rect.maxY))
         try Self.replay(page, geometry: PageGeometry(page), cache: fonts, in: context)
     }
 }
@@ -211,66 +205,3 @@ extension PDFDocument {
         _ = try PageGeometry(page)
     }
 }
-
-#if os(macOS)
-import AppKit
-
-extension PDFDocument {
-    /// Capture pending annotations now so the panel cannot observe later edits.
-    /// Protected pages are rasterized on demand at the permitted print quality.
-    @MainActor public func printOperation(for printInfo: NSPrintInfo?, scalingMode: PDFPrintScalingMode,
-                                          autoRotate: Bool) -> NSPrintOperation? {
-        guard allowsPrinting,
-              let pages = try? (isEncrypted ? PDFPrintPages(protected: self) : PDFPrintPages(serialized())),
-              let info = (printInfo ?? NSPrintInfo.shared).copy() as? NSPrintInfo else { return nil }
-        let sheet = PDFPrintSheet(pages, size: info.paperSize, scalingMode: scalingMode, autoRotate: autoRotate)
-        return NSPrintOperation(view: sheet, printInfo: info)
-    }
-}
-
-@_spi(PDFRendering) @MainActor public final class PDFPrintSheet: NSView {
-    let pages: PDFPrintPages
-    private let scalingMode: PDFPrintScalingMode
-    private let autoRotate: Bool
-    private var completion: CheckedContinuation<Void, Never>?
-
-    public init(_ pages: PDFPrintPages, size: CGSize,
-                scalingMode: PDFPrintScalingMode = .pageScaleDownToFit, autoRotate: Bool = true) {
-        self.scalingMode = scalingMode
-        self.autoRotate = autoRotate
-        self.pages = pages
-        super.init(frame: CGRect(origin: .zero, size: size))
-    }
-
-    public required init?(coder: NSCoder) { nil }
-
-    public override func knowsPageRange(_ range: NSRangePointer) -> Bool {
-        range.pointee = NSRange(location: 1, length: pages.sizes.count)
-        return true
-    }
-
-    public override func rectForPage(_ page: Int) -> NSRect {
-        guard let info = NSPrintOperation.current?.printInfo else { return bounds }
-        return CGRect(x: 0, y: 0, width: max(1, info.paperSize.width - info.leftMargin - info.rightMargin),
-                      height: max(1, info.paperSize.height - info.topMargin - info.bottomMargin))
-    }
-
-    public override func draw(_ dirtyRect: NSRect) {
-        guard let page = NSPrintOperation.current?.currentPage, let context = NSGraphicsContext.current?.cgContext else { return }
-        pages.draw(page - 1, in: rectForPage(page), context: context,
-                   scalingMode: scalingMode, autoRotate: autoRotate)
-    }
-
-    public func run(_ operation: NSPrintOperation, window: NSWindow) async {
-        await withCheckedContinuation { continuation in
-            completion = continuation
-            operation.runModal(for: window, delegate: self, didRun: #selector(done(_:success:contextInfo:)), contextInfo: nil)
-        }
-    }
-
-    @objc private func done(_ operation: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer?) {
-        completion?.resume()
-        completion = nil
-    }
-}
-#endif

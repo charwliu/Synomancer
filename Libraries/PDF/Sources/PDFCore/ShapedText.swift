@@ -62,6 +62,10 @@ import GraphicsCore
         }
 
         public func write(to page: PDFOutputPage, at matrix: CGAffineTransform) throws {
+            try write(to: page, at: Affine2D(matrix))
+        }
+
+        public func write(to page: PDFOutputPage, at matrix: Affine2D) throws {
             // A ligature or a base plus marks must have exactly one ToUnicode entry.
             for cluster in line.mapping.clusters {
                 try Task.checkCancellation()
@@ -73,7 +77,7 @@ import GraphicsCore
                 let base = try Geometry64.apply(run.runToUser, to: first.position)
                 let factor = 1000 / run.fontSize
                 let normalize = Affine2D(a: factor, b: 0, c: 0, d: -factor, tx: -base.x * factor, ty: base.y * factor)
-                let offset = CGAffineTransform(translationX: base.x, y: -base.y)
+                let offset = Affine2D(translationX: base.x, y: -base.y)
                 let width = glyphs.reduce(0.0) { $0 + $1.advance.x }
                 let name = try fonts.pdfName(run.font)
                 try page.writeGlyph(try require(UInt16(exactly: first.id.value)), text: source, font: name,

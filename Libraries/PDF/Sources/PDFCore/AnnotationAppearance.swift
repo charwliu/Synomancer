@@ -47,7 +47,7 @@ public final class PDFImportedAppearance: Sendable, Equatable {
         if degrees != 0 {
             let document = try PDFDocumentRef(data: source)
             guard let original = document.page(at: page + 1) else { throw PDFUnsupported("stamp source page") }
-            edit.stampTurn = (bounds.applying(try PageGeometry(original).userToPage), degrees)
+            edit.stampTurn = (Rect2D(bounds).applying(try PageGeometry(original).pageTransform), degrees)
         }
         edit.metadata.stampState = selector
         edit.signatureTint = tint
@@ -86,7 +86,7 @@ public struct PDFVectorAppearance: Sendable, Equatable {
         func path(_ elements: [PathElement2D]) throws -> String {
             guard elements.count >= 2, elements.count <= pathBudget else { throw PDFUnsupported("appearance path") }
             pathBudget -= elements.count
-            return try PDFSnapshotDrawing.encode(PDFGeometry.path(elements))
+            return try PDFSnapshotDrawing.encode(elements)
         }
         for command in commands {
             try Task.checkCancellation()
@@ -99,8 +99,8 @@ public struct PDFVectorAppearance: Sendable, Equatable {
             case .text(let string, let frame, let fontSize, let color):
                 guard !string.isEmpty, string.utf8.count <= textBudget else { throw PDFUnsupported("appearance text") }
                 textBudget -= string.utf8.count
-                let box = try PDFGeometry.rect(frame)
-                let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: box.minY + box.maxY)
+                let box = try Geometry64.checked(frame)
+                let flip = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: box.minY + box.maxY)
                 let text = try TextAppearance(text: string, box: box, pageToUser: flip, requested: fontSize, shrink: true)
                 output += try paint(color) + " rg\n" + text.paths
             }

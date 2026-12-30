@@ -1,4 +1,4 @@
-import CoreGraphics
+import GraphicsCore
 import Foundation
 import PDFObjectStore
 
@@ -18,7 +18,7 @@ extension PDFReadingLink {
             && url.baseURL == nil && url.absoluteString.utf8.count <= 8192
     }
 
-    func destination(in store: PDFObjectStore, landing: CGPoint? = nil, zoom: Double = 0) throws -> (String, String) {
+    func destination(in store: PDFObjectStore, landing: Point2D? = nil, zoom: Double = 0) throws -> (String, String) {
         switch self {
         case .page(let number):
             guard (1...store.pages.count).contains(number) else { throw PDFUnsupported("link target page") }
@@ -40,13 +40,13 @@ extension PDFReadingLink {
 }
 
 extension PDFLinkPatch {
-    func create(in store: PDFObjectStore, on page: PDFObjectReference, box: CGRect,
+    func create(in store: PDFObjectStore, on page: PDFObjectReference, box: Rect2D,
                 geometry: PageGeometry, target: (String, String)) throws -> Data {
-        guard !box.isEmpty, CGRect(origin: .zero, size: geometry.size).contains(box) else {
+        guard !box.isEmpty, Rect2D(origin: .zero, size: geometry.pageSize).contains(box) else {
             throw PDFUnsupported("link rectangle")
         }
-        let rect = box.applying(geometry.userToPage.inverted())
-        let bounds = try pointString(rect.origin) + " " + pointString(CGPoint(x: rect.maxX, y: rect.maxY))
+        let rect = box.applying(geometry.pageTransform.inverted())
+        let bounds = try pointString(rect.origin) + " " + pointString(Point2D(x: rect.maxX, y: rect.maxY))
         let (key, target) = target
         let id = try store.allocate()
         var fields = self.fields
@@ -73,8 +73,8 @@ extension PDFReadingLink {
 }
 
 extension PDFObjectStore {
-    func reshapeLink(_ fields: PDFDictionary, box: CGRect, geometry: PageGeometry,
-                     target: PDFReadingLink?, landing: CGPoint?, zoom: Double = 0, changes: PDFLinkPatch) throws -> Data {
+    func reshapeLink(_ fields: PDFDictionary, box: Rect2D, geometry: PageGeometry,
+                     target: PDFReadingLink?, landing: Point2D?, zoom: Double = 0, changes: PDFLinkPatch) throws -> Data {
         var patch = changes.fields
         var kept = fields
         if changes.removeContents { kept.removeValue(forKey: "Contents") }
@@ -82,12 +82,12 @@ extension PDFObjectStore {
         if patch["C"] != nil || patch["BS"] != nil, fields["AP"] != nil {
             throw PDFUnsupported("custom link appearance")
         }
-        let rect = box.applying(geometry.userToPage.inverted())
+        let rect = box.applying(geometry.pageTransform.inverted())
         if !changes.preserveBounds {
-            guard !box.isEmpty, CGRect(origin: .zero, size: geometry.size).contains(box) else {
+            guard !box.isEmpty, Rect2D(origin: .zero, size: geometry.pageSize).contains(box) else {
                 throw PDFUnsupported("link rectangle")
             }
-            let bounds = try pointString(rect.origin) + " " + pointString(CGPoint(x: rect.maxX, y: rect.maxY))
+            let bounds = try pointString(rect.origin) + " " + pointString(Point2D(x: rect.maxX, y: rect.maxY))
             patch["Rect"] = Data("[\(bounds)]".utf8)
         }
         if let replacement = changes.replacementAction {
@@ -125,8 +125,8 @@ extension PDFObjectStore {
 
 extension PDFEditingDocument {
     /// Journal regions are in PDF user space. Pages are one-based, occurrences zero-based.
-    public static func editingLinks(_ data: Data, regions: [(page: Int, bounds: CGRect)],
-                                    target: PDFReadingLink?, replacing: (page: Int, bounds: CGRect, occurrence: Int)?,
+    public static func editingLinks(_ data: Data, regions: [(page: Int, bounds: Rect2D)],
+                                    target: PDFReadingLink?, replacing: (page: Int, bounds: Rect2D, occurrence: Int)?,
                                     preserveDestination: Bool = false) throws -> Data {
         let data = data.startIndex == 0 ? data : Data(data)
         let document = try open(data)
@@ -135,13 +135,13 @@ extension PDFEditingDocument {
             guard (1...document.numberOfPages).contains(n) else { throw PDFUnsupported("link page") }
             return try require(document.page(at: n))
         }
-        func clipped(_ region: (page: Int, bounds: CGRect)) throws -> CGRect {
+        func clipped(_ region: (page: Int, bounds: Rect2D)) throws -> Rect2D {
             let geometry = try PageGeometry(page(region.page))
             let b = region.bounds
-            let rect = geometry.userBounds.intersection(b)
+            let rect = geometry.bounds2D.intersection(b)
             guard [b.minX, b.minY, b.width, b.height].allSatisfy({ $0.isFinite && abs($0) <= 1e7 }),
                   !b.isEmpty, rect.width >= 1, rect.height >= 1 else { throw PDFUnsupported("link bounds") }
-            return rect.applying(geometry.userToPage)
+            return rect.applying(geometry.pageTransform)
         }
         let edits: [PDFEdit]
         if let previous = replacing {
@@ -154,7 +154,7 @@ extension PDFEditingDocument {
             for i in 0..<count {
                 guard let item = entries[i], item["Subtype"]?.name == "Link" else { continue }
                 let r = try numbers(list(.stored(item), "Rect"), 4)
-                let bounds = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1]).standardized
+                let bounds = Rect2D(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1]).standardized
                 guard bounds == previous.bounds else { continue }
                 if skip == 0 {
                     index = i
@@ -175,9 +175,9 @@ extension PDFEditingDocument {
             guard let target, !regions.isEmpty, !preserveDestination else { throw PDFUnsupported("link creation") }
             edits = try regions.map { .init(page: $0.page, action: .link(in: try clipped($0), to: target)) }
         }
-        var landing: CGPoint?
+        var landing: Point2D?
         if !preserveDestination, case .page(let n) = target {
-            landing = try CGPoint.zero.applying(PageGeometry(page(n)).userToPage.inverted())
+            landing = try Point2D.zero.applying(PageGeometry(page(n)).pageTransform.inverted())
         }
         return try applying(edits, to: data, calculation: nil, linkLanding: landing)
     }

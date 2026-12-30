@@ -19,14 +19,26 @@ public struct PDFRedactedCopy: Sendable {
         public static let dpi1200 = Resolution(rawValue: 1200)!
     }
     public let data: Data
-    public let masks: [Int: [CGRect]]
+    public let maskBounds: [Int: [Rect2D]]
+    public var masks: [Int: [CGRect]] { maskBounds.mapValues { $0.map(\.platform) } }
 
-    public init(source: Data, pageCount: Int, regions: [Int: [CGRect]], style: Style) throws {
+    @_disfavoredOverload public init(source: Data, pageCount: Int, regions: [Int: [CGRect]], style: Style) throws {
         try self.init(source: source, pageCount: pageCount, regions: regions, style: style,
                       resolution: .native, renderBody: nil)
     }
 
-    @_spi(PDFRendering) public init(source: Data, pageCount: Int, regions: [Int: [CGRect]], style: Style,
+    @_spi(PDFRendering) @_disfavoredOverload public init(source: Data, pageCount: Int, regions: [Int: [CGRect]], style: Style,
+                                    resolution: Resolution, renderBody: PDFPageRaster.Driver?) throws {
+        try self.init(source: source, pageCount: pageCount, regions: regions.mapValues { $0.map(Rect2D.init) },
+                      style: style, resolution: resolution, renderBody: renderBody)
+    }
+
+    public init(source: Data, pageCount: Int, regions: [Int: [Rect2D]], style: Style) throws {
+        try self.init(source: source, pageCount: pageCount, regions: regions, style: style,
+                      resolution: .native, renderBody: nil)
+    }
+
+    @_spi(PDFRendering) public init(source: Data, pageCount: Int, regions: [Int: [Rect2D]], style: Style,
                                     resolution: Resolution, renderBody: PDFPageRaster.Driver?) throws {
         let original = try PDFEditingDocument.editableReference(source)
         guard original.numberOfPages == pageCount,
@@ -48,7 +60,7 @@ public struct PDFRedactedCopy: Sendable {
         }
         try self.init(drawing: { number in
             drawing.page(at: number)
-        }, pages: 1...pageCount, regions: regions.mapValues { $0.map(Rect2D.init) }, style: style,
+        }, pages: 1...pageCount, regions: regions, style: style,
                       resolution: resolution, annotations: .omitted, displayZoom: nil, renderBody: renderBody)
     }
 
@@ -85,8 +97,8 @@ public struct PDFRedactedCopy: Sendable {
                     do {
                         let program = try PageProgram(source: .stored(page), geometry: geometry, cache: cache, annotations: annotations,
                                                       displayZoom: displayZoom, redactionCuts: masks)
-                        try canvas.drawPage(in: paper.platform) { output in
-                            output.concatenate(flip.platform)
+                        try canvas.drawPage(in: paper) { output in
+                            output.concatenate(flip)
                             try program.writeRedacted(to: output, masks: masks, style: style)
                         }
                     } catch let error as PDFUnsupported {
@@ -123,7 +135,7 @@ public struct PDFRedactedCopy: Sendable {
                     masks.append(mask)
                 }
                 if !masks.isEmpty { applied[number] = masks }
-                try canvas.drawPage(in: paper.platform) { output in
+                try canvas.drawPage(in: paper) { output in
                     guard let renderBody else { throw PDFUnsupported("missing raster renderer") }
                     let side = 2048
                     for y in stride(from: 0, to: height, by: side) {
@@ -143,7 +155,7 @@ public struct PDFRedactedCopy: Sendable {
                                         masks: pixelMasks, gray: style == .blackout ? 0 : 255)
                                 }
                                 // Preserve display resampling so high-DPI tiles can be decoded at viewport scale.
-                                try output.paintSamples(rgb, alpha: nil, width: w, height: h, interpolate: true, in: tile.platform)
+                                try output.paintSamples(rgb, alpha: nil, width: w, height: h, interpolate: true, in: tile)
                             }
                             guard canvas.byteCount < 512 << 20 else { throw PDFUnsupported("redaction output size") }
                         }
@@ -158,6 +170,6 @@ public struct PDFRedactedCopy: Sendable {
             throw PDFUnsupported("redaction verification")
         }
         data = bytes
-        masks = applied.mapValues { $0.map(\.platform) }
+        maskBounds = applied
     }
 }

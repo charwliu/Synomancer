@@ -1501,7 +1501,7 @@ struct ReaderPDFRenderingTests {
         for (spec, key, image) in buffer.mountedOverlays {
             let full = PDFOverlayKey(paper: spec, crop: spec.sample, marks: [], transient: nil)
             guard let surface = full.bitmap({ $0.drawPDFPage(reference) }),
-                  let expected = surface.image.dataProvider?.data else { throw CancellationError() }
+                  let expected = surface.comparisonImage?.dataProvider?.data else { throw CancellationError() }
             let crop = key?.crop ?? .zero
             let output = image?.dataProvider?.data
             let stride = image?.bytesPerRow ?? 0

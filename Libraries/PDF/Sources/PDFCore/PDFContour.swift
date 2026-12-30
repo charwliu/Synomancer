@@ -125,10 +125,3 @@ extension PathBuffer2D {
         rectangle(rect.standardized)
     }
 }
-
-extension PDFPaintTarget {
-    func appendContour(_ path: PDFContour) throws {
-        if let page = self as? PDFOutputPage { page.appendElements(path.elements) }
-        else { addPath(try PDFGeometry.path(path.elements)) }
-    }
-}

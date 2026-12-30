@@ -304,42 +304,9 @@ struct ReaderPDFAuthoredDestinations {
     static func markedBounds(on page: PDFPage, in box: CGRect) -> CGRect? {
         guard let pageRef = page.pageRef, !box.isEmpty, !box.isInfinite,
               box.width.isFinite, box.height.isFinite else { return nil }
-        // Draw onto transparency so white marks count and the sheet's unpainted background does not.
-        let scale = 1024 / max(box.width, box.height)
-        guard scale.isFinite, scale > 0 else { return nil }
-        let width = max(1, Int(ceil(box.width * scale)))
-        let height = max(1, Int(ceil(box.height * scale)))
-        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let buffer = context.data else { return nil }
-        context.scaleBy(x: scale, y: scale)
-        context.translateBy(x: -box.minX, y: -box.minY)
-        context.clip(to: box)
-        do {
-            try PDFMetalDocument.drawBody(pageRef, in: context, opaque: false)
-        } catch {
-            return nil
-        }
-        let pixels = buffer.assumingMemoryBound(to: UInt8.self)
-        var minX = width
-        var maxX = -1
-        var minRow = height
-        var maxRow = -1
-        for y in 0..<height {
-            let row = pixels.advanced(by: y * context.bytesPerRow)
-            for x in 0..<width where row[4 * x + 3] != 0 {
-                minX = min(minX, x)
-                maxX = max(maxX, x)
-                minRow = min(minRow, y)
-                maxRow = max(maxRow, y)
-            }
-        }
-        guard minX <= maxX else { return nil }
-        // Bitmap rows run downwards, while unrotated PDF page coordinates run upwards.
-        return CGRect(x: box.minX + Double(minX) / scale, y: box.minY + Double(height - 1 - maxRow) / scale,
-                      width: Double(maxX + 1 - minX) / scale, height: Double(maxRow + 1 - minRow) / scale)
-            .intersection(box)
+        PDFMetalDocument.installPageDrawing()
+        guard let marks = try? PDFPageRaster.markedBounds(pageRef, in: PDFGeometry.rect(box)) else { return nil }
+        return try? PDFGeometry.rect(marks)
     }
 }
 
@@ -1700,7 +1667,7 @@ extension ReaderPDFPageContent {
 
     // Re-encode only decoded samples. An output mask or a clipping path alone
     // would leave the original pixels available to an image extractor.
-    private static func replayImage(_ stream: PDFObjectRef, into out: any PDFPaintTarget,
+    private static func replayImage(_ stream: PDFObjectRef, into out: PDFOutputPage,
                                     placement: CGAffineTransform, crop: CGRect, masks: [CGRect],
                                     style: Redaction, pixelBudget: inout Int, failure: Error) throws {
         guard let dict = stream.matching(.stream),
@@ -1834,7 +1801,7 @@ extension ReaderPDFPageContent {
     }
 
     private static func drawSamples(_ input: Data, alpha: Data?, width w: Int, height h: Int, channels count: Int,
-                                    into out: any PDFPaintTarget, placement: CGAffineTransform, masks: [CGRect],
+                                    into out: PDFOutputPage, placement: CGAffineTransform, masks: [CGRect],
                                     style: Redaction, failure: Error) throws {
         // Scrub premultiplied pixels so fully transparent colors cannot survive export.
         var samples = try RasterPixels.premultiplied(width: w, height: h, channels: count,
@@ -1866,19 +1833,8 @@ extension ReaderPDFPageContent {
                 }
             }
         }
-        if let page = out as? PDFOutputPage {
-            guard let pixels = RasterPixels(width: w, height: h, bytesPerRow: stride, bytes: samples) else { throw failure }
-            try page.paintRaster(pixels, in: unit)
-            return
-        }
-        let info: CGImageAlphaInfo = .premultipliedLast
-        guard let provider = CGDataProvider(data: samples as CFData),
-              let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: channels * 8,
-                                  bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGBitmapInfo(rawValue: info.rawValue),
-                                  provider: provider, decode: nil,
-                                  shouldInterpolate: false, intent: .defaultIntent) else { throw failure }
-        try out.paintImage(image, in: unit)
+        guard let pixels = RasterPixels(width: w, height: h, bytesPerRow: stride, bytes: samples) else { throw failure }
+        try out.paintRaster(pixels, in: unit)
     }
 
     private struct ArtworkExpansion {
@@ -1890,7 +1846,7 @@ extension ReaderPDFPageContent {
 
     // A clip in a PDF output stream would leave the complete source object extractable.
     // Composite only the non-text layer of affected pages and scrub the final pixels.
-    private static func rebuildArtwork(_ content: Data, page: PDFPageRef, into out: any PDFPaintTarget, crop: CGRect,
+    private static func rebuildArtwork(_ content: Data, page: PDFPageRef, into out: PDFOutputPage, crop: CGRect,
                                        masks: [CGRect], style: Redaction, expansion: inout ArtworkExpansion,
                                        pixelBudget: inout Int, failure: Error) throws {
         let resources = imageResources(on: page)
@@ -1941,35 +1897,23 @@ extension ReaderPDFPageContent {
             return false
         }
         let composite = try needsBitmap(content, resources, 0)
-        let target: any PDFPaintTarget
-        if composite {
-            let w = Int(ceil(crop.width * 2)), h = Int(ceil(crop.height * 2))
-            guard w > 0, h > 0, w * h <= min(16_000_000, pixelBudget),
-                  let bitmap = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                                         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-            else { throw failure }
-            pixelBudget -= w * h
-            bitmap.scaleBy(x: Double(w) / crop.width, y: Double(h) / crop.height)
-            bitmap.translateBy(x: -crop.minX, y: -crop.minY)
-            bitmap.interpolationQuality = .none
-            target = bitmap
-        } else { target = out }
-        try replayArtwork(content, resources: resources, states: imageResources(on: page, key: "ExtGState"),
-                          composite: composite, restricted: false, into: target, initial: target.ctm,
-                          crop: crop, masks: masks, style: style, level: 0, expansion: &expansion,
-                          pixelBudget: &pixelBudget, failure: failure)
-        if let target = target.bitmapTarget {
-            let matrix = target.ctm
-            target.concatenate(matrix.inverted())
-            target.setShouldAntialias(false)
-            for region in masks { target.clear(region.applying(matrix).integral) }
-            guard let image = target.makeImage() else { throw failure }
-            try out.paintImage(image, in: crop)
+        func replay(_ target: PDFOutputPage) throws {
+            try replayArtwork(content, resources: resources, states: imageResources(on: page, key: "ExtGState"),
+                              composite: composite, restricted: false, into: target, initial: target.ctm,
+                              crop: crop, masks: masks, style: style, level: 0, expansion: &expansion,
+                              pixelBudget: &pixelBudget, failure: failure)
         }
+        guard composite else { return try replay(out) }
+        let w = Int(ceil(crop.width * 2)), h = Int(ceil(crop.height * 2))
+        guard w > 0, h > 0, w * h <= min(16_000_000, pixelBudget) else { throw failure }
+        pixelBudget -= w * h
+        PDFMetalDocument.installPageDrawing()
+        try out.composite(in: PDFGeometry.rect(crop), width: w, height: h,
+                          clearing: masks.map(PDFGeometry.rect), draw: replay)
     }
 
     private static func replayArtwork(_ content: Data, resources: PDFObjectRef?, states: PDFObjectRef?,
-                                      composite: Bool, restricted: Bool, into out: any PDFPaintTarget,
+                                      composite: Bool, restricted: Bool, into out: PDFOutputPage,
                                       initial: CGAffineTransform, crop: CGRect, masks: [CGRect], style: Redaction,
                                       level: Int, expansion: inout ArtworkExpansion,
                                       pixelBudget: inout Int, failure: Error) throws {
@@ -2035,7 +1979,7 @@ extension ReaderPDFPageContent {
                 restrictedAt = restrictedAt ?? depth
             case "cm":
                 let v = try args(6)
-                out.concatenate(.init(a: v[0], b: v[1], c: v[2], d: v[3], tx: v[4], ty: v[5]))
+                out.concatenate(CGAffineTransform(a: v[0], b: v[1], c: v[2], d: v[3], tx: v[4], ty: v[5]))
             case "BI":
                 guard !inText, operands.isEmpty else { throw failure }
                 let image = try scanner.inlineImage()
@@ -2111,7 +2055,7 @@ extension ReaderPDFPageContent {
                     out.saveGState()
                     defer { out.restoreGState() }
                     out.concatenate(matrix)
-                    if isolated { out.beginTransparencyLayer(auxiliaryInfo: nil) }
+                    if isolated { out.beginTransparencyLayer() }
                     defer { if isolated { out.endTransparencyLayer() } }
                     try replayArtwork(body, resources: local, states: localStates, composite: composite,
                                       restricted: restrictedAt != nil, into: out, initial: initial, crop: clip,
@@ -2150,17 +2094,17 @@ extension ReaderPDFPageContent {
                 if op == "m" { out.move(to: p) } else { out.addLine(to: p) }
             case "re":
                 let v = try args(4)
-                out.addRect(CGRect(x: v[0], y: v[1], width: v[2], height: v[3]))
+                out.addRect(.init(origin: .init(x: v[0], y: v[1]), size: .init(width: v[2], height: v[3])))
             case "c":
                 let v = try args(6)
                 out.addCurve(to: .init(x: v[4], y: v[5]), control1: .init(x: v[0], y: v[1]), control2: .init(x: v[2], y: v[3]))
             case "h": out.closePath()
             case "W", "W*":
-                var rect = CGRect.zero
                 guard !inText, !out.isPathEmpty else { throw failure }
-                if !(out.ctm == initial && out.path?.isRect(&rect) == true && rect.contains(crop)) {
+                let rect = try out.rectangle().map(PDFGeometry.rect)
+                if out.ctm != initial || rect?.contains(crop) != true {
                     guard composite else { throw failure }
-                    out.clip(using: op == "W*" ? .evenOdd : .winding)
+                    out.clipPath(evenOdd: op == "W*")
                     restrictedAt = restrictedAt ?? depth
                 }
                 clipping = true
@@ -2170,14 +2114,8 @@ extension ReaderPDFPageContent {
             case "f","F","f*","S","B","B*","s","b","b*":
                 guard !inText else { throw failure }
                 if ["s","b","b*"].contains(op) { out.closePath() }
-                guard let path = out.path else { throw failure }
-                var area = out.boundingBoxOfPath
-                if ["S","s","B","B*","b","b*"].contains(op) {
-                    out.replacePathWithStrokedPath()
-                    area = area.union(out.boundingBoxOfPath)
-                    out.beginPath()
-                    out.addPath(path)
-                }
+                let stroke = ["S","s","B","B*","b","b*"].contains(op)
+                let area = try PDFGeometry.rect(out.paintBounds(stroking: stroke))
                 let bounds = area.applying(out.ctm.concatenating(initial.inverted()))
                 guard level == 0 || crop.contains(bounds) else { throw failure }
                 if masks.contains(where: { $0.contains(bounds) }) {
@@ -2187,9 +2125,8 @@ extension ReaderPDFPageContent {
                 if !composite && masks.contains(where: { $0.intersects(bounds) }) {
                     // Rebuild plain rectangular backgrounds as disjoint strips. A clip
                     // would retain the complete path in the exported content stream.
-                    var rect = CGRect.zero
                     let transform = out.ctm.concatenating(initial.inverted())
-                    guard ["f","F","f*"].contains(op), path.isRect(&rect),
+                    guard ["f","F","f*"].contains(op), let rect = try out.rectangle().map(PDFGeometry.rect),
                           transform.b == 0, transform.c == 0, transform.a * transform.d != 0 else { throw failure }
                     var pieces = [rect.standardized]
                     for mask in masks where mask.intersects(bounds) {
@@ -2213,12 +2150,7 @@ extension ReaderPDFPageContent {
                     for piece in pieces { out.fill(piece) }
                     continue
                 }
-                switch op {
-                case "S","s": out.strokePath()
-                case "B","b": out.drawPath(using: .fillStroke)
-                case "B*","b*": out.drawPath(using: .eoFillStroke)
-                default: out.drawPath(using: op == "f*" ? .eoFill : .fill)
-                }
+                out.finishPath(fill: op != "S" && op != "s", evenOdd: op.hasSuffix("*"), stroke: stroke)
             default: throw failure
             }
         }

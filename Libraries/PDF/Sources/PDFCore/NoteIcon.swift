@@ -1,4 +1,5 @@
-import CoreGraphics
+import GraphicsCore
+import Foundation
 
 public struct PDFAnnotationTextIconType: RawRepresentable, Hashable, Sendable {
     public let rawValue: String
@@ -28,7 +29,7 @@ public enum PDFTextAnnotationIconType: Int, CaseIterable, Sendable {
 
     // The caller sets the fill color and opacity. Use paths so that authored
     // and synthesized appearances share geometry without a font resource.
-    func appearance(in box: CGRect) throws -> String {
+    func appearance(in box: Rect2D) throws -> String {
         let path: String
         switch self {
         case .note:

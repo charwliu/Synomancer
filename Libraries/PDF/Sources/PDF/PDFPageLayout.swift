@@ -1,17 +1,19 @@
-import CoreGraphics
+#if !PDF_DIRECT_TEST
+import GraphicsCore
+#endif
 import Foundation
 
 #if os(macOS)
 public struct PDFSidebarInsets: Equatable, Sendable {
-    public init(leading: CGFloat = 0, trailing: CGFloat = 0) {
+    public init(leading: Double = 0, trailing: Double = 0) {
         self.leading = leading
         self.trailing = trailing
     }
 
-    public var leading: CGFloat = 0
-    public var trailing: CGFloat = 0
+    public var leading: Double = 0
+    public var trailing: Double = 0
 
-    public func visibleWidth(in width: CGFloat) -> CGFloat {
+    public func visibleWidth(in width: Double) -> Double {
         max(1, width - leading - trailing)
     }
 }
@@ -19,23 +21,23 @@ public struct PDFSidebarInsets: Equatable, Sendable {
 public struct PDFSidebarPlacement: Equatable {
     public init() {}
 
-    public private(set) var offset: CGFloat = 0
+    public private(set) var offset: Double = 0
     // A center established in a region with a sidebar survives later sidebar changes.
-    private var centeredOffset: CGFloat?
-    private var zoomCenter: CGFloat?
+    private var centeredOffset: Double?
+    private var zoomCenter: Double?
     private var previousInsets = PDFSidebarInsets()
-    private var retainedRightSidebarOrigin: CGFloat?
-    private static let leftGap: CGFloat = 8
+    private var retainedRightSidebarOrigin: Double?
+    private static let leftGap: Double = 8
 
     public func isOpeningRightSidebar(_ insets: PDFSidebarInsets) -> Bool {
         previousInsets.trailing == 0 && insets.trailing > 0
     }
 
-    public mutating func update(viewportWidth: CGFloat, page: CGRect, insets: PDFSidebarInsets,
-                         scrollbarWidth: CGFloat = 0, centering: Bool = false) {
+    public mutating func update(viewportWidth: Double, page: Rect2D, insets: PDFSidebarInsets,
+                         scrollbarWidth: Double = 0, centering: Bool = false) {
         let usableWidth = max(0, viewportWidth - scrollbarWidth)
-        let width = min(viewportWidth, page.width)
-        let base = page.width >= viewportWidth ? 0 : page.minX
+        let width = min(viewportWidth, abs(page.size.width))
+        let base = abs(page.size.width) >= viewportWidth ? 0 : page.origin.x + min(0, page.size.width)
         let right = max(0, usableWidth - insets.trailing)
         let left = min(insets.leading, right)
         let hasSidebar = insets.leading > 0 || insets.trailing > 0 || scrollbarWidth > 0
@@ -68,7 +70,7 @@ public struct PDFSidebarPlacement: Equatable {
 
         if centering { zoomCenter = (left + right) / 2 }
         let existing = base + (centeredOffset ?? 0)
-        let origin: CGFloat
+        let origin: Double
         if let zoomCenter, fits, zoomCenter - width / 2 >= left - 0.25, zoomCenter + width / 2 <= right + 0.25 {
             // PDFKit can change the page's origin after reporting its new scale.
             origin = zoomCenter - width / 2
@@ -94,7 +96,7 @@ public struct PDFSidebarPlacement: Equatable {
 public enum PDFFitMode {
     case page, width
 
-    public func factor(current: CGFloat, row: CGSize, viewport: CGSize) -> CGFloat? {
+    public func factor(current: Double, row: Size2D, viewport: Size2D) -> Double? {
         guard current.isFinite, current > 0, row.width > 0, row.height > 0,
               viewport.width > 0, viewport.height > 0 else { return nil }
         let width = viewport.width / row.width
@@ -110,42 +112,42 @@ public typealias PDFPageStops = PDFLabelCore.PDFPageStops
 #endif
 
 public struct PDFScrollAxis {
-    public init(start: CGFloat, end: CGFloat, viewport: CGFloat) {
+    public init(start: Double, end: Double, viewport: Double) {
         self.start = start
         self.end = end
         self.viewport = viewport
     }
 
-    public let start: CGFloat
-    public let end: CGFloat
-    public let viewport: CGFloat
+    public let start: Double
+    public let end: Double
+    public let viewport: Double
 
     public var hasTravel: Bool { start.isFinite && end.isFinite && abs(end - start) > 0.5 }
     public var visibleFraction: Double {
         guard hasTravel, viewport.isFinite, viewport > 0 else { return 1 }
-        return Double(viewport / (viewport + abs(end - start)))
+        return viewport / (viewport + abs(end - start))
     }
 
-    public func position(from offset: CGFloat) -> Double {
+    public func position(from offset: Double) -> Double {
         guard hasTravel, offset.isFinite else { return 0 }
-        return min(1, max(0, Double((offset - start) / (end - start))))
+        return min(1, max(0, (offset - start) / (end - start)))
     }
 
-    public func isAtEnd(_ offset: CGFloat) -> Bool {
+    public func isAtEnd(_ offset: Double) -> Bool {
         guard hasTravel, offset.isFinite else { return false }
         let remaining = end > start ? end - offset : offset - end
         return remaining <= 1
     }
 
     // Use the same physical pixels when landing and when PDFKit lays the page out again.
-    public func constrainedPixel(_ offset: CGFloat, scale: CGFloat) -> CGFloat {
+    public func constrainedPixel(_ offset: Double, scale: Double) -> Double {
         let clamped = min(max(start, end), max(min(start, end), offset))
         return (clamped * scale).rounded() / scale
     }
 
-    public func offset(at position: Double) -> CGFloat? {
+    public func offset(at position: Double) -> Double? {
         guard hasTravel, position.isFinite else { return nil }
-        return start + (end - start) * CGFloat(min(1, max(0, position)))
+        return start + (end - start) * min(1, max(0, position))
     }
 }
 
@@ -160,13 +162,13 @@ public struct PDFScrollMetrics: Equatable {
 }
 
 public struct PDFPageTurnViewport {
-    public init(scale: CGFloat, horizontalFraction: Double, verticalFraction: Double) {
+    public init(scale: Double, horizontalFraction: Double, verticalFraction: Double) {
         self.scale = scale
         self.horizontalFraction = horizontalFraction
         self.verticalFraction = verticalFraction
     }
 
-    public let scale: CGFloat
+    public let scale: Double
     public let horizontalFraction: Double
     public let verticalFraction: Double
 }
@@ -174,7 +176,7 @@ public struct PDFPageTurnViewport {
 public enum PDFPanDirection: Equatable {
     case left, right, up, down
 
-    public init(movement: CGPoint) {
+    public init(movement: Point2D) {
         // Dragging the paper to the left or up moves the viewport forward.
         if abs(movement.x) > abs(movement.y) {
             self = movement.x < 0 ? .right : .left
@@ -186,32 +188,32 @@ public enum PDFPanDirection: Equatable {
     public var isHorizontal: Bool { self == .left || self == .right }
     public var advances: Bool { self == .right || self == .down }
 
-    public func distance(in movement: CGPoint) -> CGFloat {
+    public func distance(in movement: Point2D) -> Double {
         let translation = isHorizontal ? movement.x : movement.y
         return advances ? -translation : translation
     }
 }
 
 public struct PDFPositionTrack {
-    public let height: CGFloat
-    public let thumb: CGFloat
+    public let height: Double
+    public let thumb: Double
 
-    public init(height: CGFloat, visibleFraction: Double?) {
+    public init(height: Double, visibleFraction: Double?) {
         self.height = max(0, height)
-        thumb = min(self.height, max(28, self.height * CGFloat(visibleFraction ?? 0)))
+        thumb = min(self.height, max(28, self.height * (visibleFraction ?? 0)))
     }
 
-    public func top(at fraction: Double) -> CGFloat {
-        (height - thumb) * CGFloat(min(1, max(0, fraction)))
+    public func top(at fraction: Double) -> Double {
+        (height - thumb) * min(1, max(0, fraction))
     }
 
-    public func grab(at y: CGFloat, fraction: Double) -> CGFloat {
+    public func grab(at y: Double, fraction: Double) -> Double {
         let offset = y - top(at: fraction)
         return (0...thumb).contains(offset) ? offset : thumb / 2
     }
 
-    public func fraction(at y: CGFloat, grabOffset: CGFloat) -> Double {
+    public func fraction(at y: Double, grabOffset: Double) -> Double {
         guard height > thumb else { return 0 }
-        return Double(min(1, max(0, (y - grabOffset) / (height - thumb))))
+        return min(1, max(0, (y - grabOffset) / (height - thumb)))
     }
 }

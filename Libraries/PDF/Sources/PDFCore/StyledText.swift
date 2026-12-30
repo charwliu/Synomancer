@@ -65,7 +65,7 @@ public struct PDFTextBoxStyle: Sendable, Equatable {
 
     var families: [String] { (font.isEmpty ? [] : [font]) + ["Helvetica", "PingFang SC", "SF Arabic"] }
 
-    func fitting(_ text: String, anchor: CGRect, page: CGRect, topDown: Bool) throws -> CGRect {
+    func fitting(_ text: String, anchor: Rect2D, page: Rect2D, topDown: Bool) throws -> Rect2D {
         guard text.utf8.count <= 8192, !page.isEmpty else { throw PDFUnsupported("inline text") }
         let sideways = !rotation.isMultiple(of: 180)
         let available = sideways ? page.height : page.width
@@ -82,13 +82,13 @@ public struct PDFTextBoxStyle: Sendable, Equatable {
                     max(24, ceil(lines.map { $0.origin.y + $0.descent }.max() ?? size) + 12))
         let width = sideways ? h : w, height = sideways ? w : h
         let y = topDown ? anchor.minY : anchor.maxY - height
-        return CGRect(x: min(max(anchor.minX, page.minX), page.maxX - width),
+        return Rect2D(x: min(max(anchor.minX, page.minX), page.maxX - width),
                       y: min(max(y, page.minY), page.maxY - height), width: width, height: height)
     }
 }
 
 struct StyledText {
-    let bounds: CGRect
+    let bounds: Rect2D
     let attributes, body, states: String
     let background: String
 
@@ -129,11 +129,11 @@ struct StyledText {
                        size: .init(width: right - x + 2 * pad, height: top - y + 2 * pad)), head)
     }
 
-    init(_ text: String, frame: CGRect, style: PDFTextBoxStyle, map: CGAffineTransform,
-         existing: CGRect? = nil, opacity: Double = 1, defaultAppearance: String? = nil,
+    init(_ text: String, frame: Rect2D, style: PDFTextBoxStyle, map: Affine2D,
+         existing: Rect2D? = nil, opacity: Double = 1, defaultAppearance: String? = nil,
          defaultStyle: DefaultStyle = .automatic) throws {
         let box = frame.applying(map)
-        let points = try style.points.map { try PDFGeometry.point($0).applying(map) }
+        let points = style.points.map { $0.applying(map) }
         let angle = (style.rotation + Int((atan2(map.b, map.a) * 2 / .pi).rounded()) * 90 + 360) % 360
         let ink = style.ink, paper = style.paper, border = style.border
         let width = style.width
@@ -167,10 +167,9 @@ struct StyledText {
             fields += " /BS << /W 0 >>"
         } else {
             let tip = points[0]
-            let (outer, wings) = try Self.calloutGeometry(PDFGeometry.rect(box), points: points.map(PDFGeometry.point),
+            let (outer, head) = Self.calloutGeometry(box, points: points,
                                                           width: width, ending: style.ending)
-            let head = try wings.map(PDFGeometry.point)
-            bounds = try existing ?? PDFGeometry.rect(outer)
+            bounds = existing ?? outer
             let rd = [box.minX - bounds.minX, box.minY - bounds.minY, bounds.maxX - box.maxX, bounds.maxY - box.maxY]
             let dash = try array(style.dash)
             let dashed = style.dash.isEmpty ? "" : " /S /D /D \(dash)"
@@ -191,11 +190,11 @@ struct StyledText {
         }
         let sideways = !angle.isMultiple(of: 180)
         let w = sideways ? box.height : box.width, h = sideways ? box.width : box.height
-        let transform = CGAffineTransform(translationX: box.midX, y: box.midY)
+        let transform = Affine2D(translationX: box.midX, y: box.midY)
             .rotated(by: Double(angle) * .pi / 180).scaledBy(x: 1, y: -1)
             .translatedBy(x: -w / 2, y: -h / 2)
         let inset = points.isEmpty ? min(3, max(0, (w - 6) / 2)) : width / 2
-        let area = CGRect(x: inset, y: width / 2, width: w - 2 * inset, height: h - width)
+        let area = Rect2D(x: inset, y: width / 2, width: w - 2 * inset, height: h - width)
         let layout = try TextAppearance(text: text, box: area, pageToUser: transform, requested: style.size,
                                         shrink: true, alignment: style.alignment, multiline: true, measure: true,
                                         flexibleVerticalPadding: true, families: style.families)
@@ -212,7 +211,7 @@ struct StyledText {
         try self.init(text, frame: frame, style: style, map: .identity, existing: outer)
     }
 
-    static func read(_ entry: ResourceDict, pageMap: CGAffineTransform = .identity) throws -> (CGRect, PDFTextBoxStyle, CGRect) {
+    static func read(_ entry: ResourceDict, pageMap: Affine2D = .identity) throws -> (Rect2D, PDFTextBoxStyle, Rect2D) {
         let values: [Double]
         let font: String
         let alignment: Int
@@ -258,10 +257,10 @@ struct StyledText {
             .init(.init(red: values[n], green: values[n + 1], blue: values[n + 2]), alpha: values[n + 3])
         }
         let rect = try numbers(list(entry, "Rect"), 4)
-        let outer = CGRect(x: rect[0], y: rect[1], width: rect[2] - rect[0], height: rect[3] - rect[1])
+        let outer = Rect2D(x: rect[0], y: rect[1], width: rect[2] - rect[0], height: rect[3] - rect[1])
         guard !outer.isEmpty else { throw PDFUnsupported("text bounds") }
         var frame = outer
-        var points = [CGPoint](), dash = [Double]()
+        var points = [Point2D](), dash = [Double]()
         var ending = PDFTextBoxStyle.Ending.none
         if has(entry, "CL") {
             let cl = try require(list(entry, "CL"))
@@ -271,13 +270,13 @@ struct StyledText {
             }
             ending = end
             for i in stride(from: 0, to: count, by: 2) {
-                points.append(try CGPoint(x: number(cl, i), y: number(cl, i + 1)))
+                points.append(try Point2D(x: number(cl, i), y: number(cl, i + 1)))
             }
             let rd = try numbers(list(entry, "RD"), 4)
             guard rd.allSatisfy({ $0 >= 0 }), rd[0] + rd[2] < outer.width, rd[1] + rd[3] < outer.height else {
                 throw PDFUnsupported("callout margins")
             }
-            frame = CGRect(x: outer.minX + rd[0], y: outer.minY + rd[1],
+            frame = Rect2D(x: outer.minX + rd[0], y: outer.minY + rd[1],
                            width: outer.width - rd[0] - rd[2], height: outer.height - rd[1] - rd[3])
             if let bs = dict(entry, "BS"), let d = list(bs, "D") {
                 guard resourceCount(d) <= 16 else { throw PDFUnsupported("callout dash") }

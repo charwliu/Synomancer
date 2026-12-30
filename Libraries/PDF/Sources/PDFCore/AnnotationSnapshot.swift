@@ -1,4 +1,5 @@
 import CoreGraphics
+import GraphicsCore
 import Foundation
 import PDFObjectStore
 
@@ -153,7 +154,7 @@ public struct PDFNativeSnapshot: Sendable {
         }
     }
 
-    func update(_ fields: PDFDictionary, ref: PDFObjectReference, in store: PDFObjectStore, crop: CGRect, appearance: Data?) throws -> Data {
+    func update(_ fields: PDFDictionary, ref: PDFObjectReference, in store: PDFObjectStore, crop: Rect2D, appearance: Data?) throws -> Data {
         let id = try require(identifier)
         if original.subtype == "Stamp" { try store.repairStampFonts(fields) }
         var patch = try ["NM": Data(stringToken(id).utf8)]
@@ -169,8 +170,8 @@ public struct PDFNativeSnapshot: Sendable {
         if delta == .zero {
             body = try PDFObjectStore.encode(fields, replacing: patch)
         } else {
-            body = try store.movedAnnotation(fields, by: delta,
-                pageToUser: CGAffineTransform(translationX: crop.minX, y: crop.minY),
+            body = try store.movedAnnotation(fields, by: Size2D(delta),
+                pageToUser: Affine2D(translationX: crop.minX, y: crop.minY),
                 size: crop.size, appearance: nil, metadata: patch)
         }
         try store.replace(ref, with: body)
@@ -293,7 +294,7 @@ extension PDFEditingDocument {
             discard = relations.discarded
             let total = count - discard.count + incoming.count
             guard old.count == count, total <= 4096 else { throw PDFUnsupported("snapshot page") }
-            let crop = try PageGeometry(require(doc.page(at: n))).userBounds
+            let crop = try PageGeometry(require(doc.page(at: n))).bounds2D
             var array = Data("[".utf8)
             let writer = AnnotationWriter(store: store, page: id, map: .identity)
             var replies = [Data]()

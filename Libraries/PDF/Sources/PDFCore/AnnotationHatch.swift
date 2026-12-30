@@ -1,4 +1,5 @@
 import CoreGraphics
+@_spi(Rendering) import GraphicsCore
 import Foundation
 
 /// Hatch geometry is in PDF user space. Both the inspector and the saved
@@ -36,19 +37,23 @@ public struct PDFAnnotationHatch: Equatable, Sendable {
     }
 
     public func path(in box: CGRect) -> CGPath {
-        let path = CGMutablePath()
+        (try? PDFGeometry.path(elements(in: Rect2D(box)))) ?? CGMutablePath()
+    }
+
+    public func elements(in box: Rect2D) -> [PathElement2D] {
+        let path = PathBuffer2D()
         guard pattern != .none, !box.isEmpty, box.width.isFinite, box.height.isFinite,
-              box.midX.isFinite, box.midY.isFinite else { return path }
-        let transform = CGAffineTransform(translationX: box.midX, y: box.midY)
+              box.midX.isFinite, box.midY.isFinite else { return path.elements }
+        let transform = Affine2D(translationX: box.midX, y: box.midY)
             .rotated(by: Double(angle) * .pi / 180)
         let area = box.offsetBy(dx: -box.midX, dy: -box.midY)
-            .applying(CGAffineTransform(rotationAngle: -Double(angle) * .pi / 180))
+            .applying(Affine2D(rotationAngle: -Double(angle) * .pi / 180))
         // Keep both the number of PDF operators and preview work bounded on large pages.
         let gap = max(8, max(area.width, area.height) / 70)
-        guard gap.isFinite else { return path }
+        guard gap.isFinite else { return path.elements }
         func line(_ x: Double, _ y: Double, _ u: Double, _ v: Double) {
-            path.move(to: CGPoint(x: x, y: y), transform: transform)
-            path.addLine(to: CGPoint(x: u, y: v), transform: transform)
+            path.append(.move(Point2D(x: x, y: y).applying(transform)))
+            path.append(.line(Point2D(x: u, y: v).applying(transform)))
         }
         let left = area.minX, bottom = area.minY, right = area.maxX, top = area.maxY
         switch pattern {
@@ -65,7 +70,10 @@ public struct PDFAnnotationHatch: Equatable, Sendable {
             for (row, y) in stride(from: bottom, through: top, by: gap).enumerated() {
                 let start = left + (pattern == .stipple && row % 2 == 1 ? gap / 2 : 0)
                 for x in stride(from: start, through: right, by: gap) {
-                    path.addEllipse(in: CGRect(x: x, y: y, width: 1.6, height: 1.6), transform: transform)
+                    let dot = PathBuffer2D()
+                    dot.rectangle(Rect2D(x: x, y: y, width: 1.6, height: 1.6), radius: 0.8)
+                    guard let circle = try? Geometry64.apply(transform, to: dot.elements) else { return [] }
+                    path.append(contentsOf: circle)
                 }
             }
         case .weave:
@@ -83,7 +91,7 @@ public struct PDFAnnotationHatch: Equatable, Sendable {
                 }
             }
         }
-        return path
+        return path.elements
     }
 
     public static let opacity = 0.3
@@ -101,11 +109,11 @@ public struct PDFAnnotationHatch: Equatable, Sendable {
         }.joined()
     }
 
-    func appearance(_ outline: String, in box: CGRect, fill: Bool, stroke: Bool, tint: String) throws -> String {
+    func appearance(_ outline: String, in box: Rect2D, fill: Bool, stroke: Bool, tint: String) throws -> String {
         guard pattern != .none else {
             return outline + " " + (fill ? (stroke ? "B" : "f") : (stroke ? "S" : "n"))
         }
-        let marks = try PDFSnapshotDrawing.encode(path(in: box))
+        let marks = try PDFSnapshotDrawing.encode(elements(in: box))
         var body = fill ? outline + " f\n" : ""
         body += "q \(outline) W n /Hatch gs [] 0 d 0 J \(width) w \(tint) \(marks)\(filled ? "f" : "S") Q\n"
         if stroke { body += outline + " S\n" }

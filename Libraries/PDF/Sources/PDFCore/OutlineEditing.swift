@@ -1,4 +1,5 @@
 import CoreGraphics
+import GraphicsCore
 import Foundation
 import PDFObjectStore
 
@@ -287,7 +288,7 @@ extension PDFEditingDocument {
                 node.dirty = true
                 switch target {
                 case .link(let link, let point, let zoom):
-                    let (key, action) = try link.destination(in: store, landing: point, zoom: zoom)
+                    let (key, action) = try link.destination(in: store, landing: point.map(Point2D.init), zoom: zoom)
                     node.patch[key] = Data(action.utf8)
                 case .extra(let action):
                     node.patch["A"] = try Data(action.encodedAction().utf8)

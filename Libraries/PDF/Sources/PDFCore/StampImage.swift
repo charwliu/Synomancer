@@ -128,7 +128,7 @@ public struct PDFStampImage: Sendable, Equatable {
         return try image(rgb, "DeviceRGB", softMask, lossy: jpeg)
     }
 
-    func paint(in box: CGRect, signature: Bool, rotation: Int, transform: CGAffineTransform) throws -> String {
+    func paint(in box: Rect2D, signature: Bool, rotation: Int, transform: Affine2D) throws -> String {
         guard [0, 90, 180, 270].contains(rotation), !box.isEmpty, !box.isInfinite else {
             throw PDFUnsupported("stamp geometry")
         }
@@ -140,7 +140,7 @@ public struct PDFStampImage: Sendable, Equatable {
             w = Double(width) * scale
             h = Double(height) * scale
         }
-        let t = CGAffineTransform(translationX: box.midX, y: box.midY)
+        let t = Affine2D(translationX: box.midX, y: box.midY)
             .rotated(by: Double(rotation) * .pi / 180)
             .scaledBy(x: w, y: h).translatedBy(x: -0.5, y: -0.5).concatenating(transform)
         return try [t.a, t.b, t.c, t.d, t.tx, t.ty].map(numberString).joined(separator: " ") + " cm /StampImage Do"

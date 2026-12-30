@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 @_spi(Rendering) import GraphicsCore
 
@@ -16,19 +15,13 @@ func strokePath(_ path: PDFContour, _ pen: StrokeStyle, _ space: PDFStrokeSpace?
 extension PageProgram {
     /// Rebuild from resolved paint operations. Never copy source streams, fonts,
     /// text strings, form resources or an image's original compressed bytes.
-    func writeRedacted(to output: any PDFPaintTarget, masks: [Rect2D], style: PDFRedactedCopy.Style) throws {
+    func writeRedacted(to output: any PDFReplayTarget, masks: [Rect2D], style: PDFRedactedCopy.Style) throws {
         let paper = Rect2D(origin: .zero, size: geometry.pageSize)
         var clips = [RedactionClip(paper)]
         var budget = 20_000_000
         var maskPixels = 256 << 20
         func beginGroup(_ opacity: Double, blend: PDFPaintBlend? = nil) {
-            if let page = output as? PDFOutputPage {
-                page.beginGroup(opacity: opacity, blend: blend)
-            } else {
-                output.setAlpha(opacity)
-                if let blend { output.bitmapTarget?.setBlendMode(blend.cgMode) }
-                output.beginTransparencyLayer(auxiliaryInfo: nil)
-            }
+            output.beginGroup(opacity: opacity, blend: blend)
         }
         func hits(_ bounds: Rect2D) throws -> [Rect2D] {
             budget -= masks.count
@@ -39,23 +32,22 @@ extension PageProgram {
             guard case .solid(let color) = brush else {
                 throw PDFUnsupported("native redaction requires solid fills")
             }
-            output.setFillColor(try PDFGeometry.color(color))
+            output.setPaint(color, stroke: false)
         }
         func draw(_ path: PDFContour, rule: FillRule, gradient: Gradient? = nil) throws {
             let clip = try require(clips.last)
             let retained = try clip.intersect(path, rule: rule, budget: &budget)
             guard !retained.isEmpty else { return }
             try output.appendContour(retained)
-            let fillRule: CGPathFillRule = clip.contour == nil && rule == .evenOdd ? .evenOdd : .winding
+            let fillRule: FillRule = clip.contour == nil && rule == .evenOdd ? .evenOdd : .nonZero
             if let gradient {
                 output.saveGState()
                 defer { output.restoreGState() }
-                output.clip(using: fillRule)
-                let clean = try gradient.retainingColors(in: retained, rule: fillRule == .evenOdd ? .evenOdd : .nonZero, budget: &budget)
-                if let bitmap = output.bitmapTarget { try clean.writeShading(to: bitmap) }
-                else { try require(output as? PDFOutputPage).shade(clean) }
+                output.clipContour(fillRule)
+                let clean = try gradient.retainingColors(in: retained, rule: fillRule, budget: &budget)
+                try output.shade(clean, maskOpacity: nil)
             } else {
-                output.fillPath(using: fillRule)
+                output.fillContour(fillRule)
             }
         }
         func emit(_ path: PDFContour, brush: Brush, rule: FillRule, clip: Rect2D) throws {
@@ -94,7 +86,7 @@ extension PageProgram {
             var rect = Rect2D.zero
             if path.isRect(&rect) {
                 if clips.last?.contour == nil && gradient == nil {
-                    output.fill(pieces.map(\.platform))
+                    output.fill(pieces)
                 } else {
                     let regions = PDFContour()
                     pieces.forEach(regions.addRect)
@@ -135,13 +127,9 @@ extension PageProgram {
             let inverse = forward.inverted()
             output.saveGState()
             defer { output.restoreGState() }
-            output.concatenate(forward.platform)
-            output.setStrokeColor(try PDFGeometry.color(color))
-            output.setLineWidth(0)
-            output.setLineCap(pen.startCap == .round ? .round : pen.startCap == .square ? .square : .butt)
-            output.setLineJoin(pen.join == .round ? .round : pen.join == .miter ? .miter : .bevel)
-            output.setMiterLimit(pen.miterLimit)
-            if !trimmed { output.setLineDash(phase: pen.phase, lengths: pen.dash.map { CGFloat($0) }) }
+            output.concatenate(forward)
+            output.setPaint(color, stroke: true)
+            output.hairline(pen, trimmed: trimmed)
             try output.appendContour(path.transformed(inverse))
             output.strokePath()
         }
@@ -202,7 +190,7 @@ extension PageProgram {
                             guard !retained.isEmpty else { return }
                             output.saveGState()
                             defer { output.restoreGState() }
-                            if !clip.contains(bounds) { output.clip(to: clip.platform) }
+                            if !clip.contains(bounds) { output.clip(to: clip) }
                             try hairline(retained, paint, space, trimmed: true)
                         }
                     } else {
@@ -277,27 +265,16 @@ extension PageProgram {
                 guard budget >= 0 else { throw PDFUnsupported("redaction image clip budget") }
                 if shape?.isEmpty == true { return }
                 output.saveGState()
-                if !clip.contains(bounds) { output.clip(to: clip.platform) }
+                if !clip.contains(bounds) { output.clip(to: clip) }
                 if let shape {
                     try output.appendContour(shape)
-                    output.clip(using: .winding)
+                    output.clipContour(.nonZero)
                 }
-                output.concatenate(t.platform)
-                output.concatenate(CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1))
-                if let page = output as? PDFOutputPage {
-                    // Keep the sanitized alpha plane independent of group opacity,
-                    // including when every retained sample is opaque.
-                    let (rgb, alpha) = try bytes.withUnsafeBytes {
-                        try RasterPixels.unassociatedSamples(width: image.width, height: image.height, rgba: $0,
-                                                stride: image.rowBytes, preserveAlpha: true)
-                    }
-                    try page.paintSamples(rgb, alpha: alpha, width: image.width, height: image.height,
-                                          interpolate: !nearest, in: unit.platform)
-                } else {
-                    let pixels = try require(RasterPixels(width: image.width, height: image.height,
-                                                          bytesPerRow: image.rowBytes, bytes: Data(bytes)))
-                    try require(output.bitmapTarget).paintPixels(pixels, in: unit.platform, interpolate: !nearest)
-                }
+                output.concatenate(t)
+                output.concatenate(Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1))
+                let sanitized = try require(RasterPixels(width: image.width, height: image.height,
+                                                      bytesPerRow: image.rowBytes, bytes: Data(bytes)))
+                try output.paintPixels(sanitized, in: unit, interpolate: !nearest)
                 output.restoreGState()
             }
         }
@@ -387,16 +364,12 @@ extension PageProgram {
                             let clean = try ramp.retainingColors(in: visible, rule: .nonZero, budget: &budget)
                             output.saveGState()
                             defer { output.restoreGState() }
-                            if let output = output.bitmapTarget {
-                                try clean.clipPrintRamp(to: output, paper: paper.platform, bounds: visible.boundingBoxOfPath.platform,
-                                                        opacity: region.opacity, pixels: &maskPixels)
-                            } else {
-                                try require(output as? PDFOutputPage).shade(clean, maskOpacity: region.opacity)
-                            }
+                            try output.applyRamp(clean, paper: paper, bounds: visible.boundingBoxOfPath,
+                                                 opacity: region.opacity, pixels: &maskPixels)
                             // A clip otherwise attenuates every child independently.
                             // Composite a masked form first, then apply coverage once.
                             let composite = end - index > 1
-                            if composite { output.beginTransparencyLayer(auxiliaryInfo: nil) }
+                            if composite { output.beginGroup(opacity: nil, blend: nil) }
                             defer { if composite { output.endTransparencyLayer() } }
                             clips.append(next)
                             try replay(index..<end, depth: depth + 1)
@@ -459,7 +432,8 @@ extension PageProgram {
         }
         try replay(commands.indices, depth: 0)
         guard clips.count == 1 else { throw PDFUnsupported("unbalanced redaction stack") }
-        output.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
-        if !masks.isEmpty { output.fill(masks.map(\.platform)) }
+        let gray: Double = style == .blackout ? 0 : 1
+        output.setPaint(try SRGBA(gray, gray, gray), stroke: false)
+        if !masks.isEmpty { output.fill(masks) }
     }
 }

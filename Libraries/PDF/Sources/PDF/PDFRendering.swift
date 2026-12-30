@@ -1,11 +1,12 @@
-import CoreGraphics
+#if !PDF_DIRECT_TEST
+import GraphicsCore
+#endif
 import Foundation
 import QuartzCore
 import os
 import Metal
 
-/// One shared allocation for the immutable image and Metal. The provider
-/// keeps storage alive even after the cache has released its own reference.
+/// A single Metal allocation backs the scheduler entry and any live presentation.
 final class PDFSurface: @unchecked Sendable {
     static let metalEnabled = device != nil
 
@@ -16,8 +17,6 @@ final class PDFSurface: @unchecked Sendable {
         return (length + page - 1) / page * page
     }
 
-    // Count each shared allocation once, for as long as its image provider
-    // lives, including images retained beyond scheduler eviction.
     struct Usage: Sendable {
         var live = 0
         var peak = 0
@@ -30,40 +29,36 @@ final class PDFSurface: @unchecked Sendable {
         bytes.withLock { $0.sampledDevicePeak = max($0.sampledDevicePeak, size) }
     }
 
-    private final class Storage {
-        let buffer: MTLBuffer
-        init(_ buffer: MTLBuffer) {
-            self.buffer = buffer
-            let size = buffer.allocatedSize
-            let deviceBytes = buffer.device.currentAllocatedSize
-            bytes.withLock {
-                $0.live += size
-                $0.peak = max($0.peak, $0.live)
-                $0.sampledDevicePeak = max($0.sampledDevicePeak, deviceBytes)
-            }
-        }
-        deinit {
-            let size = buffer.allocatedSize
-            bytes.withLock { $0.live -= size }
+    let width, height, bytesPerRow: Int
+    let opaque: Bool
+    let buffer: MTLBuffer
+
+    private init(_ buffer: MTLBuffer, width: Int, height: Int, stride: Int, opaque: Bool) {
+        self.buffer = buffer
+        self.width = width
+        self.height = height
+        self.bytesPerRow = stride
+        self.opaque = opaque
+        let size = buffer.allocatedSize
+        let deviceBytes = buffer.device.currentAllocatedSize
+        Self.bytes.withLock {
+            $0.live += size
+            $0.peak = max($0.peak, $0.live)
+            $0.sampledDevicePeak = max($0.sampledDevicePeak, deviceBytes)
         }
     }
 
-    let image: CGImage
-    let buffer: MTLBuffer
-    private init(_ image: CGImage, _ buffer: MTLBuffer) {
-        self.image = image
-        self.buffer = buffer
+    deinit {
+        let size = buffer.allocatedSize
+        Self.bytes.withLock { $0.live -= size }
     }
 
     static func copy(width: Int, height: Int, stride: Int, opaque: Bool, bytes: Data, rowBytes: Int) -> PDFSurface? {
         guard width > 0, height > 0, width <= rowBytes / 4, width <= stride / 4,
-              height <= bytes.count / rowBytes, height <= Int.max / stride,
-              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-        let alpha: CGImageAlphaInfo = opaque ? .noneSkipLast : .premultipliedLast
+              height <= bytes.count / rowBytes, height <= (Int.max - Int(getpagesize())) / stride else { return nil }
         let length = stride * height
         guard let buffer = device?.makeBuffer(length: length, options: .storageModeShared),
               buffer.allocatedSize <= charge(length) else { return nil }
-        let allocation = Storage(buffer)
         bytes.withUnsafeBytes { source in
             for y in 0..<height {
                 let row = buffer.contents().advanced(by: y * stride)
@@ -71,16 +66,7 @@ final class PDFSurface: @unchecked Sendable {
                 if stride > width * 4 { memset(row.advanced(by: width * 4), 0, stride - width * 4) }
             }
         }
-        let storage = Unmanaged.passRetained(allocation)
-        guard let provider = CGDataProvider(dataInfo: storage.toOpaque(), data: buffer.contents(), size: length,
-                                             releaseData: { info, _, _ in
-            if let info { Unmanaged<Storage>.fromOpaque(info).release() }
-        }) else { storage.release(); return nil }
-        guard let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
-                                  bytesPerRow: stride, space: space, bitmapInfo: .init(rawValue: alpha.rawValue),
-                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
-        else { return nil }
-        return PDFSurface(image, buffer)
+        return PDFSurface(buffer, width: width, height: height, stride: stride, opaque: opaque)
     }
 }
 
@@ -206,17 +192,17 @@ struct PDFRaster: Hashable, Sendable {
     let session: UUID
     let index: Int
     let box: Int
-    let bounds: CGRect
+    let pageBounds: Rect2D
     let rotation: Int
-    let size: CGSize
-    let region: CGRect
-    let sample: CGRect
+    let pixelSize: Size2D
+    let displayRect: Rect2D
+    let sampleRect: Rect2D
     let tileSize: Int
     let bleed: Int
     let rasterVersion = 1
-    static func rowBytes(_ width: CGFloat) -> Int { (Int(width) * 4 + 63) & ~63 }
-    var stride: Int { Self.rowBytes(sample.width) }
-    var bytes: Int { PDFSurface.charge(stride * Int(sample.height)) }
+    static func rowBytes(_ width: Double) -> Int { (Int(width) * 4 + 63) & ~63 }
+    var stride: Int { Self.rowBytes(sampleRect.size.width) }
+    var bytes: Int { PDFSurface.charge(stride * Int(sampleRect.size.height)) }
 
     /// Predict only the newly exposed edge. A jump or resolution change
     /// without an overlapping tile is not evidence of a pan.
@@ -227,43 +213,74 @@ struct PDFRaster: Hashable, Sendable {
         let groups = Dictionary(grouping: current.filter { $0.tileSize > 0 }, by: \.index)
         for index in groups.keys.sorted() {
             guard let group = groups[index], let base = group.first(where: old.contains) else { continue }
-            let before = previous.lazy.filter { $0.index == index }.reduce(CGRect.null) { $0.union($1.region) }
-            let now = group.reduce(CGRect.null) { $0.union($1.region) }
+            let before = previous.lazy.filter { $0.index == index }.reduce(PixelExtent()) { $0.including($1.displayRect) }
+            let now = group.reduce(PixelExtent()) { $0.including($1.displayRect) }
             let x = now.maxX > before.maxX ? 1 : (now.minX < before.minX ? -1 : 0)
             let y = now.maxY > before.maxY ? 1 : (now.minY < before.minY ? -1 : 0)
             guard x != 0 || y != 0 else { continue }
-            let expanded = now.union(now.offsetBy(dx: CGFloat(x * base.tileSize * distance), dy: CGFloat(y * base.tileSize * distance)))
-            for (region, sample) in tiles(size: base.size, visible: expanded, edge: base.tileSize, bleed: base.bleed)
-                where now.intersection(region).isEmpty {
-                result.append(Self(session: base.session, index: index, box: base.box, bounds: base.bounds,
-                                   rotation: base.rotation, size: base.size, region: region, sample: sample,
+            let step = Double(base.tileSize) * Double(distance)
+            let expanded = now.expanded(dx: Double(x) * step, dy: Double(y) * step)
+            for (region, sample) in pixelTiles(size: base.pixelSize, visible: expanded, edge: base.tileSize, bleed: base.bleed)
+                where !now.overlaps(region) {
+                result.append(Self(session: base.session, index: index, box: base.box, pageBounds: base.pageBounds,
+                                   rotation: base.rotation, pixelSize: base.pixelSize, displayRect: region, sampleRect: sample,
                                    tileSize: base.tileSize, bleed: base.bleed))
             }
         }
         return result
     }
 
-    static func tiles(size: CGSize, visible: CGRect, edge: Int = 512, bleed: Int = 2) -> [(CGRect, CGRect)] {
-        let paper = CGRect(origin: .zero, size: size)
-        let clip = paper.intersection(visible)
-        guard edge > 0, bleed >= 0, !clip.isEmpty, size.width < 1e7, size.height < 1e7 else { return [] }
-        let rows = Int(clip.minY) / edge..<(Int(ceil(clip.maxY)) + edge - 1) / edge
-        let columns = Int(clip.minX) / edge..<(Int(ceil(clip.maxX)) + edge - 1) / edge
+    static func pixelTiles(size: Size2D, visible: Rect2D, edge: Int = 512, bleed: Int = 2) -> [(Rect2D, Rect2D)] {
+        guard edge > 0, bleed >= 0, size.width > 0, size.height > 0, size.width < 1e7, size.height < 1e7,
+              visible.origin.x.isFinite, visible.origin.y.isFinite,
+              visible.size.width.isFinite, visible.size.height.isFinite else { return [] }
+        let left = max(0, visible.origin.x), right = min(size.width, visible.origin.x + visible.size.width)
+        let top = max(0, visible.origin.y), bottom = min(size.height, visible.origin.y + visible.size.height)
+        guard right > left, bottom > top else { return [] }
+        let rows = Int(top) / edge...Int(ceil(bottom) - 1) / edge
+        let columns = Int(left) / edge...Int(ceil(right) - 1) / edge
         guard rows.count * columns.count <= 512 else { return [] }
-        let margin = -CGFloat(bleed)
-        return rows.flatMap { row in
-            columns.map { column in
-                let region = paper.intersection(CGRect(x: column * edge, y: row * edge, width: edge, height: edge))
-                return (region, paper.intersection(region.insetBy(dx: margin, dy: margin)))
+        var results = [(Rect2D, Rect2D)]()
+        for row in rows {
+            for column in columns {
+                let x = Double(column * edge), y = Double(row * edge)
+                func tile(_ pad: Double) -> Rect2D {
+                    let u = max(0, x - pad), v = max(0, y - pad)
+                    return Rect2D(origin: .init(x: u, y: v),
+                                  size: .init(width: min(size.width, x + Double(edge) + pad) - u,
+                                              height: min(size.height, y + Double(edge) + pad) - v))
+                }
+                results.append((tile(0), tile(Double(bleed))))
             }
         }
+        return results
+    }
+}
+
+/// Half-open extents on the backing pixel grid. An adjacent tile shares
+/// a boundary but has no samples in common with the displayed region.
+private struct PixelExtent {
+    var minX = Double.infinity, minY = Double.infinity
+    var maxX = -Double.infinity, maxY = -Double.infinity
+
+    func including(_ box: Rect2D) -> Self {
+        Self(minX: min(minX, box.origin.x), minY: min(minY, box.origin.y),
+             maxX: max(maxX, box.origin.x + box.size.width), maxY: max(maxY, box.origin.y + box.size.height))
+    }
+    func overlaps(_ box: Rect2D) -> Bool {
+        box.origin.x < maxX && box.origin.y < maxY &&
+            box.origin.x + box.size.width > minX && box.origin.y + box.size.height > minY
+    }
+    func expanded(dx: Double, dy: Double) -> Rect2D {
+        Rect2D(origin: .init(x: minX + min(0, dx), y: minY + min(0, dy)),
+               size: .init(width: maxX - minX + abs(dx), height: maxY - minY + abs(dy)))
     }
 }
 
 /// Measure tile-boundary crossings rather than scroll notification frequency.
 /// A reversal, a jump or a new pixel grid starts a fresh prediction history.
 struct PDFPanHistory {
-    private var direction = CGPoint.zero
+    private var direction = Point2D(x: 0, y: 0)
     private var lastTime: CFTimeInterval?
     private var samples: [Double] = []
 
@@ -275,16 +292,16 @@ struct PDFPanHistory {
             lastTime = time
             return 1
         }
-        func extent(_ keys: [PDFRaster]) -> CGRect {
-            keys.lazy.filter { $0.index == base.index }.reduce(CGRect.null) { $0.union($1.region) }
+        func extent(_ keys: [PDFRaster]) -> PixelExtent {
+            keys.lazy.filter { $0.index == base.index }.reduce(PixelExtent()) { $0.including($1.displayRect) }
         }
         let a = extent(old), b = extent(new)
-        func step(_ first: CGFloat, _ last: CGFloat) -> CGFloat {
+        func step(_ first: Double, _ last: Double) -> Double {
             last > 0 ? last : min(first, 0)
         }
-        let delta = CGPoint(x: step(b.minX - a.minX, b.maxX - a.maxX),
+        let delta = Point2D(x: step(b.minX - a.minX, b.maxX - a.maxX),
                             y: step(b.minY - a.minY, b.maxY - a.maxY))
-        guard delta != .zero else { return 1 }
+        guard delta.x != 0 || delta.y != 0 else { return 1 }
         defer { lastTime = time; direction = delta }
         if direction.x * delta.x < 0 || direction.y * delta.y < 0 { samples.removeAll() }
         if let latency = missLatency, latency.isFinite, latency >= 0 {
@@ -293,7 +310,7 @@ struct PDFPanHistory {
         }
         guard samples.count >= 5, let lastTime, time > lastTime else { return 1 }
         let p95 = samples.sorted()[Int(ceil(Double(samples.count) * 0.95)) - 1]
-        let speed = max(abs(delta.x), abs(delta.y)) / CGFloat(base.tileSize) / (time - lastTime)
+        let speed = max(abs(delta.x), abs(delta.y)) / Double(base.tileSize) / (time - lastTime)
         return Int(min(3, max(1, ceil(speed * p95))))
     }
 }
@@ -306,21 +323,21 @@ struct PDFOverlayKey: Hashable, Sendable {
         let dash: [Double]
     }
     struct Line: Hashable, Sendable {
-        let start: CGPoint
-        let end: CGPoint
+        let start: Point2D
+        let end: Point2D
         let startStyle: Int
         let endStyle: Int
     }
     struct Mark: Hashable, Sendable {
         let type: String
-        let bounds: CGRect
-        let points: [CGPoint]
-        let color: [CGFloat]
-        let width: CGFloat
+        let bounds: Rect2D
+        let points: [Point2D]
+        let color: [Double]
+        let width: Double
         let stroke: Stroke?
     }
     let paper: PDFRaster
-    let crop: CGRect
+    let cropRect: Rect2D
     let marks: [Mark]
     // Valid only while a live layer pins this appearance. Unlike stable
     // markup, these entries are evicted as soon as the last lease ends.
@@ -328,20 +345,20 @@ struct PDFOverlayKey: Hashable, Sendable {
         let identity: ObjectIdentifier
         let kind: String?
         let modified: Date?
-        let bounds: CGRect
+        let bounds: Rect2D
         let contents: String?
-        let color: [CGFloat]
-        let fill: [CGFloat]
-        let lineWidth: CGFloat
+        let color: [Double]
+        let fill: [Double]
+        let lineWidth: Double
         let stroke: Stroke?
         let line: Line?
-        let paths: [[CGFloat]]
+        let paths: [[Double]]
         let font: String?
-        let fontSize: CGFloat
+        let fontSize: Double
         let alignment: Int?
         let icon: Int?
-        let ink: [CGFloat]
-        let points: [CGPoint]
+        let ink: [Double]
+        let points: [Point2D]
         let stream: Bool
         let simple: Bool
     }
@@ -353,18 +370,14 @@ struct PDFOverlayKey: Hashable, Sendable {
     // including full paths, when a revision actually changes.
     func hash(into hasher: inout Hasher) {
         hasher.combine(paper)
-        // CGRect.Hashable is unavailable on macOS 14 and iOS 17.
-        hasher.combine(crop.minX)
-        hasher.combine(crop.minY)
-        hasher.combine(crop.maxX)
-        hasher.combine(crop.maxY)
+        hasher.combine(cropRect)
         hasher.combine(marks.count)
         hasher.combine(transient?.count)
         hasher.combine(owner)
     }
 
-    var stride: Int { (Int(crop.width) * 4 + 63) & ~63 }
-    var bytes: Int { PDFSurface.charge(stride * Int(crop.height)) }
+    var stride: Int { (Int(cropRect.size.width) * 4 + 63) & ~63 }
+    var bytes: Int { PDFSurface.charge(stride * Int(cropRect.size.height)) }
 }
 
 @MainActor protocol PDFRenderSource: AnyObject {
@@ -418,7 +431,6 @@ public final class PDFRenderScheduler {
         var demand = Set<UUID>()
         var predictor: UUID?
         var surface: PDFSurface?
-        var image: CGImage? { surface?.image }
         var worker: Task<Void, Never>?
         var lastAccess: UInt64
         init(url: URL, order: UInt64) {
@@ -433,7 +445,6 @@ public final class PDFRenderScheduler {
         var recording: Data?
         var drawing = false
         var surface: PDFSurface?
-        var image: CGImage? { surface?.image }
         var pins = Set<UUID>()
     }
 
@@ -687,14 +698,14 @@ public final class PDFRenderScheduler {
         used -= key.bytes + (overlay.recording?.count ?? 0)
     }
 
-    func overlay(_ key: PDFOverlayKey, ticket: UUID, draw: () -> PDFSurface?) -> CGImage? {
+    func renderOverlay(_ key: PDFOverlayKey, ticket: UUID, draw: () -> PDFSurface?) -> PDFSurface? {
         guard let entry = overlays[key], entry.pins.contains(ticket) else { return nil }
-        if let image = entry.image { return image }
-        guard entry.recording == nil, !entry.drawing, let image = draw(), image.image.bytesPerRow * image.image.height <= key.bytes else { return nil }
+        if let image = entry.surface { return image }
+        guard entry.recording == nil, !entry.drawing, let image = draw(), image.bytesPerRow * image.height <= key.bytes else { return nil }
         missingOverlays.remove(key)
         entry.surface = image
         overlayDraws += 1
-        return image.image
+        return image
     }
 
     private func evict(_ key: PDFRaster) {
@@ -718,7 +729,7 @@ public final class PDFRenderScheduler {
     func isActive(_ id: UUID) -> Bool { tickets[id] != nil }
 
     func contains(_ keys: [PDFRaster]) -> Bool {
-        !keys.isEmpty && keys.allSatisfy { entries[$0]?.image != nil }
+        !keys.isEmpty && keys.allSatisfy { entries[$0]?.surface != nil }
     }
 
     // Synchronous page recording cannot yield while this scratch lease is held.
@@ -734,17 +745,13 @@ public final class PDFRenderScheduler {
     }
 
     func needsRecording(_ key: PDFOverlayKey) -> Bool {
-        overlays[key]?.image == nil && overlays[key]?.recording == nil
+        overlays[key]?.surface == nil && overlays[key]?.recording == nil
     }
 
-    func overlayImage(_ key: PDFOverlayKey) -> CGImage? { overlays[key]?.image }
-
-    func hasOverlay(_ key: PDFOverlayKey) -> Bool { overlays[key]?.image != nil }
+    func hasOverlay(_ key: PDFOverlayKey) -> Bool { overlays[key]?.surface != nil }
 
     func surface(_ key: PDFRaster) -> PDFSurface? { entries[key]?.surface }
     func surface(_ key: PDFOverlayKey) -> PDFSurface? { overlays[key]?.surface }
-
-    func image(_ key: PDFRaster) -> CGImage? { entries[key]?.image }
 
     /// Reserve all missing allocations before dispatch. A cache hit also
     /// takes a pin. No partial ticket can survive rejected admission.
@@ -771,7 +778,7 @@ public final class PDFRenderScheduler {
         defer {
             if let bridge {
                 for key in keys where entries[key]?.pins.remove(bridge) != nil {
-                    if entries[key]?.image == nil { evict(key) }
+                    if entries[key]?.surface == nil { evict(key) }
                 }
             }
             retired?(false)
@@ -876,7 +883,7 @@ public final class PDFRenderScheduler {
                 entry.predictor = owner
             }
             entry.lastAccess = tick
-            if entry.image == nil { missing.insert(key) }
+            if entry.surface == nil { missing.insert(key) }
             entries[key] = entry
         }
         if speculative, let ticket = tickets[id], !ticket.keepPrediction, complete(ticket) { release(id) }
@@ -935,13 +942,13 @@ public final class PDFRenderScheduler {
         for key in ticket.overlays {
             guard let entry = overlays[key] else { continue }
             entry.pins.remove(id)
-            if closed || constrained || key.transient != nil || entry.image == nil { evictOverlay(key) }
+            if closed || constrained || key.transient != nil || entry.surface == nil { evictOverlay(key) }
         }
         for key in ticket.keys {
             guard let entry = entries[key] else { continue }
             entry.pins.remove(id)
             entry.demand.remove(id)
-            if entry.pins.isEmpty && (entry.image == nil || constrained || closed) { evict(key) }
+            if entry.pins.isEmpty && (entry.surface == nil || constrained || closed) { evict(key) }
         }
         ticket.ready?(false)
         notifyIdle()
@@ -971,7 +978,7 @@ public final class PDFRenderScheduler {
             entry.drawing = false
             entry.recording = nil
             used -= recording.count
-            if let image, image.image.bytesPerRow * image.image.height <= key.bytes, !entry.pins.isEmpty {
+            if let image, image.bytesPerRow * image.height <= key.bytes, !entry.pins.isEmpty {
                 missingOverlays.remove(key)
                 entry.surface = image
                 overlayDraws += 1

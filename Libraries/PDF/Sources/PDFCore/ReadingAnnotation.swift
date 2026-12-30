@@ -382,12 +382,12 @@ extension PDFReadingDocument {
             let fill = PDFInteriorEdit.supported(kind) ? try? PDFInkColor.read(annotation, key: "IC") : nil
             let fillAlpha = fill == nil ? nil : opacity("ca", default: alpha ?? 1)
             let styled = kind == "FreeText"
-                ? try? StyledText.read(annotation, pageMap: geometry.userToPage) : nil
+                ? try? StyledText.read(annotation, pageMap: geometry.pageTransform) : nil
             result.append(
                 .init(
                     id: index, kind: kind,
                     annotationColor: ink, annotationOpacity: alpha, annotationStroke: stroke, penStyle: brush,
-                    hasCustomAppearance: custom, textFrame: styled?.0, textStyle: styled?.1,
+                    hasCustomAppearance: custom, textFrame: styled?.0.platform, textStyle: styled?.1,
                     taperedInk: brush?.tip == .fountain,
                     signaturePaths: (try? signaturePaths()) ?? [],
                     isHandwrittenSignature: signature,

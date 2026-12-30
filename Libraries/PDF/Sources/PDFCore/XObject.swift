@@ -430,7 +430,7 @@ extension Interpreter {
                 state.fill = .solid(try SRGBA(0, 0, 0, drawing.fillAlpha))
                 state.stroke = .solid(try SRGBA(0, 0, 0, drawing.alpha))
                 commands.append(.save)
-                commands.append(.clip(try PDFContour(rect: Rect2D(drawing.rect)).transformed(t).elements, .nonZero))
+                commands.append(.clip(try PDFContour(rect: drawing.rect).transformed(t).elements, .nonZero))
                 try run(drawing.operations, nil, depth: 1, generated: true)
                 commands.append(.restore)
             }
@@ -503,8 +503,8 @@ func annotationAppearance(_ item: ResourceDict, printing: Bool, defaults: Resour
     }
     if !has(item, "AP") {
         let drawing = try GeneratedAppearance(item, defaults: defaults)
-        let adjusted = try adjustment(Rect2D(drawing.rect))
-        footprint(Rect2D(drawing.rect).applying(adjusted))
+        let adjusted = try adjustment(drawing.rect)
+        footprint(drawing.rect.applying(adjusted))
         return .generated(drawing, adjusted)
     }
     // An explicit appearance carries its own opacity. CA is used only

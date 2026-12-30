@@ -1,5 +1,4 @@
 @_spi(Rendering) import GraphicsCore
-import CoreGraphics
 import Foundation
 import PDFObjectStore
 
@@ -28,23 +27,23 @@ public struct PDFVectorStamp: Sendable, Equatable {
         self.color = color
     }
 
-    func paint(in box: CGRect, angle: Int, signatureFont: String? = nil) throws -> String {
+    func paint(in box: Rect2D, angle: Int, signatureFont: String? = nil) throws -> String {
         let sideways = !angle.isMultiple(of: 180)
         let w = sideways ? box.height : box.width
         let h = sideways ? box.width : box.height
         guard w > 0, h > 0, w < 1e6, h < 1e6 else { throw PDFUnsupported("stamp dimensions") }
         let width = w * 100 / h
-        let bounds = CGRect(x: 0, y: 0, width: width, height: 100)
-        let t = CGAffineTransform(translationX: box.midX, y: box.midY)
+        let bounds = Rect2D(x: 0, y: 0, width: width, height: 100)
+        let t = Affine2D(translationX: box.midX, y: box.midY)
             .rotated(by: Double(angle) * .pi / 180).scaledBy(x: h / 100, y: h / 100)
             .translatedBy(x: -width / 2, y: -50)
         var output = try [t.a, t.b, t.c, t.d, t.tx, t.ty].map(numberString).joined(separator: " ") + " cm 1 j\n"
-        func text(_ string: String, in frame: CGRect, size: Double, trailing: Bool = false) throws {
+        func text(_ string: String, in frame: Rect2D, size: Double, trailing: Bool = false) throws {
             let signature = name == "Signature"
             let fonts = signature ? [signatureFont, "Snell Roundhand", "SnellRoundhand", "Helvetica"].compactMap { $0 }
                                   : ["Helvetica-Bold", "Helvetica"]
-            let line = try TextAppearance(text: string, box: CGRect(x: 0, y: 0, width: 500_000, height: 2000),
-                pageToUser: CGAffineTransform(scaleX: 1, y: -1), requested: size, shrink: false,
+            let line = try TextAppearance(text: string, box: Rect2D(x: 0, y: 0, width: 500_000, height: 2000),
+                pageToUser: Affine2D(scaleX: 1, y: -1), requested: size, shrink: false,
                 measure: true, families: fonts + ["PingFang SC", "SF Arabic"])
             let ink = line.inkBounds
             guard !ink.isEmpty, !frame.isEmpty else { throw PDFUnsupported("empty stamp text") }
@@ -94,7 +93,7 @@ public struct PDFVectorStamp: Sendable, Equatable {
             let fill = name == "Witness" ? "1 0.92 0.53" : name == "InitialHere" ? "0.76 0.71 0.93" : "1 0.47 0.34"
             try border(path, fill: fill, stroke: line)
             output += "0.06 g\n"
-            try text(label, in: CGRect(x: frame.minX + tip, y: frame.minY,
+            try text(label, in: Rect2D(x: frame.minX + tip, y: frame.minY,
                 width: frame.width - tip - corner * 0.6, height: frame.height), size: 0.43 * frame.height, trailing: true)
         default:
             let revised = name == "Revised"
@@ -102,14 +101,14 @@ public struct PDFVectorStamp: Sendable, Equatable {
             let frame = bounds.insetBy(dx: line, dy: line)
             let r = min(frame.width, frame.height) * (revised ? 0.17 : 0.18)
             let outline = PathBuffer2D()
-            outline.rectangle(try PDFGeometry.rect(frame), radius: r)
+            outline.rectangle(frame, radius: r)
             try border(outline,
                        fill: revised ? "0.78 0.82 0.91" : "0.97 0.97 0.96", stroke: line)
             let area = frame.insetBy(dx: frame.width * (revised ? 0.09 : 0.06), dy: revised ? frame.height * 0.1 : 0)
             if let detail {
-                try text(label, in: CGRect(x: area.minX, y: area.midY, width: area.width, height: area.height / 2),
+                try text(label, in: Rect2D(x: area.minX, y: area.midY, width: area.width, height: area.height / 2),
                          size: frame.height * 0.37)
-                try text(detail, in: CGRect(x: area.minX, y: area.minY, width: area.width, height: area.height * 0.42),
+                try text(detail, in: Rect2D(x: area.minX, y: area.minY, width: area.width, height: area.height * 0.42),
                          size: frame.height * 0.23)
             } else {
                 try text(label, in: area, size: frame.height * (revised ? 0.43 : 0.55))

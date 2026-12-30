@@ -1,6 +1,4 @@
 @_spi(Rendering) import GraphicsCore
-import CoreGraphics
-import struct GraphicsCore.Rect2D
 import Foundation
 import PDFObjectStore
 
@@ -79,30 +77,30 @@ public enum PDFMarkupStyle: String, Sendable {
 /// zero-based positions in the source Annots array, including hidden items.
 public enum PDFPageEdit: Sendable {
     case markup(PDFMarkupStyle, quads: [PDFTextQuad], color: PDFInkColor)
-    case ink(paths: [[CGPoint]], width: Double, color: PDFInkColor)
-    case square(CGRect, width: Double, color: PDFInkColor)
-    case ellipse(CGRect, width: Double, color: PDFInkColor)
-    case line(from: CGPoint, to: CGPoint, arrow: Bool, width: Double, color: PDFInkColor)
-    case polyline(points: [CGPoint], closed: Bool, width: Double, color: PDFInkColor)
-    case note(at: CGPoint, text: String, color: PDFInkColor)
+    case ink(paths: [[Point2D]], width: Double, color: PDFInkColor)
+    case square(Rect2D, width: Double, color: PDFInkColor)
+    case ellipse(Rect2D, width: Double, color: PDFInkColor)
+    case line(from: Point2D, to: Point2D, arrow: Bool, width: Double, color: PDFInkColor)
+    case polyline(points: [Point2D], closed: Bool, width: Double, color: PDFInkColor)
+    case note(at: Point2D, text: String, color: PDFInkColor)
     /// Rotation is counterclockwise in the visible page. Signatures keep their aspect ratio.
-    case vectorStamp(in: CGRect, stamp: PDFVectorStamp)
-    case imageStamp(in: CGRect, image: PDFStampImage, signature: Bool, rotation: Int)
-    case styledText(in: CGRect, text: String, style: PDFTextBoxStyle)
-    case freeText(in: CGRect, text: String, size: Double, color: PDFInkColor)
+    case vectorStamp(in: Rect2D, stamp: PDFVectorStamp)
+    case imageStamp(in: Rect2D, image: PDFStampImage, signature: Bool, rotation: Int)
+    case styledText(in: Rect2D, text: String, style: PDFTextBoxStyle)
+    case freeText(in: Rect2D, text: String, size: Double, color: PDFInkColor)
     case setText(index: Int, value: String)
     case setChecked(index: Int, value: Bool)
     case setChoice(index: Int, indices: [Int])
-    case link(in: CGRect, to: PDFReadingLink)
+    case link(in: Rect2D, to: PDFReadingLink)
     case actionLink(in: Rect2D, action: PDFLinkAction)
     case namedLink(in: Rect2D, name: PDFActionNamedName)
     case retarget(index: Int, to: PDFReadingLink)
     /// A nil target keeps the complete authored destination or action.
-    case reshapeLink(index: Int, in: CGRect, to: PDFReadingLink?)
+    case reshapeLink(index: Int, in: Rect2D, to: PDFReadingLink?)
     case comment(index: Int, text: String)
     case reply(index: Int, text: String, author: String)
     case review(index: Int, state: PDFReviewState, author: String?)
-    case move(index: Int, by: CGSize)
+    case move(index: Int, by: Size2D)
     case remove(index: Int)
     case rotate(quarterTurns: Int)
 }
@@ -111,9 +109,9 @@ struct PopupWindow: Sendable {
     let rect: String
     let open: Bool
 
-    init(bounds: CGRect, open: Bool) throws {
+    init(bounds: Rect2D, open: Bool) throws {
         guard !bounds.isEmpty, !bounds.isInfinite else { throw PDFUnsupported("popup bounds") }
-        rect = try "[\(pointString(bounds.origin)) \(pointString(CGPoint(x: bounds.maxX, y: bounds.maxY)))]"
+        rect = try "[\(pointString(bounds.origin)) \(pointString(Point2D(x: bounds.maxX, y: bounds.maxY)))]"
         self.open = open
     }
 
@@ -158,14 +156,14 @@ public struct PDFEdit: Sendable {
     public var annotationOpacity: Double?
     public var annotationStroke: PDFAnnotationStroke?
     /// Replacement geometry in page coordinates, used with a stroke edit.
-    @_spi(PDFRendering) public var shapePoints: [CGPoint]?
+    @_spi(PDFRendering) public var shapePoints: [Point2D]?
     public var interior: PDFInteriorEdit?
     @_spi(PDFRendering) public var markupStyle: PDFMarkupStyle?
     @_spi(PDFRendering) public var noteIcon: PDFTextAnnotationIconType?
-    var commentTranslation: CGSize?
+    var commentTranslation: Size2D?
     var redraw: PDFSnapshotAnnotation?
     @_spi(PDFRendering) public var textReplacement: PDFPageEdit?
-    @_spi(PDFRendering) public var stampTurn: (box: CGRect, degrees: Int)?
+    @_spi(PDFRendering) public var stampTurn: (box: Rect2D, degrees: Int)?
     @_spi(PDFRendering) public var stampReplacement: PDFPageEdit?
     @_spi(PDFRendering) public var signatureInk = false
     @_spi(PDFRendering) public var signatureTint: PDFInkColor?
@@ -175,7 +173,7 @@ public struct PDFEdit: Sendable {
     var resettingField = false
     var linkPatch = PDFLinkPatch()
     var metadata = AnnotationMetadata()
-    var landing: CGPoint?
+    var landing: Point2D?
     var zoom: Double = 0
     public init(page: Int, action: PDFPageEdit) {
         self.page = page
@@ -188,7 +186,7 @@ func numberString(_ n: Double) throws -> String {
     return String(format: "%.6f", Double(n))
 }
 
-func pointString(_ p: CGPoint) throws -> String {
+func pointString(_ p: Point2D) throws -> String {
     try numberString(p.x) + " " + numberString(p.y)
 }
 
@@ -197,23 +195,23 @@ func stringToken(_ text: String) throws -> String {
     return "<FEFF" + text.utf16.map { String(format: "%04X", $0) }.joined() + ">"
 }
 
-@_spi(PDFRendering) public func arrowWings(from start: CGPoint, to end: CGPoint, width: Double) -> [CGPoint] {
+@_spi(PDFRendering) public func arrowWings(from start: Point2D, to end: Point2D, width: Double) -> [Point2D] {
     let dx = end.x - start.x, dy = end.y - start.y
     let length = hypot(dx, dy)
     guard length > 0, length.isFinite else { return [] }
     let scale = min(length * 0.5, width * 5) / length
     return [-0.45, 0.45].map { side in
-        CGPoint(x: end.x - scale * (dx + side * dy), y: end.y - scale * (dy - side * dx))
+        Point2D(x: end.x - scale * (dx + side * dy), y: end.y - scale * (dy - side * dx))
     }
 }
 
-func ellipsePath(_ bounds: CGRect) throws -> String {
+func ellipsePath(_ bounds: Rect2D) throws -> String {
     // Four cubic arcs with horizontal and vertical tangents.
     let x = bounds.midX, y = bounds.midY
     let a = bounds.width / 2, b = bounds.height / 2
     let u = a * 0.5522847498307936, v = b * 0.5522847498307936
     func p(_ dx: Double, _ dy: Double) throws -> String {
-        try pointString(CGPoint(x: x + dx, y: y + dy))
+        try pointString(Point2D(x: x + dx, y: y + dy))
     }
     var body = try "\(p(a, 0)) m \(p(a, v)) \(p(u, b)) \(p(0, b)) c "
     body += try "\(p(-u, b)) \(p(-a, v)) \(p(-a, 0)) c "
@@ -223,10 +221,10 @@ func ellipsePath(_ bounds: CGRect) throws -> String {
 }
 
 extension PDFLineStyle {
-    func appearance(from: CGPoint, tip: CGPoint, width: Double, filled: Bool) throws -> String {
+    func appearance(from: Point2D, tip: Point2D, width: Double, filled: Bool) throws -> String {
         let finish = filled ? " B" : " S"
         let radius = 3 * width
-        let box = CGRect(x: tip.x - radius, y: tip.y - radius, width: radius * 2, height: radius * 2)
+        let box = Rect2D(x: tip.x - radius, y: tip.y - radius, width: radius * 2, height: radius * 2)
         switch self {
         case .none: return ""
         case .circle: return try ellipsePath(box) + finish
@@ -234,8 +232,8 @@ extension PDFLineStyle {
             let side = try numberString(box.width)
             return try "\(pointString(box.origin)) \(side) \(side) re" + finish
         case .diamond:
-            let points = [CGPoint(x: box.minX, y: tip.y), CGPoint(x: tip.x, y: box.maxY),
-                          CGPoint(x: box.maxX, y: tip.y), CGPoint(x: tip.x, y: box.minY)]
+            let points = [Point2D(x: box.minX, y: tip.y), Point2D(x: tip.x, y: box.maxY),
+                          Point2D(x: box.maxX, y: tip.y), Point2D(x: tip.x, y: box.minY)]
             return try pointString(points[0]) + " m " + points.dropFirst().map(pointString).joined(separator: " l ") + " l h" + finish
         case .openArrow, .closedArrow:
             let wings = arrowWings(from: from, to: tip, width: width)
@@ -249,9 +247,9 @@ extension PDFLineStyle {
 struct AnnotationWriter {
     let store: PDFObjectStore
     let page: PDFObjectReference
-    let map: CGAffineTransform
+    let map: Affine2D
 
-    func make(_ action: PDFPageEdit, snapshot: PDFSnapshotAnnotation? = nil, crop: CGRect? = nil,
+    func make(_ action: PDFPageEdit, snapshot: PDFSnapshotAnnotation? = nil, crop: Rect2D? = nil,
               toolStyle: PDFEdit? = nil,
               reply: (parent: PDFObjectReference, author: String, popup: PDFObjectReference)? = nil,
               replacing: (ref: PDFObjectReference, fields: PDFDictionary, subtype: String)? = nil,
@@ -295,11 +293,11 @@ struct AnnotationWriter {
         }
         let border = try stroke?.dictionary
         var inset: String?
-        var bounds = CGRect.null
-        func convert(_ p: CGPoint) throws -> CGPoint {
+        var bounds = Rect2D.null
+        func convert(_ p: Point2D) throws -> Point2D {
             let q = p.applying(map)
             guard q.x.isFinite, q.y.isFinite else { throw PDFUnsupported("edit coordinates") }
-            bounds = bounds.union(CGRect(origin: q, size: .zero))
+            bounds = bounds.union(Rect2D(origin: q, size: .zero))
             return q
         }
         var alpha = 1.0
@@ -318,12 +316,12 @@ struct AnnotationWriter {
             var points = ""
             var remaining = 65536
             for quad in quads {
-                let raw = try quad.points.map(convert)
+                let raw = try quad.points.map { try convert(Point2D($0)) }
                 let tokens = try raw.map(pointString)
                 points += "\(tokens[0]) \(tokens[1]) \(tokens[3]) \(tokens[2]) "
                 // Retain the original QuadPoints order on disk, but paint along the perimeter.
-                let paired = try PDFMarkupQuad.paired(PDFGeometry.point(raw[0]), PDFGeometry.point(raw[1]),
-                                                       PDFGeometry.point(raw[3]), PDFGeometry.point(raw[2]))
+                let paired = PDFMarkupQuad.paired(raw[0], raw[1],
+                                                       raw[3], raw[2])
                 let p = paired ? raw : [raw[2], raw[3], raw[1], raw[0]]
                 let v = paired ? tokens : [tokens[2], tokens[3], tokens[1], tokens[0]]
                 switch style {
@@ -336,14 +334,14 @@ struct AnnotationWriter {
                 case .squiggly:
                     margin = 2
                     if let wave = snapshot?.underlineStyle {
-                        body += try wave.path(PDFGeometry.point(p[0]), PDFGeometry.point(p[1]),
-                                              PDFGeometry.point(p[3]), PDFGeometry.point(p[2]), remaining: &remaining) + "S\n"
+                        body += try wave.path(p[0], p[1],
+                                              p[3], p[2], remaining: &remaining) + "S\n"
                     } else {
                         body += try "0.8 w " + squiggle(from: p[3], to: p[2], remaining: &remaining) + "S\n"
                     }
                 case .strikeOut:
-                    func middle(_ a: CGPoint, _ b: CGPoint) throws -> String {
-                        try pointString(CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2))
+                    func middle(_ a: Point2D, _ b: Point2D) throws -> String {
+                        try pointString(Point2D(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2))
                     }
                     body += try "0.8 w \(middle(p[0],p[3])) m \(middle(p[1],p[2])) l S\n"
                 }
@@ -367,7 +365,7 @@ struct AnnotationWriter {
                 budget -= path.count
                 let points = try path.map(convert)
                 lines += "[" + (try points.map(pointString).joined(separator: " ")) + "]"
-                body += try brush.stroke(points.map(PDFGeometry.point), index: i)
+                body += try brush.stroke(points, index: i)
             }
             lines += "]"
             let style = try border ?? "<< /W \(numberString(width)) >>"
@@ -395,8 +393,8 @@ struct AnnotationWriter {
                 bounds = bounds.insetBy(dx: pad, dy: pad)
                 let ellipse: Bool
                 if case .ellipse = action { ellipse = true } else { ellipse = false }
-                let cloud = try PDFCloudBorder(rect: PDFGeometry.rect(bounds), ellipse: ellipse, width: width, intensity: intensity)
-                let extent = try PDFGeometry.rect(cloud.bounds)
+                let cloud = try PDFCloudBorder(rect: bounds, ellipse: ellipse, width: width, intensity: intensity)
+                let extent = cloud.bounds
                 margin = max(pad, bounds.minX - extent.minX, bounds.minY - extent.minY,
                              extent.maxX - bounds.maxX, extent.maxY - bounds.maxY)
                 body = try cloud.path()
@@ -425,7 +423,7 @@ struct AnnotationWriter {
             } else if let radius = snapshot?.cornerRadius, radius > 0 {
                 extra += try " /SynomancerCornerRadius " + numberString(radius)
                 let contour = PathBuffer2D()
-                contour.rectangle(try PDFGeometry.rect(bounds), radius: radius)
+                contour.rectangle(bounds, radius: radius)
                 shape = try PDFSnapshotDrawing.encode(contour.elements)
             } else {
                 shape = try "\(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re"
@@ -484,9 +482,9 @@ struct AnnotationWriter {
             }
             var shape = ""
             if let pen, let intensity = pen.cloudIntensity {
-                let cloud = try PDFCloudBorder(vertices: locations.map(PDFGeometry.point), width: width, intensity: intensity)
+                let cloud = try PDFCloudBorder(vertices: locations, width: width, intensity: intensity)
                 extra += try " /BE " + pen.effect + " /SynomancerFreeformCloud true"
-                bounds = try PDFGeometry.rect(cloud.bounds)
+                bounds = cloud.bounds
                 margin = 0
                 shape += try cloud.path()
             } else {
@@ -545,7 +543,7 @@ struct AnnotationWriter {
             color = .init(red: 0, green: 0, blue: 0)
             margin = 0
             bounds = box.applying(map)
-            let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: box.minY + box.maxY)
+            let flip = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: box.minY + box.maxY)
             let transform = snapshot == nil ? flip.concatenating(map) : map
             body = try image.paint(in: box, signature: signature, rotation: rotation, transform: transform)
             resources = try "/XObject << /StampImage \(image.write(to: store)) >>"
@@ -566,7 +564,7 @@ struct AnnotationWriter {
             extra = try appearance.attributes + " /Contents \(stringToken(text))"
         case .freeText(let box, let text, let size, let tint):
             guard !text.isEmpty else { throw PDFUnsupported("empty free text") }
-            let textMap = snapshot == nil ? map : CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: box.minY + box.maxY)
+            let textMap = snapshot == nil ? map : Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: box.minY + box.maxY)
             let appearance = try TextAppearance(text: text, box: box, pageToUser: textMap, requested: size,
                                                 shrink: snapshot != nil, multiline: snapshot != nil)
             kind = "FreeText"
@@ -581,7 +579,7 @@ struct AnnotationWriter {
             kind = "Text"
             color = tint
             let center = try convert(p)
-            bounds = snapshot?.bounds ?? CGRect(x: center.x - 8, y: center.y - 8, width: 16, height: 16)
+            bounds = snapshot.map { Rect2D($0.bounds) } ?? Rect2D(x: center.x - 8, y: center.y - 8, width: 16, height: 16)
             let icon = snapshot?.noteIcon ?? noteIcon ?? .note
             extra = try "/Name \(icon.token) /Contents \(stringToken(text))"
             if let style = snapshot?.noteStyle {
@@ -631,9 +629,9 @@ struct AnnotationWriter {
             if kind != "Text", kind != "FreeText", !snapshot.contents.isEmpty {
                 extra += try " /Contents \(stringToken(snapshot.contents))"
             }
-            if styled == nil { bounds = snapshot.bounds }
+            if styled == nil { bounds = Rect2D(snapshot.bounds) }
         }
-        let box = try "[\(pointString(bounds.origin)) \(pointString(CGPoint(x:bounds.maxX,y:bounds.maxY)))]"
+        let box = try "[\(pointString(bounds.origin)) \(pointString(Point2D(x:bounds.maxX,y:bounds.maxY)))]"
         if pen != nil, let opacity = toolStyle?.annotationOpacity {
             guard (0...1).contains(opacity) else { throw PDFUnsupported("shape opacity") }
             alpha = opacity
@@ -842,7 +840,7 @@ struct AnnotationWriter {
         }
         let styled = try StyledText(entry, text: text)
         let rect = styled.bounds
-        let box = try "[\(pointString(rect.origin)) \(pointString(CGPoint(x: rect.maxX, y: rect.maxY)))]"
+        let box = try "[\(pointString(rect.origin)) \(pointString(Point2D(x: rect.maxX, y: rect.maxY)))]"
         let ref = try form(box: box, rgb: "0 0 0", body: styled.body, alpha: 1, resources: "", states: styled.states)
         return Data("<< /N \(ref.token) >>".utf8)
     }
@@ -874,10 +872,10 @@ struct AnnotationWriter {
         let rotated = try store.stampMatrix([outer.a, outer.b, outer.c, outer.d, outer.tx, outer.ty], degrees: degrees)
         let placement = rotated == [1, 0, 0, 1, 0, 0] ? "" :
             try " /Matrix " + store.stampArray(rotated)
-        let bounds = CGRect(x: values[0], y: values[1], width: values[2] - values[0],
-                            height: values[3] - values[1]).applying(previous == nil ? transform.platform : .identity)
+        let bounds = Rect2D(x: values[0], y: values[1], width: values[2] - values[0],
+                            height: values[3] - values[1]).applying(previous == nil ? transform : .identity)
         guard !bounds.isEmpty else { throw PDFUnsupported("signature bounds") }
-        let box = try "[\(pointString(bounds.origin)) \(pointString(CGPoint(x: bounds.maxX, y: bounds.maxY)))]"
+        let box = try "[\(pointString(bounds.origin)) \(pointString(Point2D(x: bounds.maxX, y: bounds.maxY)))]"
         let mask: PDFObjectReference
         if let previous {
             mask = previous
@@ -907,7 +905,7 @@ struct AnnotationWriter {
         let angle = try integer(entry, "SynomancerStampAngle")
         let c = try numbers(list(entry, "C"), 3)
         let rect = try numbers(list(entry, "Rect"), 4)
-        let bounds = CGRect(x: rect[0], y: rect[1], width: rect[2] - rect[0], height: rect[3] - rect[1])
+        let bounds = Rect2D(x: rect[0], y: rect[1], width: rect[2] - rect[0], height: rect[3] - rect[1])
         let stamp = try PDFVectorStamp(name: design, label: text, rotation: angle,
                                        color: .init(red: c[0], green: c[1], blue: c[2]))
         let body = try stamp.paint(in: bounds, angle: angle)
@@ -1044,7 +1042,7 @@ public actor PDFEditingDocument {
     }
 
     static func applying(_ commands: [PDFEdit], to source: Data,
-                         calculation: PDFFormCalculation?, linkLanding: CGPoint? = nil,
+                         calculation: PDFFormCalculation?, linkLanding: Point2D? = nil,
                          reportRemovedSlots: ((Int, IndexSet) -> Void)? = nil) throws -> Data {
         let store = try PDFObjectStore(source)
         let doc = try PDFDocumentRef(store: store)
@@ -1073,7 +1071,7 @@ public actor PDFEditingDocument {
                 throw PDFUnsupported("annotation mismatch")
             }
             let geometry = try PageGeometry(page)
-            let writer = AnnotationWriter(store: store, page: ref, map: geometry.userToPage.inverted())
+            let writer = AnnotationWriter(store: store, page: ref, map: geometry.pageTransform.inverted())
             var changed = Set<Int>()
             var entries = [Data?]()
             var annotationBudget = 32 << 20
@@ -1154,7 +1152,7 @@ public actor PDFEditingDocument {
                           item["StateModel"] == nil, item["Parent"] == nil,
                           author.utf8.count <= 1024, text.utf8.count <= 32768,
                           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                          geometry.size.width >= 20, geometry.size.height >= 20 else {
+                          geometry.pageSize.width >= 20, geometry.pageSize.height >= 20 else {
                         throw PDFUnsupported("reply target")
                     }
                     var target: ResourceDict?
@@ -1162,17 +1160,17 @@ public actor PDFEditingDocument {
                         throw PDFUnsupported("reply annotation")
                     }
                     let r = try numbers(list(target, "Rect"), 4)
-                    let box = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1])
-                        .standardized.applying(geometry.userToPage)
-                    let x = min(geometry.size.width - 10, max(10, box.maxX + 12))
-                    let y = min(geometry.size.height - 10, max(10, box.midY))
+                    let box = Rect2D(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1])
+                        .standardized.applying(geometry.pageTransform)
+                    let x = min(geometry.pageSize.width - 10, max(10, box.maxX + 12))
+                    let y = min(geometry.pageSize.height - 10, max(10, box.midY))
                     let popup = try store.allocate()
-                    let note = try writer.make(.note(at: CGPoint(x: x, y: y), text: text, color: .yellow),
+                    let note = try writer.make(.note(at: Point2D(x: x, y: y), text: text, color: .yellow),
                                                reply: (parent, author, popup))
-                    let w = min(220, geometry.size.width), h = min(112, geometry.size.height)
-                    let frame = CGRect(x: min(geometry.size.width - w, x + 10), y: min(geometry.size.height - h, y),
+                    let w = min(220, geometry.pageSize.width), h = min(112, geometry.pageSize.height)
+                    let frame = Rect2D(x: min(geometry.pageSize.width - w, x + 10), y: min(geometry.pageSize.height - h, y),
                                        width: w, height: h).applying(writer.map)
-                    let rect = try "\(pointString(frame.origin)) \(pointString(CGPoint(x: frame.maxX, y: frame.maxY)))"
+                    let rect = try "\(pointString(frame.origin)) \(pointString(Point2D(x: frame.maxX, y: frame.maxY)))"
                     let panel = "<< /Type /Annot /Subtype /Popup /P \(ref.token) /Rect [\(rect)] /Open false"
                         + " /Parent \(String(decoding: note, as: UTF8.self)) >>"
                     try store.replace(popup, with: Data(panel.utf8))
@@ -1182,10 +1180,10 @@ public actor PDFEditingDocument {
                     let target = try link.destination(in: store, landing: edit.landing ?? linkLanding, zoom: edit.zoom)
                     entries.append(try edit.linkPatch.create(in: store, on: ref, box: box, geometry: PageGeometry(page), target: target))
                 case .actionLink(let box, let action):
-                    entries.append(try edit.linkPatch.create(in: store, on: ref, box: PDFGeometry.rect(box),
+                    entries.append(try edit.linkPatch.create(in: store, on: ref, box: box,
                                                              geometry: PageGeometry(page), target: ("A", action.encodedAction())))
                 case .namedLink(let box, let name):
-                    entries.append(try edit.linkPatch.create(in: store, on: ref, box: PDFGeometry.rect(box),
+                    entries.append(try edit.linkPatch.create(in: store, on: ref, box: box,
                                                              geometry: PageGeometry(page), target: ("A", name.encodedAction())))
                 case .reshapeLink(let i, _, _), .retarget(let i, _), .comment(let i, _), .remove(let i), .move(let i, _):
                     guard old.indices.contains(i), changed.insert(i).inserted else {
@@ -1293,7 +1291,7 @@ public actor PDFEditingDocument {
                         var fields = edit.metadata.fields
                         if appearance != nil { try recordGeneratedPen(&fields) }
                         let updated = try store.movedAnnotation(annotation, by: delta, pageToUser: writer.map,
-                                                                size: PageGeometry(page).size, appearance: appearance,
+                                                                size: PageGeometry(page).pageSize, appearance: appearance,
                                                                 metadata: fields)
                         if let id = relations.refs[i] { try store.replace(id, with: updated) } else { entries[i] = updated }
                     } else if case .comment(_, let text) = edit.action {
@@ -1308,7 +1306,7 @@ public actor PDFEditingDocument {
                                   !["A", "AA", "AS", "RC", "Path", "Measure"].contains(where: { annotation[$0] != nil })
                             else { throw PDFUnsupported("protected text box") }
                             let ref = try relations.refs[i] ?? store.allocate()
-                            entries[i] = try writer.make(replacement, crop: CGRect(origin: .zero, size: geometry.size),
+                            entries[i] = try writer.make(replacement, crop: Rect2D(origin: .zero, size: geometry.pageSize),
                                 toolStyle: edit, replacing: (ref, annotation, subtype))
                             continue
                         }
@@ -1325,7 +1323,7 @@ public actor PDFEditingDocument {
                                 throw PDFUnsupported("imported stamp text")
                             }
                             if let turn = edit.stampTurn {
-                                guard !turn.box.isEmpty, CGRect(origin: .zero, size: geometry.size).contains(turn.box)
+                                guard !turn.box.isEmpty, Rect2D(origin: .zero, size: geometry.pageSize).contains(turn.box)
                                 else { throw PDFUnsupported("stamp bounds") }
                                 patch.merge(try store.stampPlacement(annotation, box: turn.box.applying(writer.map),
                                                                      degrees: turn.degrees)) { _, new in new }
@@ -1358,7 +1356,7 @@ public actor PDFEditingDocument {
                             case .ink where edit.signatureInk: break
                             default: throw PDFUnsupported("stamp replacement")
                             }
-                            entries[i] = try writer.make(replacement, crop: CGRect(origin: .zero, size: geometry.size),
+                            entries[i] = try writer.make(replacement, crop: Rect2D(origin: .zero, size: geometry.pageSize),
                                 toolStyle: edit, replacing: (ref, annotation, subtype))
                             continue
                         }
@@ -1403,8 +1401,8 @@ public actor PDFEditingDocument {
                                   let native, resourceDictionary(native, i, &item), let item else {
                                 throw PDFUnsupported("annotation appearance update")
                             }
-                            let points = try edit.shapePoints.map { points -> [CGPoint] in
-                                let crop = CGRect(origin: .zero, size: geometry.size).insetBy(dx: -0.001, dy: -0.001)
+                            let points = try edit.shapePoints.map { points -> [Point2D] in
+                                let crop = Rect2D(origin: .zero, size: geometry.pageSize).insetBy(dx: -0.001, dy: -0.001)
                                 guard points.count <= 8192, points.allSatisfy(crop.contains) else {
                                     throw PDFUnsupported("shape outside page")
                                 }
@@ -1453,7 +1451,7 @@ public actor PDFEditingDocument {
                                     changes["LE"] = Data("[\(pen.start.token) \(pen.end.token)]".utf8)
                                 }
                                 let rect = generated.rect
-                                let points = try pointString(rect.origin) + " " + pointString(CGPoint(x: rect.maxX, y: rect.maxY))
+                                let points = try pointString(rect.origin) + " " + pointString(Point2D(x: rect.maxX, y: rect.maxY))
                                 changes["Rect"] = Data("[\(points)]".utf8)
                                 if let insets = generated.borderInsets {
                                     let values = try insets.map(numberString).joined(separator: " ")
@@ -1507,7 +1505,7 @@ public actor PDFEditingDocument {
                         if let delta = edit.commentTranslation {
                             guard visible else { throw PDFUnsupported("hidden annotation") }
                             updated = try store.movedAnnotation(annotation, by: delta, pageToUser: writer.map,
-                                size: geometry.size, appearance: nil, metadata: changes)
+                                size: geometry.pageSize, appearance: nil, metadata: changes)
                         } else {
                             updated = try PDFObjectStore.encode(annotation, replacing: changes)
                         }
@@ -1520,7 +1518,7 @@ public actor PDFEditingDocument {
                         entries[i] = nil
                     }
                 default:
-                    entries.append(try writer.make(edit.action, crop: CGRect(origin: .zero, size: geometry.size),
+                    entries.append(try writer.make(edit.action, crop: Rect2D(origin: .zero, size: geometry.pageSize),
                                                    toolStyle: edit, noteIcon: edit.noteIcon))
                 }
             }
@@ -1671,7 +1669,7 @@ public actor PDFEditingDocument {
             order = moved
         case .insertBlank:
             let geometry = try PageGeometry(original, box: useMediaBox ? .mediaBox : .cropBox)
-            let rect = useMediaBox ? geometry.userBounds : CGRect(origin: .zero, size: geometry.size)
+            let rect = useMediaBox ? geometry.bounds2D : Rect2D(origin: .zero, size: geometry.pageSize)
             let box = try [rect.minX, rect.minY, rect.maxX, rect.maxY].map(numberString).joined(separator: " ")
             order = try store.resizeTree(at: index, blank: Data("[\(box)]".utf8), delete: false,
                                          rotation: useMediaBox ? geometry.rotation : 0)

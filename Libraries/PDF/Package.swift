@@ -24,7 +24,7 @@ let package = Package(
             "PDFObjectStore", "PDFLabelCore", "GraphicsCore",
             .product(name: "GraphicsCoreHB", package: "GraphicsCore")
         ], resources: [.copy("CMaps"), .copy("OpenSSL-LICENSE.txt")]),
-        .target(name: "PDF", dependencies: ["PDFLabelCore", "PDFCatalogCore", "PDFCore"]),
-        .testTarget(name: "PDFTests", dependencies: ["PDF", "PDFCore"])
+        .target(name: "PDF", dependencies: ["PDFLabelCore", "PDFCatalogCore", "PDFCore", "GraphicsCore"]),
+        .testTarget(name: "PDFTests", dependencies: ["PDF", "PDFCore", "GraphicsCore"])
     ]
 )

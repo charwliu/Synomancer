@@ -1,3 +1,4 @@
+import GraphicsCore
 import CoreGraphics
 import Foundation
 import PDFObjectStore
@@ -24,10 +25,14 @@ public struct PDFOCRInput: Sendable {
 /// A line in unrotated PDF user space. The baseline direction follows the scan.
 public struct PDFOCRLine: Sendable {
     public let text: String
-    public let start, end: CGPoint
+    public let start, end: Point2D
     public let height: Double
 
-    public init(text: String, start: CGPoint, end: CGPoint, height: Double) {
+    @_disfavoredOverload public init(text: String, start: CGPoint, end: CGPoint, height: Double) {
+        self.init(text: text, start: Point2D(start), end: Point2D(end), height: height)
+    }
+
+    public init(text: String, start: Point2D, end: Point2D, height: Double) {
         self.text = text
         self.start = start
         self.end = end

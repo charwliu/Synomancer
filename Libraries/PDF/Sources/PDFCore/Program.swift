@@ -11,6 +11,10 @@ public struct PageGeometry: Sendable {
     public init(_ page: PDFPageRef, box: PDFDisplayBox = .cropBox, rotation: Int32? = nil) throws {
         let bounds = page.bounds2D(box).intersection(page.bounds2D(.mediaBox))
         let angle = Int(((rotation ?? page.rotationAngle) % 360 + 360) % 360)
+        try self.init(bounds: bounds, rotation: angle)
+    }
+
+    init(bounds: Rect2D, rotation angle: Int) throws {
         guard !bounds.isEmpty, angle.isMultiple(of: 90), max(bounds.width, bounds.height) < 1e6 else {
             throw PDFUnsupported("page bounds")
         }

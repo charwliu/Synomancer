@@ -1,3 +1,4 @@
+import GraphicsCore
 @_spi(PDFRendering) import PDFCore
 import Foundation
 import os
@@ -33,18 +34,18 @@ actor PDFRenderWorker {
               let box = PDFDisplayBox(rawValue: spec.box),
               let rotation = Int32(exactly: spec.rotation),
               let geometry = try? PageGeometry(page, box: box, rotation: rotation) else { return nil }
-        let region = spec.sample
+        let region = spec.sampleRect
         let signpost = OSSignpostID(log: readerPDFRenderLog)
         os_signpost(.begin, log: readerPDFRenderLog, name: "Raster", signpostID: signpost, "bytes=%d", spec.bytes)
         defer { os_signpost(.end, log: readerPDFRenderLog, name: "Raster", signpostID: signpost) }
-        return surface(page, geometry, size: spec.size, region: region, stride: spec.stride, opaque: true)
+        return surface(page, geometry, size: spec.pixelSize, region: region, stride: spec.stride, opaque: true)
     }
 
-    private func surface(_ page: PDFPageRef, _ geometry: PageGeometry, size: CGSize, region: CGRect,
+    private func surface(_ page: PDFPageRef, _ geometry: PageGeometry, size: Size2D, region: Rect2D,
                          stride: Int, opaque: Bool) -> PDFSurface? {
         guard let columns = Int(exactly: size.width), let rows = Int(exactly: size.height),
-              let x = Int(exactly: region.minX), let y = Int(exactly: region.minY),
-              let width = Int(exactly: region.width), let height = Int(exactly: region.height),
+              let x = Int(exactly: region.origin.x), let y = Int(exactly: region.origin.y),
+              let width = Int(exactly: region.size.width), let height = Int(exactly: region.size.height),
               let pixels = try? PDFPageRaster.tile(page, geometry: geometry, columns: columns, rows: rows,
                                                    x: x, y: y, width: width, height: height, opaque: opaque)
         else { return nil }
@@ -61,7 +62,7 @@ extension PDFRenderWorker {
             os_signpost(.begin, log: readerPDFRenderLog, name: "MarkupRaster", signpostID: signpost)
             defer { os_signpost(.end, log: readerPDFRenderLog, name: "MarkupRaster", signpostID: signpost) }
             guard let geometry = try? PageGeometry(page, box: .mediaBox) else { return nil }
-            return surface(page, geometry, size: key.paper.size, region: key.crop, stride: key.stride, opaque: false)
+            return surface(page, geometry, size: key.paper.pixelSize, region: key.cropRect, stride: key.stride, opaque: false)
         }
     }
 }
