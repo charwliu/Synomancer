@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 @_spi(Reader) import EBook
-@_spi(Reader) import EBookRenderer
+@_spi(Reader) import EBookRendering
 
 @_spi(Reader) public extension EBookRasterFrame {
     func systemImage() throws -> CGImage {

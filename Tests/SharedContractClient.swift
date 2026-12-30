@@ -5,7 +5,7 @@ import GraphicsCoreCT
 import CSS
 import SVG
 import EBook
-import EBookRenderer
+import EBookRendering
 import EBookSystemRenderer
 
 func textSample(_ style: CSSComputedStyle, parent: FontRequest, context: CSSLengthContext,
@@ -142,7 +142,7 @@ func markdownVector(_ renderer: MVGRenderer, box: MathBox) throws -> any Markdow
 
 import MVG
 import SVGRenderer
-import EBookMVGRenderer
+import EBookRenderer
 
 func gradientSample(_ geometry: GraphicsCore.Gradient.Geometry, stops: [ColorStop],
                     transform: Affine2D) throws -> (GraphicsCore.Paint, MVG.Paint) {

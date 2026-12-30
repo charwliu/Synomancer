@@ -6,8 +6,8 @@ Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻
 
 - `EBook` 提供出版物、资源、导航和定位值类型，以及 `PublicationSource` 协议。内部的 EPUBCore 按需读取 OCF 资源，KindleCore 读取 PalmDB 记录、选择 MOBI6 或 KF8 版本并解码正文和索引。KindleKF8 与 KindleMOBI 重建章节，三种格式共用 EBookStyles 的 CSS、原文定位、章节解析和缓存。
 - `EBookSystemRenderer` 提供同步 Core Graphics 绘制，负责正文、固定页、表格和标注的合成。
-- `EBookRenderer` 接受注入的绘制操作，协调显示单元、取消和后端回退，无需链接 Metal。
-- `EBookMVGRenderer` 提供固定页文字与图形、缩放面板、带 Ruby、装饰块、浮图、跨栏图文或表格的横排正文、含行内图片、公式、注音、纵中横、横排块和表格的竖排单页、横排、竖排及横竖混排正文的跨章双页和连续滚动视口（横排和竖排的跨章双页及连续滚动均支持普通表格与独立滚动表格）的 Metal 绘制入口，与系统后端消费同一份快照。EPUB 阅读器默认优先使用 Metal。
+- `EBookRendering` 接受注入的绘制操作，协调显示单元、取消和后端回退，无需链接 Metal。
+- `EBookRenderer` 提供固定页文字与图形、缩放面板、带 Ruby、装饰块、浮图、跨栏图文或表格的横排正文、含行内图片、公式、注音、纵中横、横排块和表格的竖排单页、横排、竖排及横竖混排正文的跨章双页和连续滚动视口（横排和竖排的跨章双页及连续滚动均支持普通表格与独立滚动表格）的 Metal 绘制入口，与系统后端消费同一份快照。EPUB 阅读器默认优先使用 Metal。EBookMetalSurface 与 PDF 共用 MVGPresentation 三缓冲直接合成。
 - `BookCompression` 提供共享的 zlib 和原始 DEFLATE 解压。整段解压要求输入完全消耗，前缀解压返回实际消耗的字节数，供 PDF 内联图像等使用。
 
 应用通过 `@_spi(Reader)` 接入格式解析和章节加载。该过渡接口不属于冻结的公开 API。文件授权、书库错误提示和封面缩略图策略由宿主处理。Reader 负责打开分发、视图呈现和交互。内部模块 [EBookLayout](Sources/EBookLayout/EBookLayout.swift) 提供排版、原文与页面几何映射，以及系统绘制所需的排版片段。当前包尚未提供完整的文档打开入口。
@@ -15,7 +15,7 @@ Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻
 ## HarfBuzz 排版与绘制
 
 - `EBookLayout` 供应用直接依赖，独立链接验证通过同一目标的动态库产品 `EBookLayoutDynamic` 进行。原有带 HB 后缀的 EBook 目标已合并到同名无后缀目标，使用时请更新 SwiftPM 依赖和 import。
-- `EBookRendering` 将两种绘制器打包为动态库，供独立链接检查使用。应用可按需依赖上面的绘制器产品。
+- `EBookRenderers` 将两种绘制器打包为动态库，供独立链接检查使用。应用可按需依赖上面的绘制器产品。
 
 正文和固定页统一使用 GraphicsCoreHB。调用 `try SystemPageRenderer().pdfData(for: layout)` 可导出章节 PDF。Metal 与 Core Graphics 共用分页、字形和命中几何。
 
@@ -66,7 +66,7 @@ Synomancer 重新打开 PDF 后，按页、按行匹配选区与弯曲字形轮�
 阅读外观按书保存“页面绘制引擎”，可选 Metal 或 Core Graphics。缺少绘制偏好时默认使用 Metal。旧记录中的排版选项会被忽略，保留原来的绘制偏好、字号和主题。
 
 仅切换绘制引擎时沿用当前分页、选区和阅读位置。Metal 设备不可用、预算不足或页面不受支持时，系统用同一份布局绘制。HarfBuzz 页面不会因此重新用 Core Text 排版。旧的 `EBookMetalEnabled` 开关只影响未采用 EPUB 绘制偏好的阅读入口。
-调试日志按 `EBookRenderer` 类别记录发布代次和回退原因。观察选区或高亮时应确认实际绘制路径。
+调试日志按 `EBookRendering` 类别记录发布代次和回退原因。观察选区或高亮时应确认实际绘制路径。
 窗口先显示原生内容，完成整页、整组或整区合成后才采用读回图像。拖动、缩放和阅读光标显示期间可保留原生内容。
 目前不建议用该入口评估直接纹理呈现的帧率。
 

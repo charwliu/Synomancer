@@ -1,6 +1,6 @@
 @_spi(Reader) import EBook
+@_spi(Reader) import EBookRendering
 @_spi(Reader) import EBookRenderer
-@_spi(Reader) import EBookMVGRenderer
 @_spi(Reader) import EBookSystemRenderer
 import EBookLayout
 import EBookStyles

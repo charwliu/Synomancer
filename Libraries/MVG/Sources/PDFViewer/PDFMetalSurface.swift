@@ -101,9 +101,9 @@ final class PDFMetalSurface: MVGMetalHost {
         let vertical = pan && pages.contains { next in
             requested.contains { $0.number == next.number && $0.frame.minY != next.frame.minY }
         }
-        let (preview, neighbor, refill) = pageWindow.preview(from: requested, to: pages, size: size,
-                                                           vertical: vertical, continuousColumn: continuousColumn,
-                                                           probe: motionProbe)
+        let (preview, neighbor, refill) = pageWindow.preview(
+            from: requested, to: pages, size: size, vertical: vertical,
+            continuousColumn: continuousColumn, probe: motionProbe)
         let cached = pageWindow.cached
         let scaling = drawableSize == size && preview?.isZoomPreview == true
         let incomplete = scaling && preview?.coversPreview(pages) != true
@@ -136,7 +136,11 @@ final class PDFMetalSurface: MVGMetalHost {
         drawableSize = size
         retries = 0
         cancelRefresh()
-        pending = preview
+        guard let viewport = try? pageWindow.request(pages, size: size) else {
+            fallback()
+            return
+        }
+        pending = preview.flatMap { prepared($0, for: viewport) }
         let zoom = attached && pending?.isZoomPreview == true
         active = Set(pages.map(\.number))
         // No second drawable is needed when every visible pixel is already
@@ -160,7 +164,7 @@ final class PDFMetalSurface: MVGMetalHost {
             cachedPan = pan
             frame.isPreview = false
             pageWindow.cached = frame
-            pending = frame
+            pending = prepared(frame, for: viewport)
             if observe != nil { readyAt = CACurrentMediaTime() }
             requestDisplay()
             return
@@ -187,13 +191,17 @@ final class PDFMetalSurface: MVGMetalHost {
         work = Task { [weak self] in
             defer { if self?.generation == token { self?.work = nil } }
             do {
-                let (doc, output) = try await setup.value
+                let (doc, pipeline) = try await setup.value
                 guard !Task.isCancelled, self?.generation == token else { return }
-                self?.compositor = output
-                let result = try await ScreenFrame.render(pages, size: size, document: doc, previous: old,
-                                                         serial: serial, trimOverscan: trim,
-                                                         extendTrimmed: extend, scrolling: vertical, probe: probe)
-                guard let self, self.generation == token, !Task.isCancelled else { return }
+                self?.compositor = pipeline
+                let source = PDFMetalWindow.RasterSource(document: doc, pages: pages, previous: old,
+                                                         serial: serial, trimOverscan: trim, extendTrimmed: extend,
+                                                         scrolling: vertical, probe: probe)
+                let output = try await viewport.prepare(from: source, quality: .final)
+                guard let self, self.generation == token, self.pageWindow.accepts(output.presentation),
+                      !Task.isCancelled else { return }
+                var result = output.frame
+                result.presentation = output.presentation
                 self.motionProbe?("ready", token, CACurrentMediaTime())
                 if let latest = self.deferredViewport {
                     self.work = nil
@@ -225,6 +233,13 @@ final class PDFMetalSurface: MVGMetalHost {
         }
     }
 
+    private func prepared(_ frame: ScreenFrame, for viewport: MVGViewport) -> ScreenFrame? {
+        guard let presentation = try? frame.presenting(viewport), pageWindow.accepts(presentation) else { return nil }
+        var frame = frame
+        frame.presentation = presentation
+        return frame
+    }
+
     private func fallback() {
         // A later invalidation of the same viewport must be able to retry.
         requested = []
@@ -241,17 +256,19 @@ final class PDFMetalSurface: MVGMetalHost {
     }
 
     override func draw(_ rect: CGRect) {
-        guard !awaitingRefresh, let frame = pending, let compositor, window != nil,
+        guard !awaitingRefresh, let frame = pending, let presentation = frame.presentation,
+              pageWindow.accepts(presentation), let compositor, window != nil,
               submissions.allows(generation: generation, preview: frame.isPreview,
                                  stream: continuing, drawableCount: (layer as? CAMetalLayer)?.maximumDrawableCount ?? 2,
                                  panTime: cachedPan ? CACurrentMediaTime() : nil) else { return }
         let drawTime = observe == nil ? 0 : CACurrentMediaTime()
-        guard let (drawable, buffer) = try? acquire(frame, using: compositor) else {
+        guard let (drawable, buffer) = try? acquire(presentation, using: compositor) else {
             retry(frame)
             return
         }
         let token = generation
         pending = nil
+        pageWindow.submitted(presentation)
         // Leave room for the displayed drawable. A two-buffer layer may
         // otherwise block the main thread in currentDrawable.
         // When panning the same spread, a reused window or a narrow strip
@@ -293,7 +310,7 @@ final class PDFMetalSurface: MVGMetalHost {
                     return
                 }
             case .displayed(let stamp):
-                if self.generation == token, !frame.isPreview {
+                if self.generation == token, presentation.quality == .final {
                     self.lastPresentationTime = stamp
                     self.presented += 1
                 }

@@ -1,9 +1,10 @@
+import MVG
 // Release host for the existing EPUB presenter. See prepare-epub-presentation.py.
 import MetalKit
 import CryptoKit
 @_spi(Reader) import MVGPresentation
+@_spi(Reader) import EBookRendering
 @_spi(Reader) import EBookRenderer
-@_spi(Reader) import EBookMVGRenderer
 @testable @_spi(Reader) import EBookLayout
 
 #if os(macOS)
@@ -102,12 +103,12 @@ private struct EBookMetalPatch {
     let indices = layout.pages.indices.filter { !layout.pages[$0].columns.flatMap(\.lines).isEmpty }
     guard indices.count >= 3 else { print("pages", indices.count); throw CocoaError(.fileReadCorruptFile) }
     print("LAYOUT", name, indices.count, (CACurrentMediaTime() - started) * 1000, footprint(), resident())
-    let window = EBookMetalWindow()
+    let window = EBookMetalSurface()
     // Compare presentations on an attached surface, separately from cold window activation.
     let surface = EBookDrawable.makeSurface()
     surface.frame = view.bounds
     precondition(!surface.isHidden && !surface.framebufferOnly && surface.isPaused)
-    precondition((surface.layer as? CAMetalLayer)?.maximumDrawableCount == 2)
+    precondition((surface.layer as? CAMetalLayer)?.maximumDrawableCount == 3)
     view.addSubview(surface)
     surface.drawableSize = CGSize(width: 1280, height: 1024)
     #if os(iOS)
@@ -164,18 +165,19 @@ private struct EBookMetalPatch {
             #endif
         }
         if burst {
-            // Keep an unpatched frame in flight. Intermediate updates must
-            // neither acquire a drawable nor replace the last requested patch.
+            // Fill both in-flight slots, then coalesce changes to the latest patch.
             let plain = EBookDrawable(frame: frame, patches: [], scale: 2, visible: display.visible,
                                       failed: display.failed)
+            let intermediate = EBookDrawable(frame: frame, patches: [.init(origin: .zero, frame: patches[0].frame)],
+                                             scale: 2, visible: display.visible, failed: display.failed)
             plain.update(surface)
-            display.update(surface)
+            intermediate.update(surface)
             plain.update(surface)
-            precondition(surface.scheduler.submitted == 1 && surface.scheduler.busy)
+            precondition(surface.scheduler.submitted == 2 && surface.scheduler.busy)
         }
         let shown = try await Probe.present(display, on: surface)
         if burst {
-            precondition(surface.scheduler.submitted >= 2)
+            precondition(surface.scheduler.submitted >= 3)
             print("BURST PASS", surface.scheduler.submitted)
         }
         if remount {

@@ -22,34 +22,35 @@
       "package": "EBook",
       "sha256": "0436a5ad5536c659f95016311bd3981d51a8caf4e36ab8ab9f10e3f1bd734c0a"
     },
-    "EBookMVGRenderer": {
+    "EBookRenderer": {
       "imports": [
         "EBook",
-        "EBookRenderer",
+        "EBookRendering",
         "GraphicsCore",
         "MVG",
         "MathMVGRenderer",
         "SVGRenderer"
       ],
       "internal": [
+        "MVGPresentation",
         "SVG"
       ],
       "package": "EBook",
-      "sha256": "7f5d929b5f7d99c1b94e541b29f6221dd97b3e77252dd561ddaf91e23e02863a"
+      "sha256": "86a1f8bd3f771b0a25f825abd8aea96e7d5f55037204bcf10fd00db0ec701bf2"
     },
-    "EBookRenderer": {
+    "EBookRendering": {
       "imports": [
         "EBook"
       ],
       "internal": [],
       "package": "EBook",
-      "sha256": "8a2887593c27c10278ed506f55c38de22fe71acebbc6c00165278bf587a778d9"
+      "sha256": "543827dc291be3a7207336a77f001b2db7d74747a323afd774b913a57e254e0e"
     },
     "EBookSystemRenderer": {
       "imports": [
         "CoreGraphics",
         "EBook",
-        "EBookRenderer",
+        "EBookRendering",
         "GraphicsCore",
         "MathSystemRenderer"
       ],
@@ -59,7 +60,7 @@
         "MVGCG"
       ],
       "package": "EBook",
-      "sha256": "10f07ec2b7a36805fee75bc0eedccef5bbd7e6c15467faba24209e78a4fccbe5"
+      "sha256": "94924c1f0a2b0c91f49c463211af2b0ef8be9388238921cc8bfd205da3054061"
     },
     "GraphicsCore": {
       "imports": [

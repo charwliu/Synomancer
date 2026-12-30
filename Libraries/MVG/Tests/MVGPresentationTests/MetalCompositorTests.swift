@@ -80,13 +80,30 @@ final class MetalCompositorTests: XCTestCase {
         }
     }
 
-    @MainActor func testBlitHost() throws {
-        let host = MVGMetalHost(device: try XCTUnwrap(MTLCreateSystemDefaultDevice()), delivery: .blit)
+    func testTextureBudgetCountsViewsOnceAndRollsBackOnOverflow() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
+            width: 64, height: 64, mipmapped: false)
+        descriptor.usage = [.shaderRead, .pixelFormatView]
+        let a = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+        let view = try XCTUnwrap(a.makeTextureView(pixelFormat: .bgra8Unorm_srgb))
+        let b = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+        var budget = MVGTextureBudget()
+        XCTAssertFalse(budget.admit([a, b], limit: a.allocatedSize))
+        XCTAssertEqual(budget.bytes, 0)
+        XCTAssertTrue(budget.admit([a, view, a], limit: a.allocatedSize))
+        XCTAssertEqual(budget.bytes, a.allocatedSize)
+        XCTAssertFalse(budget.admit([b], limit: a.allocatedSize))
+        XCTAssertEqual(budget.bytes, a.allocatedSize)
+    }
+
+    @MainActor func testManualHost() throws {
+        let host = MVGMetalHost(device: try XCTUnwrap(MTLCreateSystemDefaultDevice()), delivery: .manual)
         let layer = try XCTUnwrap(host.layer as? CAMetalLayer)
         XCTAssertFalse(host.isHidden || host.enableSetNeedsDisplay || host.autoResizeDrawable)
         XCTAssertTrue(host.isPaused)
         XCTAssertFalse(host.framebufferOnly || layer.isOpaque)
-        XCTAssertEqual(layer.maximumDrawableCount, 2)
+        XCTAssertEqual(layer.maximumDrawableCount, 3)
         XCTAssertEqual(layer.colorspace?.name, CGColorSpace.sRGB)
         #if os(macOS)
         XCTAssertNil(host.hitTest(.zero))

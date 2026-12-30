@@ -1,7 +1,7 @@
 import SwiftUI
-@_spi(Reader) import EBookRenderer
+@_spi(Reader) import EBookRendering
 @_spi(Reader) import EBookSystemRenderer
-@_spi(Reader) import EBookMVGRenderer
+@_spi(Reader) import EBookRenderer
 
 /// On-device inspection without an attached XCTest session.
 @main struct PBRTReview: App {

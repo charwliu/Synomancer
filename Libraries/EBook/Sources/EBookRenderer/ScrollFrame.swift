@@ -1,5 +1,6 @@
 import GraphicsCore
 import Metal
+@_spi(Reader) import MVGPresentation
 @_spi(EBook) import MVG
 @_spi(Reader) import EBook
 import EBookLayout
@@ -21,7 +22,7 @@ struct ScrollFrame: Sendable {
     }
 
     struct Leaf: Equatable, Sendable {
-        let key: EBookMetalWindow.Key
+        let key: EBookMetalSurface.Key
         let origin: Point2D
         let frame: Rect2D
     }
@@ -39,7 +40,7 @@ struct ScrollFrame: Sendable {
             bounds = Rect2D(origin: .zero, size: size)
             var items = [Leaf]()
             for fragment in view.fragments {
-                guard let key = EBookMetalWindow.Key(.page(fragment.placement.page), continuous: true)
+                guard let key = EBookMetalSurface.Key(.page(fragment.placement.page), continuous: true)
                 else { return nil }
                 items.append(Leaf(key: key, origin: fragment.originInViewport, frame: fragment.region))
             }
@@ -75,10 +76,10 @@ struct ScrollFrame: Sendable {
     let geometry: Geometry
     let slices: [Slice]
     let image: EBookMetalFrame
-    var cost: Int {
-        let imageBytes = image.isShared ? 0 : image.bytesPerRow * image.height
-        return slices.reduce(imageBytes) { $0 + ($1.tile.texture.buffer?.allocatedSize ?? $1.tile.texture.allocatedSize) }
-            + geometry.leaves.reduce(0) { $0 + $1.key.imageBytes }
+    func account(in budget: inout MVGTextureBudget) {
+        if !image.isShared { budget.include(bytes: image.bytesPerRow * image.height) }
+        for slice in slices { budget.include(slice.tile.texture) }
+        for leaf in geometry.leaves { budget.include(bytes: leaf.key.imageBytes) }
     }
 
     struct Update: Sendable {

@@ -30,7 +30,7 @@ import MetalKit
     public final override func hitTest(_ point: NSPoint) -> NSView? { nil }
     #endif
 
-    public enum Delivery { case composite, blit }
+    public enum Delivery { case composite, manual }
 
     public init(device: (any MTLDevice)?, delivery: Delivery = .composite) {
         super.init(frame: .zero, device: device)
@@ -48,8 +48,8 @@ import MetalKit
         backgroundColor = .clear
         isUserInteractionEnabled = false
         #endif
-        if delivery == .blit, let metal = layer as? CAMetalLayer {
-            metal.maximumDrawableCount = 2
+        if let metal = layer as? CAMetalLayer {
+            metal.maximumDrawableCount = 3
             metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
             metal.isOpaque = false
         }

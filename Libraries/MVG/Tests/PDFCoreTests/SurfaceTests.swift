@@ -29,7 +29,8 @@ final class SurfaceTests: XCTestCase {
                                 withBytes: $0.baseAddress!, bytesPerRow: w * 4)
             }
         }
-        let buffer = try engine.encode(frame, into: texture)
+        let request = try PDFMetalWindow().request(frame.pages, size: frame.size)
+        let buffer = try engine.encode(frame.presenting(request), into: texture)
         let ok = await withCheckedContinuation { continuation in
             buffer.addCompletedHandler { continuation.resume(returning: $0.status == .completed) }
             buffer.commit()
@@ -554,6 +555,10 @@ final class SurfaceTests: XCTestCase {
         XCTAssertNil(window.neighborNumber)
 
         window.cached = frame
+        window.trimCache()
+        XCTAssertNil(window.cached)
+        let (retained, _) = try await window.renderer(for: second, reusing: pipeline).value
+        XCTAssertTrue(retained === next)
         window.invalidateRenderer()
         XCTAssertTrue(window.document === second.document)
         XCTAssertNil(window.cached)

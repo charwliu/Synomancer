@@ -1,5 +1,5 @@
 @_spi(Reader) import EBook
-@_spi(Reader) import EBookRenderer
+@_spi(Reader) import EBookRendering
 @_spi(Reader) import EBookSystemRenderer
 @_spi(Reader) import EBookLayout
 import EBookStyles
@@ -7,7 +7,7 @@ import SwiftUI
 import Translation
 import OSLog
 import QuartzCore
-@_spi(Reader) import EBookMVGRenderer
+@_spi(Reader) import EBookRenderer
 #if os(macOS)
 import AppKit
 #elseif os(iOS)
@@ -80,8 +80,8 @@ struct EBookReadingSurface: View {
     }
     @State private var pageClock = PageClock()
     @State private var animatedScrollPages = Set<EBookPageFrames.Address>()
-    @State private var metalWindow = EBookMetalWindow()
-    @State private var turnWindow = EBookMetalWindow(pageBudget: 0)
+    @State private var metalWindow = EBookMetalSurface()
+    @State private var turnWindow = EBookMetalSurface(pageBudget: 0)
     private struct PublishedPage {
         var request: DisplayRequest
         var edits: [EBookMetalPatch] = []
@@ -103,7 +103,7 @@ struct EBookReadingSurface: View {
         let request: DisplayRequest?
         let retry: Int
     }
-    private static let renderLog = Logger(subsystem: "Synomancer", category: "EBookRenderer")
+    private static let renderLog = Logger(subsystem: "Synomancer", category: "EBookRendering")
 
     // Hold the layout references for identity checks only on the main actor.
     private struct Sheet: Equatable {
@@ -140,7 +140,7 @@ struct EBookReadingSurface: View {
         let bounds: CGRect
         var sheets: [Sheet]
 
-        func capture(region: CGRect? = nil) throws -> EBookMetalWindow.Frame {
+        func capture(region: CGRect? = nil) throws -> EBookMetalSurface.Frame {
             guard let first = sheets.first else { throw EBookFallbackReason.unsupported }
             switch mode {
             case .paged:
@@ -279,7 +279,7 @@ struct EBookReadingSurface: View {
         #endif
     }
 
-    private func renderPoster(_ frame: EBookMetalWindow.Frame, player: EBookImagePlayback,
+    private func renderPoster(_ frame: EBookMetalSurface.Frame, player: EBookImagePlayback,
                               animates: Bool) async throws -> EBookMetalFrame {
         #if os(iOS)
         return try await metalWindow.displayFrame(frame, compactingFor: animates ? player : nil)
@@ -293,7 +293,7 @@ struct EBookReadingSurface: View {
     // with the remaining wait. Never let a cancelled task publish either one.
     private func turnFrame(_ request: DisplayRequest, outgoing: EBookLayerUpdates,
                            prepared: EBookMetalPlayback.Prepared) async throws
-        -> (EBookImagePlayback, EBookMetalWindow.Frame, EBookMetalFrame) {
+        -> (EBookImagePlayback, EBookMetalSurface.Frame, EBookMetalFrame) {
         let player = prepared.player.nextPage()
         let frame = try player.capture { try request.capture() }
         let animates = request.animates
@@ -397,7 +397,7 @@ struct EBookReadingSurface: View {
             try Task.checkCancellation()
             try await session.prepareFirstFrame(in: metalWindow)
             let player: EBookImagePlayback
-            let frame: EBookMetalWindow.Frame
+            let frame: EBookMetalSurface.Frame
             var raster: EBookMetalFrame
             if let outgoing = published?.updates, let prepared = outgoing.pending,
                prepared.imminent(at: .now) {
@@ -492,7 +492,7 @@ struct EBookReadingSurface: View {
             // Keep speculative captures out of the visible cursor. A poster
             // with live resources must be captured again by its own player.
             let probe = EBookImagePlayback()
-            let prepared = try? probe.capture { () throws -> EBookMetalWindow.Frame? in
+            let prepared = try? probe.capture { () throws -> EBookMetalSurface.Frame? in
                 if let continuation = target.0.pages[target.1].continuation {
                     let following = EBookNativePage(layout: continuation.layout, index: 0)
                     return try EBookTextSpreadSnapshot(leading: neighbor, following: following,

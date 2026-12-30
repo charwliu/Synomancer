@@ -1,10 +1,11 @@
 import Foundation
 import GraphicsCore
 import Metal
+@_spi(Reader) import MVGPresentation
 import os
 @_spi(EBook) import MVG
 import SVGRenderer
-@_spi(Reader) import EBookRenderer
+@_spi(Reader) import EBookRendering
 import EBookLayout
 @_spi(Reader) import EBook
 
@@ -16,6 +17,8 @@ import EBookLayout
     public let posterInset: Int
     public var bytesPerRow: Int { width * 4 }
     public var texture: (any MTLTexture)? { tile?.texture }
+    public let presentationID = UUID()
+    public var presentationTile: RenderedTile? { tile }
     fileprivate let tile: RenderedTile?
     private let pixels: Data?
     private let cached = OSAllocatedUnfairLock<Data?>(initialState: nil)
@@ -514,7 +517,7 @@ import EBookLayout
 @_spi(Reader) public typealias FixedPageMetalRenderer = EBookMetalPageRenderer
 
 /// One owner per reader window. Only immutable captures cross into the render task.
-@_spi(Reader) @MainActor public final class EBookMetalWindow: EBookWindowFrames {
+@_spi(Reader) @MainActor public final class EBookMetalSurface: EBookWindowFrames {
     public enum Frame: Sendable {
         case page(EBookTextPageSnapshot)
         case spread(EBookTextSpreadSnapshot)
@@ -608,6 +611,7 @@ import EBookLayout
     private var pending: Job?
     private var speculative: (key: Key, job: Job)?
     private var active: [UUID: Job] = [:]
+    private var pressure: MVGCachePressure?
     private let limit: Int
     private var entries: [(key: Key, output: Output, cost: Int, unusedNeighbor: Bool)] = []
     public private(set) var cachedBytes = 0
@@ -618,8 +622,11 @@ import EBookLayout
     private func store(_ output: Output, for key: Key, adjacent: Bool) {
         guard let tile = output.tile else { return }
         let imageBytes = output.image.bytesPerRow * output.image.height
-        let textureBytes = tile.texture.buffer?.allocatedSize ?? tile.texture.allocatedSize
-        let cost = (output.sharesImageStorage ? max(textureBytes, imageBytes) : textureBytes + imageBytes) + key.imageBytes
+        var allocation = MVGTextureBudget()
+        allocation.include(tile.texture)
+        allocation.include(bytes: output.sharesImageStorage ? max(0, imageBytes - allocation.bytes) : imageBytes)
+        allocation.include(bytes: key.imageBytes)
+        let cost = allocation.bytes
         guard cost <= limit else { return }
         // A speculative result may replace older neighbors, never the visible page.
         if adjacent, let last = entries.last, last.cost > limit - cost { return }
@@ -640,16 +647,20 @@ import EBookLayout
     public private(set) var reusedPixels = 0
 
     private func retain(_ frame: ScrollFrame) {
-        let cost = frame.cost
-        guard cost <= limit else { return }
-        // Bound the two most recent device-pixel phases. Shared tiles are charged conservatively.
-        history.removeAll { $0.image === frame.image }
-        cachedBytes = history.reduce(0) { $0 + $1.cost }
-        while history.count >= 2 || cachedBytes > limit - cost {
-            cachedBytes -= history.removeFirst().cost
+        var budget = MVGTextureBudget()
+        frame.account(in: &budget)
+        guard budget.bytes <= limit else { return }
+        if let previous = history.last(where: { $0.image !== frame.image }) {
+            var combined = budget
+            previous.account(in: &combined)
+            if combined.bytes <= limit {
+                history = [previous, frame]
+                cachedBytes = combined.bytes
+                return
+            }
         }
-        history.append(frame)
-        cachedBytes += cost
+        history = [frame]
+        cachedBytes = budget.bytes
     }
 
     private func purge() {
@@ -675,6 +686,13 @@ import EBookLayout
     public init(renderer: EBookMetalPageRenderer? = nil, pageBudget: Int = 144 << 20) {
         engine = renderer
         limit = max(0, pageBudget)
+        pressure = MVGCachePressure { [weak self] in self?.trimCache() }
+    }
+
+    func trimCache() {
+        speculative?.job.cancel()
+        speculative = nil
+        purge()
     }
 
     public func adoptIfIdle(_ prepared: EBookMetalPageRenderer) {
@@ -835,7 +853,7 @@ private func rectanglePath(_ rect: Rect2D) throws -> [PathElement2D] {
             .line(.init(x: rect.maxX, y: rect.maxY)), .line(.init(x: rect.minX, y: rect.maxY)), .close]
 }
 
-@_spi(Reader) public extension EBookMetalWindow {
+@_spi(Reader) public extension EBookMetalSurface {
     struct Animation: Sendable {
         public struct Patch: Sendable {
             public let index, x, y: Int

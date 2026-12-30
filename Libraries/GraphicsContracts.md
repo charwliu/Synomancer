@@ -11,7 +11,7 @@
 | [SwiftMath](SwiftMath/DESIGN.md) | SwiftMath 负责公式树与基线，MathSystemRenderer 和 MathMVGRenderer 复用 MathBox |
 | [SwiftMarkdown](SwiftMarkdown/DESIGN.md) | SwiftMarkdown、MarkdownRenderer 与两种后端，和电子书独立消费公式 |
 | [PDF](PDF/DESIGN.md) | PDF、PDFFrameRendering、PDFKitInteraction 与 PDFMetalRenderer。直接使用 Metal，不经过 MVG |
-| [EBook](EBook/DESIGN.md#冻结接口) | EBook 和 EBookRenderer 独立于 MVG。EBookSystemRenderer 通过 MVGCG 绘制 SVG 位图。EBookMVGRenderer 组合 MVG、SVGRenderer 和 MathMVGRenderer |
+| [EBook](EBook/DESIGN.md#冻结接口) | EBook 和 EBookRendering 独立于 MVG。EBookSystemRenderer 通过 MVGCG 绘制 SVG 位图。EBookRenderer 组合 MVG、SVGRenderer 和 MathMVGRenderer |
 | [SwiftText](SwiftText/DESIGN.md) | 核心和四个适配模块。按需输出纯文本、AttributedString、引用与朗读片段 |
 
 ## 当前 SwiftPM 产品与依赖
@@ -26,8 +26,8 @@
 | SwiftMath | SwiftMath、SwiftMathCore | 无 |
 | PDF | PDF、PDFCore、PDFCatalogCore、PDFLabelCore | GraphicsCore |
 | SwiftMarkdown | SwiftMarkdown | SwiftMath |
-| EBook | EBook、EBookLayout、EBookLayoutDynamic、EBookRendering、EBookRenderer、EBookSystemRenderer、EBookMVGRenderer、BookCompression | CSS、GraphicsCore、MVG、SVG、SwiftMath |
-| MVG | MVG、MVGCG、SVGRenderer、PDFRenderer、PDFViewer | GraphicsCore、PDF、SVG |
+| EBook | EBook、EBookLayout、EBookLayoutDynamic、EBookRenderers、EBookRendering、EBookSystemRenderer、EBookRenderer、BookCompression | CSS、GraphicsCore、MVG、SVG、SwiftMath |
+| MVG | MVG、MVGCG、MVGPresentation、SVGRenderer、PDFRenderer、PDFViewer | GraphicsCore、PDF、SVG |
 | SwiftText | SwiftText、SwiftTextPDF、SwiftTextEBook、SwiftTextMarkdown | EBook、PDF |
 
 ## 边界与冻结范围

@@ -6,7 +6,7 @@
 
 **目标**　直接采用 [共享文本与定位接口](#冻结接口)。统一 TextRange、TextAffinity、TextMapping 和文本绘制对象。保留 EPUB、Kindle 格式自身的原文坐标与已有用户数据。
 
-**屏幕呈现**　[EPUB 与 PDF 共享 Metal 呈现第一阶段](../MVG/Presentation.md) 定义 MVGPresentation 接口、格式适配边界和双端 Release 实书基线。现有阅读器暂时保留各自的呈现路径。
+**屏幕呈现**　[EPUB 与 PDF 共享 Metal 呈现](../MVG/Presentation.md) 记录统一的三缓冲直接合成、页面请求、缓存预算、失效规则和双端 Release 实书验证。
 
 ## 从原件到书页
 
@@ -26,11 +26,11 @@
 | PublicationCore | GraphicsCore | 使用共享位置、范围和亲和性，不持有设备 |
 | EBookStyles | CSS、GraphicsCore | 以原始标记树提供元素视图，注入阅读偏好、样式来源和书内资源。通用解析与层叠交给 [CSS](../CSS/DESIGN.md) |
 | EBookLayout | GraphicsCore、GraphicsCoreCG、GraphicsCoreHB、CSS、SVG、SwiftMathCore | 提供百分比基准、字体服务、书页及内嵌视口。保留分栏、表格冲突、分页和原文定位。保存 [SVGScene](../SVG/DESIGN.md) 及节点到出版物的映射 |
-| EBookRenderer | EBook | 协调整组页面请求和取消，不导入具体后端 |
-| EBookSystemRenderer | EBook、EBookRenderer、MathSystemRenderer、MVGCG、GraphicsCore、GraphicsCoreCG、GraphicsCoreHB | 按片段次序同步绘制，共用平台转换，保持上下文所有权 |
-| EBookMVGRenderer | EBook、EBookRenderer、MathMVGRenderer、SVG、GraphicsCore、MVG、SVGRenderer | 将相同场景交给 MVG 录制，禁止重新解析或重新塑形 |
+| EBookRendering | EBook | 协调整组页面请求和取消，不导入具体后端 |
+| EBookSystemRenderer | EBook、EBookRendering、MathSystemRenderer、MVGCG、GraphicsCore、GraphicsCoreCG、GraphicsCoreHB | 按片段次序同步绘制，共用平台转换，保持上下文所有权 |
+| EBookRenderer | EBook、EBookRendering、MathMVGRenderer、SVG、GraphicsCore、MVG、MVGPresentation、SVGRenderer | 将相同场景交给 MVG 录制，禁止重新解析或重新塑形 |
 
-PublicationCore 与格式解码器不导入绘制后端。EBookRenderer 协调整组绘制。排版通过 GraphicsCoreHB 读取字形和度量，平台几何转换通过 GraphicsCoreCG 完成。场景不得反向持有会话、书包或排版器。
+PublicationCore 与格式解码器不导入绘制后端。EBookRendering 协调整组绘制。排版通过 GraphicsCoreHB 读取字形和度量，平台几何转换通过 GraphicsCoreCG 完成。场景不得反向持有会话、书包或排版器。
 
 ## 共享字体与文字接入
 
@@ -39,7 +39,7 @@ PublicationCore 与格式解码器不导入绘制后端。EBookRenderer 协调�
 - **绘制**　直接向系统后端与 MVG 交付共享 TextBlob 和 `GraphicsCore.Paint`。书内 SVG 场景使用 `GraphicsCore.Gradient`，布局层无需构造设备色带。后端切换复用布局。
 - **失效与释放**　切换字体、轴、语言、字号或实际回退面时，重新计算受影响的行和后续分页。单改前景色复用定位，描边改变时复核墨迹边界与命中。未改变原文的样式切换不改写 CFI、批注和续读数据。会话关闭后已发布快照保留字体租约，最后一帧完成再回收。先双路径对照字形、页界、命中、颜色和资源释放，再按页面类型启用。
 
-EBook 组合 PublicationCore、EPUBCore、KindleCore、KindleKF8、KindleMOBI、EBookStyles 和 EBookLayout。格式解码器只向下读取受限书包资源。系统绘制和 MVG 绘制各自依赖 EBook，EBookRenderer 仅依赖 EBook，后端由客户端注入。格式、布局和系统产品不导入 Metal 或 MVG。宿主持有文件授权、同步、持久化、主题与窗口。EBook 管理会话、缓存、布局和命中。
+EBook 组合 PublicationCore、EPUBCore、KindleCore、KindleKF8、KindleMOBI、EBookStyles 和 EBookLayout。格式解码器只向下读取受限书包资源。系统绘制和 MVG 绘制各自依赖 EBook，EBookRendering 仅依赖 EBook，后端由客户端注入。格式、布局和系统产品不导入 Metal 或 MVG。宿主持有文件授权、同步、持久化、主题与窗口。EBook 管理会话、缓存、布局和命中。
 
 ## 文字消费
 
@@ -190,7 +190,7 @@ public actor BookSession {
 ### 后端产品
 
 ```swift
-// Module: EBookRenderer
+// Module: EBookRendering
 import EBook
 
 public enum DrawingFailure: Error { case unsupported, capacity, device, invalidSnapshot }
@@ -211,7 +211,7 @@ public enum SpreadRenderer {
 ```swift
 // Module: EBookSystemRenderer
 import EBook
-import EBookRenderer
+import EBookRendering
 import GraphicsCore
 import CoreGraphics
 import MathSystemRenderer
@@ -224,9 +224,9 @@ public struct SystemBackend: SpreadBackend {
 ```
 
 ```swift
-// Module: EBookMVGRenderer
+// Module: EBookRenderer
 import EBook
-import EBookRenderer
+import EBookRendering
 import GraphicsCore
 import MVG
 import SVGRenderer
@@ -243,7 +243,7 @@ public struct CompiledInput: Sendable {
 }
 ```
 
-阅读页使用 `EBookMetalWindow` 输出的不可变纹理。macOS 和 iPad 的 `MTKView` 暂停定时刷新，窗口挂载、视口或补丁变化时才绘制。每次从基底纹理复制当前可见区域，再按顺序替换有交集的高亮和动画补丁。保留纹理的页面无需整页 CGImage，也不需要 CGContext 合成。缺少可用纹理或呈现失败时，仍能显示已经生成的位图。
+阅读页使用 `EBookMetalSurface` 输出的不可变纹理。macOS 和 iPad 与 PDF 共用 [MVGPresentation 的三缓冲直接合成](../MVG/Presentation.md)。正文、已合成的高亮和动画补丁按画序覆盖，视口外的补丁不提交。挂载和视口变化按需更新，重挂载拒绝旧回调。缺少纹理或呈现失败仍可显示已有位图。
 
 流式与固定版式的 SVG 统一由 SVGRecorder 录制。导出和预览保留同步接口，由 MVGCG 在独立队列生成 sRGB 预乘位图，按设备裁剪区域和预算预检，最后在调用线程写入 CGContext。无 Metal 设备时无法执行此 SVG 重放。
 
@@ -255,7 +255,7 @@ public struct CompiledInput: Sendable {
 2. 格式层在解码实体、折叠空白和重组节点时保存双向投影，见[原文坐标](#出版物与原文映射)。章节逻辑域与带属性排版域可不同。排版层仅对同一文本换算单位。增删、正规化、注音、附件及合成断字需要单独的多段投影。合成字形定位到真实源锚点，不增加正文长度。CFI、KF8 和 MOBI 原始位置不可直接作为逻辑偏移。
 3. GraphicsCoreHB 通过 TextIndexMap 在原文和布局单位间换算。宿主传入排版字符串的完整映射，切片与整行分别核对基准。输出 caret、cluster 和 coverage 的单位由请求确定。跨字体连字、竖排、RTL 和同一字素跨样式均保留实际位置。显示片段强持有字体租约，交互片段必须有 mapping。
 4. 点击时逆变换到文字坐标，先找实际插入点或字形簇，再投影到章节，按字素与亲和性消歧。拖选按逻辑序向外扩到完整字素。高亮反向投影到所有相交片段，经 clusters 取可见几何，不能将不连续命中合成一个包围盒。朗读、搜索、复制和无障碍共用投影。视觉顺序不能决定选区端点。
-5. EBookMVGRenderer 直接将片段的 toPage、text、paint 交给 MVGContext，变换只应用一次。系统路径保持独立，后端能力不足时按完整显示单元切换系统绘制。
+5. EBookRenderer 直接将片段的 toPage、text、paint 交给 MVGContext，变换只应用一次。系统路径保持独立，后端能力不足时按完整显示单元切换系统绘制。
 
 ### 存储与验收
 
@@ -278,9 +278,9 @@ schemaVersion 为 1。以 UTF-8 JSON 编码 BookLocator 与 SavedSelection，字
 | --- | --- |
 | EBook | 每次打开的章节、样式、布局、交互和快照依赖。关闭时拒绝新任务，已签发的快照保留读取租约 |
 | EBookSystemRenderer | 上下文内的中间绘制资源，用完释放，不保存最终页面 |
-| EBookMVGRenderer | 按资源域、布局和片段复用静态子列表，动态标记另录，根列表保留实际顺序 |
+| EBookRenderer | 按资源域、布局和片段复用静态子列表，动态标记另录，根列表保留实际顺序 |
 | MVG | 编译场景、图集、设备资源和在途票据。启用上层缓存时关闭内部完成纹理缓存 |
-| EBookRenderer | 组合层按窗口协调可见、相邻和后台请求，管理最终输出缓存及分项预算。协调器本身无状态，缓存和统计由注入操作共享的会话持有 |
+| EBookRendering | 组合层按窗口协调可见、相邻和后台请求，管理最终输出缓存及分项预算。协调器本身无状态，缓存和统计由注入操作共享的会话持有 |
 | Synomancer | 接收结果租约，按窗口和显示槽发布。仅保留当前画面和动画需要的租约 |
 
 最终输出键还需包含实际后端、有效颜色、纸张填充、动态标记内容或窗口内代次、裁切与变换、画布尺寸、设备、像素格式和抗锯齿模式。系统回退结果不能计为 MVG 命中。脏区是更新范围，合成前核验底图来源。相同不可变请求共享任务，最后一个等待者退出才取消，后台预取不得挤占可见页名额。分配按实际存储唯一记账，共享租约不重复计费，峰值取同一时刻各活跃分配之和。压力下先撤预取，再逐出无租约结果，仍不足时报告预算错误。记录分层字节、命中、等待、回退原因及提交到实际呈现时间。
@@ -894,7 +894,7 @@ iOS 安装字体可能让康熙部首和统一表意文字共用字形，PDF 反
 | 容器与格式 | 出版物基础、EPUB、Kindle 容器、KF8 与 MOBI 解码 | 书库授权、版本选择与同步归宿主 |
 | 章节与样式 | 共享标记、章节缓存、CSS 解析与计算 | 书内资源和属性语义由 EBook 适配 |
 | 排版 | EBookLayout 已承接分页和固定页，接入受支持的书内 SVG 场景 | 复杂书内对象和原文交互仍需书籍上下文 |
-| 输出 | EBookRenderer 与 EBookSystemRenderer 已拆分，系统路径可重放共享 SVG。EBookMVGRenderer 可选择绘制静态固定单页、带行内图文或普通表格的横排正文、带行内图片、公式、注音、纵中横、横排块和表格的竖排单页、横排、竖排及横竖混排正文的跨章双页和连续滚动视口（横排和竖排的跨章双页及连续滚动均支持普通表格与独立滚动表格） | 复杂正文和其他双页类型仍需分别接入和验收 |
+| 输出 | EBookRendering 与 EBookSystemRenderer 已拆分，系统路径可重放共享 SVG。EBookRenderer 可选择绘制静态固定单页、带行内图文或普通表格的横排正文、带行内图片、公式、注音、纵中横、横排块和表格的竖排单页、横排、竖排及横竖混排正文的跨章双页和连续滚动视口（横排和竖排的跨章双页及连续滚动均支持普通表格与独立滚动表格） | 复杂正文和其他双页类型仍需分别接入和验收 |
 
 接口检查只确认调用方向。涉及排版或后端切换时，须对照本文章节中的实际书页、原文映射和异常输入。
 
@@ -904,7 +904,7 @@ iOS 安装字体可能让康熙部首和统一表意文字共用字形，PDF 反
 系统与 Metal 消费相同的 sRGB 资源和裁切，命中坐标按同一裁切转换为页面点。当前支持纯色填充和现有共享 SVG 场景、
 普通位图图层、仿射变换和简单裁切。含正文、活动覆盖层、书内专有画刷或复杂合成的页面继续走已有的系统绘制路径。
 
-实验后端通过 EBookMVGRenderer 的 Reader SPI 注入，默认路径仍为系统绘制。首阶段输出完整图片供对照，Metal 暂使用读回。
+实验后端通过 EBookRenderer 的 Reader SPI 注入，默认路径仍为系统绘制。首阶段输出完整图片供对照，Metal 暂使用读回。
 预算不足或可恢复的设备错误使用原快照完整绘制一次系统图像，取消或无效数据错误直接传播。
 固定页回归沿用每通道平均差小于 3、通道最大差超过 32 的像素占比小于 5.5% 的阈值，并独立核对样点、链接、裁切与页内位置。
 
@@ -1373,7 +1373,7 @@ Metal 不单独提交一侧的画面。资源预算不足或另一侧绘制失�
 - **34–36，固定版式**　[固定页及区域](Sources/EBook/FixedPageSnapshot.swift) 使用原排版的文字层、矢量字形、变换、裁切和命中。
   叠加层复用原生选区路径。透明组及支持的混合模式按组隔离。蒙版、滤镜、非默认图像采样和无法重放的字形保留整个原生显示单元。
   固定页组合把页内裁切原点和视口平移各应用一次，允许不同纸张、缺少配对页和面板局部放大。
-- **37，静态列表和资源寿命**　[Metal 绘制器](Sources/EBookMVGRenderer/FixedPageMetalRenderer.swift) 以布局字体资源域、页码、
+- **37，静态列表和资源寿命**　[Metal 绘制器](Sources/EBookRenderer/FixedPageMetalRenderer.swift) 以布局字体资源域、页码、
   表格绘制范围及偏移作为键，只复用选区之后、读音标记之前的平衡指令段。纸色和标记在原层次重放，视口裁切与移动不改变列表。
   有图像或嵌套 SVG 的页面不跨捕获复用。窗口内最多 24 个列表，默认按指令、路径和字形的估计大小限制到 8 MiB。
   该估计不代表进程内存。预取无发布权，前台请求优先。窗口跟踪未退出的前台与预取任务，包括已被取消的旧请求。
@@ -1463,7 +1463,7 @@ FixedPageQA Debug 在真机上重复运行 `testRenderWindowLifetime`，5 轮全
    不将排版差异归为绘制误差。平均通道差小于 3，峰值通道差大于 32 的像素占比小于 5.5%。
 2. 新增对象至少核对一次命中、原文范围、CFI 往返、选区和朗读位置。组合测试检查对象进入及离开视口的边界，
    对可用的现有路径先补测试，已有结果满足条件时不增加新渲染分支。
-3. 快照构造不支持的内容走完整原生绘制。快照构造成功后，按[协调器](Sources/EBookRenderer/RenderCoordinator.swift)
+3. 快照构造不支持的内容走完整原生绘制。快照构造成功后，按[协调器](Sources/EBookRendering/RenderCoordinator.swift)
    的错误分类验证可恢复错误只触发一次完整系统重绘，取消和无效输入不发布新帧。始终保留系统默认设置。
 4. 正式入口接入前，分别记录包测试、模拟器和真机覆盖范围。上线前用相同样书、设备和倍率建立系统基线，
    明确性能预算后再判断是否扩大启用范围。变更默认后端需另行评审。

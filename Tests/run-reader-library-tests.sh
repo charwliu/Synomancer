@@ -82,10 +82,10 @@ extension Bundle {
 }
 SWIFT
 build_reader_module "$module_dir" MVG PDFRenderer "${module_flags[@]}"
-build_reader_module "$module_dir" EBook EBookMVGRenderer "${module_flags[@]}"
-ebook_flags+=("$module_dir/libPDFRenderer.a" "$module_dir/libEBookMVGRenderer.a")
-build_reader_module "$module_dir" SwiftMarkdown SwiftMarkdown "${module_flags[@]}"
 build_reader_module "$module_dir" MVG MVGPresentation "${module_flags[@]}" "$module_dir/MVGPresentationResources.swift"
+build_reader_module "$module_dir" EBook EBookRenderer "${module_flags[@]}"
+ebook_flags+=("$module_dir/libPDFRenderer.a" "$module_dir/libEBookRenderer.a")
+build_reader_module "$module_dir" SwiftMarkdown SwiftMarkdown "${module_flags[@]}"
 build_reader_module "$module_dir" MVG PDFViewer "${module_flags[@]}"
 ebook_flags+=("$module_dir/libPDFViewer.a" "$module_dir/libMVGPresentation.a")
 build_reader_module "$module_dir" PDF PDF "${module_flags[@]}" Tests/PDFKitAdapters/{PDFKitLayout,PDFPageBuffer}.swift

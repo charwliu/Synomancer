@@ -1,6 +1,6 @@
-@_spi(Reader) import EBookRenderer
+@_spi(Reader) import EBookRendering
 @testable @_spi(Reader) import EBookSystemRenderer
-@_spi(Reader) import EBookMVGRenderer
+@_spi(Reader) import EBookRenderer
 @testable @_spi(Reader) import EBookLayout
 import Metal
 import QuartzCore
@@ -917,7 +917,7 @@ extension LayoutTests {
     private func checkScrollStrips(_ placements: [EBookTextViewportSnapshot.Placement],
                                    viewport: CGRect, alongX: Bool, label: String) async throws {
         let engine = try EBookMetalPageRenderer.makeDefault()
-        let window = EBookMetalWindow(renderer: engine)
+        let window = EBookMetalSurface(renderer: engine)
         let system = SystemPageRenderer()
         // First reverse uses the nearer of the two previous viewports. The repeat must reuse all pixels.
         let moves: [(delta: CGFloat, exposed: Int?)] = [(0, nil), (17, 34), (-9, 18), (-9, 0), (0.25, nil)]
@@ -1336,7 +1336,7 @@ extension LayoutTests {
             try player.capture { try XCTUnwrap(EBookTextPageSnapshot(input)) }
         }
         let metal = try EBookMetalPageRenderer.makeDefault()
-        let window = EBookMetalWindow(renderer: metal)
+        let window = EBookMetalSurface(renderer: metal)
         defer { window.releaseResources() }
         let large = try player.capture { try XCTUnwrap(EBookTextPageSnapshot(input, pixelsPerPoint: 2)) }
         func verifyStorage(_ frame: EBookMetalFrame) throws {
@@ -1488,7 +1488,7 @@ extension LayoutTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let metal = try EBookMetalPageRenderer.makeDefault()
-        let window = EBookMetalWindow(renderer: metal)
+        let window = EBookMetalSurface(renderer: metal)
         defer { window.releaseResources() }
         let system = SystemPageRenderer()
         for (format, data) in try largeAnimations() {
@@ -1676,7 +1676,7 @@ extension LayoutTests {
     @MainActor
     func testAnimatedInlinePlayback() async throws {
         let metal = try EBookMetalPageRenderer.makeDefault()
-        let window = EBookMetalWindow(renderer: metal)
+        let window = EBookMetalSurface(renderer: metal)
         defer { window.releaseResources() }
         let system = SystemPageRenderer()
         for (format, encoded) in timedImages {
@@ -2274,7 +2274,7 @@ extension LayoutTests {
         XCTAssertLessThanOrEqual(top.maxY, bottom.minY)
         XCTAssertEqual(snapshot.locatePoint(.init(x: top.minX + 1, y: top.minY + 1))?.leaf.spineIndex, 0)
         XCTAssertEqual(snapshot.locatePoint(.init(x: bottom.minX + 1, y: bottom.minY + 1))?.leaf.spineIndex, 1)
-        let frame = try await EBookMetalWindow().displayFrame(.spread(snapshot))
+        let frame = try await EBookMetalSurface().displayFrame(.spread(snapshot))
         XCTAssertEqual(frame.width, 1624)
         XCTAssertEqual(frame.height, 1814)
     }
@@ -2826,10 +2826,10 @@ extension LayoutTests {
         let scroll = try pages(scrolling: true)
         let system = SystemPageRenderer()
         let engine = try EBookMetalPageRenderer.makeDefault()
-        let window = EBookMetalWindow(renderer: engine)
+        let window = EBookMetalSurface(renderer: engine)
         var adjacent: (index: Int, trace: MVGFrameTrace)?
         var previous = -1
-        func check(_ frame: EBookMetalWindow.Frame, _ kind: String, _ index: Int, reference: () throws -> CGImage) async throws {
+        func check(_ frame: EBookMetalSurface.Frame, _ kind: String, _ index: Int, reference: () throws -> CGImage) async throws {
             let t = CACurrentMediaTime()
             let image = try reference()
             let cpu = (CACurrentMediaTime() - t) * 1000
@@ -2907,7 +2907,7 @@ extension LayoutTests {
     @MainActor
     func testBookPageCache() async throws {
         let engine = try EBookMetalPageRenderer.makeDefault()
-        let window = EBookMetalWindow(renderer: engine)
+        let window = EBookMetalSurface(renderer: engine)
         let system = SystemPageRenderer()
         let book = try LayoutBook(["<p>" + String(repeating: "Wind and water. ", count: 240) + "</p>"])
         func layout(paper: Bool) throws -> EBookLayout {
@@ -2964,8 +2964,8 @@ extension LayoutTests {
         let pages = try (0...4).map { index in
             try XCTUnwrap(EBookTextPageSnapshot(.init(layout: layout, index: index), pixelsPerPoint: 2))
         }
-        let window = EBookMetalWindow(renderer: engine)
-        func warm(_ window: EBookMetalWindow, _ index: Int) async {
+        let window = EBookMetalSurface(renderer: engine)
+        func warm(_ window: EBookMetalSurface, _ index: Int) async {
             let count = window.prefetches
             window.prefetch(.page(pages[index]))
             let deadline = ContinuousClock.now + .seconds(5)
@@ -2994,7 +2994,7 @@ extension LayoutTests {
         XCTAssertEqual(window.cachedBytes, 0)
 
         // The extra neighbor must still fit the original byte budget.
-        let tight = EBookMetalWindow(renderer: engine, pageBudget: full - 1)
+        let tight = EBookMetalSurface(renderer: engine, pageBudget: full - 1)
         _ = try await tight.displayFrame(.page(pages[1]))
         await warm(tight, 2)
         _ = try await tight.displayFrame(.page(pages[2]))
@@ -3025,7 +3025,7 @@ extension LayoutTests {
         let system = SystemPageRenderer()
         let engine = try EBookMetalPageRenderer.makeDefault()
         // Keep the original per-submission benchmark independent of the page cache.
-        let window = EBookMetalWindow(renderer: engine, pageBudget: 0)
+        let window = EBookMetalSurface(renderer: engine, pageBudget: 0)
         let size = CGSize(width: 340, height: 290)
         func pages(_ name: String, scrolling: Bool) throws -> [EBookTextPageSnapshot] {
             let book = try LayoutBook(["<p>" + String(repeating: name + " harbor, sea and sky. ", count: 100) + "</p>"])
@@ -3048,7 +3048,7 @@ extension LayoutTests {
             return (image, (CACurrentMediaTime() - start) * 1000)
         }
         var reused = Set<String>()
-        func metal(_ frame: EBookMetalWindow.Frame, _ kind: String, _ systemMS: Double) async throws -> (CGImage, Double) {
+        func metal(_ frame: EBookMetalSurface.Frame, _ kind: String, _ systemMS: Double) async throws -> (CGImage, Double) {
             guard profile else { return try await timed { try await window.display(frame) } }
             let trace = MVGFrameTrace()
             let result = try await MVGFrameTrace.$current.withValue(trace) {
@@ -3990,7 +3990,7 @@ extension LayoutTests {
                                                  tableOffset: offset)
                     return try XCTUnwrap(EBookTextPageSnapshot(continuous: native))
                 }
-                let scrolling = EBookMetalWindow()
+                let scrolling = EBookMetalSurface()
                 let reference = try EBookMetalPageRenderer.makeDefault()
                 func staticPage(_ index: Int, _ offset: CGFloat) throws -> EBookTextPageSnapshot {
                     try XCTUnwrap(EBookTextPageSnapshot(continuous: .init(layout: layout, index: index,
@@ -5139,7 +5139,7 @@ final class LayoutTests: XCTestCase {
         guard let path = ProcessInfo.processInfo.environment["EBOOK_WHERE_MONEY_IS_FIXTURE"] else {
             throw XCTSkip("Set EBOOK_WHERE_MONEY_IS_FIXTURE to the unpacked EPUB directory")
         }
-        let window = EBookMetalWindow()
+        let window = EBookMetalSurface()
         for name in ["ch01", "ch03", "intro", "index"] {
             let book = FileLayoutBook(source: .directory(URL(fileURLWithPath: path)),
                                       paths: ["e9781982185169/xhtml/\(name).xhtml"])
@@ -5658,7 +5658,7 @@ extension LayoutTests {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let budget = try MVGBudget(cpuBytes: 8 << 20, gpuBytes: 1024, inFlight: 1)
         let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device, budget: budget))
-        let window = EBookMetalWindow(renderer: metal)
+        let window = EBookMetalSurface(renderer: metal)
         do {
             _ = try await window.display(.page(snapshot))
             XCTFail("Expected Metal budget exhaustion")
@@ -6071,11 +6071,11 @@ extension LayoutTests {
 // Exercise the window owner without requiring the OS to exhaust physical memory.
 @MainActor
 private final class QAWarningReceiver: NSObject {
-    let window: EBookMetalWindow
+    let window: EBookMetalSurface
     var barrier: Task<Void, Never>?
     var published: CGImage?
     init(_ renderer: EBookMetalPageRenderer) {
-        window = EBookMetalWindow(renderer: renderer)
+        window = EBookMetalSurface(renderer: renderer)
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(warning), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
     }

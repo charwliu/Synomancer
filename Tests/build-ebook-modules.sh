@@ -68,7 +68,7 @@ SWIFT
         build_reader_module "$out" MVG "$module" "$@"
         ebook_flags+=("$out/lib$module.a")
     done
-    for module in BookCompression PublicationCore EBookStyles EPUBCore KindleCore KindleKF8 KindleMOBI EBookLayout EBook EBookRenderer EBookSystemRenderer; do
+    for module in BookCompression PublicationCore EBookStyles EPUBCore KindleCore KindleKF8 KindleMOBI EBookLayout EBook EBookRendering EBookSystemRenderer; do
         build_reader_module "$out" EBook "$module" "$@"
         ebook_flags+=("$out/lib$module.a")
     done

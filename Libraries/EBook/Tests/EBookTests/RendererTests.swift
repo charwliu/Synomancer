@@ -1,5 +1,5 @@
 import GraphicsCore
-@_spi(Reader) import EBookRenderer
+@_spi(Reader) import EBookRendering
 @_spi(Reader) import EBookSystemRenderer
 import EBook
 import XCTest

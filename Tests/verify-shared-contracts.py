@@ -31,7 +31,7 @@ MODULES = {
     "PDFFrameRendering": ("PDF", "PDF GraphicsCore"),
     "PDFKitInteraction": ("PDF", "PDFKit PDF"),
     "EBook": ("EBook", "GraphicsCore SVG SwiftMath"),
-    "EBookRenderer": ("EBook", "EBook"),
+    "EBookRendering": ("EBook", "EBook"),
     "SwiftText": ("SwiftText", "Foundation CryptoKit"),
     "SwiftTextProjection": ("SwiftText", "SwiftText GraphicsCore"),
     "SwiftTextPDF": ("SwiftText", "SwiftText SwiftTextProjection PDF GraphicsCore"),
@@ -40,10 +40,10 @@ MODULES = {
     "PDFMetalRenderer": ("PDF", "PDFFrameRendering Metal QuartzCore"),
     "MVG": ("MVG", "Foundation GraphicsCoreHB Metal GraphicsCore"),
     "SVGRenderer": ("MVG", "MVG SVG SVGHBText GraphicsCore"),
-    "EBookSystemRenderer": ("EBook", "CoreGraphics EBookRenderer EBook GraphicsCore MathSystemRenderer"),
+    "EBookSystemRenderer": ("EBook", "CoreGraphics EBookRendering EBook GraphicsCore MathSystemRenderer"),
     "MathMVGRenderer": ("SwiftMath", "SwiftMath MVG"),
     "MarkdownMVGRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer GraphicsCore MVG MathMVGRenderer"),
-    "EBookMVGRenderer": ("EBook", "EBookRenderer EBook GraphicsCore MVG SVGRenderer MathMVGRenderer"),
+    "EBookRenderer": ("EBook", "EBookRendering EBook GraphicsCore MVG SVGRenderer MathMVGRenderer"),
 }
 # These SwiftPM modules are checked from their real SDK symbol graphs. Their
 # public APIs include Clang-backed types which are not stubbed in the models.
@@ -61,7 +61,7 @@ INTERNAL = {
     "PDF": {"GraphicsCoreCG"},
     "EBook": {"CSS", "GraphicsCoreHB", "GraphicsCoreCG"},
     "EBookSystemRenderer": {"MVGCG", "GraphicsCoreCG", "GraphicsCoreHB"},
-    "EBookMVGRenderer": {"SVG"},
+    "EBookRenderer": {"SVG", "MVGPresentation"},
 }
 TARGETS = [
     ("macosx", "arm64-apple-macosx14.0"),

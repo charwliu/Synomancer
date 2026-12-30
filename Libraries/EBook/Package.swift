@@ -15,13 +15,13 @@ let package = Package(
     name: "EBook",
     platforms: [.macOS(.v14), .iOS(.v17)],
     products: [
-        .library(name: "EBookRendering", type: .dynamic, targets: ["EBookSystemRenderer", "EBookMVGRenderer"]),
+        .library(name: "EBookRenderers", type: .dynamic, targets: ["EBookSystemRenderer", "EBookRenderer"]),
         .library(name: "EBookLayout", targets: ["EBookLayout"]),
         .library(name: "EBookLayoutDynamic", type: .dynamic, targets: ["EBookLayout"]),
         .library(name: "EBook", targets: ["EBook"]),
         .library(name: "EBookSystemRenderer", targets: ["EBookSystemRenderer"]),
+        .library(name: "EBookRendering", targets: ["EBookRendering"]),
         .library(name: "EBookRenderer", targets: ["EBookRenderer"]),
-        .library(name: "EBookMVGRenderer", targets: ["EBookMVGRenderer"]),
         .library(name: "BookCompression", targets: ["BookCompression"])
     ],
     dependencies: [.package(path: "../SwiftMath"), .package(path: "../CSS"),
@@ -39,25 +39,26 @@ let package = Package(
                           path: "Tests/HBLayoutProbe"),
         .executableTarget(name: "HBRenderProbe", dependencies: [
             "GraphicsCore", "EBookLayout", "EPUBCore", "EBookStyles", "PublicationCore", "EBook",
-            "EBookSystemRenderer", "EBookMVGRenderer"
+            "EBookSystemRenderer", "EBookRenderer"
         ], path: "Tests/HBRenderProbe", swiftSettings: [.define("HB_RENDER_PROBE")]),
         .target(name: "EBook", dependencies: bookDependencies + ["GraphicsCore", "EBookLayout"]),
-        .target(name: "EBookRenderer", dependencies: ["EBook"]),
+        .target(name: "EBookRendering", dependencies: ["EBook"]),
         .target(name: "EBookSystemRenderer", dependencies: [
-            "EBook", "EBookRenderer", "EBookLayout", "EBookStyles", "PublicationCore", "GraphicsCore",
+            "EBook", "EBookRendering", "EBookLayout", "EBookStyles", "PublicationCore", "GraphicsCore",
             .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
             .product(name: "GraphicsCoreHBCG", package: "GraphicsCore"),
             .product(name: "GraphicsCoreHB", package: "GraphicsCore"),
             .product(name: "MVGCG", package: "MVG")
         ]),
-        .target(name: "EBookMVGRenderer", dependencies: [
-            "EBook", "EBookLayout", "EBookRenderer", "GraphicsCore",
+        .target(name: "EBookRenderer", dependencies: [
+            "EBook", "EBookLayout", "EBookRendering", "GraphicsCore",
+            .product(name: "MVGPresentation", package: "MVG"),
             .product(name: "MVG", package: "MVG"), .product(name: "SVGRenderer", package: "MVG")
         ]),
         .testTarget(name: "EBookTests",
                     dependencies: ["GraphicsCore", "EBook", "BookCompression", "EBookStyles", "EBookLayout",
                                    .product(name: "PDFCore", package: "PDF"),
-                                   "EBookSystemRenderer", "EBookRenderer", "EBookMVGRenderer", .product(name: "MVG", package: "MVG"),
+                                   "EBookSystemRenderer", "EBookRendering", "EBookRenderer", .product(name: "MVG", package: "MVG"),
                                    "SVG", .product(name: "MVGCG", package: "MVG")],
                     resources: [.copy("Fixtures")])
     ]

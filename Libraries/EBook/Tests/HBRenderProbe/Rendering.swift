@@ -3,7 +3,7 @@ import Foundation
 import EBookLayout
 @_spi(Reader) import EBook
 @_spi(Reader) import EBookSystemRenderer
-@_spi(Reader) import EBookMVGRenderer
+@_spi(Reader) import EBookRenderer
 
 private enum ProbeError: Error {
     case invalidPDF(String)

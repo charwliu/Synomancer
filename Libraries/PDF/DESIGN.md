@@ -2,6 +2,8 @@
 
 **首版接口**　[九包接口契约](../GraphicsContracts.md) · Swift 6 · macOS 14 / iOS 17
 
+**屏幕呈现**　[EPUB 与 PDF 共享 Metal 呈现](../MVG/Presentation.md) 记录统一的三缓冲直接合成、页面请求、缓存预算、失效规则和双端 Release 实书验证。
+
 当前设计目标是与系统 PDFKit 的 Swift 公开接口保持源码兼容。宿主已采用 PDFViewer、PDFRenderer 和 PDFCore。旧版模块拆分、绘制路径和阶段编号供查阅历史设计，当前优先级以接口核查为准。
 
 [Swift 公开接口兼容](#swift-公开接口兼容) · [从文档修订到显示帧](#从文档修订到显示帧) · [独立 PDF 引擎与 MVG 绘制](#独立-pdf-引擎与-mvg-绘制) · [分阶段验收](#分阶段验收) · [冻结接口](#冻结接口) · [迁移验收](#迁移验收) · [实施进展](#实施进展)

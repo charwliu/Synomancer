@@ -1,4 +1,5 @@
 import MetalKit
+import MVG
 
 /// A transparent surface with ordered, full-texture replacements. Destinations
 /// are in top-left device pixels and may extend beyond the drawable.
@@ -129,6 +130,29 @@ import MetalKit
               rect.size.width > 0, rect.size.height > 0,
               rect.minX.isFinite, rect.minY.isFinite, rect.maxX.isFinite, rect.maxY.isFinite else {
             throw MVGSurfaceError.unavailable
+        }
+    }
+}
+
+/// Both readers submit the ordered replacement stack. A source clipped to
+/// the viewport still maps the entire texture at its original pixel phase.
+@_spi(Reader) extension MVGPresentationFrame: MVGTextureFrame {
+    public var size: CGSize { viewport.bounds.rect.size }
+
+    public func forEachTexture(_ visit: (any MTLTexture, CGRect) throws -> Void) throws {
+        for (placement, item) in zip(viewport.placements, content) {
+            guard case .tile(let tile) = item, placement.operation == .replace else {
+                throw MVGError.invalidGeometry
+            }
+            let source = placement.source.rect
+            let projection = placement.projectedDestination
+            let sx = projection.width / source.width
+            let sy = projection.height / source.height
+            let region = tile.region.rect
+            let full = CGRect(x: projection.minX + (region.minX - source.minX) * sx,
+                              y: projection.minY + (region.minY - source.minY) * sy,
+                              width: region.width * sx, height: region.height * sy)
+            try visit(tile.texture, full)
         }
     }
 }

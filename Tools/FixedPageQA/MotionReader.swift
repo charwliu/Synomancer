@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 import Darwin
 import Metal
-@_spi(Reader) import EBookMVGRenderer
+@_spi(Reader) import EBookRenderer
 
 /// CAMetalLayer is absent from CALayer.render(in:). Sample the center column
 /// of each final drawable and publish the result only on presentation.

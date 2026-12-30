@@ -81,7 +81,7 @@ extension LayoutTests {
         defer {
             UIApplication.shared.isIdleTimerDisabled = previous
         }
-        let metal = EBookMetalWindow(renderer: try EBookMetalPageRenderer.makeDefault())
+        let metal = EBookMetalSurface(renderer: try EBookMetalPageRenderer.makeDefault())
         defer { metal.releaseResources() }
         let samples = try largeAnimations().filter { $0.0 == requested }
         XCTAssertEqual(samples.count, 1)
@@ -214,7 +214,7 @@ extension LayoutTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let window = EBookMetalWindow(renderer: try EBookMetalPageRenderer.makeDefault())
+        let window = EBookMetalSurface(renderer: try EBookMetalPageRenderer.makeDefault())
         defer { window.releaseResources() }
         for (format, data) in try largeAnimations() {
             let input = try animationPage(format, data: data, directory: directory)

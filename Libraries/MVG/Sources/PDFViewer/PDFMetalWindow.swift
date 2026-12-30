@@ -1,5 +1,6 @@
 @_spi(Reader) import MVGPresentation
 import MetalKit
+import MVG
 @_spi(PDFRendering) import PDFCore
 @_spi(PDFReplay) import PDFRenderer
 
@@ -39,6 +40,7 @@ struct ScreenFrame: Sendable {
     let pages: [ScreenPage]
     let windows: [Int: Window]
     var isPreview = false
+    var presentation: MVGPresentationFrame?
 
     var isZoomPreview: Bool {
         isPreview && pages.contains { page in
@@ -209,7 +211,7 @@ struct ScreenFrame: Sendable {
                        trimOverscan: Bool = true, extendTrimmed: Bool = true,
                        scrolling: Bool = false, probe: PageProbe? = nil) async throws -> Self {
         var windows = [Int: Window]()
-        var bytes = 0
+        var budget = MVGTextureBudget()
         #if os(macOS)
         let compact = false
         #else
@@ -250,9 +252,9 @@ struct ScreenFrame: Sendable {
             // Retry missing pages alone after draining both tickets.
             for page in pages {
                 guard let result = windows[page.number] else { continue }
-                let cost = result.tiles.reduce(0) { $0 + $1.texture.allocatedSize }
-                if cost <= limit - bytes { bytes += cost }
-                else { windows.removeValue(forKey: page.number) }
+                if !budget.admit(result.tiles.lazy.map { $0.texture }, limit: limit) {
+                    windows.removeValue(forKey: page.number)
+                }
             }
         }
         for page in pages where windows[page.number] == nil {
@@ -272,12 +274,12 @@ struct ScreenFrame: Sendable {
                 let pixels = CGSize(width: max(1, (page.frame.width * scale).rounded()),
                                     height: max(1, (page.frame.height * scale).rounded()))
                 let region = scrolling && pages.count <= 2 && edge == nil
-                    ? scrollRegion(page, previous: previous, remaining: limit - bytes) : page.visible
+                    ? scrollRegion(page, previous: previous, remaining: limit - budget.bytes) : page.visible
                 let visible = region.applying(CGAffineTransform(
                     scaleX: pixels.width / page.frame.width, y: pixels.height / page.frame.height))
                     .integral.intersection(CGRect(origin: .zero, size: pixels))
                 let area = edge == nil ? PDFMetalDocument.viewportCoverage(pixels: pixels, visible: visible) : visible
-                guard area.width * area.height * 4 <= CGFloat(limit - bytes) else { continue }
+                guard area.width * area.height * 4 <= CGFloat(limit - budget.bytes) else { continue }
                 do {
                     let start = probe == nil ? 0 : CACurrentMediaTime()
                     let result = try await renderer.screenViewport(page: page.number, box: page.box,
@@ -287,9 +289,7 @@ struct ScreenFrame: Sendable {
                         probe?(page.number, .prepared, start, CACurrentMediaTime())
                     }
                     probe?(page.number, .completed, start, CACurrentMediaTime())
-                    let cost = result.tiles.reduce(0) { $0 + $1.texture.allocatedSize }
-                    guard cost <= limit - bytes else { continue }
-                    bytes += cost
+                    guard budget.admit(result.tiles.lazy.map { $0.texture }, limit: limit) else { continue }
                     windows[page.number] = result
                     break
                 } catch {
@@ -304,7 +304,7 @@ struct ScreenFrame: Sendable {
 typealias ScreenCompositor = MVGMetalCompositor
 
 extension ScreenFrame: MVGTextureFrame {
-    func forEachTexture(_ visit: (any MTLTexture, CGRect) throws -> Void) throws {
+    private func forEachTile(_ visit: (ScreenPage, RenderedTile, CGRect) throws -> Void) rethrows {
         for page in pages {
             guard let window = windows[page.number] else { continue }
             let sx = page.frame.width / window.pageSize.width
@@ -316,16 +316,112 @@ extension ScreenFrame: MVGTextureFrame {
                 let top = page.frame.minY + CGFloat(r.y) * sy
                 let right = page.frame.minX + CGFloat(r.x + r.width) * sx
                 let bottom = page.frame.minY + CGFloat(r.y + r.height) * sy
-                try visit(tile.texture, CGRect(x: left, y: top, width: right - left, height: bottom - top))
+                try visit(page, tile, CGRect(x: left, y: top, width: right - left, height: bottom - top))
             }
         }
+    }
+
+    func forEachTexture(_ visit: (any MTLTexture, CGRect) throws -> Void) throws {
+        try forEachTile { _, tile, projection in try visit(tile.texture, projection) }
+    }
+
+    func presenting(_ request: MVGViewport) throws -> MVGPresentationFrame {
+        let ids = Dictionary(request.placements.map { ($0.page.leaf, $0.page) },
+                             uniquingKeysWith: { first, _ in first })
+        var placements = [MVGPlacement]()
+        var tiles = [RenderedTile]()
+        try forEachTile { page, tile, projection in
+            guard let id = ids[UInt64(page.number)] else { throw MVGError.invalidGeometry }
+            // The exact projection preserves samples at fractional zoom seams.
+            let left = ceil(projection.minX - 0.5)
+            let top = ceil(projection.minY - 0.5)
+            let bounds = CGRect(x: left, y: top, width: ceil(projection.maxX - 0.5) - left,
+                                height: ceil(projection.maxY - 0.5) - top)
+            let clip = bounds.intersection(request.bounds.rect)
+            guard !clip.isEmpty else { return }
+            let region = tile.region
+            placements.append(try MVGPlacement(page: id, raster: region, source: region,
+                                               destination: PixelRegion(clip), operation: .replace,
+                                               projection: projection))
+            tiles.append(tile)
+        }
+        let viewport = try request.replacingPlacements(placements)
+        let quality: MVGFrameQuality = isPreview || windows.count != pages.count ? .preview : .final
+        return try MVGTilePageSource(tiles: tiles).prepare(viewport, quality: quality)
     }
 }
 
 /// Owns PDF replay and speculative page work for a single screen window.
 @MainActor
 final class PDFMetalWindow {
+    private var pressure: MVGCachePressure?
     var cached: ScreenFrame?
+
+    init() {
+        pressure = MVGCachePressure { [weak self] in self?.trimCache() }
+    }
+
+    func trimCache() {
+        dropNeighbor()
+        cached = nil
+    }
+    private var documentID = UUID()
+    private var viewports = MVGViewportState()
+    private var revision: UInt64 = 0
+    private var leaves: [Int: (id: MVGPageID, page: ScreenPage)] = [:]
+
+    func request(_ pages: [ScreenPage], size: CGSize) throws -> MVGViewport {
+        var current = [Int: (id: MVGPageID, page: ScreenPage)]()
+        let placements = try pages.map { page in
+            let id: MVGPageID
+            if let old = leaves[page.number], old.page.box == page.box, old.page.rotation == page.rotation,
+               old.page.mode == page.mode, old.page.revision == page.revision {
+                id = old.id
+            } else {
+                if let old = leaves[page.number] {
+                    viewports.invalidate(page: old.id, region: try PixelRegion(old.page.visible))
+                }
+                revision &+= 1
+                id = MVGPageID(document: documentID, layout: 0, leaf: UInt64(page.number), revision: revision)
+            }
+            current[page.number] = (id, page)
+            return try MVGPlacement(page: id, raster: PixelRegion(CGRect(origin: .zero, size: page.frame.size)),
+                                    source: PixelRegion(page.visible),
+                                    destination: PixelRegion(page.visible.offsetBy(dx: page.frame.minX, dy: page.frame.minY)),
+                                    operation: .replace)
+        }
+        let viewport = try viewports.request(size: size, placements: placements)
+        leaves = current
+        return viewport
+    }
+
+    func accepts(_ frame: MVGPresentationFrame) -> Bool { viewports.accepts(frame) }
+
+    func submitted(_ frame: MVGPresentationFrame) { viewports.submitted(frame) }
+
+    struct RasterSource: MVGPageSource {
+        struct Result: MVGPreparedFrame {
+            let frame: ScreenFrame
+            let presentation: MVGPresentationFrame
+        }
+
+        let document: PDFMetalDocument
+        let pages: [ScreenPage]
+        let previous: ScreenFrame?
+        let serial: Bool
+        let trimOverscan: Bool
+        let extendTrimmed: Bool
+        let scrolling: Bool
+        let probe: ScreenFrame.PageProbe?
+
+        func prepare(_ viewport: MVGViewport, quality: MVGFrameQuality) async throws -> Result {
+            let frame = try await ScreenFrame.render(pages, size: viewport.bounds.rect.size, document: document,
+                                                     previous: previous, serial: serial, trimOverscan: trimOverscan,
+                                                     extendTrimmed: extendTrimmed, scrolling: scrolling, probe: probe)
+            return Result(frame: frame, presentation: try frame.presenting(viewport))
+        }
+    }
+
     private var setup: Task<(PDFMetalDocument, ScreenCompositor), Error>?
     private(set) var document: PDFDocumentRef?
     private var neighborWork: Task<Void, Never>?
@@ -340,7 +436,7 @@ final class PDFMetalWindow {
         let refill = continuousColumn && vertical ? preview?.refill(from: requested, to: pages) : nil
         if let number = neighborNumber,
            number != (refill?.number ?? neighbor) || (refill != nil && neighborFrame != nil) {
-            if vertical, let neighborFrame = neighborFrame, let hit = cached?.addingNeighbor(neighborFrame.frame, for: pages) {
+            if vertical, let neighborFrame, let hit = cached?.addingNeighbor(neighborFrame.frame, for: pages) {
                 preview = hit
                 // The old margin may already be exhausted by the time this result is used.
                 probe?(neighborFrame.isRefill ? "refillHit" : "hit", number, CACurrentMediaTime())
@@ -375,7 +471,9 @@ final class PDFMetalWindow {
                       rotation: page.rotation, pixels: page.frame.size, visible: page.visible,
                       previous: previous, mode: page.mode, finishFitted: previous != nil), !Task.isCancelled,
                   let self, self.neighborNumber == number else { return }
-            let cost = window.tiles.reduce(0) { $0 + $1.texture.allocatedSize }
+            var budget = MVGTextureBudget()
+            for tile in window.tiles { budget.include(tile.texture) }
+            let cost = budget.bytes
             probe?(previous == nil ? "bytes" : "refillBytes", number, Double(cost))
             guard cost <= ScreenFrame.neighborAllocationLimit else { return }
             let frame = ScreenFrame(size: size, pages: [page], windows: [number: window])
@@ -387,12 +485,15 @@ final class PDFMetalWindow {
     func reset(for document: PDFDocumentRef? = nil) {
         invalidateRenderer()
         self.document = document
+        documentID = UUID()
+        revision = 0
     }
 
     // A failed renderer cannot supply resources for the next replay.
     func invalidateRenderer() {
-        dropNeighbor()
-        cached = nil
+        viewports.detach()
+        leaves.removeAll()
+        trimCache()
         setup?.cancel()
         setup = nil
     }

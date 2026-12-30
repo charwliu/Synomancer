@@ -1,9 +1,10 @@
 import SwiftUI
 import MetalKit
+import MVG
 @_spi(Reader) import MVGPresentation
-@_spi(Reader) import EBookRenderer
+@_spi(Reader) import EBookRendering
 @_spi(Reader) import EBookLayout
-@_spi(Reader) import EBookMVGRenderer
+@_spi(Reader) import EBookRenderer
 @_spi(Reader) import EBookSystemRenderer
 
 struct EBookMetalPatch: Sendable {
@@ -19,7 +20,7 @@ struct EBookMetalPatch: Sendable {
 /// Hold at most one prepared presentation. The visible page remains immutable
 /// while decoding, drawing and image creation run away from the main actor.
 struct EBookMetalPlayback: Sendable {
-    let animation: EBookMetalWindow.Animation
+    let animation: EBookMetalSurface.Animation
     let player: EBookImagePlayback
     let scale: CGFloat
     var textureOnly = false
@@ -268,12 +269,14 @@ struct EBookTextureSlice: View {
     let failed: @MainActor @Sendable () -> Void
 
     final class Surface: MVGMetalHost {
-        static let queue = MTLCreateSystemDefaultDevice()?.makeCommandQueue()
+        static let gpu = MTLCreateSystemDefaultDevice()
+        static let compositor = gpu.flatMap { try? MVGMetalCompositor(device: $0) }
         weak var base: EBookMetalFrame?
         var rect = CGRect.null
         var last = [UUID]()
         var pending: EBookDrawable?
         var scheduler = MVGFrameScheduler()
+        var viewports = MVGViewportState()
         var deferred = false
         var retryCount = 0
 
@@ -287,6 +290,7 @@ struct EBookTextureSlice: View {
 
         private func remount() {
             scheduler.detach()
+            viewports.detach()
             rect = .null
             retryCount = 0
             deferred = false
@@ -296,13 +300,13 @@ struct EBookTextureSlice: View {
         func displayPage() {
             guard window != nil, !bounds.isEmpty, let pending else { return }
             // Coalesce before resizing the layer or acquiring another drawable.
-            guard scheduler.allows(generation: 0, preview: false, drawableCount: 2) else {
+            guard scheduler.allows(generation: 0, preview: false, drawableCount: 3, stream: true) else {
                 deferred = true
                 return
             }
             deferred = false
             if drawableSize != pending.visible.size { drawableSize = pending.visible.size }
-            // Blits need no MTKView render pass. Its drawableSize setter can
+            // Manual submission uses the layer directly. Its drawableSize setter can
             // defer the backing layer update until draw(), so sync both first.
             if let metal = layer as? CAMetalLayer, metal.drawableSize != pending.visible.size {
                 metal.drawableSize = pending.visible.size
@@ -333,7 +337,7 @@ struct EBookTextureSlice: View {
     }
 
     static func makeSurface() -> Surface {
-        Surface(device: Surface.queue?.device, delivery: .blit)
+        Surface(device: Surface.gpu, delivery: .manual)
     }
 
     func update(_ view: Surface) {
@@ -353,35 +357,51 @@ struct EBookTextureSlice: View {
             view.last.elementsEqual(patches.lazy.map(\.publication))
     }
 
+    private func prepared(on view: Surface, patches: [EBookMetalPatch]) throws -> MVGPresentationFrame {
+        guard let body = frame.presentationTile else { throw MVGError.invalidGeometry }
+        let page = MVGPageID(document: frame.presentationID, layout: 0, leaf: 0, revision: 0)
+        var placements = [MVGPlacement]()
+        var tiles = [RenderedTile]()
+        placements.reserveCapacity(patches.count + 1)
+        tiles.reserveCapacity(patches.count + 1)
+
+        func place(_ tile: RenderedTile, at origin: CGPoint, page: MVGPageID) throws {
+            let raster = tile.region
+            let bounds = CGRect(origin: origin, size: raster.rect.size)
+            let hit = bounds.intersection(visible)
+            guard !hit.isEmpty else { return }
+            let source = hit.offsetBy(dx: CGFloat(raster.x) - origin.x, dy: CGFloat(raster.y) - origin.y)
+            let destination = hit.offsetBy(dx: -visible.minX, dy: -visible.minY)
+            placements.append(try MVGPlacement(page: page, raster: raster, source: PixelRegion(source),
+                                               destination: PixelRegion(destination), operation: .replace))
+            tiles.append(tile)
+        }
+
+        try place(body, at: .zero, page: page)
+        guard placements.first?.destination.rect == CGRect(origin: .zero, size: visible.size) else {
+            throw MVGError.invalidGeometry
+        }
+        for patch in patches {
+            guard let tile = patch.frame.presentationTile else { throw MVGError.invalidGeometry }
+            let patchPage = MVGPageID(document: patch.publication, layout: 0, leaf: 0, revision: 0)
+            let origin = CGPoint(x: (patch.origin.x * scale).rounded(), y: (patch.origin.y * scale).rounded())
+            try place(tile, at: origin, page: patchPage)
+        }
+        let viewport = try view.viewports.request(size: visible.size, placements: placements)
+        return try MVGTilePageSource(tiles: tiles).prepare(viewport, quality: .final)
+    }
+
     private func present(on view: Surface) {
-        guard !view.scheduler.busy else { return }
         let changes = visiblePatches
         guard !matches(view, patches: changes) else { return }
-        guard let base = frame.texture, let queue = Surface.queue, base.device === queue.device,
-              let command = queue.makeCommandBuffer(),
+        guard let frame = try? prepared(on: view, patches: changes), view.viewports.accepts(frame),
+              let compositor = Surface.compositor,
               let drawable = (view.layer as? CAMetalLayer)?.nextDrawable(),
-              drawable.texture.width == Int(visible.width), drawable.texture.height == Int(visible.height),
-              let blit = command.makeBlitCommandEncoder() else {
+              let command = try? compositor.encode(frame, into: drawable.texture) else {
             Task { @MainActor in failed() }
             return
         }
-        func copy(_ texture: any MTLTexture, at origin: CGPoint) {
-            let rect = CGRect(x: origin.x, y: origin.y, width: CGFloat(texture.width), height: CGFloat(texture.height))
-            let area = rect.intersection(visible)
-            guard !area.isEmpty else { return }
-            blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0,
-                      sourceOrigin: MTLOrigin(x: Int(area.minX - origin.x), y: Int(area.minY - origin.y), z: 0),
-                      sourceSize: MTLSize(width: Int(area.width), height: Int(area.height), depth: 1),
-                      to: drawable.texture, destinationSlice: 0, destinationLevel: 0,
-                      destinationOrigin: MTLOrigin(x: Int(area.minX - visible.minX), y: Int(area.minY - visible.minY), z: 0))
-        }
-        copy(base, at: .zero)
-        for patch in changes {
-            if let texture = patch.frame.texture {
-                copy(texture, at: CGPoint(x: (patch.origin.x * scale).rounded(), y: (patch.origin.y * scale).rounded()))
-            }
-        }
-        blit.endEncoding()
+        view.viewports.submitted(frame)
         let id = view.scheduler.begin(previewGeneration: nil)
         #if targetEnvironment(simulator)
         // Simulator drawables need not report presentation. Drain the slot on
@@ -401,7 +421,7 @@ struct EBookTextureSlice: View {
             view?.complete(id, time: time)
         }
         #endif
-        view.base = frame
+        view.base = self.frame
         view.rect = visible
         view.last = changes.map(\.publication)
     }

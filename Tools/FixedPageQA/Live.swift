@@ -1,8 +1,8 @@
 import Metal
 import QuartzCore
-@_spi(Reader) import EBookRenderer
+@_spi(Reader) import EBookRendering
 @_spi(Reader) import EBookSystemRenderer
-@_spi(Reader) import EBookMVGRenderer
+@_spi(Reader) import EBookRenderer
 @_spi(EBook) import MVG
 
 /// The preview consumer receives only the newest image. No display clock

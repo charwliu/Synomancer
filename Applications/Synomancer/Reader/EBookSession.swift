@@ -2,7 +2,7 @@ import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Size2D
 import struct GraphicsCore.Point2D
 @_spi(Reader) import EBookLayout
-@_spi(Reader) import EBookMVGRenderer
+@_spi(Reader) import EBookRenderer
 import EBookStyles
 import Metal
 import Observation
@@ -418,7 +418,7 @@ final class EBookSession: ReaderReflowSession {
 
     @ObservationIgnored private var openingRenderer: Task<EBookMetalPageRenderer?, Never>?
 
-    func prepareFirstFrame(in window: EBookMetalWindow) async throws {
+    func prepareFirstFrame(in window: EBookMetalSurface) async throws {
         guard let work = openingRenderer else { return }
         let id = sessionID
         let prepared = await work.value

@@ -5,10 +5,10 @@ cd "$(dirname "$0")/.."
 # A separate build tree prevents the test suite from supplying modules.
 scratch=.build/hb-render
 configuration=${1:-debug}
-swift build -c "$configuration" --scratch-path "$scratch" --product EBookRendering
+swift build -c "$configuration" --scratch-path "$scratch" --product EBookRenderers
 swift build -c "$configuration" --scratch-path "$scratch" --product HBRenderProbe
 bin=$(swift build -c "$configuration" --scratch-path "$scratch" --show-bin-path)
-for binary in "$bin/libEBookRendering.dylib" "$bin/HBRenderProbe"; do
+for binary in "$bin/libEBookRenderers.dylib" "$bin/HBRenderProbe"; do
     dependencies=$(otool -L "$binary")
     symbols=$(nm -u "$binary")
     if grep -E 'CoreText|GraphicsCoreCT|_k?CT[A-Z]' <<< "$dependencies$symbols"; then

@@ -21,7 +21,7 @@ withoutFontBridge() {
         !($0 in allowed) && $0 !~ api'
 }
 for module in CImageCodec BookCompression PublicationCore EPUBCore KindleCore KindleMOBI KindleKF8 EBookStyles \
-              EBookRenderer EBookMVGRenderer GraphicsCore GraphicsCoreHB SwiftMathCore CSS SVG SVGHBText EBook EBookLayout MVG SVGRenderer; do
+              EBookRendering EBookRenderer GraphicsCore GraphicsCoreHB SwiftMathCore CSS SVG SVGHBText EBook EBookLayout MVG SVGRenderer; do
     symbols=$(nm -u "$bin/$module.o")
     if [[ $module == GraphicsCoreHB ]]; then
         symbols=$(grep -Ev "$fontAPI" <<< "$symbols" || true)
@@ -50,7 +50,7 @@ for binary in "$bin/libEBookLayoutDynamic.dylib" "$bin/HBLayoutProbe"; do
     fi
 done
 # Drawing allows Quartz, but even the system and SVG paths must decode independently.
-for binary in "$bin/EBookSystemRenderer.o" "$bin/libEBookRendering.dylib" "$bin/HBRenderProbe"; do
+for binary in "$bin/EBookSystemRenderer.o" "$bin/libEBookRenderers.dylib" "$bin/HBRenderProbe"; do
     links=$(otool -L "$binary")
     symbols=$(nm -u "$binary")
     if [[ $binary != *.o ]]; then

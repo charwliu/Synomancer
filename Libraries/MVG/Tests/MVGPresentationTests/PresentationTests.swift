@@ -32,4 +32,38 @@ final class PresentationTests: XCTestCase {
         XCTAssertThrowsError(try viewport(51))
         XCTAssertThrowsError(try MVGPresentationFrame(viewport: pair, quality: .final, content: []))
     }
+
+    func testViewportRejectsLatePreviewsAndDetachedFrames() throws {
+        var state = MVGViewportState()
+        let size = CGSize(width: 4, height: 4)
+        let first = try state.request(size: size, placements: [])
+        let preview = try MVGPresentationFrame(viewport: first, quality: .preview, content: [])
+        let final = try MVGPresentationFrame(viewport: first, quality: .final, content: [])
+        XCTAssertTrue(state.accepts(preview))
+        state.submitted(final)
+        XCTAssertFalse(state.accepts(preview))
+        XCTAssertTrue(state.accepts(final))
+        state.detach()
+        XCTAssertFalse(state.accepts(final))
+        let new = try state.request(size: size, placements: [])
+        XCTAssertNotEqual(first.surface, new.surface)
+        XCTAssertFalse(state.accepts(final))
+    }
+
+    func testDamageInvalidatesOnlyOverlappingPageRevision() throws {
+        let document = UUID()
+        let page = MVGPageID(document: document, layout: 2, leaf: 7, revision: 4)
+        let other = MVGPageID(document: document, layout: 2, leaf: 7, revision: 5)
+        let pixels = try PixelRegion(x: 0, y: 0, width: 4, height: 4)
+        let placement = try MVGPlacement(page: page, raster: pixels, source: pixels,
+                                         destination: pixels, operation: .replace)
+        let outside = try PixelRegion(x: 4, y: 0, width: 1, height: 4)
+        var state = MVGViewportState()
+        _ = try state.request(size: pixels.rect.size, placements: [placement])
+        XCTAssertFalse(state.invalidate(page: other, region: pixels))
+        XCTAssertFalse(state.invalidate(page: page, region: outside))
+        XCTAssertTrue(state.invalidate(page: page, region: pixels))
+        XCTAssertFalse(state.invalidate(page: page, region: pixels))
+    }
+
 }

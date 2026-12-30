@@ -29,7 +29,7 @@ import Dispatch
 /let width = viewport.pixelWidth, height = viewport.pixelHeight/i\
             print("PHASE worker", Double(DispatchTime.now().uptimeNanoseconds) / 1e9)\
             defer { print("PHASE done", Double(DispatchTime.now().uptimeNanoseconds) / 1e9) }
-' "$work/Libraries/EBook/Sources/EBookMVGRenderer/FixedPageMetalRenderer.swift"
+' "$work/Libraries/EBook/Sources/EBookRenderer/FixedPageMetalRenderer.swift"
 sed -i '' '/func updateTextMark(.*style: ReaderTextMark.Style?) {/a\
         print("PHASE action", CACurrentMediaTime())\
         defer { print("PHASE model", CACurrentMediaTime()) }
