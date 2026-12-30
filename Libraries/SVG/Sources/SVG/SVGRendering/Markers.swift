@@ -124,6 +124,8 @@ extension SceneBuilder {
         let w = try svgLength(a["markerWidth"], basis: user.width, viewport: user, fallback: 3)
         let h = try svgLength(a["markerHeight"], basis: user.height, viewport: user, fallback: 3)
         guard w > 0, h > 0, scale > 0 else { return }
+        let box = try svgViewBox(a["viewBox"])
+        if box?.size.isEmptyViewBox == true { return }
         let angle: Double
         switch a["orient"] ?? "0" {
         case "auto": angle = v.angle
@@ -135,7 +137,6 @@ extension SceneBuilder {
             angle = n * unit.1
         }
         let size = Size2D(width: w, height: h)
-        let box = try svgViewBox(a["viewBox"])
         let basis = box?.size ?? size
         let map = try box.map { try svgMapping($0, size, a["preserveAspectRatio"]) } ?? .identity
         // With no viewBox, reference percentages use the referencing viewport,

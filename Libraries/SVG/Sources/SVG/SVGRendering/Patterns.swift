@@ -322,6 +322,7 @@ extension SceneBuilder {
         do { box = try svgViewBox(a["viewBox"]) }
         catch SVGError.invalidGeometry { return nil }
         if let box {
+            guard !box.size.isEmptyViewBox else { return nil }
             // Fit in the tile's user-space dimensions before converting back
             // to tile units. A non-square object box must not distort "meet".
             let size = Size2D(width: tile.size.width * base.a, height: tile.size.height * base.d)

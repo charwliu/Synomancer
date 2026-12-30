@@ -162,7 +162,10 @@ public struct SVGDocument: Sendable {
         self.styles = styles
         self.links = links
         let a = reader.nodes[0].attributes
-        let box = try svgViewBox(a["viewBox"])?.size
+        // Empty viewBoxes supply no intrinsic aspect ratio. Keep the outer
+        // viewport dimensions and let scene traversal suppress the content.
+        let extent = try svgViewBox(a["viewBox"])?.size
+        let box = extent?.isEmptyViewBox == true ? nil : extent
         viewBoxSize = box
         let base = box ?? Self.defaultViewport
         func absolute(_ value: String?, _ basis: Double) throws -> Double? {

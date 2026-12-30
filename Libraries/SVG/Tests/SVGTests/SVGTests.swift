@@ -660,11 +660,29 @@ final class SVGTests: XCTestCase {
         XCTAssertTrue(paths(try host.scene(resources: resources)).isEmpty)
     }
 
+    func testEmptyViewBoxPreservesViewportWithoutIntrinsicRatio() throws {
+        for box in ["3 -5 0 10", "0 0 10 0", "0 0 0 0"] {
+            let body = "<rect width='20' height='20'/>"
+            let doc = try document("<svg viewBox='\(box)'>\(body)</svg>")
+            XCTAssertNil(doc.intrinsicSize)
+            XCTAssertEqual(try doc.scene().bounds.size, .init(width: 300, height: 150))
+            let scene = try doc.scene(viewport: .init(width: 40, height: 60))
+            XCTAssertEqual(scene.bounds.size, .init(width: 40, height: 60))
+            XCTAssertTrue(scene.commands.isEmpty)
+            XCTAssertNil(scene.hitTest(.init(x: 10, y: 10)))
+            let sized = try document("<svg width='72' height='36' viewBox='\(box)'>\(body)</svg>")
+            XCTAssertEqual(sized.intrinsicSize, .init(width: 72, height: 36))
+            XCTAssertTrue(try sized.scene().commands.isEmpty)
+        }
+    }
+
     func testBudgetsAndInvalidGeometry() throws {
         XCTAssertThrowsError(try document("<svg><g/></svg>", depth: 1))
         XCTAssertThrowsError(try document("<svg><g/></svg>", visits: 1))
         XCTAssertThrowsError(try SVGDocument(data: Data("<svg/>".utf8), source: "", limits: SVGLimits(inputBytes: 5)))
-        XCTAssertThrowsError(try document("<svg viewBox='0 0 0 1'/>"))
+        for box in ["0 0 -1 1", "0 0 1 -1", "0 0 1"] {
+            XCTAssertThrowsError(try document("<svg viewBox='\(box)'/>"))
+        }
         XCTAssertThrowsError(try document("<svg><defs><g id='a'/></defs><use href='#a'/><use href='#a'/></svg>", visits: 5).scene())
         for d in ["L0 0", "M0 0 A1 1 0 2 1 4 5", "M0,0L1e999,1", "M,1,2", "M1 2Z3"] {
             XCTAssertThrowsError(try SVGDocument.pathData(d), d)

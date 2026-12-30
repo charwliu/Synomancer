@@ -4709,3 +4709,9 @@ text-intro-03-b 按三列方向和顺序验收。逐字形将局部横轴经过�
 按 [SVG WG #1059](https://github.com/w3c/svgwg/pull/1059)，嵌套 `<svg>` 的 width、height 从 XML 属性分别取值。缺省轴取父视口对应的用户空间尺寸。百分比和字体相对单位仍在应用子 viewBox 前求值，零尺寸停止绘制。原先从级联样式读取会让 CSS 覆盖 XML 尺寸，还会把 min-content、max-content、fit-content、stretch 和 calc-size() 送入长度解析，导致场景构建失败。
 
 [use 实例](https://svgwg.org/svg2-draft/struct.html#UseElement) 的宿主非 auto 尺寸仍逐轴优先。另一轴回到目标的 XML 属性或父视口。根视口、symbol、x/y、viewBox 映射和 overflow 逻辑保持原有处理。绘制和命中共用同一视口。
+
+### 第 424 阶段 · 零尺寸 viewBox
+
+WPT 的五项失败分布在两个阶段。三个根 svg 在读取固有尺寸时抛错，另两个在构建 marker 和 symbol 实例时抛错。现在保留合法的四元组，宽或高为零时仅停止绘制所属内容。缺少 viewBox 仍使用原坐标系，负尺寸和不完整列表仍按非法几何处理。
+
+空 viewBox 不参与宽高比推导。根元素仍保留显式宽高、宿主视口或默认 300×150 尺寸。场景遍历在建立映射前跳过空的 svg 和 symbol，marker 仅跳过标记，pattern 保持原有的空图案处理。映射函数也在除法前检查零尺寸。独立测试覆盖三种零尺寸、固有尺寸、命令列表和命中，非法几何测试分别覆盖负宽、负高和缺少参数。

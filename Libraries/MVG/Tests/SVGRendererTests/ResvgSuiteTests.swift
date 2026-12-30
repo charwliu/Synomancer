@@ -4865,3 +4865,53 @@ extension ResvgSuiteTests {
         }
     }
 }
+
+extension ResvgSuiteTests {
+    func testZeroViewBoxPixels() async throws {
+        let renderer = try MVGRenderer()
+        let ink = "<rect width='32' height='24' fill='red'/>"
+        let header = "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='24'"
+        let sibling = "<rect id='green' x='3' y='14' width='12' height='6' fill='lime' fill-opacity='.8'/>"
+        let line = "<path d='M4 6H28' fill='none' stroke='blue' stroke-opacity='.6' stroke-width='2' marker-start='url(#m)'/>"
+        // A disabled marker must leave the butt-capped host stroke intact.
+        var expected = [UInt8](repeating: 0, count: 32 * 24 * 4)
+        for y in 5..<7 {
+            for x in 4..<28 {
+                let offset = (32 * y + x) * 4
+                expected[offset + 2] = 153
+                expected[offset + 3] = 153
+            }
+        }
+        for y in 14..<20 {
+            for x in 3..<15 {
+                let offset = (32 * y + x) * 4
+                expected[offset + 1] = 204
+                expected[offset + 3] = 204
+            }
+        }
+        for box in ["0 0 0 24", "0 0 32 0", "0 0 0 0"] {
+            let attr = "viewBox='\(box)'"
+            let body = """
+            <defs>
+              <marker id="m" \(attr) markerWidth="12" markerHeight="12">\(ink)</marker>
+              <symbol id="s" \(attr)>\(ink)</symbol>
+              <pattern id="p" \(attr) width="1" height="1">\(ink)</pattern>
+            </defs>
+            \(line)\(sibling)
+            <svg \(attr) overflow="visible">\(ink)</svg>
+            <use href="#s" width="32" height="24"/>
+            <rect width="32" height="24" fill="url(#p)"/>
+            """
+            for root in [true, false] {
+                let xml = root ? "\(header) \(attr)>\(ink)</svg>" : "\(header)>\(body)</svg>"
+                let scene = try SVGDocument(data: Data(xml.utf8), source: "empty.svg", limits: SVGLimits()).scene()
+                XCTAssertEqual(scene.bounds.size, .init(width: 32, height: 24))
+                XCTAssertEqual(scene.hitTest(.init(x: 7, y: 16))?.instance.node, root ? nil : "green")
+                var stage = "record"
+                let pixels = try await metalPixels(scene, width: 32, height: 24, renderer: renderer, stage: &stage)
+                let control = root ? [UInt8](repeating: 0, count: expected.count) : expected
+                XCTAssertTrue(pixels.elementsEqual(control), xml)
+            }
+        }
+    }
+}

@@ -173,19 +173,24 @@ extension Affine2D {
     func map(_ p: Point2D) -> Point2D { Point2D(a * p.x + c * p.y + tx, b * p.x + d * p.y + ty) }
 }
 
+extension Size2D {
+    /// A zero extent disables this viewport without invalidating the document.
+    var isEmptyViewBox: Bool { width == 0 || height == 0 }
+}
+
 /**
  * @brief 解析 SVG `viewBox` 属性（`min-x min-y width height`）为矩形区域。
  *
  * @param raw `viewBox` 原始属性字符串；为 `nil` 时返回 `nil`。
- * @return 解析并校验宽高严格大于 0 的 `Rect2D`；输入为 `nil` 时返回 `nil`。
- * @throws SVGError.invalidGeometry 当参数数量不等于 4、数值非法或宽/高非正时抛出。
+ * @return 宽高非负的 `Rect2D`，零尺寸停绘；输入为 `nil` 时返回 `nil`。
+ * @throws SVGError.invalidGeometry 当参数数量不等于 4、数值非法或宽/高为负时抛出。
  */
 func svgViewBox(_ raw: String?) throws -> Rect2D? {
     try raw.map { raw -> Rect2D in
         let v = try svgNumbers(raw)
         guard v.count == 4 else { throw SVGError.invalidGeometry }
         let rect = Rect2D(origin: Point2D(v[0], v[1]), size: Size2D(width: v[2], height: v[3]))
-        guard v[2] > 0, v[3] > 0 else { throw SVGError.invalidGeometry }
+        guard v[2] >= 0, v[3] >= 0 else { throw SVGError.invalidGeometry }
         return rect
     }
 }
@@ -200,6 +205,7 @@ func svgViewBox(_ raw: String?) throws -> Rect2D? {
  * @throws SVGError.invalidGeometry 当对齐关键字或 `meet`/`slice` 模式语法非法时抛出。
  */
 func svgMapping(_ box: Rect2D, _ size: Size2D, _ raw: String?) throws -> Affine2D {
+    guard !box.size.isEmptyViewBox else { throw SVGError.invalidGeometry }
     let parts = (raw ?? "xMidYMid meet").split(whereSeparator: { $0.isWhitespace })
     guard let align = parts.first, parts.count <= 2,
           parts.count == 1 || parts[1] == "slice" || parts[1] == "meet" else { throw SVGError.invalidGeometry }
