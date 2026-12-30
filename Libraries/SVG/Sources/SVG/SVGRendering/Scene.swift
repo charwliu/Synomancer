@@ -217,6 +217,7 @@ final class SceneBuilder {
         var labels: [SVGAccessibleNode] = []
         /// @brief 指示当前是否处于 `<clipPath>` 几何收集模式。
         var clipping = false
+        var maskContent = false
         var patternGrid = false
         /// @brief 标记展开时生效的宿主绘制上下文；非标记展开时为 `nil`。
         var context: MarkerContext?
@@ -522,6 +523,7 @@ final class SceneBuilder {
         let area = try target ?? Geometry64.inverse(placement).enclosing(saved.target)
         output = try Output(target: area, toScene: Geometry64.compose(saved.toScene, placement))
         output.clipping = clipViewport != nil
+        output.maskContent = document.nodes[id].name == "mask"
         output.patternGrid = document.nodes[id].name == "pattern"
         output.context = context
         let depth = stack.count
@@ -972,7 +974,8 @@ final class SceneBuilder {
         // Hidden leaf geometry still sizes its ancestors. It does not set up
         // filters or other effects that could paint without source pixels.
         let hiddenLeaf = !visible && (Self.shapeElements.contains(node.name) || node.name == "image")
-        let group = try geometry == nil && !hiddenLeaf ? reserveGroup(style, maskDefinition: maskDefinition) : nil
+        let group = try geometry == nil && !hiddenLeaf
+            ? reserveGroup(style, maskDefinition: maskDefinition, shape: Self.shapeElements.contains(node.name)) : nil
         // Link only active clip, mask and filter references in this output. Definitions have
         // independent coordinates and may be visited while a reference is active.
         let clipAncestor = try stack.last.flatMap { frame -> ClipAncestor? in

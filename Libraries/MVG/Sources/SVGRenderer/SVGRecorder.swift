@@ -1,7 +1,7 @@
 import Foundation
 @_spi(Rendering) import GraphicsCore
 @_spi(MVG) import SVG
-import MVG
+@_spi(SVG) import MVG
 private typealias RasterBlend = MVG.Blend
 
 public enum SVGRecorder {
@@ -200,8 +200,9 @@ private final class Builder {
             case .beginGroup(let group):
                 let clip = try group.clip.map(definition)
                 let outputIsCropped = group.filterOptions.outputIsCropped
+                let blend: RasterBlend = group.linearSourceOver ? .linearSourceOver : group.blend.rasterMode
                 if group.filters.isEmpty, outputIsCropped, clip == nil, group.mask == nil,
-                   group.opacity == 1, group.blend == .normal {
+                   group.opacity == 1, blend == .normal {
                     try record(commands, index: &index, into: r, depth: depth + 1, parent: parent, grouped: true, skips: skips)
                     continue
                 }
@@ -211,7 +212,7 @@ private final class Builder {
                 }
                 if group.filters.isEmpty, !outputIsCropped, group.mask == nil, clip == nil || simple != nil {
                     try r.beginLayer(.init(bounds: group.region, opacity: group.opacity),
-                                     blend: group.blend.rasterMode)
+                                     blend: blend)
                     if let (shape, paint) = simple { try r.clip(shape, rule: paint.rule) }
                     try record(commands, index: &index, into: r, depth: depth + 1, parent: parent, grouped: true, skips: skips)
                     try r.endLayer()
@@ -225,9 +226,9 @@ private final class Builder {
                         try record(stream, into: child, depth: depth + 1, parent: world)
                         return try finishEffectInput(child)
                     }
-                    let wrapsBlend = group.blend != .normal && !outputIsCropped
+                    let wrapsBlend = blend != .normal && !outputIsCropped
                     if wrapsBlend {
-                        try r.beginLayer(.init(bounds: bounds, opacity: 1), blend: group.blend.rasterMode)
+                        try r.beginLayer(.init(bounds: bounds, opacity: 1), blend: blend)
                     }
                     let filters = try group.filters.enumerated().map {
                         try filter($0.element, index: $0.offset, options: group.filterOptions)
@@ -242,7 +243,7 @@ private final class Builder {
                                     inputs: inputs,
                                     inputClips: inputClips,
                                     outputIsCropped: outputIsCropped,
-                                    blend: outputIsCropped ? group.blend.rasterMode : .normal,
+                                    blend: outputIsCropped ? blend : .normal,
                                     mode: group.maskMode == .alpha ? .alpha : (group.linearLuminance ? .linearLuminosity : .luminosity),
                                     opacity: Float(group.opacity))
                     if wrapsBlend { try r.endLayer() }

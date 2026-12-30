@@ -405,6 +405,7 @@ public struct SVGGroup: Sendable {
     public let maskMode: SVGMaskMode
     @_spi(MVG) public internal(set) var filterOptions = SVGFilterOptions()
     @_spi(MVG) public internal(set) var linearLuminance = false
+    @_spi(MVG) public internal(set) var linearSourceOver = false
     @_spi(MVG) public internal(set) var blend: SVGGroupBlend = .normal
     /// @brief 依次应用于图层组输出的滤镜原语列表。
     public let filters: [SVGFilter]

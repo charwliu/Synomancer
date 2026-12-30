@@ -137,10 +137,10 @@
   },
   "painting-render-02-b.svg": {
     "category": "linear",
-    "review": "线性合成由并行工作处理，隔离基线中间及右下亮块偏暗。",
-    "verdict": "pending",
+    "review": "七个色块内部 49704 点按独立 RGBA 计算逐字节一致。显式及继承 linearRGB 的白色半透明覆盖黑底得到 188，默认、sRGB 与 auto 得到 128，均比固定图对应色阶高 1。原 PNG 阈值通过，两个局部重放窗口一致。",
+    "verdict": "match",
     "reviewedRGBA": [
-      "87ae92be6927079a6fff1fff996d1cf9dfefead01c746d7e67d445e936647727"
+      "45d8d59697bc457aae2b5e81a10881328536968d1adbf75c2292c5c112b68051"
     ]
   },
   "painting-stroke-06-t.svg": {

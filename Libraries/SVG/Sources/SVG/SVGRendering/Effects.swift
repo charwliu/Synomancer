@@ -263,12 +263,20 @@ extension SceneBuilder {
      * @return 占位的 `.beginGroup` 命令索引；若无需开启合成组则返回 `nil`。
      * @throws 当 `opacity` 解析失败时抛出错误。
      */
-    func reserveGroup(_ style: CSSComputedStyle, maskDefinition: Bool = false) throws -> Int? {
-        guard let (opacity, blend) = try groupParameters(style, maskDefinition: maskDefinition) else { return nil }
+    func reserveGroup(_ style: CSSComputedStyle, maskDefinition: Bool = false, shape: Bool = false) throws -> Int? {
+        let parameters = try groupParameters(style, maskDefinition: maskDefinition)
+        // The inherited space belongs to the painted shape. Do not isolate the
+        // containing group, which would hide the backdrop from its children.
+        // Mask definitions have a separate luminance conversion pass.
+        let linear = shape && !output.clipping && !output.maskContent
+            && style["color-interpolation"]?.tokens.lowercased() == "linearrgb"
+            && (parameters?.blend ?? .normal) == .normal
+        guard parameters != nil || linear else { return nil }
+        let (opacity, blend) = parameters ?? (1, .normal)
         let index = output.commands.count
         // The final object box is known only after all children have contributed.
         output.commands.append(.beginGroup(.init(opacity: opacity, clip: nil, mask: nil, maskMode: .alpha,
-                                                 blend: blend, filters: [], region: viewport)))
+                                                 linearSourceOver: linear, blend: blend, filters: [], region: viewport)))
         return index
     }
 
@@ -487,7 +495,15 @@ extension SceneBuilder {
         if stages.isEmpty, placeholder.opacity == 1, placeholder.blend == .normal,
            style["isolation"]?.tokens.lowercased() != "isolate",
            case .success(nil) = clipReference, case .success(nil) = maskGeometry {
-            output.commands.remove(at: index)
+            if placeholder.linearSourceOver {
+                // An inline Metal blend needs no offscreen surface allocation.
+                let area = try Geometry64.inverse(world).enclosing(output.target)
+                output.commands[index] = .beginGroup(.init(opacity: 1, clip: nil, mask: nil, maskMode: .alpha,
+                    linearSourceOver: true, filters: [], region: area))
+                output.commands.append(.endGroup)
+            } else {
+                output.commands.remove(at: index)
+            }
             return
         }
         let group = try emptyMask ? nil : filterGroup(index, style: style, space: space, world: world,
@@ -559,7 +575,7 @@ extension SceneBuilder {
         }
         // Keep the declared period and offset in user space for mixed axes.
         // A raster offset would round before repetition and sample again on placement.
-        if world.b != 0 || world.c != 0, placeholder.opacity == 1, placeholder.blend == .normal,
+        if world.b != 0 || world.c != 0, placeholder.opacity == 1, placeholder.blend == .normal, !placeholder.linearSourceOver,
            clip == nil, mask == nil, output.commands.count == index + 2,
            let flood = group.filterOptions.tiledFlood,
            case .path(_, let paint, _) = output.commands[index + 1],
@@ -571,7 +587,7 @@ extension SceneBuilder {
         // An affine placement would sample the intermediate a second time.
         // Keep a single translated fill or an already bounded raster in its
         // original representation until the final device transform is known.
-        if world.b != 0 || world.c != 0, placeholder.opacity == 1, placeholder.blend == .normal,
+        if world.b != 0 || world.c != 0, placeholder.opacity == 1, placeholder.blend == .normal, !placeholder.linearSourceOver,
            clip == nil, mask == nil, output.commands.count == index + 2,
            group.filters.count == 1, case .offset(let delta) = group.filters[0],
            group.filterOptions.references.isEmpty, group.filterOptions.inputDefinitions.isEmpty,
@@ -612,7 +628,7 @@ extension SceneBuilder {
         }
         output.commands[index] = .beginGroup(.init(opacity: placeholder.opacity, clip: clip, mask: mask,
                                                    maskMode: mode, filterOptions: options,
-                                                   linearLuminance: linear,
+                                                   linearLuminance: linear, linearSourceOver: placeholder.linearSourceOver,
                                                    blend: placeholder.blend,
                                                    filters: group.filters, region: group.region))
         output.commands.append(.endGroup)

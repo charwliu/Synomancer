@@ -9,6 +9,25 @@
 #include "fine.h"
 #include "render_bindings.h"
 
+// Blend.linearSourceOver, encoded with COMPOSE_SRC_OVER by Encoding.swift.
+constant uint LINEAR_SOURCE_OVER = (129u << 8u) | 3u;
+
+inline float3 svg_decode_rgb(float3 c) {
+    return select(pow((c + 0.055f) / 1.055f, float3(2.4f)), c / 12.92f, c <= 0.04045f);
+}
+
+inline float4 svg_linear_over(float4 bg, float4 fg) {
+    if (fg.a <= 0) return bg;
+    if (bg.a <= 0 || fg.a >= 1) return fg;
+    float remaining = bg.a * (1 - fg.a);
+    float alpha = fg.a + remaining;
+    float3 light = (svg_decode_rgb(unpremultiply(fg)) * fg.a +
+                    svg_decode_rgb(unpremultiply(bg)) * remaining) / alpha;
+    float3 rgb = select(1.055f * pow(light, float3(1.0f / 2.4f)) - 0.055f,
+                        12.92f * light, light <= 0.0031308f);
+    return float4(rgb * alpha, alpha);
+}
+
 // Sample permutations from mmvg/encoding/mask.h. Use exact intersections
 // instead of quantizing edge slopes and offsets into a mask lookup table.
 constant uchar pattern4[4] = {1, 3, 0, 2};
@@ -340,6 +359,8 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                     }
                     float luminance = saturate(wide ? dot(fg.rgb, float3(0.2126f, 0.7152f, 0.0722f)) : svg_lum(unpremultiply(fg)) * fg.a);
                     rgba[i] = bg * luminance;
+                } else if (end_clip.blend == LINEAR_SOURCE_OVER) {
+                    rgba[i] = wide ? bg * (1 - fg.a) + fg : svg_linear_over(bg, fg);
                 } else {
                     rgba[i] = blend_mix_compose(bg, fg, end_clip.blend);
                 }

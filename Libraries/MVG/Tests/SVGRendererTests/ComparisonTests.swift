@@ -12174,6 +12174,71 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testLinearBlendShapeChannels() throws {
+        // Exact byte inputs after premultiplication, including the dark
+        // segment of the sRGB transfer function and unequal layer alphas.
+        let xml = """
+        <svg width="4" height="1">
+          <rect width="4" height="1" fill="#0960c0" fill-opacity=".666666667"/>
+          <g color-interpolation="linearRGB" fill="#f00330" fill-opacity=".333333333">
+            <rect width="1" height="1"/>
+            <rect x="1" width="1" height="1" color-interpolation="sRGB"/>
+            <rect x="2" width="1" height="1" color-interpolation="inherit"/>
+          </g>
+        </svg>
+        """
+        func decode(_ byte: Double) -> Double {
+            let v = byte / 255
+            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        let source = [240.0, 3, 48], backdrop = [9.0, 96, 192]
+        let a = 1.0 / 3, b = (1 - a) * 2 / 3
+        let alpha = a + b
+        var linear = [UInt8](), srgb = [UInt8]()
+        for (fg, bg) in zip(source, backdrop) {
+            let v = (decode(fg) * a + decode(bg) * b) / alpha
+            let encoded = v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055
+            linear.append(UInt8((encoded * alpha * 255).rounded()))
+            srgb.append(UInt8((fg * a + bg * b).rounded()))
+        }
+        linear.append(UInt8((alpha * 255).rounded()))
+        srgb.append(UInt8((alpha * 255).rounded()))
+        let expected = linear + srgb + linear + [6, 64, 128, 170]
+        XCTAssertEqual(try bitmapPixels(scene(xml), 4, 1), expected)
+    }
+
+    func testShapeLinearSourceOver() throws {
+        let xml = """
+        <svg width="6" height="1">
+          <rect width="4" height="1" fill="black"/>
+          <rect x="4" width="1" height="1" fill="blue" fill-opacity=".5"/>
+          <g color-interpolation="linearRGB" fill="white" fill-opacity=".5">
+            <rect width="1" height="1" color-interpolation="linearRGB"/>
+            <rect x="1" width="1" height="1" color-interpolation="inherit"/>
+            <rect x="2" width="1" height="1" color-interpolation="sRGB"/>
+            <rect x="3" width="1" height="1" color-interpolation="auto"/>
+            <rect x="4" width="2" height="1" fill="red"/>
+          </g>
+        </svg>
+        """
+        // The ordinary solid brush packs half opacity as 128/255. Compute
+        // source-over from those inputs, including the unrounded output alpha.
+        func encoded(_ light: Double, alpha: Double = 1) -> UInt8 {
+            UInt8(((1.055 * pow(light, 1 / 2.4) - 0.055) * alpha * 255).rounded())
+        }
+        let a = 128.0 / 255
+        let alpha = a + a * (1 - a)
+        let gray = encoded(a)
+        let red = encoded(a / alpha, alpha: alpha)
+        let blue = encoded(a * (1 - a) / alpha, alpha: alpha)
+        let expected: [UInt8] = [gray, gray, gray, 255, gray, gray, gray, 255,
+                                 128, 128, 128, 255, 128, 128, 128, 255,
+                                 red, 0, blue, UInt8((alpha * 255).rounded()), 128, 0, 0, 128]
+        XCTAssertEqual(try bitmapPixels(scene(xml), 6, 1), expected)
+    }
+}
+
+extension ComparisonTests {
     func testSVG11RadialFocus() async throws {
         // At a point focus on the rim, every intermediate circle touches F.
         // Its diameter along FC is 2tR, so projecting FP onto FC gives t.

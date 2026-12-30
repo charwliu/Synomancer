@@ -161,6 +161,7 @@ public enum Blend: UInt32, Sendable {
     case normal, multiply, screen, overlay, darken, lighten, colorDodge, colorBurn, hardLight, softLight
     case difference, exclusion, hue, saturation, color, luminosity
     case clip = 128
+    @_spi(SVG) case linearSourceOver = 129
 }
 
 public struct Scene: Sendable {

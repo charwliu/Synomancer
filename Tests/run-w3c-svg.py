@@ -172,6 +172,7 @@ PIXEL_PROBES = {
     "pservers-grad-21-b": "three ellipse bounds and paired radial gradient samples",
     "struct-group-03-t": "inherited and explicit property rows",
     "painting-render-01-b": "default versus sRGB and linearRGB gradient bands",
+    "painting-render-02-b": "seven gray panels, sRGB and linearRGB source-over, inherited space and cropped replay",
     "text-text-11-t": "four cardinal rotations against explicit matrices",
     "text-intro-01-t": "seven lines replayed with the active fonts",
     "text-intro-04-t": "seven lines and Yiddish marks replayed with the active fonts",

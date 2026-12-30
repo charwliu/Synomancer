@@ -3359,6 +3359,29 @@ extension ResvgSuiteTests {
                     XCTAssertTrue(rgba[i..<(i + 4)].elementsEqual(expected), "radial (\(x),\(y))")
                 }
             }
+        case "painting-render-02-b.svg":
+            guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
+            // The two reference swatches are literal #7f and #bb. The five
+            // composites use white at half opacity over opaque black.
+            let dark = UInt8((0.5 * 255).rounded())
+            let light = UInt8(((1.055 * pow(0.5, 1.0 / 2.4) - 0.055) * 255).rounded())
+            let panels: [(Int, Int, Int, UInt8)] = [
+                (90, 10, 150, 127), (240, 10, 150, 187),
+                (90, 110, 100, dark), (190, 110, 100, light), (290, 110, 100, dark),
+                (90, 210, 150, dark), (240, 210, 150, light)
+            ]
+            for (left, top, width, gray) in panels {
+                let expected: [UInt8] = [gray, gray, gray, 255]
+                // Exclude the black stroke and the centered label.
+                for y in (top + 2)..<(top + 98) where abs(y - top - 50) >= 20 {
+                    for x in (left + 2)..<(left + width - 2) {
+                        let i = (y * 480 + x) * 4
+                        guard rgba[i..<(i + 4)].elementsEqual(expected) else {
+                            return XCTFail("panel (\(x),\(y)) expected \(expected), got \(rgba[i..<(i + 4)])")
+                        }
+                    }
+                }
+            }
         case "painting-render-01-b.svg":
             guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
             checkInterpolationMarkers(rgba)
@@ -4507,6 +4530,7 @@ extension ResvgSuiteTests {
             if name == "masking-path-04-b.svg" {
                 regions += [(23, 13, 422), (23, 77, 422), (15, 181, 423), (15, 223, 423)]
             }
+            if name == "painting-render-02-b.svg" { regions += [(85, 113, 310), (89, 217, 307)] }
             if name == "painting-render-01-b.svg" { regions += [(35, 61, 312), (35, 141, 312)] }
             if name == "pservers-grad-11-b.svg" { regions += [(5, 167, 469), (5, 211, 469)] }
             for (left, top, width) in regions {

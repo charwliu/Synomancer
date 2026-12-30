@@ -85,7 +85,12 @@ class W3CEvidenceTests(unittest.TestCase):
         from collections import Counter
         notes = json.loads(Path(__file__).with_name("w3c-svg11-graphics-criteria.json").read_text())
         self.assertEqual(Counter(note["verdict"] for note in notes.values()),
-                         {"match": 3, "pass": 28, "pending": 8})
+                         {"match": 4, "pass": 28, "pending": 7})
+        name = "painting-render-02-b.svg"
+        baseline = json.loads(Path(__file__).with_name("w3c-svg11-baseline.json").read_text())
+        self.assertIn(name, baseline["match"])
+        self.assertEqual(notes[name]["verdict"], "match")
+        self.assertIn(Path(name).stem, RUNNER["PIXEL_PROBES"])
         for index in (13, 14, 15):
             name = f"struct-image-{index}-f.svg"
             self.assertEqual(notes[name]["verdict"], "pass")
