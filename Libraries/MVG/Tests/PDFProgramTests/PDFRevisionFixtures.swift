@@ -1,17 +1,19 @@
+// Test-only editing and rendering fixtures for PDFProgramTests.
+import PDFViewer
 import PDFRenderer
 import Foundation
 @_spi(PDFRendering) import PDFCore
-import SwiftUI
-import UniformTypeIdentifiers
+import Observation
+import CoreGraphics
 
 /// The host coordinates writes and verifies that the current file still
 /// matches the bytes which were opened (or most recently saved).
-public struct PDFViewerFileAccess: Sendable {
-    public typealias Writer = @Sendable (_ previous: Data, _ edited: Data, _ pages: Int) async throws -> Void
+struct PDFViewerFileAccess: Sendable {
+    typealias Writer = @Sendable (_ previous: Data, _ edited: Data, _ pages: Int) async throws -> Void
 
     /// Library annotations can already be present in the displayed bytes
     /// before the user writes them to disk. Keep the disk baseline separate.
-    public struct Snapshot: Sendable {
+    struct Snapshot: Sendable {
         let data: Data
         let prefix: Int?
         let diskLength: Int
@@ -20,7 +22,7 @@ public struct PDFViewerFileAccess: Sendable {
         let write: Writer?
         let synchronize: (@Sendable (Data) async throws -> Int)?
 
-        public init(data: Data, prefix: Int?, diskLength: Int, warning: String? = nil, readOnly: Bool = false,
+        init(data: Data, prefix: Int?, diskLength: Int, warning: String? = nil, readOnly: Bool = false,
                     synchronize: (@Sendable (Data) async throws -> Int)? = nil, write: Writer?) {
             self.readOnly = readOnly
             self.synchronize = readOnly ? nil : synchronize
@@ -34,17 +36,17 @@ public struct PDFViewerFileAccess: Sendable {
 
     let read: @Sendable () async throws -> Snapshot
 
-    public init(snapshot: @escaping @Sendable () async throws -> Snapshot) {
+    init(snapshot: @escaping @Sendable () async throws -> Snapshot) {
         self.read = snapshot
     }
 
-    public init(read: @escaping @Sendable () async throws -> Data, write: @escaping Writer) {
+    init(read: @escaping @Sendable () async throws -> Data, write: @escaping Writer) {
         self.init(readEdition: { (try await read(), nil) }, write: write)
     }
 
     /// Return the length of the verified immutable edition at the beginning
     /// of the file. A rewritten file without that prefix has no safe anchors.
-    public init(readEdition: @escaping @Sendable () async throws -> (Data, Int?), write: @escaping Writer) {
+    init(readEdition: @escaping @Sendable () async throws -> (Data, Int?), write: @escaping Writer) {
         self.read = {
             let (data, prefix) = try await readEdition()
             return Snapshot(data: data, prefix: prefix, diskLength: data.count, write: write)
@@ -52,23 +54,9 @@ public struct PDFViewerFileAccess: Sendable {
     }
 }
 
-public struct PDFCopy: FileDocument {
-    public static var readableContentTypes: [UTType] { [.pdf] }
+struct PDFCopy: Sendable {
     let data: Data
-    private var filename: String?
-    public init(_ data: Data, filename: String? = nil) {
-        self.data = data
-        self.filename = filename
-    }
-    public init(configuration: ReadConfiguration) throws {
-        guard let bytes = configuration.file.regularFileContents else { throw PDFUnsupported("PDF file") }
-        data = bytes
-    }
-    public func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        let wrapper = FileWrapper(regularFileWithContents: data)
-        if let filename { wrapper.preferredFilename = filename }
-        return wrapper
-    }
+    init(_ data: Data) { self.data = data }
 }
 
 struct ViewerRevision: Sendable {
@@ -209,37 +197,17 @@ struct ViewerRevision: Sendable {
     }
 }
 
-@MainActor @Observable final class ViewerModel {
-    var current: ViewerRevision? {
-        didSet {
-            if oldValue?.id != current?.id { previews.removeAll() }
-        }
-    }
-    struct Preview {
-        let page: Int
-        let body: PDFMetalDocument.DisplayFrame
-        let annotations: PDFMetalDocument.AnnotationLayer
-    }
-    @ObservationIgnored private(set) var previews = [Preview]()
-
-    func remember(_ preview: Preview, revision: UUID) {
-        guard current?.id == revision else { return }
-        previews.removeAll { $0.page == preview.page }
-        previews.insert(preview, at: 0)
-        if previews.count > 2 { previews.removeLast() }
-    }
+@MainActor final class ViewerModel {
+    var current: ViewerRevision?
     private var openedFile: URL?
     private var opening = UUID()
     var error: String?
     var unlock: PDFOpenError?
-    var selection = [PDFTextFragment]()
-    var hits = [PDFTextMatch]()
-    var hitIndex = 0
     var operation = false
     var choosingSaveDestination = false
     var canSaveInPlace: Bool { writer != nil && baseline != nil }
-    @ObservationIgnored private var editTask: Task<Void, Never>?
-    @ObservationIgnored private var preparingSave = false
+    private var editTask: Task<Void, Never>?
+    private var preparingSave = false
 
     // A draft goes through the same editor transaction as Done. Wait for
     // that exact transaction and suppress its implicit write during Save As.
@@ -256,92 +224,6 @@ struct ViewerRevision: Sendable {
         }
         return current
     }
-    struct StylePreview {
-        let id = UUID()
-        let revision: UUID
-        let page, slot: Int
-        let renderer: PDFMetalDocument
-    }
-    private(set) var stylePreview: StylePreview?
-    private(set) var retainedSelection: UUID?
-    @ObservationIgnored private var nextPreview: PDFEdit?
-    @ObservationIgnored private var previewTask: Task<Void, Never>?
-    @ObservationIgnored private var styleTask: Task<Void, Never>?
-
-    func cancelStyle() {
-        styleTask?.cancel()
-        styleTask = nil
-        previewTask?.cancel()
-        previewTask = nil
-        nextPreview = nil
-        stylePreview = nil
-    }
-
-    // An isolated renderer previews only the annotation layer. A burst of
-    // slider events generates one journal entry and one coordinated write.
-    func scheduleStyle(_ command: PDFEdit?, page: Int, slot: Int) {
-        styleTask?.cancel()
-        guard let command, let revision = current, let editor = revision.editor, !operation else {
-            cancelStyle()
-            return
-        }
-        // Throttle instead of debouncing preview frames. Never have more
-        // than one preview in flight and drop superseded intermediate values.
-        nextPreview = command
-        if previewTask == nil {
-            previewTask = Task {
-                defer { if !Task.isCancelled { previewTask = nil } }
-                while let command = nextPreview, !Task.isCancelled {
-                    nextPreview = nil
-                    do {
-                        let renderer = try await Self.previewRenderer(command, editor: editor, revision: revision)
-                        guard !Task.isCancelled, current?.id == revision.id, active?.0 == page, active?.1.id == slot else { return }
-                        stylePreview = StylePreview(revision: revision.id, page: page, slot: slot, renderer: renderer)
-                    } catch {
-                        // The final transaction reports validation errors.
-                        if Task.isCancelled { return }
-                    }
-                    try? await Task.sleep(for: .milliseconds(40))
-                }
-            }
-        }
-        styleTask = Task {
-            do { try await Task.sleep(for: .milliseconds(380)) } catch { return }
-            guard !choosingSaveDestination, current?.id == revision.id, active?.0 == page, active?.1.id == slot else { return }
-            commitStyle(command, page: page, slot: slot)
-        }
-    }
-
-    nonisolated private static func previewRenderer(_ command: PDFEdit, editor: PDFEditingDocument,
-                                                   revision: ViewerRevision) async throws -> PDFMetalDocument {
-        let data = try await editor.previewAnnotation(command, expected: revision.id)
-        try Task.checkCancellation()
-        let renderer = try PDFMetalDocument(viewerData: data, password: nil)
-        await renderer.shareDisplayDriver(with: revision.renderer)
-        return renderer
-    }
-
-    func commitStyle(_ command: PDFEdit, page: Int, slot: Int, retain: Bool = true) {
-        styleTask?.cancel()
-        styleTask = nil
-        previewTask?.cancel()
-        change(damage: .annotations([page: [slot]]), styleTarget: (page, slot, retain)) { editor, id in
-            try await editor.apply([command], expected: id)
-        }
-    }
-    var searching = false
-    private(set) var layerWidth: CGFloat?
-
-    func updateLayerWidth(_ width: CGFloat?, query: String) {
-        guard width != layerWidth else { return }
-        let refresh = searching || !hits.isEmpty
-        cancel()
-        layerWidth = width
-        hits = []
-        selection = []
-        if refresh, !query.isEmpty { search(query) }
-    }
-
     var dirty = false
     private var baseline: Data?
     private var writer: PDFViewerFileAccess.Writer?
@@ -360,46 +242,14 @@ struct ViewerRevision: Sendable {
     }
 
     var displayPage = 1
-    var inlineText = false
-    var movingAnnotation = false
-
-    // A repeated page tap should reveal the same row again. Refreshing
-    // the annotation after an autosave must not trigger another scroll.
-    var annotationTap = 0
-    var selectedAnnotationID: String? {
-        if let draft = inlineEdit.draft {
-            return draft.original.map { "\(draft.page):\($0.id)" }
-        }
-        guard let (page, item) = active, item.field == nil, item.kind != "Link" else { return nil }
-        return "\(page):\(item.id)"
-    }
-
-    var active: (Int, PDFReadingAnnotation)? {
-        didSet { if active == nil { inlineText = false } }
-    }
-    var draft = ""
-    var linkBox: (Int, CGRect)?
-    let inlineEdit = ViewerTextEditing()
-    var textBox: (Int, CGRect)?
     var note: (Int, CGPoint)?
-    var noteColor: PDFInkColor?
-    var searchTask: Task<Void, Never>?
-    var dragTask: Task<Void, Never>?
-
-    func cancel() {
-        searchTask?.cancel()
-        dragTask?.cancel()
-        searching = false
-    }
 
     func open(_ url: URL, initial: Int, access: PDFViewerFileAccess? = nil, password: String? = nil) async {
-        // SwiftUI may restart the task after a tab switch. Retain the
+        // A host may restart the task after a tab switch. Retain the
         // editor, undo history and saved baseline for the same file.
         if openedFile == url, current != nil { return }
         let request = UUID()
         opening = request
-        cancel()
-        cancelStyle()
         current = nil
         undoDamage.removeAll()
         redoDamage.removeAll()
@@ -411,15 +261,7 @@ struct ViewerRevision: Sendable {
         libraryChanges = nil
         canWrite = false
         dirty = false
-        active = nil
-        movingAnnotation = false
         note = nil
-        linkBox = nil
-        textBox = nil
-        inlineEdit.cancel()
-        inlineEdit.bodyMode = false
-        selection = []
-        hits = []
         error = nil
         do {
             let snapshot = try await access?.read()
@@ -449,8 +291,7 @@ struct ViewerRevision: Sendable {
     }
 
     func canClose(revision: UUID, discarding: Bool) -> Bool {
-        current?.id == revision && !operation && active == nil && note == nil && linkBox == nil
-            && inlineEdit.draft == nil && textBox == nil && (discarding || !dirty)
+        current?.id == revision && !operation && note == nil && (discarding || !dirty)
     }
 
     /// A confirmation belongs to the revision visible when it was presented.
@@ -541,12 +382,11 @@ struct ViewerRevision: Sendable {
     func redo() { change(direction: .redo) { editor, _ in await editor.redo() } }
 
     func change(target: Int? = nil, damage: Damage = .document, direction: Direction = .edit,
-                styleTarget: (page: Int, slot: Int, retain: Bool)? = nil, autosave: Bool = false,
+                autosave: Bool = false,
                 _ action: @Sendable @escaping (PDFEditingDocument, UUID) async throws -> Void) {
         guard let old = current, let editor = old.editor, !operation else { return }
-        cancel()
         operation = true
-        let writeAfterEdit = !preparingSave && (styleTarget != nil || autosave)
+        let writeAfterEdit = !preparingSave && autosave
         editTask = Task {
             defer { operation = false; editTask = nil }
             do {
@@ -560,10 +400,7 @@ struct ViewerRevision: Sendable {
                 if case .annotations = change { reusable = old } else { reusable = nil }
                 var updated = try await ViewerRevision.load(editor, origins: old.origins, reusingLayoutOf: reusable)
                 guard current?.id == old.id else { return }
-                guard updated.id != old.id else {
-                    if styleTarget != nil { cancelStyle() }
-                    return
-                }
+                guard updated.id != old.id else { return }
                 await updated.renderer.shareDisplayDriver(with: old.renderer)
                 guard current?.id == old.id else { return }
                 switch direction {
@@ -584,23 +421,6 @@ struct ViewerRevision: Sendable {
                         updated.overlays[page] = .init(previous: previous, current: updated.id, slots: slots)
                     }
                 }
-                retainedSelection = nil
-                if let target = styleTarget, target.retain,
-                   let items = try? await updated.reader.annotations(target.page, displayWidth: layerWidth),
-                   let item = items.first(where: { $0.id == target.slot }) {
-                    guard current?.id == old.id else { return }
-                    if inlineEdit.draft?.page == target.page, inlineEdit.draft?.original?.id == target.slot {
-                        inlineEdit.accept(item)
-                        retainedSelection = updated.id
-                    } else if active?.0 == target.page, active?.1.id == target.slot {
-                        active = (target.page, item)
-                        retainedSelection = updated.id
-                    }
-                }
-                guard current?.id == old.id else { return }
-                cancelStyle()
-                selection = []
-                hits = []
                 current = updated
                 dirty = true
                 canWrite = baseline != nil
@@ -611,7 +431,6 @@ struct ViewerRevision: Sendable {
                     else { error = String(localized: "This PDF cannot be saved in place. Save a copy to keep your changes.") }
                 }
             } catch {
-                cancelStyle()
                 self.error = String(describing: error)
             }
         }
@@ -673,15 +492,6 @@ struct ViewerRevision: Sendable {
         return try Data(contentsOf: url)
     }
 
-    func insertImage(_ url: URL, page: Int, signature: Bool) {
-        guard let revision = current, revision.canEditPages, revision.sizes.indices.contains(page - 1) else { return }
-        let size = revision.sizes[page - 1]
-        change(damage: .annotations([page: []])) { editor, id in
-            let action = try Self.imageAction(url, pageSize: size, signature: signature)
-            try await editor.apply([.init(page: page, action: action)], expected: id)
-        }
-    }
-
     nonisolated static func imageAction(_ url: URL, pageSize: CGSize, signature: Bool) throws -> PDFPageEdit {
         let (box, image) = try importImage(url, pageSize: pageSize)
         return .imageStamp(in: box, image: image, signature: signature, rotation: 0)
@@ -721,53 +531,90 @@ struct ViewerRevision: Sendable {
         change(damage: .annotations(pages), autosave: autosave) { editor, id in try await editor.apply(commands, expected: id) }
     }
 
-    func mark(_ style: PDFMarkupStyle, color: PDFInkColor?) {
-        let fragments = selection.filter { !$0.quads.isEmpty }
-        guard !fragments.isEmpty else { return }
-        edit(
-            fragments.map {
-                PDFEdit(
-                    page: $0.page, action: .markup(style, quads: style == .highlight ? $0.highlightBands : $0.quads,
-                                                   color: color ?? style.defaultColor))
-            })
+}
+
+struct ViewerNumbering: Sendable {
+    let count: Int
+    let labels: [String]
+
+    func title(_ page: Int) -> String {
+        let number = String(page)
+        guard labels.indices.contains(page - 1) else { return number }
+        let label = labels[page - 1]
+        return label.isEmpty || label == number ? number : "\(label) · \(number)"
     }
 
-    func search(_ query: String) {
-        guard let current else { return }
-        cancel()
-        hits = []
-        selection = []
-        searching = true
-        searchTask = Task {
-            do {
-                let matches = try await current.reader.find(query, ignoreSpaces: true, displayWidth: layerWidth)
-                try Task.checkCancellation()
-                hits = matches
-                searching = false
-                if matches.isEmpty { error = String(localized: "No matches") } else { show(0) }
-            } catch is CancellationError {} catch {
-                self.error = String(describing: error)
-                searching = false
+    func matches(_ input: String) -> [Int] {
+        let term = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return Array(1...count) }
+        let physical = Int(term)
+        return (1...count).filter { page in
+            page == physical || (labels.indices.contains(page - 1) && labels[page - 1] == term)
+        }
+    }
+}
+extension ViewerRevision {
+    func preparePrint() async throws -> sending PDFPrintPages {
+        try await PDFPrintPages(printSource(), sizes: sizes)
+    }
+
+    /// The spooler receives drawn pages only. Protected documents are
+    /// rasterized by MVG, never forwarded as unlocked vector documents.
+    func printSource() async throws -> Data {
+        guard reader.allowsPrinting else { throw PDFUnsupported("printing denied") }
+        // A read-only library preview can still carry ordinary vector pages.
+        // Keep restricted forms and action dictionaries out of the print source.
+        if editor != nil || (!reader.isEncrypted && (try? PDFEditingDocument(data: copy.data)) != nil) {
+            return try vectorPrintSource(copy.data)
+        }
+        let dpi: CGFloat = reader.isEncrypted ? protectedPrintDPI(copy.data) : 300
+        let buffer = NSMutableData()
+        guard let consumer = CGDataConsumer(data: buffer),
+              let output = CGContext(consumer: consumer, mediaBox: nil, nil) else {
+            throw PDFUnsupported("print destination")
+        }
+        var closed = false
+        defer { if !closed { output.closePDF() } }
+        for (index, size) in sizes.enumerated() {
+            try Task.checkCancellation()
+            let scale = min(dpi / 72, 4096 / max(size.width, size.height))
+            let bitmap = try await image(index + 1, width: size.width * scale, annotations: .print)
+            var paper = CGRect(origin: .zero, size: size)
+            let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
+            output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
+            output.draw(bitmap, in: paper)
+            output.endPDFPage()
+            guard buffer.length <= 256 << 20 else { throw PDFUnsupported("print job size") }
+        }
+        output.closePDF()
+        closed = true
+        return buffer as Data
+    }
+}
+extension ViewerRevision {
+    func redactedCopy(_ selection: [PDFTextFragment], style: PDFRedactedCopy.Style,
+                      resolution: PDFRedactedCopy.Resolution = .native) async throws -> PDFRedactedCopy {
+        guard canEditPages, reader.allowsCopying else { throw PDFUnsupported("Redaction is unavailable for this document") }
+        var regions = [Int: [CGRect]]()
+        var budget = 10_000
+        for fragment in selection {
+            try Task.checkCancellation()
+            guard fragment.page > 0, fragment.page <= geometries.count,
+                  !fragment.quads.isEmpty, fragment.quads.count <= budget else {
+                throw PDFUnsupported("Invalid or oversized redaction selection")
+            }
+            budget -= fragment.quads.count
+            let inverse = geometries[fragment.page - 1].userToPage.inverted()
+            for quad in fragment.quads {
+                var bounds = CGRect.null
+                for point in quad.points {
+                    let user = point.applying(inverse)
+                    guard user.x.isFinite, user.y.isFinite else { throw PDFUnsupported("Invalid selection") }
+                    bounds = bounds.union(CGRect(origin: user, size: .zero))
+                }
+                regions[fragment.page, default: []].append(bounds)
             }
         }
-    }
-
-    func show(_ index: Int) {
-        guard let current, !hits.isEmpty else { return }
-        hitIndex = (index + hits.count) % hits.count
-        let match = hits[hitIndex]
-        jump = match.start.page
-        select(current.reader, from: match.start, to: match.end)
-    }
-
-    func select(_ reader: PDFReadingDocument, from start: PDFTextPosition, to end: PDFTextPosition) {
-        dragTask?.cancel()
-        dragTask = Task {
-            do {
-                let result = try await reader.selection(from: start, to: end)
-                try Task.checkCancellation()
-                selection = result
-            } catch is CancellationError {} catch { self.error = String(describing: error) }
-        }
+        return try PDFRedactedCopy(source: copy.data, pageCount: reader.count, regions: regions, style: style, resolution: resolution)
     }
 }

@@ -710,6 +710,9 @@ struct ReaderPDFView: View {
     var onPositionRestored: ((ReaderLocation) -> Void)? = nil
     var onResume: ((UUID, ReaderLocation?, Bool) -> Void)? = nil
     var onAddBookmark: ((ReaderLocation, String?, Bool) -> Void)? = nil
+    var readOnly = false
+    var independent = false
+    @Environment(\.dismiss) private var dismissReader
     @Environment(\.readerTabIsActive) private var isTabActive
     @Environment(\.readerBookToolbar) private var bookToolbar
     @Environment(\.readerReadingPositionWriter) private var positionWriter
@@ -758,29 +761,87 @@ struct ReaderPDFView: View {
     @AppStorage("reader.pdf.gridShowsPageSize") private var gridShowsPageSize = false
     @AppStorage("reader.pdf.pinsToolbar") private var pinsToolbar = true
     #endif
-    #if canImport(PDFViewer)
     @State private var independentCopy: IndependentCopy?
+    @State private var preparingCopy = false
+    @State private var confirmDiscardCopy = false
 
-    private struct IndependentCopy: Identifiable {
+    // A direct reading catalog owns the copy's marks, revisions and undo history.
+    // Never register the original URL as this catalog's writable file.
+    private final class IndependentCopy: Identifiable, Sendable {
         let id = UUID()
-        let source: URL
+        let directory: URL
+        let direct: ReaderDirectBook
         let page: Int
+
+        init(data: Data, page: Int) async throws {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            do {
+                let url = root.appending(path: "Copy.pdf")
+                try data.write(to: url, options: .atomic)
+                try Task.checkCancellation()
+                direct = try await ReaderLibrary.openDirect(ReaderImportSource(url), storage: root.appending(path: "Library"))
+                directory = root
+                self.page = page
+            } catch {
+                try? FileManager.default.removeItem(at: root)
+                throw error
+            }
+        }
+
+        deinit {
+            let url = directory
+            Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: url) }
+        }
     }
 
     @ViewBuilder private var independentEditorButton: some View {
-        Button("Edit File Copy in Independent PDF Viewer") {
-            if let url = document?.documentURL {
-                independentCopy = IndependentCopy(source: url, page: pageIndex + 1)
+        if !readOnly && !independent {
+            Button("Edit File Copy in Independent PDF Viewer") {
+                let page = pageIndex
+                preparingCopy = true
+                Task {
+                    defer { preparingCopy = false }
+                    guard let bytes = await pdfCopyData() else { return }
+                    do {
+                        let copy = try await IndependentCopy(data: bytes, page: page)
+                        if !Task.isCancelled, isTabActive { independentCopy = copy }
+                    } catch { operationError = error.localizedDescription }
+                }
             }
+            .disabled(locked || document == nil || editorBusy || pendingEdit != nil || protection != nil)
+            #if os(macOS)
+            .disabled(formModified || pendingPDFDraft)
+            #endif
         }
-        .disabled(locked || document?.documentURL == nil || revisionIsBusy || writingMarks || pendingEdit != nil
-            || !canStartPDFExport || protection != nil)
-        #if os(macOS)
-        .disabled(savingFile || formModified)
-        #endif
     }
 
-    #endif
+    private struct CopyWindow: View {
+        let copy: IndependentCopy
+        @State private var writer = ReaderReadingPositionWriter()
+
+        var body: some View {
+            ReaderBookView(bookID: copy.direct.book.id, positionWriter: writer,
+                           initialLocation: ReaderLocation(pageIndex: copy.page,
+                               pdfPageID: ReaderPDFAnchor.originalID(at: copy.page)),
+                           canWritePosition: { false }, direct: copy.direct, independentPDF: true)
+                .readerDocumentScope(direct: copy.direct)
+                .environment(\.readerPDFPane, nil)
+                .environment(\.readerPDFComparisonMenu, nil)
+                .environment(\.readerTabBar, nil)
+                .environment(\.readerBookToolbar, nil)
+                .environment(\.readerControls, nil)
+                .environment(\.readerReadingPositionWriter, writer)
+                .environment(\.readerTabIsActive, true)
+                .environment(\.readerPDFTabID, nil)
+                #if os(macOS)
+                .environment(\.readerPDFUsesSharedToolbar, false)
+                .environment(\.readerPDFSplitOptions, nil)
+                .frame(minWidth: 720, idealWidth: 980, minHeight: 540, idealHeight: 820)
+                #endif
+        }
+    }
+
     #if os(macOS)
     @AppStorage("reader.pdf.theme") private var readerTheme = "system"
     @State private var pdfSidebarInsets = PDFSidebarInsets()
@@ -1065,6 +1126,10 @@ struct ReaderPDFView: View {
     @State private var regionStart: CGPoint?
     @State private var regionEnd: CGPoint?
 
+    private var availableTools: [ToolMode] {
+        readOnly ? [.read, .export] : ToolMode.allCases
+    }
+
     private enum ToolMode: String, CaseIterable, Identifiable {
         case read, annotate, edit, fillAndSign, export
         #if os(macOS)
@@ -1202,7 +1267,7 @@ struct ReaderPDFView: View {
     }
 
     private var canManagePages: Bool {
-        pendingEdit == nil && !locked && protection == nil
+        !readOnly && pendingEdit == nil && !locked && protection == nil
             && document?.allowsDocumentAssembly == true
     }
 
@@ -1219,7 +1284,7 @@ struct ReaderPDFView: View {
     }
 
     private var canAnnotate: Bool {
-        !locked && protection == nil && document?.allowsCommenting == true
+        !readOnly && !locked && protection == nil && document?.allowsCommenting == true
     }
 
     private var canPrint: Bool {
@@ -1243,7 +1308,7 @@ struct ReaderPDFView: View {
     }
 
     private var canWritePDF: Bool {
-        document != nil && !locked && ReaderPDFEditing.allowsFormSaving(protection)
+        !readOnly && document != nil && !locked && ReaderPDFEditing.allowsFormSaving(protection)
             && canStartPDFExport && pdfSaveRequest == nil && !savingFile && pendingEdit == nil
     }
 
@@ -1283,7 +1348,7 @@ struct ReaderPDFView: View {
     private func requestPDFSave(asCopy: Bool) {
         guard canWritePDF else { return }
         var destination: URL?
-        if asCopy {
+        if asCopy || independent {
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
             panel.nameFieldStringValue = String(book.title.prefix(100)).replacingOccurrences(of: "/", with: "–") + ".pdf"
@@ -1353,11 +1418,11 @@ struct ReaderPDFView: View {
         #if os(macOS)
         if savingFile || pdfSaveRequest != nil { return true }
         #endif
-        return revisionIsBusy || writingMarks || !canStartPDFExport
+        return preparingCopy || revisionIsBusy || writingMarks || !canStartPDFExport
     }
 
     private var editors: [ReaderPDFEditorHandle] {
-        guard let tabID else { return [] }
+        guard !readOnly, let tabID else { return [] }
         #if os(macOS)
         let modified = pdfModified
         let canSave = canWritePDF && !editorBusy && modified
@@ -1378,12 +1443,12 @@ struct ReaderPDFView: View {
     }
 
     private var canSaveForm: Bool {
-        !locked && hasForms && document?.allowsFormFieldEntry == true && ReaderPDFEditing.allowsFormSaving(protection)
+        !readOnly && !locked && hasForms && document?.allowsFormFieldEntry == true && ReaderPDFEditing.allowsFormSaving(protection)
             && !revisionIsBusy && !writingMarks && pendingEdit == nil
     }
 
     private var bookCommands: ReaderCommandActions? {
-        guard isTabActive, document != nil, !locked else { return nil }
+        guard independentCopy == nil, isTabActive, document != nil, !locked else { return nil }
         let exportOriginalOnly = !ReaderPDFEditing.allowsFormSaving(protection)
         var actions = ReaderCommandActions(owner: commandOwner,
                                            exportTitle: exportOriginalOnly ? "Export Original PDF" : "Export PDF Copy")
@@ -1506,7 +1571,7 @@ struct ReaderPDFView: View {
         let modes: [(ReaderMenuActions.Item, ToolMode)] = [
             (.annotate, .annotate), (.edit, .edit), (.scan, .scan), (.fill, .fillAndSign), (.export, .export)
         ]
-        for (item, mode) in modes where mode != .scan || canRecognize {
+        for (item, mode) in modes where availableTools.contains(mode) && (mode != .scan || canRecognize) {
             menu.toggle(item, tools == mode) { toggleToolMode(mode) }
         }
         if tools != .read { menu[.hideTools] = { toggleToolMode(.read) } }
@@ -1921,23 +1986,34 @@ struct ReaderPDFView: View {
 
     var body: some View {
         presentedDocument
-        #if canImport(PDFViewer)
-        .sheet(item: $independentCopy) { request in
-            PDFViewer(file: request.source, initialPage: request.page,
-                      recognize: ReaderPDFRecognition.recognizeForViewer) { _ in independentCopy = nil }
-                #if os(macOS)
-                .printCommand(\.readerPrint, active: isTabActive)
-                #endif
-                .interactiveDismissDisabled()
-                #if os(macOS)
-                .frame(minWidth: 720, idealWidth: 980, minHeight: 540, idealHeight: 820)
-                #endif
+        .sheet(item: $independentCopy) { copy in
+            // Erase only the recursive sheet boundary, never the page surface.
+            AnyView(CopyWindow(copy: copy))
         }
-        #endif
-        .environment(customColors)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if independent {
+                HStack {
+                    Button("Done") { confirmDiscardCopy = true }
+                        .disabled(editorBusy)
+                    Spacer()
+                    Button("Export PDF Copy") { prepareExport() }
+                        .disabled(editorBusy || document == nil || locked)
+                }
+                .padding(8)
+                .confirmationDialog("Discard Changes?", isPresented: $confirmDiscardCopy) {
+                    Button("Discard Changes", role: .destructive) { dismissReader() }
+                    Button("Cancel", role: .cancel) {}
+                }
+            }
+        }
+        .interactiveDismissDisabled(independent && document != nil)
         .environment(\.readerBookToolbar, bookmarkToolbar)
         .task {
             let opening = document == nil
+            if readOnly {
+                if opening { await loadTranslationSource() }
+                return
+            }
             if opening {
                 var upgraded: ReaderBook?
                 if book.nativePDFDrawingAnnotationsAdopted != true || book.nativePDFInkGeometryAdopted != true
@@ -5388,7 +5464,7 @@ struct ReaderPDFView: View {
                     toolModeButtons
                     #else
                     Menu("Editing Tools", systemImage: "slider.horizontal.3") {
-                        ForEach(ToolMode.allCases.filter { $0 != .read }) { mode in
+                        ForEach(availableTools.filter { $0 != .read }) { mode in
                             Button {
                                 toggleToolMode(mode)
                             } label: {
@@ -5465,7 +5541,7 @@ struct ReaderPDFView: View {
     #if os(iOS)
     private var toolModePicker: some View {
         Picker("PDF Tool Mode", selection: $tools) {
-            ForEach(ToolMode.allCases) { mode in Text(mode.title).tag(mode) }
+            ForEach(availableTools) { mode in Text(mode.title).tag(mode) }
         }
         .accessibilityIdentifier("PDFToolMode")
     }
@@ -5481,7 +5557,7 @@ struct ReaderPDFView: View {
 
     private var toolModeButtons: some View {
         HStack(spacing: 2) {
-            ForEach(ToolMode.allCases.filter { $0 != .read }) { mode in
+            ForEach(availableTools.filter { $0 != .read }) { mode in
                 Button {
                     toggleToolMode(mode)
                 } label: {
@@ -5512,6 +5588,7 @@ struct ReaderPDFView: View {
     }
 
     private func toggleToolMode(_ mode: ToolMode) {
+        guard availableTools.contains(mode) else { return }
         outlineDestination = nil
         endDrawing()
         closePlacementPanel()
@@ -5589,9 +5666,9 @@ struct ReaderPDFView: View {
 
     private var canOpenAI: Bool {
         #if os(macOS)
-        true
+        !independent && !readOnly
         #else
-        !library.opensExternalFile
+        !readOnly && !library.opensExternalFile
         #endif
     }
 
@@ -10303,6 +10380,37 @@ struct ReaderPDFView: View {
         return true
     }
 
+    // Pin the exact verified edition. Do not replay library edits over its embedded annotations.
+    private func loadTranslationSource() async {
+        PDFMetalDocument.prewarm()
+        do {
+            var edition: ReaderPDFRevision?
+            var source = file
+            if let id = book.pdfRevisionID {
+                guard let selected = try await library.pdfRevision(id, for: book.id) else {
+                    throw ReaderFailure.pdfRevisionChanged
+                }
+                edition = selected
+                source = try await library.file(for: selected)
+            }
+            let data = try await library.independentPDFData(book: book, original: file)
+            try Task.checkCancellation()
+            guard let value = PDFDocument(data: data),
+                  edition.map({ $0.pages.count == value.pageCount }) ?? true else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+            document = value
+            locked = value.isLocked
+            preferredPageLocation = initialLocation ?? book.location
+            if !locked { showDocument(value, source: source, revision: edition, preferred: preferredPageLocation) }
+        } catch is CancellationError {
+            return
+        } catch {
+            loadFailed = true
+            operationError = error.localizedDescription
+        }
+    }
+
     private func load(selectedBook: ReaderBook? = nil) {
         #if canImport(PDFViewer)
         PDFMetalDocument.prewarm()
@@ -10375,7 +10483,7 @@ struct ReaderPDFView: View {
         annotationParagraphs = [:]
         chapterTitles = ReaderPDFChapterTitles(document: document)
         pageOrder = newOrder
-        snapshotAnnotations = ReaderPDFAnnotations.detachSnapshot(revision?.embeddedAnnotations ?? [],
+        snapshotAnnotations = readOnly ? [:] : ReaderPDFAnnotations.detachSnapshot(revision?.embeddedAnnotations ?? [],
                                                                    from: document, order: newOrder)
         pendingSnapshotAnnotations = []
         committedWhileWaiting = []
@@ -10423,7 +10531,7 @@ struct ReaderPDFView: View {
         originalReviewStates.removeAll()
         originalReviewReplies.removeAll()
         removedOriginalAnnotations = false
-        if sourceBook.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion,
+        if !readOnly, sourceBook.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion,
            document.allowsCommenting, protection == nil {
             let includesDrawingAnnotations = sourceBook.nativePDFDrawingAnnotationsAdopted == true
             let original = revision != nil || includesDrawingAnnotations ? PDFDocument(url: file) : nil
@@ -10445,7 +10553,7 @@ struct ReaderPDFView: View {
                 originalTextFonts = fonts
             }
         }
-        let canFill = ReaderPDFEditing.allowsFormSaving(protection) && document.allowsFormFieldEntry
+        let canFill = !readOnly && ReaderPDFEditing.allowsFormSaving(protection) && document.allowsFormFieldEntry
         hasForms = ReaderPDFEditing.configureFormWidgets(in: document, readOnly: !canFill)
         let openingDocument = pdfView.document == nil
         let openingFullReader = openingDocument && usesFullReader
@@ -11987,6 +12095,7 @@ struct ReaderPDFView: View {
 
     @discardableResult
     private func loadMarks() async -> Bool {
+        if readOnly { return document != nil }
         guard let document, !document.isEncrypted else { return false }
         let load = UUID()
         annotationLoad = load
@@ -12346,6 +12455,7 @@ struct ReaderPDFView: View {
     }
 
     private func refreshPendingPDFEdit() async {
+        guard !readOnly else { return }
         do {
             pendingEdit = try await library.pendingPDFEdits(for: book.id).first
         }
@@ -12362,7 +12472,7 @@ struct ReaderPDFView: View {
     }
 
     private var automaticReload: AutomaticReload? {
-        guard document != nil, !locked, !savingRevision else { return nil }
+        guard !readOnly, document != nil, !locked, !savingRevision else { return nil }
         return .init(revisionID: book.pdfRevisionID, annotationVersion: book.nativePDFAnnotationVersion,
                      drawingsAdopted: book.nativePDFDrawingAnnotationsAdopted == true,
                      inkGeometryAdopted: book.nativePDFInkGeometryAdopted == true,

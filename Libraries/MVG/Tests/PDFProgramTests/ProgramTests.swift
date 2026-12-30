@@ -3793,47 +3793,41 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(page.text, "中")
     }
 
-    @MainActor func testComparisonMapsRotatedPapersAndClampsShorterDocument() throws {
-        let sender = UUID()
-        let source = try PDFReadingSnapshot(data: fixture("", rotation: 90)).geometry(1)
-        let point = CGPoint(x: source.size.width * 0.3, y: source.size.height * 0.75)
-            .applying(source.userToPage.inverted())
-        let position = PDFViewerComparison.Position(sender: sender, page: 8, point: point,
-                                                    geometry: source, width: source.size.width * 2)
-        XCTAssertNil(position.destination(in: [], fittedWidth: 300))
-        for rotation in [0, 90, 180, 270] {
-            let target = try PDFReadingSnapshot(data: fixture("", rotation: rotation)).geometry(1)
-            let (page, anchor, zoom) = try XCTUnwrap(position.destination(in: [source, target], fittedWidth: target.size.width))
-            XCTAssertEqual(page, 2)
-            XCTAssertEqual(zoom, 2, accuracy: 0.0001)
-            XCTAssertEqual(anchor.applying(target.userToPage).x, target.size.width * 0.3, accuracy: 0.0001)
-            XCTAssertEqual(anchor.applying(target.userToPage).y, target.size.height * 0.75, accuracy: 0.0001)
+    @MainActor func testNativeViewMapsRotatedPapersAndClampsShorterDocument() throws {
+        let view = PDFView(frame: CGRect(x: 0, y: 0, width: 260, height: 240))
+        view.scaleFactor = 2
+        for angle in [0, 90, 180, 270] {
+            let data = fixture("", rotation: angle, second: "", secondAnnotation: "/Rotate \(angle)")
+            let document = try XCTUnwrap(PDFDocument(data: data))
+            view.document = document
+            let target = try XCTUnwrap(document.page(at: min(7, document.pageCount - 1)))
+            view.go(to: target)
+            let paper = view.convert(target.bounds(for: .cropBox), from: target)
+            let anchor = CGPoint(x: paper.minX + paper.width * 0.3, y: paper.maxY - paper.height * 0.75)
+            let user = view.convert(anchor, to: target)
+            let geometry = try PDFReadingSnapshot(data: data).geometry(2)
+            let local = user.applying(geometry.userToPage)
+            XCTAssertEqual(local.x, geometry.size.width * 0.3, accuracy: 0.0001)
+            XCTAssertEqual(local.y, geometry.size.height * 0.75, accuracy: 0.0001)
+            XCTAssertTrue(view.currentPage === target)
         }
     }
 
-    func testReadingPointUsesVisiblePaperAndUnrotatedCropCoordinates() async throws {
+    @MainActor func testReadingPointUsesVisiblePaperAndUnrotatedCropCoordinates() throws {
+        let view = PDFView(frame: CGRect(x: 0, y: 0, width: 110, height: 100))
         for angle in [0, 90, 180, 270] {
-            let reader = try PDFReadingDocument(data: fixture("", rotation: angle))
-            let geometry = try await reader.geometry(1)
-            let size = CGSize(width: geometry.size.width * 5, height: geometry.size.height * 5)
-            let viewport = CGSize(width: 110, height: 100)
-            let paper = ViewerPageViewport(geometry: geometry, size: size, viewport: viewport)
+            let document = try XCTUnwrap(PDFDocument(data: fixture("", rotation: angle)))
+            let page = try XCTUnwrap(document.page(at: 0))
+            view.document = document
+            view.scaleFactor = 5
             let point = CGPoint(x: 59, y: 34)
-            let margin = ViewerPageViewport.margin
-            let anchor = paper.anchor(for: point, margin: margin)
-            let frame = CGRect(x: (viewport.width - size.width) * anchor.x,
-                               y: margin + (viewport.height - size.height - 2 * margin) * anchor.y,
-                               width: size.width, height: size.height)
-            let actual = try XCTUnwrap(paper.center(in: frame))
-            XCTAssertEqual(actual.x, point.x, accuracy: 1e-7)
-            XCTAssertEqual(actual.y, point.y, accuracy: 1e-7)
-            XCTAssertNil(paper.local(CGPoint(x: 7, y: 20)))
-            XCTAssertNil(paper.local(CGPoint(x: CGFloat.nan, y: 20)))
-            XCTAssertNil(paper.center(in: frame.offsetBy(dx: 1000, dy: 0)))
-            let edge = try XCTUnwrap(paper.center(in: CGRect(origin: CGPoint(x: 10, y: 30), size: size)))
-            let local = try XCTUnwrap(paper.local(edge))
-            XCTAssertEqual(local.x, 50, accuracy: 1e-7)
-            XCTAssertEqual(local.y, 35, accuracy: 1e-7)
+            view.go(to: CGRect(origin: point, size: CGSize(width: 1, height: 1)), on: page)
+            let visible = view.convert(page.bounds(for: .cropBox), from: page).intersection(view.bounds)
+            let local = view.convert(point, from: page)
+            XCTAssertTrue(visible.contains(local))
+            let restored = view.convert(local, to: page)
+            XCTAssertEqual(restored.x, point.x, accuracy: 1e-7)
+            XCTAssertEqual(restored.y, point.y, accuracy: 1e-7)
         }
     }
 
@@ -7222,11 +7216,8 @@ final class ProgramTests: XCTestCase {
                                       (CGPoint(x: 24, y: 25), nil)] {
                 XCTAssertEqual(page.annotation(at: point)?.type, expected)
                 let p = point.applying(geometry.userToPage)
-                for factor: CGFloat in [0.625, 1, 2.5] {
-                    let target = ViewerAnnotationTarget(entry, factor: factor)
-                    let local = CGPoint(x: (p.x - target.box.minX) * factor, y: (p.y - target.box.minY) * factor)
-                    XCTAssertEqual(target.outline.contains(local), expected == "Highlight")
-                }
+                XCTAssertEqual(entry.markupQuadrilaterals.contains { $0.contains(.init(x: p.x, y: p.y)) },
+                               expected == "Highlight")
             }
             let coverage = try await reader.markupCoverage(1, displayWidth: nil, slots: [1])
             XCTAssertEqual(coverage.excerpts[1], "A")

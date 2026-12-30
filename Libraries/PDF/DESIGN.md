@@ -34,21 +34,9 @@
 
 ### 正式阅读器已有功能与复用边界
 
-从提交 `a2cf7266` 起，[ReaderBookView](../../Applications/Synomancer/Reader/ReaderBookView.swift) 打开普通 PDF 时使用 [ReaderPDFView](../../Applications/Synomancer/Reader/ReaderPDFView.swift)。其导航视图继承 PDFViewer 的原生 `PDFView`，由 PDFCore 管理文档与批注。翻译源只读预览继续使用 [PDFViewer](../MVG/Sources/PDFViewer/PDFViewer.swift)。下表记录切回经典阅读器前的功能对照，源码接入、Swift 接口兼容和行为等价分别验收。
+[ReaderBookView](../../Applications/Synomancer/Reader/ReaderBookView.swift) 将普通 PDF、翻译原文预览和独立副本交给同一个 [ReaderPDFView](../../Applications/Synomancer/Reader/ReaderPDFView.swift)。导航视图继承 PDFViewer 的[原生 PDFView](../MVG/Sources/PDFViewer/NativePDFView.swift)，由 PDFCore 管理文档与批注，PDFRenderer 使用 Metal 绘制。三个入口共用选区、查词、朗读、缩放和导航交互。
 
-| 旧文件（省略 ReaderPDF 前缀） | 正式路径已有实现 | 后续只核对差异 |
-| --- | --- | --- |
-| PageContent、Editing、TextLayer | [ViewerDocument](../MVG/Sources/PDFViewer/ViewerDocument.swift)、ViewerLink、ViewerRedaction、ViewerPrinting、PDFEditingDocument 已承接文档编辑、插页、链接、涂黑、打印与保存 | 兼容对象的身份、权限、目的地及重开结果。复用对象写入器，旧导出修补逻辑只在复现数据丢失后处理 |
-| WordSelection、KitSelection | [ReadingDocument](Sources/PDFCore/ReadingDocument.swift) 按词取选区，ReadingText 消除重印字形，ViewerSelectionOverlay 绘制选区，ReaderPDFBodyText 复用分栏逻辑 | 对照中文词界、重叠文字、跨栏、OCR 和引用定位。现有重印判断有字体和变换条件 |
-| Speech | [ReaderPDFNarration](../../Applications/Synomancer/Reader/ReaderPDFNarration.swift) 已接受选区及页面结构化文字，ReaderNarratedPDF 已接入 | 对照页眉页脚过滤、跨页续读、OCR 与高亮位置 |
-| KitAnnotations | ViewerTextEditing、ViewerFloatingEditor、ViewerPage 和 PDFViewer 已提交文本框、引线、签名、图章、便笺、形状、折线、墨迹及波浪线动作 | 补公开属性到现有动作和快照的双向映射，检查笔锋、回复、层级和第三方外观 |
-| Replay、Navigation、View | [ViewerPageSurface](../MVG/Sources/PDFViewer/ViewerPageSurface.swift)、ViewerPage、PDFViewer 与 ReaderBookView 已接入 Metal 显示、导航、选择、编辑及书库 | 核对缩放、位置恢复、过期帧、保存冲突及代理接口。保持一个阅读入口和一套呈现路径 |
-| PanZoom、TrackpadSlide | [ReaderPDFWorkspace](../../Applications/Synomancer/Reader/ReaderPDFWorkspace.swift) 已接入 WorkspacePanZoomWindow 和视口拖动 | 分开验证浮窗同步和触控板过渡。旧滑动快照动画尚未确认等价 |
-| IPadContentEditor | ViewerPage、ViewerTextEditing、ViewerLink、ViewerRedaction 与宿主段落编辑回调已提供共享编辑能力 | 在 iPad 验证组合输入、悬停、拖动和 Pencil 交互，不从 macOS 构建推断 |
-
-工作顺序先复用正式路径，再用旧调用做兼容对照。优先核对选区和批注的可观察差异，随后处理平台专有交互。每个文件分别记录导入清理、平台类型检查、行为回归结果。保留源码和正式构建边界，禁止仅靠排除编译或空实现通过验收。
-
-旧 [导航视图](../../Applications/Synomancer/Reader/ReaderPDFNavigation.swift) 继承系统 `PDFView`，旧 [批注适配器](../../Applications/Synomancer/Reader/ReaderPDFKitAnnotations.swift) 定义了九个 `PDFAnnotation` 子类。PDFViewer 和 PDFCore 已分别开放顶层原生 `PDFView` 与 `PDFAnnotation` 的继承及绘制重写。另有 [PDFTaggedSelection](../../Tests/PDFKitAdapters/PDFTaggedSelection.swift)、[PDFViewportRestoring 和 PDFPageBuffer](../../Tests/PDFKitAdapters/PDFPageBuffer.swift) 属于项目内部对照代码。迁移应分别处理这些依赖，避免把测试适配器引回宿主。
+翻译原文预览只读，按翻译时指定的版本核验文件，不叠加书库后来产生的编辑。独立副本使用临时目录和独立书库，起始页沿用当前页，导出后才能在关闭副本后保留修改。副本不回写来源文件或原书的阅读进度。
 
 13 份文件均已移除系统 PDFKit 导入。打印复用 ReaderPDFPrinting 的协议实现。核对正式构建时，分别检查 macOS 与 iPad 的 SwiftFileList、主程序及嵌套可执行文件。书库测试目标仍包含对照适配器，不能用它的链接结果代替正式应用审计。
 
@@ -392,7 +380,7 @@ macOS 的 `PDFView.greekingThreshold` 默认值为 0。普通实色填充文字�
 
 ### 原生视图交接
 
-导入 `PDFCore` 和 `PDFViewer` 后，顶层 `PDFView` 可由阅读器继承。原有 `PDFViewer.PDFView` 仍用于 SwiftUI。原生入口在主执行器安装 Metal 页面驱动，按 `PDFDisplayMode.pageStops` 分组，只为视口创建绘制表面，为可见页提供 `PDFPageOverlayViewProvider` 生命周期回调。点和矩形转换由平台视图处理滚动、缩放、页面框和旋转。外部链接仅转交弱引用代理，不自动打开，命名动作执行页面、历史和缩放命令，查找、跳页及 macOS 打印请求转交代理。macOS 可通过 `pdfViewWillChangeScaleFactor(_:toScale:)` 调整手动及自动缩放。页面绘制后，`drawPagePost(_:to:)` 在视图坐标中绘制选区和自定义内容，调用方可重写并调用父类实现。
+导入 `PDFCore` 和 `PDFViewer` 后，顶层 `PDFView` 可由阅读器继承。原生入口在主执行器安装 Metal 页面驱动，按 `PDFDisplayMode.pageStops` 分组，只为视口创建绘制表面，为可见页提供 `PDFPageOverlayViewProvider` 生命周期回调。点和矩形转换由平台视图处理滚动、缩放、页面框和旋转。外部链接仅转交弱引用代理，不自动打开，命名动作执行页面、历史和缩放命令，查找、跳页及 macOS 打印请求转交代理。macOS 可通过 `pdfViewWillChangeScaleFactor(_:toScale:)` 调整手动及自动缩放。页面绘制后，`drawPagePost(_:to:)` 在视图坐标中绘制选区和自定义内容，调用方可重写并调用父类实现。
 
 `rowSize(for:)` 返回应用当前缩放及页间距后的行尺寸。连续布局共享列宽，单页水平连续模式返回整行宽度。页面顺序、旋转或裁切框改变后调用 `layoutDocumentView()` 重算列宽。五页混合尺寸文档在两种方向、四种布局、封面、间距和缩放组合下与系统客户端逐行对照，覆盖 48 组行尺寸及适配比例。
 
@@ -546,7 +534,7 @@ Metal 预览先批量绘制第一个自定义批注之前的内容，之后按�
 | PDFRenderer | 将页面命令录入 MVGRecorder，编译、分块重放至 Metal | MVG 包的独立目标，依赖 PDFCore、GraphicsCore 和 MVG。禁止反向依赖 |
 | PDFViewer、PDFKitInteraction | 前者按视口自行命中和管理手势，后者在过渡期连接 PDFView | 宿主在主线程选择一个交互实现，正文只呈现一次 |
 
-[九包接口契约](../GraphicsContracts.md)要求现有 PDF Metal 客户端在没有 MVG 的目录里通过编译。PDF 包提供独立的 PDFCore。MVG 包中的 PDFRenderer 依赖 PDFCore 和 MVG，PDFViewer 在此基础上提供 SwiftUI 阅读器。PDFFrameRendering 是独立帧请求的契约名称。
+[九包接口契约](../GraphicsContracts.md)要求现有 PDF Metal 客户端在没有 MVG 的目录里通过编译。PDF 包提供独立的 PDFCore。MVG 包中的 PDFRenderer 依赖 PDFCore 和 MVG，PDFViewer 在此基础上提供 AppKit 和 UIKit 原生视图。PDFFrameRendering 是独立帧请求的契约名称。
 
 宿主在启动场景前调用 `PDFMetalDocument.installPageDrawing()`，让同步的 `PDFPage.draw(with:to:)`、缩略图和页面预览使用 PDFRenderer。注册时不创建设备，绘制时才请求 Metal 资源。渲染器按显示框解释当前页，包含尚未保存的批注修改。关闭批注显示时读取原页正文。绘制失败时不重试系统绘制。仅链接 PDFCore、没有安装绘制器的独立客户端保留原有 CGContext 兼容实现。打印的矢量输出有单独的处理路径。
 
@@ -1036,9 +1024,9 @@ let updated = document.dataRepresentation(options: [
 
 `PDFPage.dataRepresentation` 包含当前页尚未保存的批注，导出时重建可达对象图，排除旧修订历史。共享资源和元数据仍可能保留。普通删页采用增量写入，历史修订里仍有被删页面。需要永久删除敏感内容时应使用脱敏功能。
 
-### P2 与 P4 的文件编辑会话
+### P2 与 P4 的文件编辑会话（历史记录）
 
-[PDFViewer](../MVG/Sources/PDFViewer/PDFViewer.swift) 持有一份不可变阅读快照和一个编辑会话。阅读、选词、跨页拖选、搜索与批注使用从 1 开始的页码，坐标以裁切和旋转后的页面左上角为原点。字符位置只对创建它的修订有效。点击目录和链接可以跳到页对象对应的当前页，外部链接只开放 HTTP 与 HTTPS，由用户点击打开。选择 MVG 时绘制失败直接报告错误，不自动切换到 Quartz。
+已移除的 SwiftUI 阅读器曾持有一份不可变阅读快照和一个编辑会话。阅读、选词、跨页拖选、搜索与批注使用从 1 开始的页码，坐标以裁切和旋转后的页面左上角为原点。字符位置只对创建它的修订有效。点击目录和链接可以跳到页对象对应的当前页，外部链接只开放 HTTP 与 HTTPS，由用户点击打开。选择 MVG 时绘制失败直接报告错误，不自动切换到 Quartz。
 
 [PDFLabelCore](Sources/PDFLabelCore/PDFPageLabels.swift) 解析页码树，旧阅读器与独立阅读器共享解析规则。独立阅读器的页码按钮打开当前绘制后端生成的缩略图，输入物理页序或完整印刷页码可筛选。页码重复或印刷页码与物理页序冲突时列出全部匹配页。无效页码树不阻止按物理页序阅读。
 

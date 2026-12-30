@@ -4,7 +4,6 @@ import CoreText
 import Foundation
 import ImageIO
 import PDFCore
-import PDFViewer
 #if os(macOS)
 import AppKit
 #else
@@ -699,46 +698,6 @@ extension ReaderPDFBodyText {
         else { throw ReaderFailure.unsupportedPDFBodyText }
         let bounds = selected.reduce(CGRect.null) { $0.union($1.bounds) }
         return (stripped, shows.first?.origin.y, bounds, remaining)
-    }
-
-    static func inlineTarget(_ source: Data, index: Int, location: CGPoint) throws -> PDFViewerParagraph {
-        guard let document = PDFCore.PDFDocument(data: source), let page = document.page(at: index),
-              let ref = page.pageRef, page.rotation == 0 else { throw ReaderFailure.unsupportedPDFBodyText }
-        defer { withExtendedLifetime(document) {} }
-        let map = try PageGeometry(ref).userToPage
-        let point = location.applying(map.inverted())
-        let paragraph = paragraphs(on: page).first { $0.bounds.insetBy(dx: -1, dy: -1).contains(point) }
-        let selection = paragraph?.selection(at: point, on: page)
-        guard selection != nil || (paragraph == nil && Self.selection(at: point, on: page) == nil)
-        else { throw ReaderFailure.unsupportedPDFBodyText }
-        let original = selection?.source
-        var fontName: String?
-        var size: CGFloat = 13
-        var foreground: PDFInkColor?
-        if let first = selection?.lines.first {
-            if let attributes = first.attributedString, attributes.length > 0 {
-                #if os(macOS)
-                let font = attributes.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
-                #else
-                let font = attributes.attribute(.font, at: 0, effectiveRange: nil) as? UIFont
-                #endif
-                fontName = font?.fontName
-                size = min(144, max(4, font?.pointSize ?? 13))
-            }
-            if let color = try? PDFBodyTextShows(pageContent(ref), page: ref)
-                .line(near: first.bounds(for: page)).first?.foreground {
-                foreground = PDFInkColor(red: color.red, green: color.green, blue: color.blue)
-            }
-        }
-        return PDFViewerParagraph(text: original?.string ?? "", frame: paragraph?.bounds.applying(map),
-                                  font: fontName, size: size, color: foreground) { data, text, box, face, size, ink, alignment in
-            let style = ReaderPDFTextStyle(fontName: face.isEmpty ? nil : face, size: size,
-                foreground: .init(red: ink.r, green: ink.g, blue: ink.b, alpha: 1))
-            let edit = Edit(pageID: String(index), original: original, text: text,
-                            frame: box.applying(map.inverted()), style: style,
-                            alignment: Alignment(rawValue: alignment) ?? .left)
-            return try replacing(edit, on: index, source: data)
-        }
     }
 
     static func write(_ edit: Edit, on index: Int, into file: URL) throws {

@@ -1,49 +1,32 @@
 #if os(macOS)
 import AppKit
-import MetalKit
+import PDFCore
 import PDFViewer
 import PDFRenderer
 @preconcurrency import ScreenCaptureKit
 import SwiftUI
 
 @main @MainActor struct PDFViewportMac {
-    final class Probe {
-        var zoom: Binding<Double>?
-        var page: Int?
-        var reports = 0
-    }
-
-    static func views(_ view: NSView) -> [NSView] {
-        [view] + view.subviews.flatMap { views($0) }
-    }
-
     @available(macOS 14.4, *)
     static func run(_ file: URL, mode: PDFDisplayMode) async throws {
-        let probe = Probe()
-        let nav = PDFViewerNavigation(request: nil, page: nil, initialPoint: nil, targetPoint: nil, bookmarks: {}) { page, _, _, _, _ in
-            probe.page = page
-            probe.reports += 1
+        guard let pdf = PDFDocument(url: file), let page = pdf.page(at: 2) else {
+            throw PDFUnsupported("missing annotated page")
         }
-        let data = try Data(contentsOf: file)
-        let access = PDFViewerFileAccess(readEdition: { (data, data.count) }, write: { _, _, _ in throw PDFUnsupported("read only") })
-        let viewer = PDFViewer(file: file, initialPage: 3, access: access, navigation: nav, onClose: { _ in })
-            .displayMode(.constant(mode)).displaysAsBook(.constant(false))
-            .readerWorkspace { workspace in
-                let _ = (probe.zoom = workspace.zoom)
-                workspace.document
-            }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 700),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: viewer)
+        let host = PDFView(frame: window.contentView!.bounds)
         window.contentView = host
         window.center()
         window.orderBack(nil)
         defer { window.close() }
-        for _ in 0..<100 where probe.page == nil { try await Task.sleep(for: .milliseconds(80)) }
+        host.displayMode = mode
+        host.document = pdf
+        host.go(to: page)
+        let fitted = host.scaleFactorForSizeToFit
+        host.scaleFactor = fitted
         try await Task.sleep(for: .milliseconds(500))
-        print("initial", mode, probe.page ?? -1, probe.zoom != nil); fflush(nil)
-        guard let zoom = probe.zoom, probe.page != nil,
+        guard host.visiblePages.contains(page),
               let target = try await SCShareableContent.currentProcess.windows.first(where: {
                   $0.windowID == CGWindowID(window.windowNumber)
               }) else { throw PDFUnsupported("opening page or test window") }
@@ -53,8 +36,8 @@ import SwiftUI
         config.height = 234
         config.showsCursor = false
         config.ignoreShadowsSingleWindow = true
-        func visible() -> [MTKView] {
-            views(host).compactMap { $0 as? MTKView }.filter { $0.layer?.isOpaque == true && !$0.visibleRect.isEmpty }
+        func visible() -> [NSView] {
+            host.documentView?.subviews.filter { !$0.visibleRect.isEmpty } ?? []
         }
         let original = visible()
         guard !original.isEmpty else { throw PDFUnsupported("initial Metal canvas") }
@@ -75,7 +58,7 @@ import SwiftUI
         }
         try await sample()
         for value in [1.25, 1.5, 1.75, 2, 1.75, 1.5, 1.25, 1] {
-            zoom.wrappedValue = value
+            host.scaleFactor = fitted * CGFloat(value)
             for _ in 0..<5 {
                 try await sample()
                 if !visible().contains(where: { v in original.contains(where: { $0 === v }) }) { detached += 1 }
@@ -99,9 +82,8 @@ import SwiftUI
         }
         try await Task.sleep(for: .milliseconds(500))
         print(mode, "samples", samples, "blank", blanks, "zoom detached", detached,
-              "reports", probe.reports, "page", probe.page ?? -1, "zoom", zoom.wrappedValue)
-        fflush(nil)
-        guard blanks == 0, detached == 0, probe.page == 3, zoom.wrappedValue == 1 else {
+              "zoom", host.scaleFactor)
+        guard blanks == 0, detached == 0, host.visiblePages.contains(page), abs(host.scaleFactor - fitted) < 0.001 else {
             throw PDFUnsupported("viewport continuity")
         }
     }

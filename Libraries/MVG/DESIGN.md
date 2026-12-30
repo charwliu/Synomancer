@@ -15,7 +15,7 @@ MVG 将已经排版的图形和文字录成可重放的页面。一次录制可�
 | [MVG](Package.swift) | 录制、编译、空间查询、设备准备、提交与资源回收 | 自定义图形只需要核心产品。核心不解析文档或样式表 |
 | [SVGRenderer](Sources/SVGRenderer/SVGRecorder.swift) | 将 SVG 场景、定义和资源转换为子列表 | 单向依赖 SVG、SVGHBText、GraphicsCore 和 MVG，系统渲染器只参与对照测试 |
 | [PDFRenderer](Sources/PDFRenderer/Renderer.swift) | 将 PDFCore 页面命令录入 MVG 并重放 | 依赖 PDFCore、GraphicsCore、GraphicsCoreCG 和 MVG，无需 SwiftUI 阅读器 |
-| [PDFViewer](Sources/PDFViewer/PDFViewer.swift) | 提供 SwiftUI 阅读、批注和编辑界面 | 使用 PDFCore 和 PDFRenderer |
+| [PDFViewer](Sources/PDFViewer/NativePDFView.swift) | 提供原生 PDFView、缩略图、查找和分页，阅读器交互由宿主 ReaderPDFView 统一管理 | 使用 PDFCore 和 PDFRenderer |
 | 宿主 | 资源授权、样式求值、分页、交互、窗口调度和最终呈现 | 持有内容代次、可见范围和设备，决定何时替换旧帧 |
 
 [CSS](../CSS/DESIGN.md) 提供求值结果。[SVG](../SVG/DESIGN.md) 负责 XML、样式继承、定义、视口和文本定位。[EBook](../EBook/DESIGN.md) 持有页界与原文位置。[PDF](../PDF/DESIGN.md) 的独立 Metal 对照路径与 PDFRenderer 分别验收。
@@ -8269,3 +8269,22 @@ WebKit 的 Impact 裁剪在重复进程间出现小幅变动，裁边后对官�
 竖排页相对官方图的主体 RGBA 均差为 238.75，主要受透明与不透明白底影响。将视口和 viewBox 同步加高到 420，前 360 行与原页逐字节一致，第二列在新增区域仍有字形覆盖。路径页以 max(0,min(R,B)−G) 为权重，排除蓝色引导线和中性色。粉色 Te 的像素重心按四方顺序为 (21.72,115.87)、(21.68,115.92)、(21.67,116.18)、(21.74,116.11)。将 dy 对替换为局部基线偏移，同时把 33% 换成 4.125em，整页 RGBA 不变。字距页用直接 HarfBuzz 塑形核对字形与推进量，显式 dx 副本逐字节相同。三页局部重放与整图裁切一致。
 
 macOS 与 iPad 模拟器默认和扩展字体各 272 页，四轮输出、参考字节与误差记录逐项等于第 415 阶段。固定 PNG 匹配分别为 214 和 213，沿用一项忽略，综合验收 261/271。24 项 Python 测试通过。未发现足以改变渲染行为的证据，三页仍待验收，参考图、基线和阈值未改动。
+
+### 第 417 阶段 · 十页主体差异与官方条款分开验收
+
+复跑第 415、416 阶段的两组浏览器诊断，默认字体的两张四方拼图与上轮逐字节相同。metrics.json 新增主体总点数、预乘 RGBA 不同点、Alpha 不同点、白底 RGB 不同点。下表只比较 MVG 与官方 PNG，任一通道差 1 即计入。各列可重叠，不能相加。沿用原来的主体区域，排除标签的诊断不替换整页像素门槛。
+
+| 主体 | 总点数 | RGBA 不同 | Alpha 不同 | 白底不同 |
+| --- | ---: | ---: | ---: | ---: |
+| filters-blend-01-b | 95040 | 63663 | 3600 | 63663 |
+| filters-color-01-b | 48400 | 42108 | 11198 | 38742 |
+| filters-light-02-f | 45120 | 12562 | 11601 | 1240 |
+| filters-morph-01-f | 88128 | 10347 | 5018 | 10347 |
+| filters-turb-01-f | 45000 | 44959 | 43175 | 44830 |
+| masking-path-04-b | 53300 | 19227 | 19215 | 19226 |
+| pservers-grad-13-b | 90944 | 64104 | 0 | 64104 |
+| text-intro-03-b | 46068 | 45935 | 45732 | 6505 |
+| text-path-01-b | 59115 | 5869 | 5671 | 5869 |
+| text-spacing-01-b | 131328 | 21154 | 21154 | 21154 |
+
+十页复核记录同时绑定规范化的官方 passCriteria 原文与已核对的 RGBA 摘要。任一变化使旧复核失效。文字方向页增加三列字形横轴、选面与纵坐标检查，按方向和顺序条款通过，仍保留原 PNG 差异。其余九页不豁免。逐页理由见 SVG 设计文档第 417 阶段。

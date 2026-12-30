@@ -153,21 +153,16 @@ extension ProgramTests {
         }
     }
 
-    @MainActor func testNewBodyParagraphIsNotAFreeTextAnnotation() {
-        let editor = ViewerTextEditing()
-        let paragraph = PDFViewerParagraph(text: "", frame: nil, font: nil, size: 13, color: nil) {
-            data, _, _, _, _, _, _ in data
-        }
-        let page = CGSize(width: 600, height: 800)
-        editor.begin(page: 1, size: page, at: .zero, end: .zero, callout: false, paragraph: paragraph)
-        editor.text = "增加新的文字"
-        editor.bodyMode = false
-        XCTAssertTrue(editor.bodyMode)
-        XCTAssertNotNil(editor.draft?.paragraph)
-        editor.cancel()
-        editor.begin(page: 1, size: page, at: .zero, end: .zero, callout: false)
-        XCTAssertFalse(editor.bodyMode)
-        XCTAssertNil(editor.draft?.paragraph)
+    @MainActor func testBodyEditIsNotAFreeTextAnnotation() async throws {
+        let data = fixture("BT /G 10 Tf 16 36 Td (AB) Tj ET", baseFont: "Helvetica")
+        let editor = try PDFEditingDocument(data: data)
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.replaceBodyText([(XCTUnwrap(runs.first), "BA")])
+        let reopened = try PDFReadingDocument(data: await editor.data)
+        let text = try await reopened.text(1)
+        let annotations = try await reopened.annotations(1)
+        XCTAssertEqual(text.text, "BA")
+        XCTAssertTrue(annotations.isEmpty)
     }
 
     @MainActor func testImportedFreeTextDefaultStyleSurvivesTextToolEdit() async throws {

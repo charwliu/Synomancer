@@ -1,5 +1,4 @@
 import Observation
-import PDFViewer
 import SwiftUI
 import UniformTypeIdentifiers
 #if os(iOS)
@@ -16,7 +15,6 @@ final class ReaderPDFSplitFocus {
 
     private(set) var side = Side.primary
     var syncEnabled = false
-    let synchronization = PDFViewerComparison()
 
     @ObservationIgnored private weak var primaryView: ReaderPDFNavigationView?
     @ObservationIgnored private weak var comparisonView: ReaderPDFNavigationView?
@@ -63,10 +61,6 @@ struct ReaderPDFPaneContext {
     let focus: ReaderPDFSplitFocus
     let isVisible: Bool
     let positionWriter: ReaderReadingPositionWriter
-
-    @MainActor var synchronization: PDFViewerComparison? {
-        isVisible && focus.syncEnabled ? focus.synchronization : nil
-    }
 
     @MainActor var isReading: Bool { isVisible && focus.side == side }
 

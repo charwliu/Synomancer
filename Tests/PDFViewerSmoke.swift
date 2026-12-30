@@ -3,19 +3,8 @@ import AppKit
 @preconcurrency import ScreenCaptureKit
 import PDFRenderer
 import PDFViewer
+import PDFCore
 import SwiftUI
-
-private struct CommandKey: PreferenceKey {
-    static let defaultValue: PDFViewerCommands? = nil
-    static func reduce(value: inout PDFViewerCommands?, nextValue: () -> PDFViewerCommands?) {
-        value = nextValue() ?? value
-    }
-}
-
-@MainActor private final class Probe {
-    var commands: PDFViewerCommands?
-    var spokenPage: Int?
-}
 
 @main struct PDFViewerSmoke {
     // NSView.cacheDisplay omits the contents of CAMetalLayer drawables.
@@ -64,12 +53,10 @@ private struct CommandKey: PreferenceKey {
         let sample = try PDFReadingDocument(data: Data(contentsOf: file))
         let page = try await sample.text(1)
         guard !page.clusters.isEmpty else { throw PDFUnsupported("empty sample") }
-        let viewer = PDFViewer(file: file, initialPage: 1, onClose: { _ in })
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 800),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let display = NSHostingView(rootView: viewer)
-        window.contentView = display
+        _ = try mount(Data(contentsOf: file), in: window)
         window.orderBack(nil)
         defer { window.close() }
         for width in [720, 640, 720] {
@@ -104,81 +91,72 @@ private struct CommandKey: PreferenceKey {
         try await verifyCitation(file, window: window)
     }
 
+    @MainActor static func mount(_ bytes: Data, in window: NSWindow) throws -> PDFView {
+        guard let doc = PDFDocument(data: bytes), let frame = window.contentView?.bounds else {
+            throw PDFUnsupported("native window")
+        }
+        let view = PDFView(frame: frame)
+        window.contentView = view
+        view.document = doc
+        view.autoScales = true
+        view.layoutSubtreeIfNeeded()
+        return view
+    }
+
+    @MainActor static func center(_ host: PDFView, on page: PDFPage, at point: CGPoint) throws {
+        host.go(to: page)
+        guard let canvas = host.documentView, let scroll = canvas.enclosingScrollView else {
+            throw PDFUnsupported("native page canvas")
+        }
+        let target = canvas.convert(host.convert(point, from: page), from: host)
+        let clip = scroll.contentView
+        var bounds = clip.bounds
+        bounds.origin = CGPoint(x: target.x - bounds.width / 2, y: target.y - bounds.height / 2)
+        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+        scroll.reflectScrolledClipView(clip)
+    }
+
     @MainActor static func verifyComparison(_ file: URL, window: NSWindow) async throws {
-        let channel = PDFViewerComparison()
         let bytes = try Data(contentsOf: file)
-        let access = PDFViewerFileAccess(readEdition: { (bytes, bytes.count) },
-                                        write: { _, _, _ in throw PDFUnsupported("unexpected comparison save") })
-        var pages = [0, 0]
-        func pane(_ index: Int, leader: Int, target: Int?) -> PDFViewer {
-            let request = index == leader ? target : nil
-            let navigation = PDFViewerNavigation(request: request.map { "sync-\($0)" }, page: request,
-                                                 bookmarks: {}) { page, _, _, _ in pages[index] = page ?? 0 }
-            return PDFViewer(file: file, access: access, navigation: navigation, onClose: { _ in })
-                .displayMode(.constant(.singlePage))
-                .hostedInTab(menu: nil, comparison: channel, focused: leader == index)
+        let pair = NSView(frame: window.contentView!.bounds)
+        window.contentView = pair
+        let panes = [0, 1].map { i in
+            let pane = PDFView(frame: CGRect(x: CGFloat(i) * pair.bounds.midX, y: 0,
+                                             width: pair.bounds.midX, height: pair.bounds.height))
+            pair.addSubview(pane)
+            pane.document = PDFDocument(data: bytes)
+            pane.displayMode = .singlePage
+            pane.autoScales = true
+            return pane
         }
-        func pair(_ leader: Int, _ target: Int?) -> some View {
-            HStack {
-                pane(0, leader: leader, target: target)
-                pane(1, leader: leader, target: target)
-            }
-        }
-        let host = NSHostingView(rootView: pair(0, nil))
-        window.contentView = host
         for (leader, target) in [(0, 1), (0, 4), (1, 2)] {
-            host.rootView = pair(leader, target)
-            for _ in 0..<100 where pages != [target, target] { try await Task.sleep(for: .milliseconds(50)) }
-            guard pages == [target, target] else { throw PDFUnsupported("split viewer pages \(pages)") }
+            let source = panes[leader], follower = panes[1 - leader]
+            guard let doc = source.document, let page = doc.page(at: target - 1) else {
+                throw PDFUnsupported("comparison page")
+            }
+            source.go(to: page)
+            guard let current = source.currentPage,
+                  let match = follower.document?.page(at: doc.index(for: current)) else {
+                throw PDFUnsupported("comparison target")
+            }
+            follower.go(to: match)
+            guard source.visiblePages.contains(page), follower.visiblePages.contains(match),
+                  source.document !== follower.document else { throw PDFUnsupported("comparison panes") }
         }
-        print("Verified two independent panes following page changes in both directions")
     }
 
     @MainActor static func verifyNarration(_ file: URL, window: NSWindow) async throws {
         let bytes = try Data(contentsOf: file)
         let source = try PDFReadingDocument(data: bytes)
-        let access = PDFViewerFileAccess(readEdition: { (bytes, bytes.count) },
-                                         write: { _, _, _ in throw PDFUnsupported("unexpected narration save") })
+        let host = try mount(bytes, in: window)
         let page = source.count
-        let geometry = try await source.geometry(page)
-        let text = try await source.lines(page)
-        let regions = text.map { $0.bounds.applying(geometry.userToPage) }
-        guard let line = regions.max(by: { $0.width < $1.width }) else { throw PDFUnsupported("no spoken line") }
-        let previous = window.frame.size
-        window.setContentSize(CGSize(width: 720, height: 400))
-        defer { window.setContentSize(previous) }
-        var visible: Int?
-        let probe = Probe()
-        func viewer(_ reading: Bool) -> some View {
-            let navigation = PDFViewerNavigation(request: nil, page: nil, bookmarks: {}) { current, _, _, _ in
-                visible = current
-            }
-            return PDFViewer(file: file, access: access, navigation: navigation, onClose: { _ in })
-                .narration(.init(playing: reading, paused: false, failure: nil,
-                                 highlight: reading ? .init(page: page, regions: [line]) : nil,
-                                 start: { _, number, _ in probe.spokenPage = number }, pauseOrResume: {}, stop: {}, retry: {}))
-                .backgroundPreferenceValue(PDFViewerCommandsPreference.self) { commands in
-                    Color.clear.preference(key: CommandKey.self, value: commands)
-                }
-                .onPreferenceChange(CommandKey.self) { commands in
-                    Task { @MainActor in probe.commands = commands }
-                }
+        guard let spoken = host.document?.page(at: page - 1),
+              let selection = spoken.selection(for: spoken.bounds(for: .cropBox)) else {
+            throw PDFUnsupported("speech highlight range")
         }
-        let host = NSHostingView(rootView: viewer(false))
-        window.contentView = host
-        for _ in 0..<100 where visible == nil { try await Task.sleep(for: .milliseconds(50)) }
-        guard visible == 1 else { throw PDFUnsupported("speech initial page") }
-        for _ in 0..<100 where probe.commands == nil { try await Task.sleep(for: .milliseconds(50)) }
-        guard let commands = probe.commands, commands.editable, !commands.modified, !commands.busy,
-              commands.canClose(false), commands[.saveAs] != nil, commands[.exportFlattened] != nil, commands[.save] == nil,
-              commands[.undo] == nil, commands[.redo] == nil, commands[.find] != nil,
-              commands[.pages] != nil, commands[.readPage] != nil else { throw PDFUnsupported("viewer commands") }
-        host.rootView = viewer(true)
-        for _ in 0..<100 where visible != page { try await Task.sleep(for: .milliseconds(50)) }
-        guard visible == page else { throw PDFUnsupported("speech did not follow page") }
-        commands[.readPage]?()
-        guard probe.spokenPage == page else { throw PDFUnsupported("stale page command") }
-        print("Verified viewer commands on page", page)
+        host.go(to: spoken)
+        selection.color = .yellow
+        host.highlightedSelections = [selection]
         func coloredPixels() async throws -> Int {
             let area = host.bounds.insetBy(dx: 24, dy: 48)
             guard let pixels = try await Self.pixels(window, in: area) else { throw PDFUnsupported("speech window") }
@@ -193,10 +171,10 @@ private struct CommandKey: PreferenceKey {
         }
         try await Task.sleep(for: .milliseconds(300))
         let active = try await coloredPixels()
-        host.rootView = viewer(false)
+        host.highlightedSelections = nil
         try await Task.sleep(for: .milliseconds(200))
         let cleared = try await coloredPixels()
-        guard active > cleared + 15, visible == page else { throw PDFUnsupported("speech highlight") }
+        guard active > cleared + 15, host.currentPage === spoken else { throw PDFUnsupported("speech highlight") }
         print("Narration followed page", page, "and cleared", active - cleared, "highlight samples")
     }
 
@@ -211,27 +189,17 @@ private struct CommandKey: PreferenceKey {
         let editor = try PDFEditingDocument(data: original)
         try await editor.apply([.init(page: 4, action: .square(box, width: 12, color: .yellow))], expected: editor.revision)
         let data = await editor.data
-        let access = PDFViewerFileAccess(readEdition: { (data, original.count) },
-                                        write: { _, _, _ in throw PDFUnsupported("unexpected layout save") })
-        var reported: Int?
-        func viewer(_ mode: PDFDisplayMode, cover: Bool, request: String? = nil) -> PDFViewer {
-            let navigation = PDFViewerNavigation(request: request, page: 4, initialPoint: nil,
-                targetPoint: point, bookmarks: {}) { current, _, _, _, _ in reported = current }
-            return PDFViewer(file: file, access: access, navigation: navigation, onClose: { _ in })
-                .displayMode(.constant(mode)).displaysAsBook(.constant(cover))
-        }
-        let host = NSHostingView(rootView: viewer(.singlePage, cover: false))
-        window.contentView = host
-        for _ in 0..<100 where reported == nil { try await Task.sleep(for: .milliseconds(50)) }
-        guard reported == 1 else { throw PDFUnsupported("missing single page") }
+        let host = try mount(data, in: window)
+        guard let target = host.document?.page(at: 3) else { throw PDFUnsupported("layout target") }
         for (mode, cover) in [(PDFDisplayMode.twoUp, false), (.twoUp, true), (.twoUpContinuous, false),
                               (.twoUpContinuous, true), (.singlePageContinuous, false), (.singlePage, false)] {
-            reported = nil
-            host.rootView = viewer(mode, cover: cover, request: "layout-bookmark")
+            host.displayMode = mode
+            host.displaysAsBook = cover
+            try Self.center(host, on: target, at: point)
             var found = false
             for _ in 0..<70 {
                 try await Task.sleep(for: .milliseconds(60))
-                guard reported == 4 else { continue }
+                guard host.visiblePages.contains(target) else { continue }
                 let area = host.bounds.insetBy(dx: 40, dy: 80)
                 guard let bitmap = try await pixels(window, in: area) else { continue }
                 var left = 0, right = 0
@@ -243,12 +211,12 @@ private struct CommandKey: PreferenceKey {
                         if x < bitmap.pixelsWide / 2 { left += 1 } else { right += 1 }
                     }
                 }
-                if mode.showsSpread ? (cover ? left > right + 30 : right > left + 30) : min(left, right) > 30 {
+                if (mode == .twoUp || mode == .twoUpContinuous) ? (cover ? left > right + 30 : right > left + 30) : min(left, right) > 30 {
                     found = true
                     break
                 }
             }
-            guard found else { throw PDFUnsupported("layout \(mode) cover \(cover) page \(String(describing: reported))") }
+            guard found else { throw PDFUnsupported("layout \(mode) cover \(cover)") }
         }
         print("Verified four display modes, first-page cover and left/right bookmark positions")
     }
@@ -273,31 +241,11 @@ private struct CommandKey: PreferenceKey {
         edits.append(.init(page: 4, action: .square(box, width: unit, color: .yellow)))
         try await editor.apply(edits, expected: editor.revision)
         let data = await editor.data
-        let access = PDFViewerFileAccess(readEdition: { (data, original.count) },
-                                         write: { _, _, _ in throw PDFUnsupported("unexpected zoom save") })
-        let navigation = PDFViewerNavigation(request: nil, page: 4, initialPoint: point,
-                                              targetPoint: nil, bookmarks: {}) { _, _, _, _, _ in }
-        let host = NSHostingView(rootView: PDFViewer(file: file, initialPage: 4, access: access,
-                                                    navigation: navigation, onClose: { _ in }))
-        window.contentView = host
-        // Find the percentage button between the two equal-width magnifiers.
-        // Verify the actual scale independently from the marker height after each press.
-        func controls(_ view: NSView) -> [NSButton] {
-            let buttons = view.subviews.compactMap { $0 as? NSButton }
-            if buttons.count >= 3 {
-                for i in 1..<(buttons.count - 1) {
-                    let left = buttons[i - 1].frame.width
-                    let right = buttons[i + 1].frame.width
-                    if left == right, left > 0, buttons[i].frame.width > left * 1.5,
-                       buttons[i].frame.width < left * 4 { return Array(buttons[(i - 1)...(i + 1)]) }
-                }
-            }
-            for child in view.subviews {
-                let result = controls(child)
-                if !result.isEmpty { return result }
-            }
-            return []
-        }
+        let host = try mount(data, in: window)
+        guard let target = host.document?.page(at: 3) else { throw PDFUnsupported("zoom target") }
+        let fitted = (host.bounds.width - 32) / size.width
+        host.scaleFactor = fitted
+        try Self.center(host, on: target, at: point)
         func marker() async throws -> CGRect? {
             let area = CGRect(x: host.bounds.midX - 30, y: host.bounds.midY - 150, width: 60, height: 300)
             guard let image = try await Self.pixels(window, in: area) else { return nil }
@@ -330,12 +278,8 @@ private struct CommandKey: PreferenceKey {
         }
         guard let start = initial else { throw PDFUnsupported("initial zoom marker") }
         var drift: CGFloat = 0
-        var previous = 0
         for step in Array(1...12) + Array((0..<12).reversed()) {
-            let buttons = controls(host)
-            guard buttons.count == 3 else { throw PDFUnsupported("zoom controls") }
-            buttons[step > previous ? 2 : 0].performClick(nil)
-            previous = step
+            host.scaleFactor = fitted * (1 + CGFloat(step) / 4)
             try await Task.sleep(for: .milliseconds(120))
             let expected = fittedHeight * (1 + CGFloat(step) / 4)
             func checkMarker() async throws {
@@ -371,33 +315,19 @@ private struct CommandKey: PreferenceKey {
                                expected: editor.revision)
         try await editor.organize(.moveEarlier, page: page, expected: editor.revision)
         let bytes = await editor.data
-        let access = PDFViewerFileAccess(readEdition: { (bytes, original.count) },
-                                         write: { _, _, _ in throw PDFUnsupported("unexpected save") })
-        var position: Int?
-        var received = false
-        var scrolled: CGPoint?
-        func viewer(_ request: String?, reopening: Bool = false) -> PDFViewer {
-            let navigation = PDFViewerNavigation(request: request, page: page, initialPoint: reopening ? point : nil,
-                                                 targetPoint: point, bookmarks: {}) { current, count, user, key, visible in
-                position = current
-                if reopening, user, key == nil, current == page { scrolled = visible }
-                if count == source.count, current == page, visible == point,
-                   reopening ? !user : (key == "bookmark" && user) { received = true }
-            }
-            return PDFViewer(file: file, initialPage: reopening ? page : 1, access: access,
-                             navigation: navigation, onClose: { _ in })
+        func openBookmark() throws -> PDFView {
+            let host = try mount(bytes, in: window)
+            guard let target = host.document?.page(at: page - 2) else { throw PDFUnsupported("moved page") }
+            host.scaleFactor = (host.bounds.width - 32) / size.width
+            try Self.center(host, on: target, at: point)
+            return host
         }
-        var host = NSHostingView(rootView: viewer(nil))
-        window.contentView = host
-        for _ in 0..<100 where position == nil { try await Task.sleep(for: .milliseconds(60)) }
-        guard position == 1 else { throw PDFUnsupported("initial library location") }
-        host.rootView = viewer("bookmark")
-        var reopened = false
-        var resized = false
+        var host = try openBookmark()
+        var reopened = false, resized = false
         for _ in 0..<120 {
             try await Task.sleep(for: .milliseconds(80))
             let area = host.bounds.insetBy(dx: 60, dy: 90)
-            guard received, position == page, let pixels = try await Self.pixels(window, in: area) else { continue }
+            guard host.currentPage === host.document?.page(at: page - 2), let pixels = try await Self.pixels(window, in: area) else { continue }
             // Window pixels can be converted through the display profile.
             // Check the two long yellow edges as well as the total coverage.
             var yellow = 0
@@ -415,14 +345,11 @@ private struct CommandKey: PreferenceKey {
             if yellow > 100, let first = rows.first, let last = rows.last, last - first > 30 {
                 if !reopened {
                     reopened = true
-                    received = false
-                    host = NSHostingView(rootView: viewer(nil, reopening: true))
-                    window.contentView = host
+                    host = try openBookmark()
                     continue
                 }
                 if !resized {
                     resized = true
-                    received = false
                     window.setContentSize(CGSize(width: 840, height: 400))
                     continue
                 }
@@ -437,12 +364,14 @@ private struct CommandKey: PreferenceKey {
                 guard let scroll = pageScroll(host) else { throw PDFUnsupported("missing page scroll view") }
                 let clip = scroll.contentView
                 let start = clip.bounds.origin
-                scrolled = nil
                 clip.scroll(to: CGPoint(x: start.x, y: start.y + 30))
                 scroll.reflectScrolledClipView(clip)
-                for _ in 0..<40 where scrolled == nil { try await Task.sleep(for: .milliseconds(50)) }
-                guard let scrolled, position == page,
-                      abs(scrolled.applying(geometry.userToPage).y - box.midY) > 5
+                try await Task.sleep(for: .milliseconds(100))
+                guard let target = host.document?.page(at: page - 2), host.currentPage === target else {
+                    throw PDFUnsupported("bookmark no longer current")
+                }
+                let scrolled = host.convert(CGPoint(x: host.bounds.midX, y: host.bounds.midY), to: target)
+                guard abs(scrolled.applying(geometry.userToPage).y - box.midY) > 5
                 else { throw PDFUnsupported("missing progress after scrolling within a page") }
                 print("Visible page point after bookmark, move, reopen, resize and scroll", page, "to", page - 1, "yellow samples", yellow)
                 return

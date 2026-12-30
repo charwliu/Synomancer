@@ -1,6 +1,5 @@
 import OSLog
 import PDFRenderer
-import PDFViewer
 import SwiftUI
 
 struct ReaderHandoffRequest: Identifiable {
@@ -65,6 +64,7 @@ struct ReaderBookView: View {
     var onViewportLocation: ((ReaderLocation) -> Void)? = nil
     var editionSwitch: UUID? = nil
     var direct: ReaderDirectBook? = nil
+    var independentPDF = false
     @Environment(\.readerTabIsActive) private var isActive
     @Environment(\.readerTabBar) private var tabBar
     @Environment(\.readerControls) private var controls
@@ -125,12 +125,7 @@ struct ReaderBookView: View {
     @State private var cloud = ReaderCloudController.shared
     @State private var loadedRevision: UUID?
     @State private var loadID = UUID()
-    @Environment(\.dismiss) private var dismiss
-    @AppStorage("reader.pdf.independentDisplayMode") private var pdfMode = PDFDisplayMode.singlePageContinuous
-    @AppStorage("reader.pdf.showsFirstPageAlone") private var pdfCover = false
     @State private var previewBook: ReaderBook?
-    @State private var previewPages: ReaderPDFPageOrder?
-    @State private var showPDFBookmarks = false
     @State private var readingLease: ReaderReadingLease?
 
     private var positionKey: String { direct?.id ?? bookID }
@@ -160,115 +155,20 @@ struct ReaderBookView: View {
         return request.payload.location
     }
 
-    private func previewPageIndex(_ location: ReaderLocation?) -> Int? {
-        guard let location else { return nil }
-        if let previewPages { return previewPages.index(for: location) }
-        return ReaderPDFAnchor.pageID(for: location).flatMap(ReaderPDFAnchor.originalIndex(of:))
-    }
-
-    private var previewNavigation: PDFViewerNavigation {
-        let resume = pendingResume?.request
-        let destination = resume?.location ?? jump?.location
-        let target = previewPageIndex(destination)
-        let opening = handoffStart ?? initialLocation ?? previewBook?.location
-        func point(_ location: ReaderLocation?) -> CGPoint? {
-            guard previewPageIndex(location) != nil, let value = location?.pdfPagePoint,
-                  (0...4).contains(value.displayBox), value.x.isFinite, value.y.isFinite else { return nil }
-            return CGPoint(x: value.x, y: value.y)
-        }
-        let session = loadID
-        return PDFViewerNavigation(request: resume?.id.uuidString ?? jump?.id, page: target.map { $0 + 1 },
-                                   initialPoint: point(opening), targetPoint: point(destination),
-                                   bookmarks: { showPDFBookmarks = true }) { page, count, user, request, visible in
-            guard session == loadID, let opened = previewBook else { return }
-            if request != nil, request == jump?.id { jump = nil }
-            let active = opened.pdfRevisionID == book?.pdfRevisionID
-            guard active, let page, page > 0, page <= count,
-                  previewPages == nil || previewPages?.ids.count == count else {
-                if let request, request == resume?.id.uuidString, let resume { didResumePosition(resume.id, nil, false) }
-                if request == nil || !active { lastPosition = nil }
-                return
-            }
-            let id = previewPages?.ids[page - 1] ?? ReaderPDFAnchor.originalID(at: page - 1)
-            let saved = request == nil ? opening : destination
-            let anchor = visible.map { value -> ReaderPDFPagePoint in
-                if let previous = saved?.pdfPagePoint, previewPageIndex(saved) == page - 1,
-                   point(saved) == value { return previous }
-                // PDFDisplayBox.cropBox is persisted as 1 in the library schema.
-                return .init(x: value.x, y: value.y, displayBox: 1)
-            }
-            let location = ReaderLocation(pageIndex: page - 1, pdfPageID: id,
-                                          progression: Double(page) / Double(count), pdfPagePoint: anchor)
-            if let resume, request == resume.id.uuidString {
-                didResumePosition(resume.id, location, page == count)
-            } else {
-                if !user { didRestorePDFPosition(location) }
-                updateLocation(location, page == count, user)
-            }
-        }
-    }
-
-    // The translation source is a read-only snapshot, never an editing session.
-    @ViewBuilder private func pdfSourcePreview(file: URL) -> some View {
-        if let book = previewBook {
-            let location = handoffStart ?? initialLocation ?? book.location
-            let index = previewPageIndex(location) ?? previewPages.map {
-                ReaderPDFAnchor.nearbyIndex(in: $0.ids, location: location)
-            } ?? 0
-            let store = library
-            let access = PDFViewerFileAccess(snapshot: {
-                let (bytes, prefix) = try await store.independentPDFEdition(book: book, original: file)
-                return .init(data: bytes, prefix: prefix, diskLength: bytes.count, readOnly: true, write: nil)
-            })
-            let viewer = PDFViewer(file: file, initialPage: index + 1, access: access, navigation: previewNavigation,
-                      recognize: ReaderPDFRecognition.recognizeForViewer) { _ in
-                dismiss()
-            }
-                .displayMode($pdfMode).displaysAsBook($pdfCover)
-                .bookmarkSidebar {
-                    VStack(spacing: 8) {
-                        Button("Add Bookmark") { addBookmark() }
-                            .disabled(lastPosition == nil || changingBookmark)
-                        bookmarkPanel.content(pageOrder: previewPages?.indices)
-                    }.padding(.top, 8)
-                }
-                .selectingWords(ReaderPDFWordSelection.fragments)
-            #if os(macOS)
-            let narrated = ReaderNarratedPDF(viewer: viewer.printCommand(\.readerPrint, active: isActive))
-            #else
-            let narrated = ReaderNarratedPDF(viewer: viewer)
-            #endif
-            narrated.id(book.generation)
-            .sheet(isPresented: $showPDFBookmarks) {
-                VStack {
-                    HStack {
-                        Button("Add Bookmark") { addBookmark() }.disabled(lastPosition == nil || changingBookmark)
-                        Spacer()
-                        Button("Done") { showPDFBookmarks = false }
-                    }
-                    bookmarkPanel.content(afterSelection: { showPDFBookmarks = false }, pageOrder: previewPages?.indices)
-                }.padding().frame(minWidth: 280, minHeight: 320)
-            }
-        }
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             if loadedRevision == cloud.libraryRevision, let book, let file {
                 if book.format == .pdf {
-                    if translationSource != nil {
-                        pdfSourcePreview(file: file)
-                    } else {
-                        ReaderPDFView(
-                            file: file, book: book, jump: jump, library: library,
-                            onLocation: updateLocation, initialLocation: handoffStart ?? initialLocation,
-                            bookmarkPanel: bookmarkPanel, readingLease: readingLease,
-                            resumeRequest: pendingResume?.request, onPositionRestored: didRestorePDFPosition,
-                            onResume: didResumePosition,
-                            onAddBookmark: { addBookmark(at: $0, chapterTitle: $1, renameAfterAdding: $2) }
-                        )
-                        .id(book.generation)
-                    }
+                    ReaderPDFView(
+                        file: file, book: previewBook ?? book, jump: jump, library: library,
+                        onLocation: updateLocation, initialLocation: handoffStart ?? initialLocation,
+                        bookmarkPanel: bookmarkPanel, readingLease: readingLease,
+                        resumeRequest: pendingResume?.request, onPositionRestored: didRestorePDFPosition,
+                        onResume: didResumePosition,
+                        onAddBookmark: { addBookmark(at: $0, chapterTitle: $1, renameAfterAdding: $2) },
+                        readOnly: translationSource != nil, independent: independentPDF
+                    )
+                    .id(book.generation)
                 } else {
                     let editionID = edition?.id
                     reflow(file: file, book: book, editionID: editionID)
@@ -593,7 +493,6 @@ struct ReaderBookView: View {
                 guard isCurrentLoad() else { return }
             }
             let previewPDF = translationSource != nil && prepared.book.format == .pdf
-            var revisionPages: [String]?
             if previewPDF, let id = prepared.book.pdfRevisionID {
                 guard let revision = try await resolvedLibrary.pdfRevision(id, for: prepared.book.id) else {
                     throw ReaderFailure.missingBook
@@ -603,7 +502,6 @@ struct ReaderBookView: View {
                     _ = try await cloud.file(for: revision, library: resolvedLibrary, account: expected)
                     guard isCurrentLoad() else { return }
                 }
-                revisionPages = revision.pages
             }
             if book?.generation != prepared.book.generation || edition?.id != prepared.edition?.id || file != prepared.file {
                 resetNavigation()
@@ -615,8 +513,6 @@ struct ReaderBookView: View {
                 openingPosition = nil
                 beginPositionBranch(.init(current: prepared.book.primaryPosition))
             }
-            // The immutable page order belongs to the opened revision.
-            previewPages = revisionPages.map(ReaderPDFPageOrder.init)
             previewBook = previewPDF ? prepared.book : nil
             readingLease = prepared.lease
             edition = prepared.edition
@@ -646,8 +542,6 @@ struct ReaderBookView: View {
 
     private func closeReader() {
         previewBook = nil
-        previewPages = nil
-        showPDFBookmarks = false
         loadID = UUID()
         book = nil
         file = nil
