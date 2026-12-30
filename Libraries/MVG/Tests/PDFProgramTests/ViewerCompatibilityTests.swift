@@ -68,6 +68,43 @@ final class ViewerCompatibilityTests: XCTestCase {
         }
     }
 
+    @MainActor func testExplicitOverlayDrawsNoViewWithoutChangingPageVisibility() throws {
+        PDFMetalDocument.installPageDrawing()
+        func pixels(_ draw: (CGContext) -> Void) throws -> Data {
+            let context = try XCTUnwrap(CGContext(data: nil, width: 96, height: 96, bitsPerComponent: 8,
+                bytesPerRow: 384, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            draw(context)
+            XCTAssertEqual(context.ctm, .identity)
+            return Data(bytes: try XCTUnwrap(context.data), count: 384 * 96)
+        }
+        for rotation in [0, 90, 180, 270] {
+            let doc = try XCTUnwrap(PDFDocument(data: fixture("", rotation: rotation)))
+            let page = try XCTUnwrap(doc.page(at: 0))
+            let mark = PDFAnnotation(bounds: CGRect(x: 40, y: 32, width: 20, height: 20),
+                                     forType: .square, withProperties: nil)
+            mark.interiorColor = .black
+            page.addAnnotation(mark)
+            let visible = try pixels { mark.draw(with: .cropBox, in: $0) }
+            XCTAssertTrue(visible.contains(255))
+            mark.shouldDisplay = false
+            let bytes = try XCTUnwrap(doc.dataRepresentation())
+            let reopened = try XCTUnwrap(PDFDocument(data: bytes))
+            for sheet in [page, try XCTUnwrap(reopened.page(at: 0))] {
+                let overlay = try XCTUnwrap(sheet.annotations.first)
+                XCTAssertTrue(try pixels { sheet.draw(with: .cropBox, to: $0) }.allSatisfy { $0 == 0 })
+                XCTAssertEqual(try pixels { overlay.draw(with: .cropBox, in: $0) }, visible)
+                XCTAssertFalse(overlay.shouldDisplay)
+                XCTAssertNil(sheet.annotation(at: CGPoint(x: 50, y: 42)))
+            }
+            XCTAssertEqual(reopened.dataRepresentation(), bytes)
+            for flags in [1, 2, 34] {
+                XCTAssertTrue(mark.setValue(NSNumber(value: flags), forAnnotationKey: .flags))
+                XCTAssertTrue(try pixels { mark.draw(with: .cropBox, in: $0) }.allSatisfy { $0 == 0 })
+            }
+        }
+    }
+
     func testSynchronousMetalPageDrawingWithLiveAnnotations() throws {
         PDFMetalDocument.installPageDrawing()
         func pixels(_ page: PDFPage, _ box: PDFDisplayBox) throws -> Data {

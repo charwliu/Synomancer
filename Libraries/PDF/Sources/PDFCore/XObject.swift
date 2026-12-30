@@ -366,7 +366,8 @@ extension Interpreter {
     /// Map a static normal appearance's transformed BBox into the annotation Rect.
     /// A page-level clip or color must not leak into the annotation layer.
     func appearances(_ annotations: List, _ geometry: PageGeometry, printing: Bool, defaults: Dict?,
-                     displayZoom: CGFloat?, collectBounds: Bool, pressed: Set<Int> = [], prefix: Int? = nil, excluding: Int?, only: Int?) throws -> [Int: CGRect] {
+                     displayZoom: CGFloat?, collectBounds: Bool, pressed: Set<Int> = [], prefix: Int? = nil,
+                     excluding: Int?, only: Int?, explicitDraw: Bool) throws -> [Int: CGRect] {
         var bounds = [Int: CGRect]()
         previewingAppearance = !printing && displayZoom != nil
         defer { previewingAppearance = false }
@@ -382,12 +383,13 @@ extension Interpreter {
             let invert = mode == "I" || mode == "O"
             let down = highlighted && !invert ? annotationStream(item, key: "D") : nil
             let appearance = try annotationAppearance(item, printing: printing, defaults: defaults,
-                                                     layers: layers, viewport: viewport, down: down, footprint: { rect in
+                                                     layers: layers, viewport: viewport, down: down,
+                                                     explicitDraw: explicitDraw, footprint: { rect in
                 if collectBounds { bounds[i] = rect.applying(geometry.userToPage) }
             })
             var feedback: PageCommand?
             if highlighted, down == nil, try layers.allows(item),
-               try !has(item, "F") || integer(item, "F") & 35 == 0 {
+               try !has(item, "F") || integer(item, "F") & (explicitDraw ? 3 : 35) == 0 {
                 let values = try numbers(list(item, "Rect"), 4)
                 let rect = CGRect(x: values[0], y: values[1], width: values[2] - values[0], height: values[3] - values[1])
                 let shape = CGMutablePath()
@@ -461,11 +463,12 @@ private func annotationStream(_ item: Dict, key entry: String) -> (stream: Strea
 func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
                           layers: PageLayers, viewport: (PageGeometry, CGFloat)? = nil,
                           down: (stream: Stream, state: String?)? = nil,
+                          explicitDraw: Bool = false,
                           footprint: (CGRect) -> Void = { _ in }) throws -> AnnotationAppearance? {
     let flags = has(item, "F") ? try integer(item, "F") : 0
     if printing {
         guard flags & 6 == 4 else { return nil }
-    } else if flags & 0x22 != 0 { return nil }
+    } else if flags & (explicitDraw ? 3 : 0x22) != 0 { return nil }
     guard try layers.allows(item) else { return nil }
     if name(item, "Subtype") == "Popup", !has(item, "AP") { return nil }
     // A zero-width border is hit-only, including tab links with empty

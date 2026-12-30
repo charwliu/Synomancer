@@ -275,7 +275,10 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     }
     #endif
 
-    var visibleForDrawing: Bool { layerVisible && annotationFlags & 35 == 0 && type != "Popup" }
+    // A foreground overlay can request its appearance while NoView keeps
+    // the same mark out of the page pass. Hidden and Invisible still apply.
+    var canDrawAppearance: Bool { layerVisible && annotationFlags & 3 == 0 && type != "Popup" }
+    var visibleForDrawing: Bool { canDrawAppearance && shouldDisplay }
 
     // Assigning the public back-reference alone does not edit either page's /Annots.
     public weak var page: PDFPage?

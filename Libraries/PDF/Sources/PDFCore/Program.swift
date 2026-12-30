@@ -32,7 +32,7 @@ public struct PageGeometry: Sendable {
 
 @_spi(PDFRendering) public enum AnnotationMode: Sendable, Hashable {
     case screen, omitted, print
-    /// Render one slot from the page's original Annots array on a transparent surface.
+    /// Explicitly draw one slot, even if NoView excludes it from the page pass.
     case single(Int)
     /// Temporary screen feedback. Never used by print, export or persistence.
     case pressed(Set<Int>, only: Int?)
@@ -183,7 +183,8 @@ public struct PageProgram: Sendable {
                                    defaults: page.document?.catalog.flatMap { dict($0, "AcroForm") },
                                    displayZoom: prefix != nil || !pressed.isEmpty ? (zoom ?? 1) : (annotations == .screen || single != nil ? zoom : nil),
                                    collectBounds: appearancesOnly, pressed: pressed, prefix: prefix,
-                                   excluding: excludingAnnotation, only: single ?? onlyAnnotation)
+                                   excluding: excludingAnnotation, only: single ?? onlyAnnotation,
+                                   explicitDraw: single != nil)
         }
         for (face, batch) in engine.batches {
             var bitmaps = Set<GlyphID>()

@@ -478,6 +478,8 @@ macOS 的 [旧式批注子类](Sources/PDFCore/LegacyAnnotation.swift) 覆盖圆
 
 Metal 预览先批量绘制第一个自定义批注之前的内容，之后按数组顺序单独绘制可见批注。重写 `draw(with:in:)` 时可调用 `super` 显示原外观。留空不会透出该批注的原始外观。删除前序批注后按预览快照重算位置。屏幕重写不写入文件，需持久化时使用原生批注样式或外观接口。四个旋转角度下对照三条共享外观的重叠批注，并验证删除、保存及重开。后台读取及未设置代理的文档沿用默认批注类。
 
+整页绘制和命中测试遵守 `shouldDisplay`。阅读器将托管批注设为 `shouldDisplay = false` 后，可在前景显式调用 `PDFAnnotation.draw(with:in:)` 绘制一次。该调用仅在单独绘制时忽略 `NoView`，仍检查 `Hidden`、`Invisible`、图层和弹窗状态。它不修改批注标志或保存内容。页面分块、拖动时按索引筛选的图层和打印继续沿用各自的可见性规则。
+
 ### 异步搜索交接
 
 `PDFDocument` 的 `beginFindString`、`beginFindStrings`、`isFinding`、`cancelFindString` 和弱引用 `delegate` 在主执行器使用。非加密文件由独立 actor 读取同一修订的页面，首个命中时将解码结果放入该修订的四页缓存。加密文档逐页使用已解锁的会话，不另存密码。换页序、换修订、取消或重启后停止交付旧结果。启动新搜索时先结束旧搜索。

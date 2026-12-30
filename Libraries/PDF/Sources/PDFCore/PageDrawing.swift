@@ -44,7 +44,7 @@ extension PDFAnnotation {
     /// Draw an isolated overlay with the installed page driver. Apply page rotation
     /// and box origin exactly once, even when the caller supplies a scaled context.
     func drawNative(with box: PDFDisplayBox, in context: CGContext) {
-        guard let draw = PDFPageDrawing.current, visibleForDrawing,
+        guard let draw = PDFPageDrawing.current, canDrawAppearance,
               !bounds.isEmpty, !bounds.isInfinite, !bounds.isNull else { return }
         context.saveGState()
         defer { context.restoreGState() }
