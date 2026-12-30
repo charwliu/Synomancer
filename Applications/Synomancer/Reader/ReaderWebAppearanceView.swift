@@ -23,8 +23,11 @@ struct ReaderWebAppearanceView: View {
         .formStyle(.grouped)
         #if os(iOS)
         .scrollContentBackground(UIDevice.current.userInterfaceIdiom == .pad ? .hidden : .automatic)
-        #endif
         .frame(minWidth: 320, minHeight: fixed ? 230 : 475)
+        #else
+        .frame(minWidth: 320)
+        .fixedSize(horizontal: false, vertical: true)
+        #endif
     }
 
     @ViewBuilder
