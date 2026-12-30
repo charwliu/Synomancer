@@ -1,0 +1,414 @@
+@_spi(Reader) import MVGPresentation
+import MetalKit
+@_spi(PDFRendering) import PDFCore
+@_spi(PDFReplay) import PDFRenderer
+
+/// Integral top-left device pixels relative to the current viewport.
+struct ScreenPage: Equatable, Sendable {
+    let number: Int
+    let box: PDFDisplayBox
+    let rotation: Int32
+    let frame: CGRect
+    let visible: CGRect
+    var revision: PDFPage.ScreenRevision?
+    var mode: AnnotationMode = .screen
+}
+
+extension ScreenPage {
+    static func density(_ native: CGFloat, for size: CGSize) -> CGFloat {
+        min(native, 8192 / max(size.width, size.height), sqrt(16_000_000 / (size.width * size.height)))
+    }
+
+    @MainActor init?(page: PDFPage, number: Int, box: PDFDisplayBox, frame: CGRect,
+                     viewport: CGRect, density: CGFloat) {
+        let rect = CGRect(x: ((frame.minX - viewport.minX) * density).rounded(),
+                          y: ((frame.minY - viewport.minY) * density).rounded(),
+                          width: (frame.width * density).rounded(), height: (frame.height * density).rounded())
+        let clip = rect.intersection(CGRect(x: 0, y: 0, width: (viewport.width * density).rounded(),
+                                             height: (viewport.height * density).rounded()))
+        guard !clip.isEmpty, let snapshot = try? page.screenRevision() else { return nil }
+        self.init(number: number, box: box, rotation: Int32(page.rotation), frame: rect,
+                  visible: clip.offsetBy(dx: -rect.minX, dy: -rect.minY),
+                  revision: snapshot.document === page.screenBase?.document ? nil : snapshot, mode: snapshot.mode)
+    }
+}
+
+struct ScreenFrame: Sendable {
+    typealias Window = PDFMetalDocument.Viewport
+    let size: CGSize
+    let pages: [ScreenPage]
+    let windows: [Int: Window]
+    var isPreview = false
+
+    var isZoomPreview: Bool {
+        isPreview && pages.contains { page in
+            guard let window = windows[page.number] else { return false }
+            return window.pageSize != page.frame.size
+        }
+    }
+
+    // Coverage is evaluated in the page's own integral pixel grid.
+    func coversViewport(_ requested: [ScreenPage]) -> Bool {
+        guard isPreview, !pages.isEmpty, pages == requested else { return false }
+        return pages.allSatisfy { page in
+            guard let window = windows[page.number] else { return false }
+            return window.pageSize == page.frame.size && window.coverage.contains(page.visible)
+        }
+    }
+
+    // preview() has already filtered revisions, boxes and rotations.
+    func coversSpread(_ requested: [ScreenPage]) -> Bool {
+        pages.count > 1 && windows.count == pages.count && coversViewport(requested)
+    }
+
+    func coversPreview(_ requested: [ScreenPage]) -> Bool {
+        guard isPreview, !pages.isEmpty, pages == requested else { return false }
+        return pages.allSatisfy { page in
+            guard let window = windows[page.number] else { return false }
+            let scale = CGAffineTransform(scaleX: window.pageSize.width / page.frame.width,
+                                          y: window.pageSize.height / page.frame.height)
+            return window.coverage.contains(page.visible.applying(scale).intersection(
+                CGRect(origin: .zero, size: window.pageSize)))
+        }
+    }
+
+    static func continuesPan(from old: [ScreenPage], to next: [ScreenPage]) -> Bool {
+        var overlap = false
+        for page in next {
+            guard let prior = old.first(where: { $0.number == page.number }) else { continue }
+            guard prior.frame.size == page.frame.size, prior.box == page.box,
+                  prior.rotation == page.rotation, prior.revision == page.revision,
+                  prior.mode == page.mode else { return false }
+            if prior.visible.intersects(page.visible) { overlap = true }
+        }
+        return overlap
+    }
+
+    /// Keep only the intersection between the old raster and the new view.
+    /// In particular, never reuse another page's texture as a zoom preview.
+    func preview(_ pages: [ScreenPage], size: CGSize) -> Self {
+        let matched = pages.filter { next in
+            windows[next.number] != nil && self.pages.contains { $0.number == next.number && $0.box == next.box && $0.rotation == next.rotation && $0.revision == next.revision && $0.mode == next.mode }
+        }
+        return Self(size: size, pages: matched, windows: windows, isPreview: true)
+    }
+
+    // A page turn can leave the last presented drawable attached until the
+    // replacement arrives. Never project old pixels into a different layout.
+    func canReplaceInPlace(with next: [ScreenPage], size: CGSize) -> Bool {
+        guard self.size == size, !isPreview, pages.count == 1, next.count == 1,
+              let old = pages.first, let page = next.first, windows[old.number] != nil else { return false }
+        return old.number != page.number && old.frame == page.frame && old.visible == page.visible
+            && old.box == page.box && old.rotation == page.rotation
+    }
+
+    // A jump from a page break back into a full-height column need not
+    // detach the layer. Keep its last drawable unchanged until replacement.
+    func canReplaceColumn(with next: [ScreenPage], size: CGSize) -> Bool {
+        guard self.size == size, !isPreview, !pages.isEmpty, next.count == 1,
+              let target = next.first, target.visible.height == size.height,
+              target.revision == nil else { return false }
+        return pages.allSatisfy { old in
+            old.number != target.number && windows[old.number] != nil &&
+                old.frame.minX == target.frame.minX && old.frame.size == target.frame.size &&
+                old.box == target.box && old.rotation == target.rotation &&
+                old.mode == target.mode && old.revision == nil
+        }
+    }
+
+    static func canOverlap(_ pages: [ScreenPage], previous: ScreenFrame?, limit: Int,
+                           compact: Bool) -> Bool {
+        guard limit >= 96 << 20, (2...12).contains(pages.count) else { return false }
+        // On iPad limit overlap to the first transition from a single page.
+        // Keep zoom, scrolling and larger spreads on the existing reuse path.
+        if compact {
+            guard previous?.pages.count == 1,
+                  pages.reduce(CGFloat.zero, { $0 + $1.frame.width * $1.frame.height }) <= 2_097_152
+            else { return false }
+        }
+        return pages.allSatisfy {
+            $0.revision == nil && $0.mode == .screen && $0.frame.width * $0.frame.height <= 1_048_576 &&
+                previous?.windows[$0.number]?.pageSize != $0.frame.size
+        }
+    }
+
+    // A fitted page can cross the viewport in a few refreshes. On a vertical
+    // miss, finish the small page once instead of rerasterizing overlapping
+    // 256-pixel margins. Keep the original visible rect for composition.
+    static func scrollRegion(_ page: ScreenPage, previous: ScreenFrame?, remaining: Int) -> CGRect {
+        let bounds = CGRect(origin: .zero, size: page.frame.size)
+        let area = bounds.width * bounds.height
+        guard area <= 2_097_152, area * 4 <= CGFloat(remaining),
+              page.visible.width == bounds.width, page.revision == nil,
+              previous?.windows[page.number]?.coverage.contains(page.visible) != true else {
+            return page.visible
+        }
+        return bounds
+    }
+
+    // Start while there is still overscan for live scrolling. Ignore tiny
+    // movements near the initial position and motion away from the missing edge.
+    func refill(from old: [ScreenPage], to next: [ScreenPage]) -> ScreenPage? {
+        guard next.count == 1, let page = next.first, page.revision == nil,
+              page.visible.width == page.frame.width,
+              let prior = old.first(where: { $0.number == page.number }),
+              prior.frame.minX == page.frame.minX, prior.frame.size == page.frame.size,
+              let window = windows[page.number], window.pageSize == page.frame.size,
+              window.tiles.count == 1, window.coverage.contains(page.visible) else { return nil }
+        let bounds = CGRect(origin: .zero, size: page.frame.size)
+        guard let strip = PDFMetalDocument.fittedStrip(window.coverage, in: bounds) else { return nil }
+        let down = strip.minY > 0
+        let remaining = down ? strip.minY - page.visible.maxY : page.visible.minY - strip.maxY
+        guard remaining <= 208, down ? prior.frame.minY > page.frame.minY : prior.frame.minY < page.frame.minY
+        else { return nil }
+        return ScreenPage(number: page.number, box: page.box, rotation: page.rotation,
+                          frame: page.frame, visible: bounds, mode: page.mode)
+    }
+
+    // Only speculate inside the last half viewport of a fitted column.
+    static func neighbor(from old: [ScreenPage], to next: [ScreenPage]) -> Int? {
+        guard next.count == 1, let page = next.first, page.revision == nil,
+              page.visible.width == page.frame.width,
+              let prior = old.first(where: { $0.number == page.number }),
+              prior.frame.size == page.frame.size, prior.frame.minX == page.frame.minX else { return nil }
+        let delta = prior.frame.minY - page.frame.minY
+        let distance = delta > 0 ? page.frame.height - page.visible.maxY : page.visible.minY
+        guard delta != 0, distance <= min(512, page.visible.height / 2) else { return nil }
+        return page.number + (delta > 0 ? 1 : -1)
+    }
+
+    // Keep at most one extra fitted BGRA page. Account for row and heap
+    // alignment separately from the logical pixel count.
+    static let neighborLimit = 8 << 20
+    static let neighborAllocationLimit = 9 << 20
+
+    func addingNeighbor(_ other: Self, for next: [ScreenPage]) -> Self? {
+        guard let candidate = other.pages.first, other.pages.count == 1,
+              let window = other.windows[candidate.number],
+              let page = next.first(where: { $0.number == candidate.number }),
+              candidate.frame.size == page.frame.size, candidate.revision == nil,
+              page.revision == nil, candidate.mode == page.mode, candidate.box == page.box,
+              candidate.rotation == page.rotation, window.pageSize == page.frame.size,
+              window.coverage.contains(page.visible) else { return nil }
+        var combined = windows
+        combined[page.number] = window
+        let result = Self(size: size, pages: pages.filter { $0.number != page.number } + [page], windows: combined).preview(next, size: size)
+        return result.coversViewport(next) ? result : nil
+    }
+
+    static func isLargeReduction(_ page: ScreenPage, previous: ScreenFrame?) -> Bool {
+        guard let old = previous?.windows[page.number]?.pageSize else { return false }
+        return old.width >= 2 * page.frame.width && old.height >= 2 * page.frame.height
+    }
+
+    enum PageStage: String, Sendable { case prepared, completed }
+    typealias PageProbe = @Sendable (Int, PageStage, Double, Double) -> Void
+
+    static func render(_ pages: [ScreenPage], size: CGSize, document: PDFMetalDocument,
+                       previous: ScreenFrame?, limit: Int = 96 << 20, serial: Bool = false,
+                       trimOverscan: Bool = true, extendTrimmed: Bool = true,
+                       scrolling: Bool = false, probe: PageProbe? = nil) async throws -> Self {
+        var windows = [Int: Window]()
+        var bytes = 0
+        #if os(macOS)
+        let compact = false
+        #else
+        let compact = true
+        #endif
+        // One preparation at a time preserves document cache generation.
+        // At most two outstanding submissions. Charge actual allocations below.
+        if !serial && canOverlap(pages, previous: previous, limit: limit, compact: compact) {
+            try await withThrowingTaskGroup(of: (Int, Window?).self) { group in
+                var pending = 0
+                for page in pages {
+                    try Task.checkCancellation()
+                    if pending == 2, let (number, result) = try await group.next() {
+                        windows[number] = result
+                        pending -= 1
+                    }
+                    do {
+                        let start = probe == nil ? 0 : CACurrentMediaTime()
+                        let draw = try await document.prepareSmallViewport(
+                            page: page.number, box: page.box, rotation: page.rotation,
+                            pixels: page.frame.size, visible: page.visible,
+                            shrinking: trimOverscan && isLargeReduction(page, previous: previous))
+                        probe?(page.number, .prepared, start, CACurrentMediaTime())
+                        group.addTask {
+                            let result = try? await draw()
+                            if result != nil { probe?(page.number, .completed, start, CACurrentMediaTime()) }
+                            return (page.number, result)
+                        }
+                        pending += 1
+                    } catch {
+                        try Task.checkCancellation()
+                    }
+                }
+                for try await (number, result) in group { windows[number] = result }
+            }
+            try Task.checkCancellation()
+            // A failed submission may reflect transient budget pressure.
+            // Retry missing pages alone after draining both tickets.
+            for page in pages {
+                guard let result = windows[page.number] else { continue }
+                let cost = result.tiles.reduce(0) { $0 + $1.texture.allocatedSize }
+                if cost <= limit - bytes { bytes += cost }
+                else { windows.removeValue(forKey: page.number) }
+            }
+        }
+        for page in pages where windows[page.number] == nil {
+            try Task.checkCancellation()
+            let renderer: PDFMetalDocument
+            if let revision = page.revision {
+                renderer = PDFMetalDocument(screen: revision)
+                await renderer.shareDisplayDriver(with: document)
+            } else {
+                renderer = document
+            }
+            // First drop overscan and serialize small tiles. Only sacrifice
+            // resolution if the visible pixels themselves cannot be retained.
+            let attempts: [(CGFloat, Int?)] = [(1, nil), (1, 512), (0.5, 256), (0.25, 128)]
+            for (scale, edge) in attempts {
+                try Task.checkCancellation()
+                let pixels = CGSize(width: max(1, (page.frame.width * scale).rounded()),
+                                    height: max(1, (page.frame.height * scale).rounded()))
+                let region = scrolling && pages.count <= 2 && edge == nil
+                    ? scrollRegion(page, previous: previous, remaining: limit - bytes) : page.visible
+                let visible = region.applying(CGAffineTransform(
+                    scaleX: pixels.width / page.frame.width, y: pixels.height / page.frame.height))
+                    .integral.intersection(CGRect(origin: .zero, size: pixels))
+                let area = edge == nil ? PDFMetalDocument.viewportCoverage(pixels: pixels, visible: visible) : visible
+                guard area.width * area.height * 4 <= CGFloat(limit - bytes) else { continue }
+                do {
+                    let start = probe == nil ? 0 : CACurrentMediaTime()
+                    let result = try await renderer.screenViewport(page: page.number, box: page.box,
+                        rotation: page.rotation, pixels: pixels, visible: visible,
+                        previous: previous?.windows[page.number], mode: page.mode, tileLimit: edge,
+                        extendTrimmed: extendTrimmed) {
+                        probe?(page.number, .prepared, start, CACurrentMediaTime())
+                    }
+                    probe?(page.number, .completed, start, CACurrentMediaTime())
+                    let cost = result.tiles.reduce(0) { $0 + $1.texture.allocatedSize }
+                    guard cost <= limit - bytes else { continue }
+                    bytes += cost
+                    windows[page.number] = result
+                    break
+                } catch {
+                    try Task.checkCancellation()
+                }
+            }
+        }
+        return Self(size: size, pages: pages, windows: windows)
+    }
+}
+
+typealias ScreenCompositor = MVGMetalCompositor
+
+extension ScreenFrame: MVGTextureFrame {
+    func forEachTexture(_ visit: (any MTLTexture, CGRect) throws -> Void) throws {
+        for page in pages {
+            guard let window = windows[page.number] else { continue }
+            let sx = page.frame.width / window.pageSize.width
+            let sy = page.frame.height / window.pageSize.height
+            for tile in window.tiles {
+                let r = tile.region
+                // Compute each shared edge from the same page coordinate.
+                let left = page.frame.minX + CGFloat(r.x) * sx
+                let top = page.frame.minY + CGFloat(r.y) * sy
+                let right = page.frame.minX + CGFloat(r.x + r.width) * sx
+                let bottom = page.frame.minY + CGFloat(r.y + r.height) * sy
+                try visit(tile.texture, CGRect(x: left, y: top, width: right - left, height: bottom - top))
+            }
+        }
+    }
+}
+
+/// Owns PDF replay and speculative page work for a single screen window.
+@MainActor
+final class PDFMetalWindow {
+    var cached: ScreenFrame?
+    private var setup: Task<(PDFMetalDocument, ScreenCompositor), Error>?
+    private(set) var document: PDFDocumentRef?
+    private var neighborWork: Task<Void, Never>?
+    private var neighborFrame: (frame: ScreenFrame, isRefill: Bool)?
+    private(set) var neighborNumber: Int?
+
+    func preview(from requested: [ScreenPage], to pages: [ScreenPage], size: CGSize,
+                 vertical: Bool, continuousColumn: Bool, probe: ((String, Int, Double) -> Void)?)
+        -> (ScreenFrame?, Int?, ScreenPage?) {
+        let neighbor = vertical ? ScreenFrame.neighbor(from: requested, to: pages) : nil
+        var preview = cached?.preview(pages, size: size)
+        let refill = continuousColumn && vertical ? preview?.refill(from: requested, to: pages) : nil
+        if let number = neighborNumber,
+           number != (refill?.number ?? neighbor) || (refill != nil && neighborFrame != nil) {
+            if vertical, let neighborFrame = neighborFrame, let hit = cached?.addingNeighbor(neighborFrame.frame, for: pages) {
+                preview = hit
+                // The old margin may already be exhausted by the time this result is used.
+                probe?(neighborFrame.isRefill ? "refillHit" : "hit", number, CACurrentMediaTime())
+            }
+            dropNeighbor()
+        }
+        return (preview, neighbor, refill)
+    }
+
+    private func dropNeighbor() {
+        neighborWork?.cancel()
+        neighborWork = nil
+        neighborFrame = nil
+        neighborNumber = nil
+    }
+
+    func prepareNeighbor(_ number: Int, size: CGSize, previous: ScreenFrame.Window? = nil,
+                         probe: ((String, Int, Double) -> Void)?, lookup: (Int) -> ScreenPage?) {
+        guard number > 0, number != neighborNumber, let setup else { return }
+        dropNeighbor()
+        guard let page = lookup(number), page.revision == nil,
+              page.frame.width <= size.width,
+              page.frame.width * page.frame.height * 4 <= CGFloat(ScreenFrame.neighborLimit),
+              page.visible == CGRect(origin: .zero, size: page.frame.size) else { return }
+        // Deferred viewport replay has no page lookup. Leave the slot free
+        // so the next live scroll sample can start the same request.
+        neighborNumber = number
+        probe?(previous == nil ? "prefetch" : "refill", number, CACurrentMediaTime())
+        neighborWork = Task { [weak self] in
+            guard let (doc, _) = try? await setup.value, !Task.isCancelled,
+                  let window = try? await doc.screenViewport(page: number, box: page.box,
+                      rotation: page.rotation, pixels: page.frame.size, visible: page.visible,
+                      previous: previous, mode: page.mode, finishFitted: previous != nil), !Task.isCancelled,
+                  let self, self.neighborNumber == number else { return }
+            let cost = window.tiles.reduce(0) { $0 + $1.texture.allocatedSize }
+            probe?(previous == nil ? "bytes" : "refillBytes", number, Double(cost))
+            guard cost <= ScreenFrame.neighborAllocationLimit else { return }
+            let frame = ScreenFrame(size: size, pages: [page], windows: [number: window])
+            self.neighborFrame = (frame, previous != nil)
+            probe?(previous == nil ? "prefetched" : "refilled", number, CACurrentMediaTime())
+        }
+    }
+
+    func reset(for document: PDFDocumentRef? = nil) {
+        invalidateRenderer()
+        self.document = document
+    }
+
+    // A failed renderer cannot supply resources for the next replay.
+    func invalidateRenderer() {
+        dropNeighbor()
+        cached = nil
+        setup?.cancel()
+        setup = nil
+    }
+
+    func renderer(for base: PDFPage.ScreenRevision, reusing pipeline: ScreenCompositor?)
+        -> Task<(PDFMetalDocument, ScreenCompositor), Error> {
+        if let setup { return setup }
+        let task = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            guard let device = MTLCreateSystemDefaultDevice() else { throw ScreenCompositor.MVGSurfaceError.unavailable }
+            #if os(macOS)
+            PDFMetalDocument.prewarm()
+            #endif
+            return try (PDFMetalDocument(screen: base), pipeline ?? ScreenCompositor(device: device))
+        }
+        setup = task
+        return task
+    }
+}

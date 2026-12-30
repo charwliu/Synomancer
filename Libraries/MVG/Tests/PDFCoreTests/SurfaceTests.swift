@@ -520,6 +520,49 @@ final class SurfaceTests: XCTestCase {
         XCTAssertTrue(rejected.windows.isEmpty)
     }
 
+    @MainActor func testWindowSeparatesDocumentsAndCancelsPrefetch() async throws {
+        let red = try XCTUnwrap(PDFDocument(data: fixture("1 0 0 rg 0 0 96 80 re f", second: content)))
+        let blue = try XCTUnwrap(PDFDocument(data: fixture("0 0 1 rg 0 0 96 80 re f")))
+        let first = try XCTUnwrap(red.page(at: 0)?.screenBase)
+        let second = try XCTUnwrap(blue.page(at: 0)?.screenBase)
+        let rect = CGRect(x: 0, y: 0, width: 96, height: 80)
+        let page = ScreenPage(number: 1, box: .mediaBox, rotation: 0, frame: rect, visible: rect)
+        let window = PDFMetalWindow()
+        window.reset(for: first.document)
+        let setup = window.renderer(for: first, reusing: nil)
+        let (renderer, pipeline) = try await setup.value
+        let (same, _) = try await window.renderer(for: first, reusing: nil).value
+        XCTAssertTrue(same === renderer)
+        window.cached = try await ScreenFrame.render([page], size: rect.size, document: renderer, previous: nil)
+        let oldPixels = try await pixels(XCTUnwrap(window.cached))
+        XCTAssertTrue(oldPixels.allSatisfy { $0 == 0xffff0000 })
+        window.prepareNeighbor(2, size: rect.size, probe: nil) { number in
+            ScreenPage(number: number, box: .mediaBox, rotation: 0, frame: rect, visible: rect)
+        }
+        XCTAssertEqual(window.neighborNumber, 2)
+
+        // Same page number and geometry in a different document.
+        window.reset(for: second.document)
+        XCTAssertTrue(setup.isCancelled)
+        XCTAssertNil(window.cached)
+        XCTAssertNil(window.neighborNumber)
+        let (next, _) = try await window.renderer(for: second, reusing: pipeline).value
+        XCTAssertFalse(next === renderer)
+        let frame = try await ScreenFrame.render([page], size: rect.size, document: next, previous: window.cached)
+        let newPixels = try await pixels(frame)
+        XCTAssertTrue(newPixels.allSatisfy { $0 == 0xff0000ff })
+        XCTAssertNil(window.neighborNumber)
+
+        window.cached = frame
+        window.invalidateRenderer()
+        XCTAssertTrue(window.document === second.document)
+        XCTAssertNil(window.cached)
+        let (retry, _) = try await window.renderer(for: second, reusing: pipeline).value
+        XCTAssertFalse(retry === next)
+        window.reset()
+        XCTAssertNil(window.document)
+    }
+
     @MainActor func testScreenRevisionWithLiveAnnotation() async throws {
         let document = try XCTUnwrap(PDFDocument(data: fixture("1 0 0 rg 0 0 96 80 re f")))
         let page = try XCTUnwrap(document.page(at: 0))
