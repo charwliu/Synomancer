@@ -53,16 +53,25 @@ extension PDFMetalDocument {
                       height: ceil(visible.maxY / dy) * dy - top).intersection(page)
     }
 
+    // When a large zoom-out replaces every texture, keep a small pan margin
+    // around each visible fragment without rasterizing the full scroll buffer.
+    package nonisolated static func smallCoverage(pixels: CGSize, visible: CGRect, shrinking: Bool) -> CGRect {
+        let normal = viewportCoverage(pixels: pixels, visible: visible)
+        guard shrinking else { return normal }
+        let tight = visible.insetBy(dx: -8, dy: -8).intersection(normal)
+        return tight.width * tight.height <= normal.width * normal.height * 0.8 ? tight : normal
+    }
+
     // Prepare serially on the document actor, then let the next page start
     // while this single tile is submitted. The caller bounds outstanding work.
     package func prepareSmallViewport(page: Int, box: CGPDFBox, rotation: Int32, pixels: CGSize,
-                                      visible: CGRect) async throws -> @Sendable () async throws -> Viewport {
+                                      visible: CGRect, shrinking: Bool = false) async throws -> @Sendable () async throws -> Viewport {
         let bounds = CGRect(origin: .zero, size: pixels)
         guard bounds.integral == bounds, bounds.contains(visible), !visible.isEmpty,
               visible.integral == visible, pixels.width * pixels.height <= 1_048_576 else {
             throw PDFUnsupported("small viewport dimensions")
         }
-        let area = Self.viewportCoverage(pixels: pixels, visible: visible)
+        let area = Self.smallCoverage(pixels: pixels, visible: visible, shrinking: shrinking)
         let work = try await preparePage(page: page, box: box, rotation: rotation,
                                          pixels: pixels, region: area, annotations: .screen,
                                          displayZoom: nil, coverage: area)

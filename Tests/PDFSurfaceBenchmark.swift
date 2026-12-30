@@ -2,7 +2,8 @@
 // Generate pdf-cid-window with Tests/create-pdf-cid-window-fixture.py.
 // Run from .build on Mac or bundle that directory in the iPad test app.
 // Pass trace for GPU and presentation timestamps. Add pages for per-page
-// spread timings. Use serial to disable overlap for an in-binary control.
+// spread and zoom timings. Use serial for the spread control or baseline
+// to retain the normal scroll margin when shrinking a spread.
 import Foundation
 import MetalKit
 @_spi(PDFRendering) import PDFCore
@@ -234,7 +235,16 @@ func prepare() throws -> Data {
     view.metalSurface?.serialSpreads = false
     try await step("scroll") { view.go(to: doc.page(at: 8)!) }
     try await step("reverse") { view.go(to: doc.page(at: 2)!) }
-    for z in [0.5, 1.25, 3.5, 0.4] { try await step("zoom") { view.scaleFactor = z } }
+    for z in [0.5, 1.25, 3.5] { try await step("zoom") { view.scaleFactor = z } }
+    view.metalSurface?.trimZoomOverscan = !CommandLine.arguments.contains("baseline")
+    if CommandLine.arguments.contains("pages") {
+        view.metalSurface?.pageProbe = { number, stage, start, time in
+            print("SHRINK", number, stage.rawValue, start, time)
+        }
+    }
+    try await step("zoom") { view.scaleFactor = 0.4 }
+    view.metalSurface?.pageProbe = nil
+    view.metalSurface?.trimZoomOverscan = true
     try await step("burst") { for i in 1...15 { view.scaleFactor = 0.35 + CGFloat(i) * 0.02 } }
     do {
         let prior = view.metalSurface!.submitted

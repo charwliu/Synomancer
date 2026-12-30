@@ -80,12 +80,17 @@ struct ScreenFrame: Sendable {
         }
     }
 
+    static func isLargeReduction(_ page: ScreenPage, previous: ScreenFrame?) -> Bool {
+        guard let old = previous?.windows[page.number]?.pageSize else { return false }
+        return old.width >= 2 * page.frame.width && old.height >= 2 * page.frame.height
+    }
+
     enum PageStage: String, Sendable { case prepared, completed }
     typealias PageProbe = @Sendable (Int, PageStage, Double, Double) -> Void
 
     static func render(_ pages: [ScreenPage], size: CGSize, document: PDFMetalDocument,
                        previous: ScreenFrame?, limit: Int = 96 << 20, serial: Bool = false,
-                       probe: PageProbe? = nil) async throws -> Self {
+                       trimOverscan: Bool = true, probe: PageProbe? = nil) async throws -> Self {
         var windows = [Int: Window]()
         var bytes = 0
         #if os(macOS)
@@ -108,7 +113,8 @@ struct ScreenFrame: Sendable {
                         let start = probe == nil ? 0 : CACurrentMediaTime()
                         let draw = try await document.prepareSmallViewport(
                             page: page.number, box: page.box, rotation: page.rotation,
-                            pixels: page.frame.size, visible: page.visible)
+                            pixels: page.frame.size, visible: page.visible,
+                            shrinking: trimOverscan && isLargeReduction(page, previous: previous))
                         probe?(page.number, .prepared, start, CACurrentMediaTime())
                         group.addTask {
                             let result = try? await draw()
@@ -362,6 +368,7 @@ final class PDFMetalSurface: MTKView {
     var observe: (@Sendable (Sample) -> Void)?
     var pageProbe: ScreenFrame.PageProbe?
     var serialSpreads = false
+    var trimZoomOverscan = true
     private var requestedAt = 0.0
     private var readyAt = 0.0
 
@@ -460,6 +467,7 @@ final class PDFMetalSurface: MTKView {
         }
         let token = generation
         let old = cached
+        let trim = trimZoomOverscan
         let serial = serialSpreads
         let probe = pageProbe
         if setup == nil {
@@ -480,7 +488,7 @@ final class PDFMetalSurface: MTKView {
                 guard !Task.isCancelled, self?.generation == token else { return }
                 self?.compositor = output
                 let result = try await ScreenFrame.render(pages, size: size, document: doc, previous: old,
-                                                         serial: serial, probe: probe)
+                                                         serial: serial, trimOverscan: trim, probe: probe)
                 guard let self, self.generation == token, !Task.isCancelled else { return }
                 if self.observe != nil { self.readyAt = CACurrentMediaTime() }
                 if result.windows.count != pages.count { self.requested = [] }

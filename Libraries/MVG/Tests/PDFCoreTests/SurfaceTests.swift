@@ -179,6 +179,44 @@ final class SurfaceTests: XCTestCase {
         }
     }
 
+    @MainActor func testSpreadZoomOutKeepsPanMargin() async throws {
+        let doc = try PDFMetalDocument(data: fixture(content, second: "0 1 0 rg 0 0 96 80 re f"))
+        let size = CGSize(width: 656, height: 256)
+        let large = ScreenPage(number: 1, box: .mediaBox, rotation: 0,
+            frame: CGRect(x: -448, y: -400, width: 1536, height: 1280),
+            visible: CGRect(x: 448, y: 400, width: 656, height: 256))
+        let old = try await ScreenFrame.render([large], size: size, document: doc, previous: nil)
+        func pages(_ y: Int) -> [ScreenPage] {
+            [ScreenPage(number: 1, box: .mediaBox, rotation: 0,
+                        frame: CGRect(x: -448, y: -y, width: 768, height: 640),
+                        visible: CGRect(x: 448, y: y, width: 320, height: 256)),
+             ScreenPage(number: 2, box: .mediaBox, rotation: 0,
+                        frame: CGRect(x: 336, y: -y, width: 768, height: 640),
+                        visible: CGRect(x: 0, y: y, width: 320, height: 256))]
+        }
+        let frame = try await ScreenFrame.render(pages(200), size: size, document: doc, previous: old)
+        let normal = try await ScreenFrame.render(pages(200), size: size, document: doc, previous: old,
+                                                  trimOverscan: false)
+        let window = try XCTUnwrap(frame.windows[1])
+        XCTAssertEqual(window.coverage, CGRect(x: 440, y: 192, width: 328, height: 272))
+        XCTAssertEqual(frame.windows[2]?.coverage, normal.windows[2]?.coverage)
+        let pan = try await ScreenFrame.render(pages(208), size: size, document: doc, previous: frame)
+        let outside = try await ScreenFrame.render(pages(209), size: size, document: doc, previous: pan)
+        let tile = try XCTUnwrap(window.tiles.first)
+        XCTAssertTrue(pan.windows[1]?.tiles.first?.texture === tile.texture)
+        XCTAssertFalse(outside.windows[1]?.tiles.first?.texture === tile.texture)
+        for (candidate, offset) in [(frame, 200), (normal, 200), (pan, 208), (outside, 209)] {
+            let result = try await pixels(candidate)
+            for i in result.indices {
+                let x = i % 656, y = i / 656 + offset
+                var expected: UInt32 = 0
+                if x < 320 { expected = x < 256 && y >= 240 ? 0xff0000ff : 0xffffffff }
+                if x >= 336 { expected = 0xff00ff00 }
+                guard result[i] == expected else { return XCTFail("Zoom-out mismatch at \(x), \(y)") }
+            }
+        }
+    }
+
     @MainActor func testCompactSpreadFromSinglePage() async throws {
         let document = try PDFMetalDocument(data: fixture(content, second: "0 1 0 rg 0 0 96 80 re f"))
         let size = CGSize(width: 104, height: 48)
