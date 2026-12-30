@@ -447,6 +447,41 @@ def scoped_fixtures(directory):
     issue("direct-change", "partition", reasons=key, template="delta")
     issue("direct-revoked", "partition", reasons=key, entries=[(serial, None)], template="delta", reason="key_compromise")
 
+    published = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+
+    def version(source, target, number, key="issuer", large=False, expired=False, old=False):
+        obj = crl.CertificateList.load((directory / (source + ".crl")).read_bytes())
+        tbs = obj["tbs_cert_list"]
+        for ext in tbs["crl_extensions"]:
+            if ext["extn_id"].native == "crl_number":
+                ext["extn_value"] = core.Integer(number)
+        if large:
+            # A real SM2 signature covers the whole noncritical test extension.
+            tbs["crl_extensions"].append(crl.TBSCertListExtension({
+                "extn_id": "1.3.6.1.4.1.32473.1", "extn_value": core.ParsableOctetString(
+                    core.OctetString(bytes(10 << 20)).dump())}))
+        # Keep numbering and issuance order deterministic across wall-clock ticks.
+        age = 3 if old else (2 if expired else 0)
+        tbs["this_update"] = asn1.Time({"utc_time": published - datetime.timedelta(days=age)})
+        if expired:
+            tbs["next_update"] = asn1.Time({"utc_time": published - datetime.timedelta(days=1)})
+        sign(obj, "tbs_cert_list", key, target + ".crl")
+
+    for n in range(1, 37):
+        version("issuer", f"history-{n}", n, large=n == 36, expired=n == 1)
+    version("delta", "history-37", 37)
+    version("delta", "history-38", 38)
+    version("delta-revoked", "history-39", 39)
+    version("issuer", "history-40", 40)
+    version("issuer", "history-41", 41, old=True)
+    version("issuer", "history-42", 42, expired=True)
+    version("delta", "history-43", 43, old=True)
+    version("delta", "history-44", 44, expired=True)
+    version("delta-revoked", "same-number", 38)
+    version("key-base", "history-key", 3, "t")
+    version("key-change", "history-ok", 4, "t")
+    version("key-revoked", "history-bad", 5, "t")
+
 
 def online_checks(directory, command):
     """Serve only synthetic signed CRLs and OCSP replies to the local test client."""
@@ -475,6 +510,8 @@ def online_checks(directory, command):
                              "/key-base", "/key-change", "/key-revoked", "/rest-hold", "/rest-permanent",
                              "/rest-release", "/rest-empty", "/rest-wrong", "/delegate-change", "/delegate-revoked",
                              "/direct-change", "/direct-revoked", "/root-change"}:
+                name = self.path[1:]
+            if re.fullmatch(r"/history-([0-9]+|key|ok|bad)", self.path):
                 name = self.path[1:]
             if self.path == "/changing":
                 name = "direct-change" if counts[self.path] == 1 else "direct-revoked"
@@ -532,6 +569,7 @@ def online_checks(directory, command):
             server.shutdown()
             thread.join()
     assert not errors, errors
+    assert counts["/history-36"] == 1 and counts["/history-38"] == 1
     assert counts["/persist"] == 3 and counts["/changing"] == 2
     assert counts["/direct-change"] == 2 and counts["/part2"] == 6
     assert counts["/scheduled"] >= 2

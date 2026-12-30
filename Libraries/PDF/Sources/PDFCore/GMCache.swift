@@ -22,7 +22,11 @@ struct GMCache {
 
     let directory: URL
 
-    init(_ directory: URL) throws {
+    private let maximumSize: Int
+
+    init(_ directory: URL, limit: Int) throws {
+        // Binary property-list metadata is additional to the signed DER.
+        maximumSize = min(limit, (Int.max - 4096) / 2) * 2 + 4096
         guard directory.isFileURL else { throw PDFUnsupported("CRL cache directory") }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
@@ -40,8 +44,8 @@ struct GMCache {
         if FileManager.default.fileExists(atPath: file.path) {
             let info = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
             guard info.isRegularFile == true, info.isSymbolicLink != true,
-                  let size = info.fileSize, (33...9 << 20).contains(size) else { throw PDFUnsupported("CRL cache size") }
-            let raw = try Data(contentsOf: file)
+                  let size = info.fileSize, (33...maximumSize).contains(size) else { throw PDFUnsupported("CRL cache size") }
+            let raw = try Data(contentsOf: file, options: .mappedIfSafe)
             let payload = raw.dropFirst(32)
             guard raw.prefix(32).elementsEqual(SHA256.hash(data: key + payload)) else {
                 throw PDFUnsupported("CRL cache integrity")

@@ -13,7 +13,7 @@ extension GMEnvelope {
     // container-provided trust anchors. The untrusted stack borrows its keys.
     static func validate(_ leaf: SecCertificate, intermediates: [SecCertificate], anchors: [SecCertificate],
                          crls: [Data], date: Date, online: Bool, rechecking: Bool = false) throws -> [SecCertificate] {
-        guard (1...32).contains(anchors.count), online || (1...32).contains(crls.count),
+        guard (1...32).contains(anchors.count), online || !crls.isEmpty,
               let instant = Int(exactly: date.timeIntervalSince1970.rounded(.down)),
               (0...253402300799).contains(instant), let store = X509_STORE_new()
         else { throw PDFObjectError.protectedDocument }
@@ -40,7 +40,6 @@ extension GMEnvelope {
                 }
             }
         }
-        var budget = 8 << 20
         var lists = [OpaquePointer]()
         defer { lists.forEach { X509_CRL_free($0) } }
         guard let time = ASN1_TIME_set(nil, instant) else { throw PDFObjectError.invalid }
@@ -48,18 +47,14 @@ extension GMEnvelope {
         let deltas = DeltaSet(instant: instant)
         defer { withExtendedLifetime(deltas) {} }
         var scopes = [Data]()
-        for der in online ? [] : crls {
-            budget -= der.count
-            guard budget >= 0 else { throw PDFObjectError.limit }
+        let selected = try selectVersions(online ? [] : crls, time: time)
+        for der in selected {
             let list = try parseCRL(der)
             lists.append(list)
             let scope = try distributionScope(list)
             guard let last = X509_CRL_get0_lastUpdate(list), (-1...0).contains(ASN1_TIME_compare(last, time)),
                   let next = X509_CRL_get0_nextUpdate(list), ASN1_TIME_compare(next, time) == 1,
-                  !zip(lists, scopes).contains(where: {
-                      $1 == scope &&
-                      isDelta($0) == isDelta(list) && X509_NAME_cmp(X509_CRL_get_issuer($0), X509_CRL_get_issuer(list)) == 0
-                  }), isDelta(list) || X509_STORE_add_crl(store, list) == 1 else { throw PDFObjectError.protectedDocument }
+                  isDelta(list) || X509_STORE_add_crl(store, list) == 1 else { throw PDFObjectError.protectedDocument }
             scopes.append(scope)
         }
         // Store lookup by subject name alone cannot discover an indirect

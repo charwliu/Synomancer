@@ -14,7 +14,7 @@ extension GMEnvelope {
         X509_CRL_get_ext_by_NID(list, NID_delta_crl, -1) >= 0
     }
 
-    private static func number(_ list: OpaquePointer, _ nid: Int32) throws -> UInt64? {
+    static func number(_ list: OpaquePointer, _ nid: Int32) throws -> UInt64? {
         guard X509_CRL_get_ext_by_NID(list, nid, -1) >= 0 else { return nil }
         var critical: Int32 = 0
         guard let raw = X509_CRL_get_ext_d2i(list, nid, &critical, nil) else { throw PDFObjectError.invalid }
@@ -42,7 +42,7 @@ extension GMEnvelope {
         return Data(bytes: bytes, count: Int(ASN1_STRING_get_length(octets)))
     }
 
-    private static func inspect(_ list: OpaquePointer, issuer: OpaquePointer, time: OpaquePointer,
+    static func inspect(_ list: OpaquePointer, issuer: OpaquePointer, time: OpaquePointer,
                                 scoped: Bool = false) throws -> Int {
         guard let key = X509_get0_pubkey(issuer), X509_get_key_usage(issuer) & UInt32(X509v3_KU_CRL_SIGN) != 0,
               X509_NAME_cmp(X509_CRL_get_issuer(list), X509_get_subject_name(issuer)) == 0,
@@ -171,9 +171,11 @@ extension GMEnvelope {
             for i in lists.indices where isDelta(lists[i]) {
                 let delta = lists[i]
                 let name = X509_CRL_get_issuer(delta)
-                guard let j = lists.indices.first(where: {
-                    !isDelta(lists[$0]) && scopes[$0] == scopes[i] && X509_NAME_cmp(name, X509_CRL_get_issuer(lists[$0])) == 0
-                }), keys.contains(where: {
+                // selectVersions emits each delta immediately after its base.
+                let j = i - 1
+                guard j >= 0, !isDelta(lists[j]), scopes[j] == scopes[i],
+                      X509_NAME_cmp(name, X509_CRL_get_issuer(lists[j])) == 0,
+                      keys.contains(where: {
                     X509_NAME_cmp(name, X509_get_subject_name($0)) == 0 &&
                         (try? status([lists[j], delta], subject: nil, issuer: $0, instant: instant)) != nil
                 }) else { throw PDFObjectError.protectedDocument }

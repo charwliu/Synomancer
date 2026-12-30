@@ -957,7 +957,7 @@ let document = PDFDocument(data: verified.data)
 
 - `verify(_:policy:detachedContent:)` 和 `openAndVerify(_:with:policy:cipher:)` 都要求签名者集合与预期证书完全一致。缺失、重复、额外或无效签名均使整份验证失败。返回的 `VerifiedContent.signers` 按容器中的 DER 顺序排列，按证书识别各签名者。
 - `.pinned` 仅核对证书和签名，返回空的 `verifiedChain`。原有 `certificate:` 重载继续使用此模式。`.trusted` 使用 [OpenSSL 路径验证](Sources/PDFObjectStore/GMTrust.swift)，只信任调用方指定的根。验证时间默认为调用时刻，允许指定 `date`。每位签名者的 `verifiedChain` 从叶证书到信任锚。系统证书库和网络均不参与。
-- [完整 CRL 检查](https://docs.openssl.org/master/man3/X509_VERIFY_PARAM_set_flags/) 覆盖叶证书和中间证书。传入非空 `crls` 会整体替代内嵌清单，便于使用本地最新数据。每个签发者接受一份有效期内的完整 DER 清单和可选的一份增量清单，最多 32 份，合计 8 MiB。缺少所需清单、过期、签名无效或发生吊销时拒绝验证。同步接口不发起网络请求。
+- [完整 CRL 检查](https://docs.openssl.org/master/man3/X509_VERIFY_PARAM_set_flags/) 覆盖叶证书和中间证书。传入非空 `crls` 会整体替代内嵌清单，便于使用本地最新数据。可传入不同版本的完整 DER 清单及增量清单，顺序不限。缺少所需清单、过期、签名无效或发生吊销时拒绝验证。同步接口不发起网络请求。
 - [未签名属性](Sources/PDFObjectStore/GMAttributes.swift) 使用 `[String: [Data]]`，键为点分 OID，值为完整 ASN.1 DER 编码的集合。每人最多 128 个属性，每个属性最多 128 个值，合计不超过 256 KiB。读取结果位于 `SignerInfo.unsignedAttributes`。属性不受当前签名保护，不参与身份、信任、时间或吊销判定，也不自动验证时间戳或会签。
 - 样书回归使用共享中间证书的两位签名者和两份 CRL，检查 SignedData 与两种联合容器。合成用例覆盖分离签名、签名者集合不符、缺失中间证书、缺失或损坏清单、过期清单、叶证书与中间证书吊销。
 
@@ -979,26 +979,31 @@ let result = try await PDFGMEnvelope.verify(
 - `openAndVerify(_:with:signers:anchors:revocation:cipher:isolation:)` 使用相同服务。可以单独配置 OCSP 或 CRL。同时配置时两项都必须成功。请求只发往宿主指定的 HTTPS 地址，允许本机测试用的 127.0.0.1 HTTP。拒绝重定向，不跟随文件中的 AIA 或分发点。OCSP 会向响应者发送证书标识，PDF 内容、私钥和批注留在本地。
 - [OCSP](Sources/PDFObjectStore/GMOCSP.swift) 使用 POST、SHA-256 CertID 和每次生成的 32 字节随机数。通过 [OpenSSL](https://docs.openssl.org/master/man3/OCSP_resp_find_status/) 校验响应者签名与授权，要求单一匹配结果、随机数回显、good 状态和有效的 thisUpdate、nextUpdate、producedAt。响应时间和状态更新时间最多距今 24 小时。响应上限为 1 MiB。不支持省略随机数或 nextUpdate 的服务。
 - [增量清单](Sources/PDFObjectStore/GMRevocation.swift) 支持直接、间接和按原因分区的完整 DER CRL 与 delta CRL。按 [RFC 5280 第 5.2.4 节](https://www.rfc-editor.org/rfc/rfc5280.html#section-5.2.4) 核对基准编号、增量编号和签发者，校验签名及时间，应用新增吊销和解除暂停。要求编号可表示为 UInt64，增量指示器为关键扩展。增量与在线清单限 SM3 或 SHA-256/384/512 签名摘要。
-- 每个服务实例按签发者在内存中缓存带编号的清单，单组最多 8 MiB。默认每小时或到期前 60 秒按需刷新。设置 `refreshInterval: 0` 每次验证刷新。可调用 `try await service.refresh()` 主动更新，或在宿主管理的 Task 内执行 `await service.runAutomaticUpdates()` 定时刷新，取消任务即可停止。刷新失败后不能继续使用旧快照。编号回退、同编号内容变化都会被拒绝。应用挂起时不保证运行。
-- 间接和分区清单使用 [OpenSSL 扩展 CRL 校验](https://docs.openssl.org/master/man3/X509_VERIFY_PARAM_set_flags/)。离线时通过 `SigningOptions.certificates` 携带委托签发者，在容器或 `VerificationPolicy.trusted` 中提供完整清单组。在线时通过 `CRLPartition` 指定下载地址和可选签发者。委托签发者也要验证证书链和吊销状态。按 [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280.html#section-5.3.3) 匹配分发点、证书类型和原因覆盖，按条目继承 certificateIssuer。同一签发者和范围只允许一份完整清单。
-- 分区端点要求关键 issuingDistributionPoint。每个分区可独立指定一个 `deltaCRL`，上级和委托签发者也可各自使用完整和增量清单。离线验签按签发者和 issuingDistributionPoint 的 DER 配对，不依赖输入顺序。完整和增量清单必须由同一密钥签名，缺少匹配基准、范围不同或重复增量均拒绝。只允许解除暂停，永久吊销不能解除。
-- 混合验签由 OpenSSL 选择覆盖目标证书的完整清单并验证签发授权，随后对所选清单和对应增量按证书签发者与序列号检查状态。在线校验要求上级证书链提供完整 CRL。仅配置上级 OCSP 时无法完成分区检查。整条路径的完整和增量清单合计最多 32 份、8 MiB。
+- 每个服务实例按签发者在内存中缓存带编号的清单。默认每小时或到期前 60 秒按需刷新。设置 `refreshInterval: 0` 每次验证刷新。可调用 `try await service.refresh()` 主动更新，或在宿主管理的 Task 内执行 `await service.runAutomaticUpdates()` 定时刷新，取消任务即可停止。刷新失败后不能继续使用旧快照。编号回退、同编号内容变化都会被拒绝。应用挂起时不保证运行。
+- 间接和分区清单使用 [OpenSSL 扩展 CRL 校验](https://docs.openssl.org/master/man3/X509_VERIFY_PARAM_set_flags/)。离线时通过 `SigningOptions.certificates` 携带委托签发者，在容器或 `VerificationPolicy.trusted` 中提供完整清单组。在线时通过 `CRLPartition` 指定下载地址和可选签发者。委托签发者也要验证证书链和吊销状态。按 [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280.html#section-5.3.3) 匹配分发点、证书类型和原因覆盖，按条目继承 certificateIssuer。同一范围的各版清单共用编号序列。
+- 分区端点要求关键 issuingDistributionPoint。每个分区可独立指定 `deltaCRL` 或多个 `deltaCRLs`，上级和委托签发者也可各自使用完整和增量清单。离线验签按签发者和 issuingDistributionPoint 的 DER 配对，不依赖输入顺序。完整和增量清单必须由同一密钥签名，缺少匹配基准、范围不同或同编号内容冲突均拒绝。只允许解除暂停，永久吊销不能解除。
+- 混合验签由 OpenSSL 选择覆盖目标证书的完整清单并验证签发授权，随后对所选清单和对应增量按证书签发者与序列号检查状态。在线校验要求上级证书链提供完整 CRL。仅配置上级 OCSP 时无法完成分区检查。
+- [版本选择](Sources/PDFObjectStore/GMVersions.swift) 按签发者名称和分发点范围归组。离线按验证时间排除尚未发布的清单，选择编号最大的完整清单。若更新的增量存在，只应用最新的累积增量，要求其基准编号不超过完整清单编号。较新的完整清单覆盖旧增量。允许历史版本过期，拒绝编号与发布时间倒序、缺号的多版本、同号不同内容或最新版本过期、验签失败。完全相同的副本可重复出现。
+- 清单数量和 DER 总量取消单独的 32 份和 8 MiB 上限。原有 GM 容器总长 530 MiB、内容 512 MiB、证书及信任锚限制保持不变。在线服务按签发者累计全部下载版本，默认预算为物理内存的 1/32，可用 `maximumCRLBytes` 指定字节数，磁盘重开遵从相同预算。OCSP 响应上限仍为 1 MiB。
+- 同一范围的多个 URL 代表不同版本，必须全部可访问、通过签名校验且类型和范围一致。按配置区分完整与增量。多版本快照保留下载的原始 DER，重开时重新选择，调整同组内版本 URL 顺序不重置历史编号。
 - [持久化缓存](Sources/PDFCore/GMCache.swift) 由调用方传入私有文件目录启用。默认只使用内存。按签发者、完整与增量端点顺序及委托证书区分清单组。逐分区检查完整和增量编号，以整组最早到期时间决定刷新。文件锁和原子替换保护整组更新。存储清单 DER、获取时间和失效标记，重开复核签名、范围、编号和时效。OCSP 响应不落盘。损坏时拒绝使用，清除缓存或更改配置会失去该组历史编号。摘要检测意外损坏，无法防止有本地写权限者恢复旧快照。
 
 以下 Swift 接口是 PDFCore 的国密扩展，保留原有 `PDFDocument` 和单清单调用方式。
 
 ```swift
 let partitions = try PDFGMEnvelope.RevocationSource(issuer: intermediate, partitions: [
-    .init(url: indirectURL, signer: crlSigner, deltaCRL: indirectDeltaURL),
+    .init(urls: [olderFullURL, latestFullURL], signer: crlSigner,
+          deltaCRLs: [olderDeltaURL, latestDeltaURL]),
     .init(url: signerStatusURL)
 ])
 let service = try PDFGMEnvelope.RevocationService(
-    sources: [partitions, .init(issuer: root, crl: rootURL)],
-    cacheDirectory: privateCacheDirectory
+    sources: [partitions, .init(issuer: root, crls: [priorRootURL, rootURL])],
+    cacheDirectory: privateCacheDirectory,
+    maximumCRLBytes: 64 << 20
 )
 ```
 
-- [回归服务](../../Tests/pdf-recipient-fixtures.py) 只监听本机随机端口，以一次性 SM2 身份签发 OCSP 响应和 CRL。覆盖旧响应重放、错误签发者、未知状态、服务错误、拒绝重定向、定时更新、缓存复用、编号回退及增量吊销。以独立进程验证重开和损坏拒绝。三本样书均验证间接分区与增量混用的 SignedData 和 SignedAndEnvelopedData。
+- [回归服务](../../Tests/pdf-recipient-fixtures.py) 只监听本机随机端口，以一次性 SM2 身份签发 OCSP 响应和 CRL。覆盖旧响应重放、错误签发者、未知状态、服务错误、拒绝重定向、定时更新、缓存复用、编号回退及增量吊销。以独立进程验证重开和损坏拒绝。覆盖 39 份内嵌清单、含 10 MiB 非关键扩展的签名清单、历史过期与最新失效。三本样书均验证多版本间接分区与增量混用的 SignedData 和 SignedAndEnvelopedData。
 
 #### PDF 收件人选项
 

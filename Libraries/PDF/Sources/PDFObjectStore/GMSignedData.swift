@@ -4,13 +4,18 @@ import Security
 extension GMEnvelope {
     enum Kind: UInt8 { case signed = 2, enveloped = 3, combined = 4 }
 
-    static func wrap(_ fields: Data, as kind: Kind) -> Data {
+    private static let containerLimit = 530 << 20
+
+    static func wrap(_ fields: Data, as kind: Kind) throws -> Data {
+        guard fields.count <= containerLimit else { throw PDFObjectError.limit }
         let body = DER.seq(SignedMAC.version + fields)
-        return DER.seq(DER.oid(prefix + [kind.rawValue]) + DER.field(160, body))
+        let result = DER.seq(DER.oid(prefix + [kind.rawValue]) + DER.field(160, body))
+        guard result.count <= containerLimit else { throw PDFObjectError.limit }
+        return result
     }
 
     static func unwrap(_ data: Data, as kind: Kind) throws -> DER {
-        guard data.count <= (530 << 20) else { throw PDFObjectError.limit }
+        guard data.count <= containerLimit else { throw PDFObjectError.limit }
         var der = DER(bytes: data)
         var info = try der.sequence()
         try info.expect(6, prefix + [kind.rawValue])
@@ -42,8 +47,7 @@ extension GMEnvelope {
     }
 
     static func signature(_ data: Data, signing: Signing, attributes: Bool) throws -> Data {
-        guard (1...16).contains(signing.signers.count), signing.certificates.count <= 32,
-              signing.crls.count <= 32 else { throw PDFObjectError.limit }
+        guard (1...16).contains(signing.signers.count), signing.certificates.count <= 32 else { throw PDFObjectError.limit }
         var certs = [Data: Data]()
         var budget = 2 << 20
         for cert in signing.signers.map({ $0.key.certificate }) + signing.certificates {
@@ -59,8 +63,9 @@ extension GMEnvelope {
         }
         var tail = DER.field(160, sortedSet(Array(certs.values)))
         if !signing.crls.isEmpty {
-            budget = 8 << 20
+            budget = containerLimit - tail.count
             for list in signing.crls {
+                try Task.checkCancellation()
                 budget -= list.count
                 guard budget >= 0 else { throw PDFObjectError.limit }
                 try checkCRL(list)
@@ -141,9 +146,9 @@ extension GMEnvelope {
         var lists = [Data]()
         if body.bytes.first == 161 {
             var crls = try body.sequence(161)
-            guard crls.bytes.count <= 8 << 20, !crls.bytes.isEmpty else { throw PDFObjectError.limit }
+            guard !crls.bytes.isEmpty else { throw PDFObjectError.limit }
             while !crls.bytes.isEmpty {
-                guard lists.count < 32 else { throw PDFObjectError.limit }
+                try Task.checkCancellation()
                 let list = try DER.seq(crls.take(48))
                 try checkCRL(list)
                 lists.append(list)
@@ -190,7 +195,7 @@ extension GMEnvelope {
         let payload = detached ? Data() : DER.field(160, DER.octets(data))
         let content = DER.seq(DER.oid(prefix + [1]) + payload)
         let tail = try signature(data, signing: signing, attributes: true)
-        return wrap(digests + content + tail, as: .signed)
+        return try wrap(digests + content + tail, as: .signed)
     }
 
     package static func verify(_ data: Data, policy: Policy, detachedContent: Data?) throws -> Result {

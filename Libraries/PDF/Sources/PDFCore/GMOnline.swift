@@ -13,9 +13,10 @@ extension PDFGMEnvelope {
     /// A full CRL with a critical issuingDistributionPoint. Supply the
     /// delegated CRL signer only when it differs from the certificate issuer.
     public struct CRLPartition: Sendable {
-        fileprivate let url: URL
+        fileprivate let urls: [URL]
+        fileprivate let deltaURLs: [URL]
         fileprivate let signer: Data?
-        fileprivate let delta: URL?
+        fileprivate var delta: URL? { deltaURLs.first }
 
         public init(url: URL, signer: SecCertificate? = nil) {
             self.init(url: url, signer: signer, deltaCRL: nil)
@@ -24,8 +25,16 @@ extension PDFGMEnvelope {
         /// The delta must have the same issuer, signing key and distribution
         /// scope as the full CRL. It is required on every refresh when set.
         public init(url: URL, signer: SecCertificate? = nil, deltaCRL: URL?) {
-            self.delta = deltaCRL
-            self.url = url
+            urls = [url]
+            deltaURLs = deltaCRL.map { [$0] } ?? []
+            self.signer = signer.map { SecCertificateCopyData($0) as Data }
+        }
+
+        /// Multiple versions of one scope. All configured URLs are required.
+        public init(urls: [URL], signer: SecCertificate? = nil, deltaCRLs: [URL] = []) throws {
+            guard !urls.isEmpty else { throw PDFUnsupported("missing complete CRL") }
+            self.urls = urls
+            self.deltaURLs = deltaCRLs
             self.signer = signer.map { SecCertificateCopyData($0) as Data }
         }
     }
@@ -48,15 +57,25 @@ extension PDFGMEnvelope {
         }
 
         public init(issuer: SecCertificate, ocsp: URL? = nil, partitions: [CRLPartition]) throws {
-            let endpoints = partitions.map(\.url) + partitions.compactMap(\.delta)
-            guard (1...32).contains(endpoints.count), Set(endpoints).count == endpoints.count
-            else { throw PDFUnsupported("CRL partitions") }
+            guard !partitions.isEmpty else { throw PDFUnsupported("CRL partitions") }
             try self.init(issuer: issuer, ocsp: ocsp, lists: partitions, delta: nil, scoped: true)
         }
 
+        public init(issuer: SecCertificate, ocsp: URL? = nil, crls: [URL], deltaCRLs: [URL] = []) throws {
+            if crls.count == 1 && deltaCRLs.count <= 1 {
+                try self.init(issuer: issuer, ocsp: ocsp, crl: crls[0], deltaCRL: deltaCRLs.first)
+                return
+            }
+            let part = try CRLPartition(urls: crls, deltaCRLs: deltaCRLs)
+            try self.init(issuer: issuer, ocsp: ocsp, lists: [part], delta: nil, scoped: false)
+        }
+
+        fileprivate let versioned: Bool
+
         private init(issuer: SecCertificate, ocsp: URL?, lists: [CRLPartition], delta: URL?, scoped: Bool) throws {
-            let endpoints = lists.map(\.url) + lists.compactMap(\.delta)
-            for url in endpoints + [ocsp, delta].compactMap({ $0 }) {
+            let endpoints = lists.flatMap { $0.urls + $0.deltaURLs } + [delta].compactMap { $0 }
+            guard Set(endpoints).count == endpoints.count else { throw PDFUnsupported("duplicate CRL source") }
+            for url in endpoints + [ocsp].compactMap({ $0 }) {
                 guard let host = url.host, !host.isEmpty, url.user == nil, url.password == nil, url.fragment == nil,
                       url.scheme == "https" || (url.scheme == "http" && host == "127.0.0.1") else {
                     throw PDFUnsupported("revocation URL")
@@ -65,6 +84,7 @@ extension PDFGMEnvelope {
             self.issuer = SecCertificateCopyData(issuer) as Data
             self.ocsp = ocsp
             self.partitions = lists
+            versioned = lists.contains { $0.urls.count > 1 || $0.deltaURLs.count > 1 }
             self.scoped = scoped
             self.delta = delta
         }
@@ -72,11 +92,20 @@ extension PDFGMEnvelope {
         fileprivate func cacheKey() throws -> Data {
             // Bind the snapshot to the endpoints and signer pins without
             // writing URLs or certificates into the cache.
+            if versioned {
+                var fields = [[issuer, Data([scoped ? 4 : 3])]]
+                for part in partitions {
+                    fields.append([part.signer ?? Data()])
+                    fields.append(part.urls.map(\.absoluteString).sorted().map { Data($0.utf8) })
+                    fields.append(part.deltaURLs.map(\.absoluteString).sorted().map { Data($0.utf8) })
+                }
+                return try JSONEncoder().encode(fields)
+            }
             let mixed = partitions.contains { $0.delta != nil }
             let kind: UInt8 = mixed ? 2 : (scoped ? 1 : 0)
             var fields = [issuer, Data([kind]), Data((delta?.absoluteString ?? "").utf8)]
             for part in partitions {
-                fields.append(Data(part.url.absoluteString.utf8))
+                fields.append(Data(part.urls[0].absoluteString.utf8))
                 fields.append(part.signer ?? Data())
             }
             if mixed {
@@ -93,13 +122,43 @@ extension PDFGMEnvelope {
             let record: GMCache.Snapshot
             let statuses: [GMEnvelope.CRLStatus]
 
-            init(_ record: GMCache.Snapshot, source: RevocationSource) throws {
-                guard record.lists.count == source.partitions.count, record.fetched <= Date(),
-                      (record.delta != nil) == (source.delta != nil),
-                      Set(record.partitionDeltas?.keys.map { $0 } ?? []) ==
-                        Set(source.partitions.indices.filter { source.partitions[$0].delta != nil }),
-                      record.allLists.reduce(0, { $0 + $1.count }) <= 8 << 20
-                else { throw PDFUnsupported("CRL snapshot") }
+            init(_ raw: GMCache.Snapshot, source: RevocationSource, limit: Int) throws {
+                var remaining = limit
+                for data in raw.allLists {
+                    guard data.count <= remaining else { throw PDFUnsupported("CRL size") }
+                    remaining -= data.count
+                }
+                guard raw.fetched <= Date() else { throw PDFUnsupported("CRL date") }
+                var inputs = raw.lists[...], bases = [Data](), changes = [Int: Data]()
+                if source.versioned {
+                    // Versioned snapshots retain all signed DER inputs. Older
+                    // snapshots stored the deltas in separate fields.
+                    guard raw.delta == nil, raw.partitionDeltas == nil else { throw PDFUnsupported("CRL snapshot") }
+                } else {
+                    guard raw.lists.count == source.partitions.count, (raw.delta != nil) == (source.delta != nil),
+                          Set(raw.partitionDeltas?.keys.map { $0 } ?? []) ==
+                            Set(source.partitions.indices.filter { source.partitions[$0].delta != nil })
+                    else { throw PDFUnsupported("CRL snapshot") }
+                }
+                for (i, part) in source.partitions.enumerated() {
+                    let count = part.urls.count + (source.versioned ? part.deltaURLs.count : 0)
+                    guard inputs.count >= count else { throw PDFUnsupported("CRL snapshot") }
+                    let group = inputs.prefix(count)
+                    inputs = inputs.dropFirst(count)
+                    if group.count == 1 && raw.change(at: i) == nil {
+                        bases.append(group[group.startIndex])
+                        continue
+                    }
+                    let deltas = source.versioned ? Array(group.dropFirst(part.urls.count)) : [raw.change(at: i)].compactMap { $0 }
+                    let (base, change) = try GMEnvelope.currentLists(
+                        full: Array(group.prefix(part.urls.count)), deltas: deltas,
+                        issuer: part.signer ?? source.issuer, date: raw.fetched)
+                    bases.append(base)
+                    changes[i] = change
+                }
+                guard inputs.isEmpty else { throw PDFUnsupported("CRL snapshot") }
+                let record = GMCache.Snapshot(lists: bases, delta: source.scoped ? nil : changes[0], fetched: raw.fetched,
+                                              partitionDeltas: source.scoped ? changes : nil)
                 self.record = record
                 statuses = try source.partitions.indices.map { i in
                     let part = source.partitions[i]
@@ -126,6 +185,7 @@ extension PDFGMEnvelope {
             }
         }
 
+        private let limit: Int
         private let disk: GMCache?
         private let sources: [Data: RevocationSource]
         private let interval: TimeInterval
@@ -135,10 +195,18 @@ extension PDFGMEnvelope {
 
         public init(sources: [RevocationSource], refreshInterval: TimeInterval = 3600,
                     cacheDirectory: URL? = nil) throws {
-            guard (1...32).contains(sources.count), (0...86400).contains(refreshInterval),
+            try self.init(sources: sources, refreshInterval: refreshInterval, cacheDirectory: cacheDirectory,
+                          maximumCRLBytes: Int(ProcessInfo.processInfo.physicalMemory / 32))
+        }
+
+        /// Aggregate DER byte budget per issuer, including historical versions.
+        public init(sources: [RevocationSource], refreshInterval: TimeInterval = 3600,
+                    cacheDirectory: URL? = nil, maximumCRLBytes: Int) throws {
+            guard !sources.isEmpty, maximumCRLBytes > 0, (0...86400).contains(refreshInterval),
                   Set(sources.map(\.issuer)).count == sources.count else { throw PDFUnsupported("revocation policy") }
             self.sources = Dictionary(uniqueKeysWithValues: sources.map { ($0.issuer, $0) })
-            disk = try cacheDirectory.map(GMCache.init)
+            limit = maximumCRLBytes
+            disk = try cacheDirectory.map { try GMCache($0, limit: maximumCRLBytes) }
             interval = refreshInterval
             let config = URLSessionConfiguration.ephemeral
             config.httpShouldSetCookies = false
@@ -152,10 +220,10 @@ extension PDFGMEnvelope {
 
         deinit { session.invalidateAndCancel() }
 
-        private func fetch(_ url: URL, request: Data? = nil) async throws -> Data {
+        private func fetch(_ url: URL, request: Data? = nil, remaining: Int? = nil) async throws -> Data {
             try Task.checkCancellation()
             var message = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-            let limit = request == nil ? 8 << 20 : 1 << 20
+            let limit = remaining ?? (1 << 20)
             if let request {
                 message.httpMethod = "POST"
                 message.httpBody = request
@@ -181,7 +249,7 @@ extension PDFGMEnvelope {
             var accepted = false
             defer { if !accepted { invalid.insert(issuer) } }
             if let disk, let saved = try disk.transaction(key, { $0 }) {
-                let prior = try Cached(saved, source: source)
+                let prior = try Cached(saved, source: source, limit: limit)
                 try prior.checkProgress(from: cache[issuer])
                 cache[issuer] = prior
                 if saved.invalid { invalid.insert(issuer) }
@@ -194,29 +262,25 @@ extension PDFGMEnvelope {
                 return
             }
             do {
-                var lists = [Data](), budget = 8 << 20
+                var lists = [Data](), budget = limit
                 var changes = [Int: Data]()
                 for (i, part) in source.partitions.enumerated() {
-                    let data = try await fetch(part.url)
-                    budget -= data.count
-                    guard budget >= 0 else { throw PDFUnsupported("CRL size") }
-                    lists.append(data)
-                    if let endpoint = part.delta {
-                        let change = try await fetch(endpoint)
-                        budget -= change.count
-                        guard budget >= 0 else { throw PDFUnsupported("CRL size") }
-                        changes[i] = change
+                    for url in part.urls + part.deltaURLs {
+                        let data = try await fetch(url, remaining: budget)
+                        budget -= data.count
+                        if !source.versioned && url == part.delta { changes[i] = data }
+                        else { lists.append(data) }
                     }
                 }
                 var delta: Data?
-                if let endpoint = source.delta { delta = try await fetch(endpoint) }
+                if let endpoint = source.delta { delta = try await fetch(endpoint, remaining: budget) }
                 let record = GMCache.Snapshot(lists: lists, delta: delta, fetched: Date(),
                                               partitionDeltas: changes.isEmpty ? nil : changes)
-                let fresh = try Cached(record, source: source)
+                let fresh = try Cached(record, source: source, limit: limit)
                 try fresh.checkProgress(from: cache[issuer])
                 try disk?.transaction(key) { saved in
-                    try fresh.checkProgress(from: saved.map { try Cached($0, source: source) })
-                    saved = fresh.record
+                    try fresh.checkProgress(from: saved.map { try Cached($0, source: source, limit: limit) })
+                    saved = record
                 }
                 cache[issuer] = fresh
                 invalid.remove(issuer)

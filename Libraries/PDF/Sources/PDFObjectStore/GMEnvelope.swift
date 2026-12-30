@@ -113,9 +113,9 @@ package enum GMEnvelope {
         let content = DER.seq(DER.oid(prefix + [1]) + algorithm + DER.field(128, payload))
         if let signing {
             let tail = try signature(data, signing: signing, attributes: false)
-            return wrap(recipients + digests + content + tail, as: .combined)
+            return try wrap(recipients + digests + content + tail, as: .combined)
         }
-        return wrap(recipients + content, as: .enveloped)
+        return try wrap(recipients + content, as: .enveloped)
     }
 
     static func open(_ data: Data, with credential: PDFRecipient) throws -> Data? {
