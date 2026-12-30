@@ -5,7 +5,7 @@ import zlib
 /// ISO 32000 §7.6. A stream dictionary's strings always follow StrF,
 /// independently of the filter selected for its payload.
 struct PDFCryptFilters {
-    enum Method { case identity, rc4, aes128, aes256 }
+    enum Method { case identity, rc4, aes128, aes256, sm4 }
     let strings: Method
     private let streams: Method
     private let embedded: Method
@@ -14,7 +14,8 @@ struct PDFCryptFilters {
     let attachmentName: String?
 
     init(_ fields: PDFDictionary, revision: Int, metadata: Bool) throws {
-        let pub = fields["Filter"]?.name == "Adobe.PubSec"
+        let gm = fields["Filter"]?.name == "Synomancer.SM4"
+        let pub = gm || fields["Filter"]?.name == "Adobe.PubSec"
         let definitions = fields["CF"]?.dictionary
         let metadataValue = pub ? definitions?[fields["StmF"]?.name ?? ""]?.dictionary?["EncryptMetadata"] : nil
         switch metadataValue?.raw {
@@ -45,6 +46,9 @@ struct PDFCryptFilters {
             }
             let length: Int
             switch method {
+            case "Synomancer.SM4GCM" where gm && revision == 5:
+                methods[name] = .sm4
+                length = 16
             case "None": methods[name] = .identity; continue
             case "V2" where revision == 4:
                 methods[name] = .rc4

@@ -21,7 +21,42 @@ public struct PDFMACSigner {
     public init(identity: SecIdentity) { self.identity = identity }
 }
 
+/// SM2 signing credential. The input is unencrypted DER PKCS#8.
+public struct PDFSM2Signer {
+    fileprivate let key: PDFSM2Key
+
+    public init?(certificate: SecCertificate, privateKeyPKCS8: Data) {
+        guard let key = try? PDFSM2Key(certificate: certificate, privateKeyPKCS8: privateKeyPKCS8) else { return nil }
+        self.key = key
+    }
+
+    /// Checks the full PDF byte range and signer certificate. Certificate trust,
+    /// revocation and any PDF MAC are separate checks.
+    public static func verify(_ data: Data, certificate: SecCertificate) -> Bool {
+        (try? PDFSM2Key.verify(data, certificate: certificate)) != nil
+    }
+}
+
+/// Standalone DER EnvelopedData. Preserves the exact enclosed bytes, including
+/// existing signatures. Does not interpret PDF permissions or edit the document.
+public enum PDFGMEnvelope {
+    public static func seal(_ data: Data, for certificates: [SecCertificate]) throws -> Data {
+        try GMEnvelope.seal(data, for: certificates)
+    }
+
+    public static func open(_ data: Data, with identity: PDFRecipientIdentity) throws -> Data {
+        guard let content = try GMEnvelope.open(data, with: identity.credential) else {
+            throw PDFUnsupported("GM envelope recipient")
+        }
+        return content
+    }
+}
+
 extension PDFDocumentWriteOption {
+    /// PDFSM2Signer for a detached signature on a plain or authenticated PDF.
+    public static let sm2SignerOption = Self(rawValue: "PDFCoreSM2Signer")
+    /// True with recipientsOption selects PDFCore's private SM4-GCM security handler.
+    public static let sm4EncryptionOption = Self(rawValue: "PDFCoreSM4Encryption")
     public static let macSignerOption = Self(rawValue: "PDFCoreMACSigner")
     /// Maps PDF crypt filter names (without the slash) to new recipient lists.
     public static let filterRecipientsOption = Self(rawValue: "PDFCoreFilterRecipients")
@@ -36,6 +71,8 @@ extension PDFDocumentWriteOption {
 
 struct PDFWriteOptions {
     var burn = false
+    private var sm2: PDFSM2Signer?
+    private var sm4 = false
     private var signer: PDFMACSigner?
     private var recipients: [PDFEncryptionRecipient]?
     private var filters: [String: [PDFEncryptionRecipient]]?
@@ -52,6 +89,12 @@ struct PDFWriteOptions {
                   seen.insert(name).inserted else { throw PDFUnsupported("document write option") }
             let option = PDFDocumentWriteOption(rawValue: name)
             switch option {
+            case .sm2SignerOption:
+                guard let value = value as? PDFSM2Signer else { throw PDFUnsupported("SM2 signer") }
+                sm2 = value
+            case .sm4EncryptionOption:
+                guard let flag = value as? Bool, flag else { throw PDFUnsupported("SM4 option") }
+                sm4 = true
             case .macSignerOption:
                 guard let value = value as? PDFMACSigner else { throw PDFUnsupported("signature identity") }
                 signer = value
@@ -90,7 +133,14 @@ struct PDFWriteOptions {
     }
 
     func protection(reusing current: PDFProtection?) throws -> PDFProtection? {
+        guard !sm4 || (recipients != nil && !append), signer == nil || sm2 == nil else {
+            throw PDFUnsupported("conflicting security options")
+        }
         let security = try policy(reusing: current)
+        if let sm2 {
+            if let security { return try security.signing(with: sm2.key) }
+            return .signedCopy(sm2.key)
+        }
         guard let signer else { return security }
         guard let security else { throw PDFUnsupported("signing requires encryption") }
         return try security.signing(with: signer.identity)
@@ -112,7 +162,7 @@ struct PDFWriteOptions {
         }
         if let recipients {
             guard user == nil, owner == nil, permissions == nil, !requireMAC else { throw PDFUnsupported("mixed protection") }
-            return try PDFProtection.publicKey(entries(recipients), current: current, append: append)
+            return try PDFProtection.publicKey(entries(recipients), current: current, append: append, sm4: sm4)
         }
         if user == nil && owner == nil && permissions == nil {
             guard requireMAC else { return current }

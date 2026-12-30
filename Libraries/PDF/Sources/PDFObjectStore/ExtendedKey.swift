@@ -81,8 +81,12 @@ final class ExtendedKey {
         }
     }
 
+    static func isSM2Transport(_ algorithm: Data) -> Bool {
+        algorithm == sm2Encryption || algorithm == sm2Encryption + Data([5, 0])
+    }
+
     func decrypt(_ bytes: Data, algorithm: Data) throws -> Data {
-        guard algorithm == Self.sm2Encryption || algorithm == Self.sm2Encryption + Data([5, 0])
+        guard Self.isSM2Transport(algorithm)
         else { throw PDFObjectError.unsupported }
         return try transport(bytes, decrypt: true)
     }
@@ -162,5 +166,53 @@ final class ExtendedKey {
         }
         guard status == 1 else { throw PDFObjectError.protectedDocument }
         return SymmetricKey(data: output)
+    }
+}
+
+extension ExtendedKey {
+    var isSM2: Bool { kind == .sm2 }
+
+    func gmRecipient(_ secret: Data, id: Data) throws -> Data {
+        let encrypted = try transport(secret, decrypt: false)
+        return DER.seq(SignedMAC.version + id + DER.seq(Self.sm2Encryption + Data([5, 0])) + DER.octets(encrypted))
+    }
+
+    // Explicit ID avoids dependence on the provider's default SM2 identity.
+    func sm2(_ message: Data, verifying signature: Data? = nil) throws -> Data {
+        guard isSM2, let context = EVP_MD_CTX_new() else { throw PDFObjectError.unsupported }
+        defer { EVP_MD_CTX_free(context) }
+        var keyContext: OpaquePointer?
+        let start = signature == nil ? EVP_DigestSignInit : EVP_DigestVerifyInit
+        guard start(context, &keyContext, EVP_sm3(), nil, handle) == 1, let keyContext,
+              EVP_PKEY_CTX_set1_id(keyContext, "1234567812345678", 16) == 1 else {
+            throw PDFObjectError.protectedDocument
+        }
+        return try message.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            if let signature {
+                let valid = signature.withUnsafeBytes {
+                    EVP_DigestVerify(context, $0.bindMemory(to: UInt8.self).baseAddress, $0.count,
+                                     bytes.baseAddress, bytes.count)
+                }
+                guard valid == 1 else { throw PDFObjectError.protectedDocument }
+                return signature
+            }
+            var size = 80
+            var output = [UInt8](repeating: 0, count: size)
+            guard EVP_DigestSign(context, &output, &size, bytes.baseAddress, bytes.count) == 1,
+                  (1...output.count).contains(size) else { throw PDFObjectError.protectedDocument }
+            return Data(output.prefix(size))
+        }
+    }
+}
+
+package struct PDFSM2Key {
+    let certificate: SecCertificate
+    let key: ExtendedKey
+
+    package init(certificate: SecCertificate, privateKeyPKCS8: Data) throws {
+        self.certificate = certificate
+        key = try ExtendedKey.privateKey(privateKeyPKCS8, certificate: certificate)
+        guard key.isSM2 else { throw PDFObjectError.unsupported }
     }
 }

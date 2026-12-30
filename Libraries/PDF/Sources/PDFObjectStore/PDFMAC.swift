@@ -87,7 +87,7 @@ struct PDFMAC {
         let received: Data
         var signature: Data?
         if attached {
-            (received, signature) = try SignedMAC.extract(bytes, digest: digest)
+            (received, signature) = try SignedMAC.extract(bytes, data: data, gap: mac.range)
         } else { received = bytes }
         guard received.count == Self.tokenSize + (attached ? 34 : 0) else { throw PDFObjectError.invalid }
         var cms = DER(bytes: received)

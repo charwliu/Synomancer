@@ -63,7 +63,7 @@ struct DER {
 package struct PDFRecipient {
     let id: Data
     private let key: SecKey?
-    private let extended: ExtendedKey?
+    let extended: ExtendedKey?
 
     package init(certificate: SecCertificate, privateKeyPKCS8: Data) throws {
         id = try DER.identifier(certificate)

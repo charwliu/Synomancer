@@ -1,13 +1,15 @@
 """Independent interoperability probes using pyHanko 0.38.2 and disposable identities."""
 import datetime
+import hashlib
 import os
+import re
 from pathlib import Path
 import secrets
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from asn1crypto import cms, x509 as asn1
+from asn1crypto import cms, core, x509 as asn1
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -27,7 +29,7 @@ SM2_OID = "1.2.156.10197.1.301.3"
 
 def extended_certificates(directory):
     # Issue key-agreement certificates with the disposable RSA authority.
-    for label, algorithm in (("x", "X25519"), ("y", "X448"), ("s", "SM2")):
+    for label, algorithm in (("x", "X25519"), ("y", "X448"), ("s", "SM2"), ("t", "SM2")):
         def run(*args):
             return subprocess.check_output([OPENSSL, *args], cwd=directory)
 
@@ -242,6 +244,83 @@ def verify(directory, name, credential, source):
         assert any(str(mark["/Contents"]) == "Recipient edit" for mark in marks if "/Contents" in mark), name
 
 
+class GMContent(core.Sequence):
+    _fields = [("content_type", core.ObjectIdentifier), ("content", cms.EnvelopedData, {"explicit": 0})]
+
+
+class GCMParams(core.Sequence):
+    _fields = [("nonce", core.OctetString), ("icv_length", core.Integer)]
+
+
+def gm_fixture(directory, data):
+    secret, nonce = secrets.token_bytes(16), secrets.token_bytes(12)
+    wrapped = subprocess.check_output([OPENSSL, "pkeyutl", "-encrypt", "-pubin", "-inkey", "s.pub"],
+                                      input=secret, cwd=directory)
+    cert = SM2Credential(directory).cert
+    recipient = cms.RecipientInfo({"ktri": {
+        "version": 1, "key_encryption_algorithm": {"algorithm": SM2_OID}, "encrypted_key": wrapped,
+        "rid": {"issuer_and_serial_number": {"issuer": cert.issuer, "serial_number": cert.serial_number}}
+    }})
+    cipher = Cipher(algorithms.SM4(secret), modes.GCM(nonce)).encryptor()
+    content = {"content_type": "1.2.156.10197.6.1.4.2.1",
+               "encrypted_content": cipher.update(data) + cipher.finalize() + cipher.tag,
+               "content_encryption_algorithm": {"algorithm": "1.2.156.10197.1.104.8",
+                   "parameters": GCMParams({"nonce": nonce, "icv_length": 16})}}
+    return GMContent({"content_type": "1.2.156.10197.6.1.4.2.3", "content": {
+        "version": 1, "recipient_infos": [recipient], "encrypted_content_info": content
+    }}).dump()
+
+
+def verify_gm(directory):
+    for name in ("sm2.pdf", "sm2-sm4.pdf"):
+        data = (directory / name).read_bytes()
+        match = re.search(rb"/ByteRange \[0 (\d+) (\d+) (\d+) *\] /Contents (<[0-9A-F]+>)", data)
+        first, end, tail = map(int, match.groups()[:3])
+        assert (first, end) == match.span(4) and end + tail == len(data)
+        signed = cms.ContentInfo.load(bytes.fromhex(match[4][1:-1].decode()))["content"]
+        signer = signed["signer_infos"][0]
+        assert signer["digest_algorithm"]["algorithm"].dotted == "1.2.156.10197.1.401"
+        assert signer["signature_algorithm"]["algorithm"].dotted == "1.2.156.10197.1.501"
+        attrs = signer["signed_attrs"]
+        digest = subprocess.check_output([OPENSSL, "dgst", "-sm3", "-binary"], input=data[:first] + data[end:])
+        assert [a["values"][0].native for a in attrs if a["type"].native == "message_digest"] == [digest]
+        (directory / "sig.der").write_bytes(signer["signature"].native)
+        subprocess.run([OPENSSL, "dgst", "-sm3", "-verify", "s.pub", "-signature", "sig.der",
+                        "-sigopt", "distid:1234567812345678"], cwd=directory, check=True,
+                       input=b"1" + attrs.dump()[1:])
+
+    def decrypt(key, data):
+        cipher = Cipher(algorithms.SM4(key), modes.GCM(data[:12], data[-16:])).decryptor()
+        return cipher.update(data[12:-16]) + cipher.finalize()
+
+    def unwrap(data):
+        info = GMContent.load(data, strict=True)
+        assert info["content_type"].dotted == "1.2.156.10197.6.1.4.2.3"
+        envelope = info["content"]
+        credential = SM2Credential(directory)
+        entry, = [e.chosen for e in envelope["recipient_infos"]
+                  if e.chosen["rid"].chosen["serial_number"].native == credential.cert.serial_number]
+        key = credential.decrypt(entry["encrypted_key"].native, entry["key_encryption_algorithm"])
+        content = envelope["encrypted_content_info"]
+        assert content["content_type"].dotted == "1.2.156.10197.6.1.4.2.1"
+        algorithm = content["content_encryption_algorithm"]
+        assert algorithm["algorithm"].dotted == "1.2.156.10197.1.104.8"
+        params = core.Sequence.load(algorithm["parameters"].dump())
+        assert params[1].native == 16
+        return decrypt(key, params[0].native + content["encrypted_content"].native)
+
+    assert unwrap((directory / "gm.der").read_bytes()) == (directory / "sm2.pdf").read_bytes()
+    raw = (directory / "sm4.pdf").read_bytes()
+    assert b"/Synomancer.SM4GCM" in raw
+    grant = bytes.fromhex(re.search(rb"/Recipients\s*\[\s*<([0-9A-F]+)>", raw)[1].decode())
+    seed = unwrap(grant)
+    assert len(seed) == 24
+    key = hashlib.sha256(seed[:20] + grant).digest()[:16]
+    notes = re.findall(rb"/Contents\s*<([0-9A-F]+)>", raw)
+    assert any(b"SM4 edit" in decrypt(key, bytes.fromhex(note.decode())).replace(b"\x00", b"") for note in notes)
+    print("Verified detached SM2 signatures, GM envelope and SM4 annotation independently")
+
+
 def main():
     client, source, *books = map(Path, sys.argv[1:])
     with TemporaryDirectory(prefix="pdf-recipients-") as tmp:
@@ -249,7 +328,8 @@ def main():
         recipients = [certificate(directory, label) for label in ("a", "b")]
         certificate(directory, "c")
         curves = [certificate(directory, label) for label in ("e", "f", "g")]
-        x, y, _ = extended_certificates(directory)
+        x, y, _, _ = extended_certificates(directory)
+        (directory / "external-gm.der").write_bytes(gm_fixture(directory, source.read_bytes()))
         inputs = dict.fromkeys(["pw", "pw4", "ef", "pub", "aes128", "oaep", "limited",
                                 "mac", "standardmac", "multi", "named", "s3", "s4", "ec", "curves"], source)
         inputs.update({f"book{i}": book for i, book in enumerate(books)})
@@ -284,6 +364,7 @@ def main():
         assert wrapper.count(field) == 1 and len(str(size)) == len(str(size + 1))
         (directory / "damaged.pdf").write_bytes(wrapper.replace(field, f"/Size {size + 1}".encode()))
         subprocess.run([client, directory, source, *inputs, "damaged"], check=True)
+        verify_gm(directory)
         for label in ("a", "b"):
             credential = SimpleEnvelopeKeyDecrypter.load(directory / f"{label}.der", directory / f"{label}.cer")
             assert credential

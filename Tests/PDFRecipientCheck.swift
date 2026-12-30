@@ -65,6 +65,76 @@ import Security
             }
         }
         let original = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2]))
+        let (cert, key, identity) = modern[2]
+        let second = SecCertificateCreateWithData(nil, try read("t.cer") as CFData)!
+        let other = PDFRecipientIdentity(certificate: second, privateKeyPKCS8: try read("t.der"))!
+        let signer = PDFSM2Signer(certificate: cert, privateKeyPKCS8: key)!
+        precondition(PDFSM2Signer(certificate: second, privateKeyPKCS8: key) == nil)
+        precondition(PDFSM2Signer(certificate: modern[0].0, privateKeyPKCS8: modern[0].1) == nil)
+        let gmOptions: [PDFDocumentWriteOption: Any] = [
+            .sm4EncryptionOption: true, .recipientsOption: [PDFEncryptionRecipient(certificate: cert)]
+        ]
+        let source = PDFDocument(data: original)!
+        let sign = PDFDocumentWriteOption.sm2SignerOption
+        let replaceGM = PDFDocumentWriteOption.recipientsOption
+        let addGM = PDFDocumentWriteOption.additionalRecipientsOption
+        let detached = source.dataRepresentation(options: [sign: signer])!
+        precondition(PDFSM2Signer.verify(detached, certificate: cert))
+        precondition(!PDFSM2Signer.verify(detached, certificate: second))
+        precondition(!PDFSM2Signer.verify(detached + Data([10]), certificate: cert))
+        precondition(PDFDocument(data: detached)?.pageCount == source.pageCount)
+        try detached.write(to: dir.appendingPathComponent("sm2.pdf"))
+        let external = try PDFGMEnvelope.open(read("external-gm.der"), with: identity)
+        precondition(external == original)
+        let empty = try PDFGMEnvelope.seal(Data(), for: [cert])
+        let emptyBytes = try PDFGMEnvelope.open(empty, with: identity)
+        precondition(emptyBytes.isEmpty)
+        let envelope = try PDFGMEnvelope.seal(detached, for: [cert, second])
+        try envelope.write(to: dir.appendingPathComponent("gm.der"))
+        for recipient in [identity, other] {
+            let opened = try PDFGMEnvelope.open(envelope, with: recipient)
+            precondition(opened == detached)
+        }
+        var badTag = envelope
+        badTag[badTag.count - 1] ^= 1
+        precondition((try? PDFGMEnvelope.open(badTag, with: identity)) == nil)
+        precondition((try? PDFGMEnvelope.open(envelope, with: modern[0].2)) == nil)
+        precondition((try? PDFGMEnvelope.seal(original, for: [cert, cert])) == nil)
+        precondition(source.dataRepresentation(options: [PDFDocumentWriteOption.sm4EncryptionOption: true]) == nil)
+        precondition(source.dataRepresentation(options: [PDFDocumentWriteOption.sm4EncryptionOption: true,
+            replaceGM: [PDFEncryptionRecipient(certificate: a.0)]]) == nil)
+        let encrypted = source.dataRepresentation(options: gmOptions)!
+        let editor = PDFDocument(data: encrypted)!
+        precondition(editor.isLocked && !editor.unlock(withRecipientIdentities: [other]))
+        precondition(editor.unlock(withRecipientIdentities: [identity]))
+        let note = PDFAnnotation(bounds: CGRect(x: 10, y: 20, width: 40, height: 50), forType: .text)
+        note.contents = "SM4 edit"
+        editor.page(at: 0)!.addAnnotation(note)
+        let savedGM = editor.dataRepresentation()!
+        try savedGM.write(to: dir.appendingPathComponent("sm4.pdf"))
+        let reader = PDFDocument(data: savedGM)!
+        precondition(reader.unlock(withRecipientIdentities: [identity]))
+        precondition(reader.page(at: 0)!.annotations.contains { $0.contents == "SM4 edit" })
+        let limitedGM = PDFEncryptionRecipient(certificate: second, permissions: .init(rawValue: 0))
+        let extendedGM = editor.dataRepresentation(options: [addGM: [limitedGM]])!
+        let viewer = PDFDocument(data: extendedGM)!
+        precondition(viewer.unlock(withRecipientIdentities: [other]) && !viewer.allowsCopying)
+        precondition(viewer.dataRepresentation() == extendedGM)
+        precondition(PDFDocument(data: extendedGM)!.unlock(withRecipientIdentities: [identity]))
+        let rotatedGM = editor.dataRepresentation(options: [replaceGM: [PDFEncryptionRecipient(certificate: second)]])!
+        let nextGM = PDFDocument(data: rotatedGM)!
+        precondition(!nextGM.unlock(withRecipientIdentities: [identity]) && nextGM.unlock(withRecipientIdentities: [other]))
+        let signedGM = editor.dataRepresentation(options: [sign: signer])!
+        try signedGM.write(to: dir.appendingPathComponent("sm2-sm4.pdf"))
+        precondition(PDFSM2Signer.verify(signedGM, certificate: cert))
+        let signedView = PDFDocument(data: signedGM)!
+        precondition(signedView.unlock(withRecipientIdentities: [identity]) && !signedView.allowsDocumentChanges)
+        precondition(signedView.dataRepresentation() == signedGM)
+        var damaged = signedGM
+        damaged[damaged.range(of: Data("stream\n".utf8))!.upperBound] ^= 1
+        precondition(!PDFSM2Signer.verify(damaged, certificate: cert))
+        precondition(PDFDocument(data: damaged)?.unlock(withRecipientIdentities: [identity]) != true)
+        print("Verified SM2 signing, SM4 editing, recipient permissions and GM envelope authentication")
         for name in CommandLine.arguments.dropFirst(3) {
             print("Checking", name)
             let input = try read(name + ".pdf")
@@ -226,6 +296,16 @@ import Security
                 precondition(changed.permissionsStatus == .owner)
             }
             if name.hasPrefix("book"), let index = Int(name.dropFirst(4)) {
+                let gm = doc.dataRepresentation(options: gmOptions)!
+                let reopenedGM = PDFDocument(data: gm)!
+                precondition(reopenedGM.unlock(withRecipientIdentities: [identity]) && reopenedGM.pageCount == doc.pageCount)
+                let signedBook = reopenedGM.dataRepresentation(options: [sign: signer])!
+                precondition(PDFSM2Signer.verify(signedBook, certificate: cert))
+                let wrapped = try PDFGMEnvelope.seal(signedBook, for: [cert])
+                let unwrapped = try PDFGMEnvelope.open(wrapped, with: identity)
+                let book = PDFDocument(data: unwrapped)!
+                precondition(book.unlock(withRecipientIdentities: [identity]) && book.pageCount == doc.pageCount)
+                precondition(book.page(at: 0)?.annotations.contains { $0.contents == "Recipient edit" } == true)
                 let identity = ecIDs[index % 3]
                 let signed = doc.dataRepresentation(options: [
                     PDFDocumentWriteOption.macSignerOption: PDFMACSigner(identity: identity)

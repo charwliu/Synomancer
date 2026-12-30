@@ -18,7 +18,7 @@ extension Notification.Name {
 /// A matching certificate and private key for one PDF public-key recipient.
 /// PKCS#8 input is unencrypted DER for X25519, X448 or SM2.
 public struct PDFRecipientIdentity {
-    fileprivate let credential: PDFRecipient
+    let credential: PDFRecipient
 
     public init?(certificate: SecCertificate, privateKeyPKCS8: Data) {
         guard let value = try? PDFRecipient(certificate: certificate, privateKeyPKCS8: privateKeyPKCS8) else { return nil }

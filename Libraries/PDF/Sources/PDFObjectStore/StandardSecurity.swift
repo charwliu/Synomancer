@@ -10,13 +10,32 @@ package struct PDFProtection {
     static var preview: Self { return Self(key: Data(), user: (Data(), Data()), owner: (Data(), Data()), permissions: 0) }
     private var revision = 6
     var selectors = [String: String]()
-    var signer: SecIdentity?
+    enum Signer {
+        case system(SecIdentity)
+        case sm2(PDFSM2Key)
+    }
+    var signer: Signer?
     var mac: PDFMAC?
+    private(set) var signatureOnly = false
+
+    package static func signedCopy(_ identity: PDFSM2Key) -> Self {
+        var result = preview
+        result.signer = .sm2(identity)
+        result.signatureOnly = true
+        return result
+    }
 
     package func signing(with identity: SecIdentity) throws -> Self {
         var result = try hasMAC ? self : requiringMAC()
         guard !readOnly else { throw PDFObjectError.protectedDocument }
-        result.signer = identity
+        result.signer = .system(identity)
+        return result
+    }
+
+    package func signing(with identity: PDFSM2Key) throws -> Self {
+        guard !readOnly else { throw PDFObjectError.protectedDocument }
+        var result = try hasMAC ? self : requiringMAC()
+        result.signer = .sm2(identity)
         return result
     }
 
@@ -256,9 +275,11 @@ package struct PDFProtection {
     }
 
     func encrypt(_ input: Data, at ref: PDFObjectReference, stream: Bool = false, type: String? = nil, explicit: String? = nil) throws -> Data {
+        if signatureOnly { return input }
         if attachmentsOnly && type != "EmbeddedFile" { return input }
         if type == "Metadata", recipient?.metadata == false { return input }
         let key = try recipient?.objectKey(ref, stream: stream, type: type, explicit: explicit) ?? self.key
+        if recipient?.sm4 == true { return try GMEnvelope.crypt(input, key: key.prefix(16), decrypt: false) }
         let iv = try Self.random(16)
         return try iv + Self.cipher(input, key: key, iv: iv, padding: true)
     }
@@ -275,10 +296,12 @@ struct PDFOpening {
         if preview && method != .identity { throw PDFObjectError.protectedDocument }
         if method != .identity, let recipient = output.recipient {
             let key = try recipient.objectKey(ref, stream: stream, type: type, explicit: explicit)
+            if method == .sm4 { return try GMEnvelope.crypt(input, key: key.prefix(16), decrypt: true) }
             if method == .rc4 { return try LegacySecurity.rc4(input, key: key) }
             return try PDFProtection.openAES(input, key: key)
         }
         switch method {
+        case .sm4: throw PDFObjectError.unsupported
         case .identity: return input
         case .aes256: return try output.open(input)
         case .rc4, .aes128:

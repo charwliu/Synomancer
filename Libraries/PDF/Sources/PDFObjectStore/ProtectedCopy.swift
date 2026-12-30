@@ -10,7 +10,8 @@ extension PDFProtection {
         guard let index = try? PDFObjectStore(data, permissionsOnly: true) else {
             // A damaged authenticated document must never reach a reader
             // that could expose its contents without checking the MAC.
-            if data.range(of: Data("/Adobe.PubSec".utf8)) != nil { return .certificate }
+            if data.range(of: Data("/Adobe.PubSec".utf8)) != nil ||
+                data.range(of: Data("/Synomancer.SM4".utf8)) != nil { return .certificate }
             if data.range(of: Data("/AuthCode".utf8)) != nil || data.range(of: Data("/KDFSalt".utf8)) != nil {
                 return .authenticatedPassword
             }
@@ -20,6 +21,7 @@ extension PDFProtection {
             return index.trailer["AuthCode"] == nil ? nil : .authenticatedPassword
         }
         guard let fields = try? index.dictionary(encryption) else { return .certificate }
+        if fields["Filter"]?.name == "Synomancer.SM4" { return .certificate }
         let certificate = fields["Filter"]?.name == "Adobe.PubSec"
         if !certificate && (index.trailer["AuthCode"] != nil || fields["KDFSalt"] != nil ||
             (fields["R"]?.integer == 6 && (fields["P"]?.integer ?? 0) & 4096 == 0)) {
@@ -210,7 +212,8 @@ private final class ProtectedCopy {
 
         var range = 0..<0, gap = 0..<0
         if reserved != 0 {
-            guard let page = store.pages.first, protection.mac != nil else { throw PDFObjectError.invalid }
+            guard let page = store.pages.first, protection.signatureOnly || protection.mac != nil
+            else { throw PDFObjectError.invalid }
             beginObject()
             output.append(Data("<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [".utf8))
             range = output.count..<(output.count + SignedMAC.slot.count)
@@ -224,7 +227,9 @@ private final class ProtectedCopy {
             output.append(Data("<< /Type /Annot /Subtype /Widget /FT /Sig /F 132 /Rect [0 0 0 0] /T ".utf8))
             output.appendHexString(name)
             output.append(Data(" /V 1 0 R /P \(try reference(page)) 0 R >>\nendobj\n".utf8))
-            trailer["AuthCode"] = Data("<< /MACLocation /AttachedToSig /SigObjRef 1 0 R >>".utf8)
+            if protection.mac != nil {
+                trailer["AuthCode"] = Data("<< /MACLocation /AttachedToSig /SigObjRef 1 0 R >>".utf8)
+            }
         }
         while offsets.count - reserved < pending.count {
             let ref = pending[offsets.count - reserved]
@@ -283,10 +288,12 @@ private final class ProtectedCopy {
         }
         if !opening {
             guard selectors == protection.selectors else { throw PDFObjectError.unsupported }
-            beginObject()
-            trailer["Encrypt"] = Data("\(offsets.count) 0 R".utf8)
-            output.append(try protection.dictionary())
-            output.append(Data("\nendobj\n".utf8))
+            if !protection.signatureOnly {
+                beginObject()
+                trailer["Encrypt"] = Data("\(offsets.count) 0 R".utf8)
+                output.append(try protection.dictionary())
+                output.append(Data("\nendobj\n".utf8))
+            }
         }
         var id = Data([91])
         let original = try store.trailer["ID"]?.array?.first?.stringBytes()
@@ -306,8 +313,8 @@ private final class ProtectedCopy {
         output.append(try PDFObjectStore.encode([:], replacing: trailer))
         output.append(Data("\nstartxref\n\(start)\n%%EOF\n".utf8))
         guard output.count <= 1 << 30 else { throw PDFObjectError.limit }
-        if let signer = protection.signer, let mac = protection.mac {
-            try SignedMAC.sign(&output, range: range, gap: gap, identity: signer, mac: mac)
+        if let signer = protection.signer {
+            try SignedMAC.sign(&output, range: range, gap: gap, identity: signer, mac: protection.mac)
         } else if !opening {
             try protection.mac?.sign(&output, trailer: start)
         }

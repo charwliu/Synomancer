@@ -72,7 +72,7 @@ package final class PDFObjectStore {
     func prepare(recipient: [PDFRecipient]?) throws -> PDFProtection {
         let fields = try encryptionFields()
         guard let version = fields["V"]?.integer, [1, 2, 4, 5].contains(version),
-              fields["Filter"]?.name == "Adobe.PubSec" || fields["Filter"]?.name == "Standard" else {
+              let handler = fields["Filter"]?.name, ["Adobe.PubSec", "Standard", "Synomancer.SM4"].contains(handler) else {
             throw PDFObjectError.unsupported
         }
         let filters = try PDFCryptFilters(fields, revision: version, metadata: fields["EncryptMetadata"]?.raw != Data("false".utf8))

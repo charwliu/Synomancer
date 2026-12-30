@@ -917,12 +917,24 @@ func saveReview(_ document: PDFDocument, identity: SecIdentity, to url: URL) -> 
 - [公钥处理器](Sources/PDFObjectStore/PublicKeySecurity.swift) 通过有效 trailer 识别 `/Adobe.PubSec`。按 [ISO 32000-2 §7.6.5 勘误](https://pdf-issues.pdfa.org/32000-2-2020/clause07.html) 区分不带过滤器的 `adbe.pkcs7.s3/s4` 和带过滤器的 `s5`。V1/V2 旧文件只读入 RC4，编辑后复用原始 CMS 授权信封并升级为 s5 AES-256。旧 CMS 内容算法仍限 AES-CBC。
 - [CMS](Sources/PDFObjectStore/CMS.swift) 处理以签发者和序列号寻址的 DER EnvelopedData。RSA 接受 PKCS#1 v1.5 和 OAEP（SHA-256/384/512，MGF1 同摘要、空标签）。新增 RSA 收件人使用至少 2048 位的公钥和 OAEP SHA-256。ECDH 支持 P-256、P-384、P-521 的临时公钥、X9.63 SHA-2、AES Key Wrap。证书信任、用途和有效期由调用者核验。
 - [扩展收件人](Sources/PDFObjectStore/ExtendedKey.swift) 用 [OpenSSL 4.1.1](https://github.com/krzyzanowskim/OpenSSL/releases/tag/4.1.1000) 的 EVP 接口处理 X25519、X448 和 SM2。SwiftPM 按清单中的 SHA-256 校验预编译动态框架，首次解析需要联网或命中缓存。宿主应嵌入并签名框架，PDFCore 资源包含 Apache 2.0 许可。原有 RSA 和 NIST 曲线私钥仍通过 Security 使用。
-- [X25519 和 X448](https://datatracker.ietf.org/doc/rfc8418/) 使用 CMS KeyAgree、临时公钥、X9.63 SHA-2 和 AES Key Wrap。SM2 使用 CMS KeyTrans，密钥传输 OID 为 `1.2.156.10197.1.301.3`，密文为 ASN.1 SM2Cipher。CMS 内容和 PDF 文件继续使用 AES。此范围不含 SM2 签名、SM4 文档加密、独立国密容器和裸拼接密文。
+- [X25519 和 X448](https://datatracker.ietf.org/doc/rfc8418/) 使用 CMS KeyAgree、临时公钥、X9.63 SHA-2 和 AES Key Wrap。SM2 使用 CMS KeyTrans，密钥传输 OID 为 `1.2.156.10197.1.301.3`，密文为 ASN.1 SM2Cipher。默认的 Adobe.PubSec 配置继续使用 AES。SM2 密文只接受 ASN.1 编码。
 - `unlock(withCertificate:privateKeyPKCS8:)` 接收 X.509 证书和未加密的 PKCS#8 DER。调用者负责私钥安全存储和解封装。验证密钥类型、配对及完整 DER 消费后才进入 CMS 认证。文档不会保存传入的私钥。可以使用 `PDFRecipientIdentity(certificate:privateKeyPKCS8:)` 和 `PDFRecipientIdentity(certificate:privateKey:)` 组合新旧身份，并调用 `unlock(withRecipientIdentities:)`。追加和更换收件人只需要公钥证书，沿用下文所有写入选项。
 - `unlock(withCertificate:privateKey:)` 和 `unlock(withIdentity:)` 可传单个身份。`unlock(withIdentities:)` 接受 1 至 16 个身份。s5 的 `/StrF`、`/StmF`、`/EFF` 按名称分别选用 AESV2 或 AESV3 密钥。必须一次解开所有声明的过滤器，正文权限取交集。仅全部操作和更改加密均获准时可编辑。保留每个过滤器原有的 CMS 顺序和权限。支持最多 32 个过滤器。显式流通过首位 `/Crypt` 和对应 `/DecodeParms /Name` 选择非默认密钥。工作副本使用会话内标记跟踪流，保存时恢复选择器及后续解码参数并去掉标记。标记丢失、显式加密的公钥对象流、混用独立 EFOpen 与 DocOpen 均拒绝，避免重写时改变访问范围。
-- [PDF MAC](Sources/PDFObjectStore/PDFMAC.swift) 支持独立 `/AuthCode /Standalone` 的 SHA-256 规范 DER 配置。解锁前验证完整 ByteRange、密钥包、内容、属性与 HMAC，保存时在最终 xref 和文件长度确定后签发新令牌。适用于 R6 密码和 AESV3 公钥。多密钥文档用默认流密钥验证 MAC，替换该密钥时重新派生 MAC 密钥。修改密码及权限保留认证。密码新建可传 `.requiresMACOption: true`。其他摘要未支持。
-- [签名内嵌 MAC](Sources/PDFObjectStore/SignedMAC.swift) 通过 `/AttachedToSig` 和 `/SigObjRef` 找到签名。要求单签名者、分离式 CMS、SHA-256、RSA PKCS#1 v1.5 或 ECDSA、签发者与序列号标识及内嵌证书。先核验完整 ByteRange、签名属性和签名，再核验唯一的 pdfMacData 与签名值绑定。证书链信任、吊销状态与时间戳验证由调用者负责。解锁后只读，普通保存直接保留原始签名字节，拒绝变更收件人或重写签名。
+- [PDF MAC](Sources/PDFObjectStore/PDFMAC.swift) 支持独立 `/AuthCode /Standalone` 的 SHA-256 规范 DER 配置。解锁前验证完整 ByteRange、密钥包、内容、属性与 HMAC，保存时在最终 xref 和文件长度确定后签发新令牌。适用于 R6 密码、AESV3 公钥和下述 SM4 扩展。多密钥文档用默认流密钥验证 MAC，替换该密钥时重新派生 MAC 密钥。修改密码及权限保留认证。密码新建可传 `.requiresMACOption: true`。其他摘要未支持。
+- [签名内嵌 MAC](Sources/PDFObjectStore/SignedMAC.swift) 通过 `/AttachedToSig` 和 `/SigObjRef` 找到签名。要求单签名者、分离式 CMS、签发者与序列号标识及内嵌证书。支持 SHA-256 配合 RSA PKCS#1 v1.5 或 ECDSA，以及 SM3 配合 SM2。先核验完整 ByteRange、签名属性和签名，再核验唯一的 pdfMacData 与签名值绑定。证书链信任、吊销状态与时间戳验证由调用者负责。解锁后只读，普通保存直接保留原始签名字节，拒绝变更收件人或重写签名。
 - 新签名导出使用 `.macSignerOption: PDFMACSigner(identity: identity)`，可与新建 R6 密码或公钥名单组合，也可用于已有 MAC 的可编辑文档。只创建一个不可见签名域，原有非空表单、已有签名、超过 16 KiB 的 CMS 均不写出。身份只在本次导出使用。
+
+#### SM2 签名、SM4 文档与独立数字信封
+
+沿用 `PDFDocument.dataRepresentation(options:)` 和 `write(to:withOptions:)`。以下选项与类型属于 PDFCore 的 Swift 扩展。默认保存策略不变。
+
+- 通过 `PDFSM2Signer(certificate:privateKeyPKCS8:)` 创建签名凭据，传给 `.sm2SignerOption`。普通文件只签名，受保护文件同时写入签名内嵌 PDF MAC。两种签名选项互斥。SM3 对完整 ByteRange 求摘要，SM2 签署 CMS 属性，显式使用 [OpenSSL SM2](https://docs.openssl.org/master/man7/EVP_SIGNATURE-SM2/) 标识 `1234567812345678`。沿用单个不可见签名域和 16 KiB 限制。
+- `PDFSM2Signer.verify(_:certificate:)` 对单个签名核验调用方指定的证书、签名属性和完整文件覆盖范围。加密文件还需解锁以核验 PDF MAC。证书链、吊销和用途由调用方确认。普通文件须显式验签。
+- `.sm4EncryptionOption: true` 与 `.recipientsOption` 同用，创建私有处理器 `/Synomancer.SM4`，子过滤器为 `/Synomancer.GM1`。仅允许 SM2 证书、一个文档级过滤器及强制 PDF MAC。第三方阅读器需要单独支持此格式。密码加密继续使用原有处理器。
+- 每个收件人的国密信封包含 20 字节种子和 4 字节大端权限，权限位 13 清零。种子和有序信封字节拼接后取 SHA-256，前 16 字节作为 SM4 密钥，完整摘要用于已有的 PDF MAC 密钥派生。字符串和流使用 `/Synomancer.SM4GCM`，依次存放随机 12 字节 nonce、密文、16 字节认证标签。先验证文档 MAC，再验证每个对象的标签。普通保存、追加收件人和替换名单均保留 SM4。替换名单会更换种子。
+- [独立数字信封](Sources/PDFObjectStore/GMEnvelope.swift) 使用 `PDFGMEnvelope.seal(_:for:)` 和 `open(_:with:)` 处理原始字节，适合封装已有签名的文件。支持 GB/T 35275 EnvelopedData 的 DER 子集，版本 1、签发者与序列号、SM2 密钥传输、SM4-GCM，最多 128 个收件人、2 MiB 收件人信息、512 MiB 明文。解封恢复原文件，编辑后须显式重新封装。信封自身不认证发送方，需要时先签名并在解封后验签。
+- 样书回归对每本书执行 SM4 导出、解锁、签名、封装、解封及批注重开。独立脚本用 OpenSSL 验证普通和加密 PDF 的 SM2 签名，并用 Python cryptography 与 ASN.1 编解码交叉验证信封和 PDF 批注密文。
+
 
 收件人选项沿用 PDFKit 的 `write(to:withOptions:)` 和 `dataRepresentation(options:)`。选项名及多身份解锁是 PDFCore 扩展。它们只影响导出副本。
 
