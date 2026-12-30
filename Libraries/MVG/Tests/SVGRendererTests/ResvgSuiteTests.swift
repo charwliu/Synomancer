@@ -2780,6 +2780,39 @@ extension ResvgSuiteTests {
         }
     }
 
+    private func checkBlendBackground(_ data: Data, pixels: [UInt8]) throws {
+        let xml = String(decoding: data, as: UTF8.self)
+        let start = try XCTUnwrap(xml.range(of: "data:image/png;base64,")).upperBound
+        let end = try XCTUnwrap(xml[start...].firstIndex(of: "\""))
+        let png = try XCTUnwrap(Data(base64Encoded: xml[start..<end].filter { !$0.isWhitespace }))
+        let source = try XCTUnwrap(ImageDecoder.decode(png, maxSize: 100)?.pixels)
+        let bytes = Array(source.bytes)
+        guard bytes.count == 400, pixels.count == 480 * 360 * 4 else { return XCTFail("Blend image size") }
+        // 100x1 magnified to 300x294. At t=1/3 the weighted smoothstep
+        // is t/9 + 8/9 * (3t²-2t³) = 65/243. Mirror it for t=2/3.
+        let weights = [0, 65, 178]
+        var samples = 0
+        for y in 15..<309 {
+            if (30..<294).contains(y) {
+                let (band, row) = (y - 30).quotientAndRemainder(dividingBy: 39)
+                if row < 30 || band == 2 { continue }
+            }
+            for x in 0..<300 {
+                let (i, phase) = max(0, x - 1).quotientAndRemainder(dividingBy: 3)
+                let w = weights[phase]
+                for c in 0..<4 {
+                    let lo = Int(bytes[4 * i + c]), hi = Int(bytes[4 * min(99, i + 1) + c])
+                    let expected = (lo * (243 - w) + hi * w + 121) / 243
+                    if Int(pixels[4 * (480 * y + 120 + x) + c]) != expected {
+                        return XCTFail("Blend background at \(120 + x),\(y) channel \(c)")
+                    }
+                }
+                samples += 1
+            }
+        }
+        XCTAssertEqual(samples, 22500)
+    }
+
     private func checkW3CBlend(_ pixels: [UInt8]) {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected blend image size") }
         // Opaque blue over half-green, then element opacity 0.5. In the
@@ -4444,6 +4477,7 @@ extension ResvgSuiteTests {
             }
             let replay: (Int, Int, Int)?
             switch name {
+            case "filters-blend-01-b.svg": replay = (113, 17, 311)
             case "coords-viewattr-03-b.svg": replay = (350, 185, 90)
             case "painting-marker-03-f.svg": replay = (55, 205, 370)
             case "painting-render-01-b.svg": replay = (35, 214, 312)
@@ -4494,7 +4528,10 @@ extension ResvgSuiteTests {
             }
             checkW3CGeometry(name, bytes)
             if name == "filters-composite-02-b.svg" { checkW3CPorterDuff(bytes) }
-            if name == "filters-blend-01-b.svg" { checkW3CBlend(bytes) }
+            if name == "filters-blend-01-b.svg" {
+                try checkBlendBackground(data, pixels: bytes)
+                checkW3CBlend(bytes)
+            }
             if name == "filters-overview-01-b.svg" { checkW3CPaintBlur(bytes) }
             if name == "filters-composite-03-f.svg" { checkW3CArithmetic(bytes) }
             if name == "filters-color-01-b.svg" { checkW3CColorMatrix(bytes) }

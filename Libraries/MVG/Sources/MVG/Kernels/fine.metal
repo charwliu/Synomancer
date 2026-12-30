@@ -547,20 +547,20 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             case IMAGE_QUALITY_STABLE:
             default:
             {
-                // For a single reduced axis on an integral frame, the center
+                // For a single scaled axis on an integral frame, the center
                 // weights are exact fractions with denominator 2 * destination.
                 // Inverting the transform in float can move a byte tie either way.
-                uint axis = image.matrx.x > 1.0f ? 0u : 1u;
+                uint axis = image.matrx.x != 1.0f ? 0u : 1u;
                 float2 scale = image.matrx.xw;
                 uint denominator = 0u;
                 float origin = 0.0f;
                 if (!wide && image.source == IMAGE_SOURCE_EXTERNAL && image.quality == IMAGE_QUALITY_HIGH
                     && image.x_extend_mode == EXTEND_PAD && image.y_extend_mode == EXTEND_PAD
-                    && all(image.matrx.yz == 0.0f) && scale[1u - axis] == 1.0f && scale[axis] > 1.0f) {
+                    && all(image.matrx.yz == 0.0f) && scale[1u - axis] == 1.0f && scale[axis] > 0.0f && scale[axis] != 1.0f) {
                     float size = image.extents[axis];
                     float extent = rint(size / scale[axis]);
                     float2 start = rint(-image.xlat / scale);
-                    if (extent >= 1.0f && size <= 32768.0f && scale[axis] == 1.0f / (extent / size)
+                    if (extent >= 1.0f && extent <= 32768.0f && size <= 32768.0f && scale[axis] == 1.0f / (extent / size)
                         && all(image.xlat == -start * scale)) {
                         denominator = 2u * uint(extent);
                         origin = start[axis];
@@ -579,12 +579,17 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                         bool rational = denominator != 0u && position >= 0.0f && position < float(denominator / 2u);
                         if (rational) {
                             uint pos = uint(position);
-                            uint n = (2u * pos + 1u) * uint(image.extents[axis]) - denominator / 2u;
+                            // Magnification can put the outer centers beyond the
+                            // first/last texel. Clamp before unsigned subtraction.
+                            uint count = uint(image.extents[axis]);
+                            uint center = (2u * pos + 1u) * count;
+                            uint n = min(max(center, denominator / 2u) - denominator / 2u,
+                                         (count - 1u) * denominator);
                             remainder = n % denominator;
                             float2 lo = clamp(floor(my_xy + image.xlat), 0.0f, atlas_max);
                             lo[axis] = float(n / denominator);
                             uv_quad = float4(lo, lo);
-                            uv_quad[axis + 2u] += 1.0f;
+                            uv_quad[axis + 2u] = min(lo[axis] + 1.0f, float(count - 1u));
                             uv_frac = 0.0f;
                             uv_frac[axis] = float(remainder) / float(denominator);
                         } else if (affine != nullptr) {
@@ -646,7 +651,9 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                                                       image.alpha_type);
                         float4 fg_rgba = mix(mix(a, b, uv_frac.y), mix(c, d, uv_frac.y), uv_frac.x);
 
-                        if (rational && image.alpha == 1.0f && area[i] >= 1.0f - 2e-6f) {
+                        // Smoothstep preserves the center but not other linear byte ties.
+                        bool exactWeights = rational && (scale[axis] > 1.0f || remainder == denominator / 2u);
+                        if (exactWeights && image.alpha == 1.0f && area[i] >= 1.0f - 2e-6f) {
                             float4 other = axis == 0u ? c : b;
                             float4 low = round(a * 255.0f);
                             float4 high = round(other * 255.0f);
@@ -665,7 +672,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                             && max(footprint.x, footprint.y) > 1.0f;
                         // Integer endpoints in path_tiling move by 1e-6 per edge.
                         // Restore full coverage before resolving half-byte ties.
-                        if (minifying && coverage >= 1.0f - 2e-6f) coverage = 1.0f;
+                        if ((minifying || exactWeights) && coverage >= 1.0f - 2e-6f) coverage = 1.0f;
                         float4 fg_i = pixel_format((fg_rgba * coverage) * image.alpha, image.format);
                         if (minifying && coverage == 1.0f) {
                             // Match Quartz half-up without rounding the intermediate

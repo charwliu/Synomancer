@@ -1690,6 +1690,31 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testMagnifiedImageByteTies() async throws {
+        // Eight magenta texels with alpha 40 + 21*i. The center of an
+        // odd-sized frame samples texels 3 and 4 at equal weight (113.5).
+        for horizontal in [true, false] {
+            let png = horizontal
+                ? "iVBORw0KGgoAAAANSUhEUgAAAAgAAAABCAYAAADjAO9DAAAAH0lEQVR4nGP4z/BfA4htgTgIiNOBuAaIJwLxMiDeDQA2jBN9hwKo1QAAAABJRU5ErkJggg=="
+                : "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAICAYAAAA4GpVBAAAAIUlEQVR4nGP4z/BfgwFI2IKIIBCRDiJqQMREELEMROwGAHdTE32dUrWuAAAAAElFTkSuQmCC"
+            for length in [9, 11, 15, 19, 27, 31] {
+                let width = horizontal ? length : 1, height = horizontal ? 1 : length
+                let frame = "x='8' y='8' width='\(width)' height='\(height)'"
+                var expected = [UInt8](repeating: 0, count: 48 * 48 * 4)
+                for i in 0..<length {
+                    let t = max(0, min(7, Double(2 * i + 1) * 4 / Double(length) - 0.5))
+                    let f = t - floor(t)
+                    let pitch = 8.0 / Double(length)
+                    let weight = f + (1 - pitch * pitch) * f * (1 - f) * (2 * f - 1)
+                    let value = UInt8((40 + 21 * (floor(t) + weight)).rounded())
+                    let index = 4 * (horizontal ? 8 * 48 + 8 + i : (8 + i) * 48 + 8)
+                    for channel in [0, 2, 3] { expected[index + channel] = value }
+                }
+                try await checkImagePlacement(frame, bitmap: "data:image/png;base64," + png, expected: expected)
+            }
+        }
+    }
+
     func testSingleAxisImageReductionByteTies() async throws {
         // Eight magenta texels, alpha 40 + 21*i. At 8:7 each output
         // center falls exactly halfway between two premultiplied bytes.
