@@ -5,7 +5,7 @@ import argparse
 import math
 
 
-def read(path, check=False):
+def read(path, check=False, require_stages=False):
     lines = [line.split() for line in path.read_text().splitlines() if line.strip()]
 
     def one(tag):
@@ -51,7 +51,29 @@ def read(path, check=False):
                 raise ValueError(f"{path}: missing forced recovery")
         elif any(float(row[4]) != 0 for row in missed):
             raise ValueError(f"{path}: positive timestamp counted as a miss")
+    timing = {}
+    stages = [row for row in lines if row[0] == "STAGE"]
+    if stages or require_stages:
+        if len(stages) != len(frames) + len(skips):
+            raise ValueError(f"{path}: incomplete GPU timeline")
+        for serial, row in enumerate(frames, 1):
+            attempts = [step for step in stages if int(step[1]) == serial]
+            if [int(step[2]) for step in attempts] != list(range(1 + skips.count(serial))):
+                raise ValueError(f"{path}: incomplete attempts for frame {serial}")
+            if any(float(step[-1]) != 0 for step in attempts[:-1]):
+                raise ValueError(f"{path}: retry after successful presentation")
+            raster, submitted, start, end, shown = map(float, attempts[-1][3:])
+            if not (0 < raster <= submitted <= start <= end <= shown and math.isclose(
+                    (shown - raster) * 1000, float(row[4]), abs_tol=0.001)):
+                raise ValueError(f"{path}: invalid GPU or presentation clock for frame {serial}")
+            phase = "first" if serial == 1 else "forward" if serial <= 3 else "back"
+            if phase == "back" and int(row[6]) != serial - 3:
+                raise ValueError(f"{path}: missing page cache hit")
+            for key, delta in (("encode_retry", submitted - raster), ("queue", start - submitted),
+                               ("gpu", end - start), ("display", shown - end)):
+                timing.setdefault(f"{phase}_{key}_ms", []).append(delta * 1000)
     return {
+        **timing,
         "font_ms": float(one("FONTS")[1]),
         "font_peak_MiB": int(one("FONTS")[2]) / 2**20,
         "layout_cumulative_ms": float(one("LAYOUT")[3]),
@@ -67,7 +89,7 @@ def read(path, check=False):
     }
 
 
-def report(folder, count=3, extended=False):
+def report(folder, count=3, extended=False, require_stages=False):
     for platform in ("mac", "pad"):
         for mode in ("recover", "burst", "remount"):
             sample = folder / f"{platform}-{mode}"
@@ -77,7 +99,10 @@ def report(folder, count=3, extended=False):
         for book in ("en", "zh"):
             prefix = f"{platform}-{book}"
             read(folder / f"{prefix}-check", check=True)
-            runs = [read(folder / f"{prefix}-{i}") for i in range(1, count + 1)]
+            runs = [read(folder / f"{prefix}-{i}", require_stages=require_stages)
+                    for i in range(1, count + 1)]
+            if any(run.keys() != runs[0].keys() for run in runs):
+                raise ValueError(f"{prefix}: mixed timing formats")
             print(prefix, "BGRA PASS")
             for key in runs[0]:
                 values = [run[key] for run in runs]
@@ -94,7 +119,8 @@ if __name__ == "__main__":
     parser.add_argument("folder", type=Path)
     parser.add_argument("--count", type=int, default=3)
     parser.add_argument("--extended", action="store_true", help="require recover, burst and remount probes")
+    parser.add_argument("--stages", action="store_true", help="require GPU and presentation timestamps")
     args = parser.parse_args()
     if args.count < 1:
         parser.error("--count must be positive")
-    report(args.folder, args.count, args.extended)
+    report(args.folder, args.count, args.extended, args.stages)

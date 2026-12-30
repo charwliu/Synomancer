@@ -22,6 +22,8 @@ private struct EBookMetalPatch {
     static var result: Double?
     static var serial = 0
     static var skips = 0
+    static var stages = [(attempt: Int, submitted: Double, stamp: Double)]()
+    static var gpu = [Double: (Double, Double)]()
 
     nonisolated static let forceRecovery = CommandLine.arguments.contains("recover")
     nonisolated static func missed(_ time: Double, _ attempt: Int) -> Bool {
@@ -40,10 +42,17 @@ private struct EBookMetalPatch {
             blit.endEncoding()
         }
         let token = serial, submitted = CACurrentMediaTime()
+        command.addCompletedHandler { buffer in
+            let start = buffer.gpuStartTime, end = buffer.gpuEndTime
+            Task { @MainActor in
+                if token == serial { gpu[submitted] = (start, end) }
+            }
+        }
         drawable.addPresentedHandler { item in
             let stamp = item.presentedTime
             Task { @MainActor in
                 guard token == serial else { return }
+                stages.append((attempt, submitted, stamp))
                 if !missed(stamp, attempt) {
                     if token == 1 { print("FIRST", attempt, submitted, stamp) }
                     result = stamp
@@ -58,6 +67,8 @@ private struct EBookMetalPatch {
     static func present(_ page: EBookDrawable, on surface: EBookDrawable.Surface) async throws -> Double {
         let start = CACurrentMediaTime()
         serial += 1
+        gpu.removeAll(keepingCapacity: true)
+        stages.removeAll(keepingCapacity: true)
         result = nil
         page.update(surface)
         while result == nil {
@@ -146,6 +157,10 @@ private struct EBookMetalPatch {
             precondition(!surface.scheduler.busy)
             surface.pending = nil
             view.addSubview(surface)
+            #if os(macOS)
+            // A reattached layer can still have the previous backing size.
+            (surface.layer as? CAMetalLayer)?.drawableSize = CGSize(width: 320, height: 256)
+            #endif
         }
         if burst {
             // Keep an unpatched frame in flight. Intermediate updates must
@@ -170,6 +185,12 @@ private struct EBookMetalPatch {
         guard shown >= raster else { throw CocoaError(.fileReadCorruptFile) }
         print("FRAME", i, (captured-start)*1000, (raster-captured)*1000,
               (shown-raster)*1000, (shown-start)*1000, window.pageHits, footprint(), resident())
+        if !check {
+            for stage in Probe.stages {
+                print("STAGE", Probe.serial, stage.attempt, raster, stage.submitted,
+                      Probe.gpu[stage.submitted]?.0 ?? 0, Probe.gpu[stage.submitted]?.1 ?? 0, stage.stamp)
+            }
+        }
         if let output = Probe.output {
             // CPU oracle: replace the clipped lower right rectangle row by row.
             var expected = Data(referencing: try frame.bgraBytes())

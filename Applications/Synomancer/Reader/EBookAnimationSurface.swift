@@ -285,8 +285,6 @@ struct EBookTextureSlice: View {
         override func layout() { super.layout(); displayPage() }
         #endif
 
-        override func draw(_ rect: CGRect) { pending?.present(on: self) }
-
         private func remount() {
             scheduler.detach()
             rect = .null
@@ -304,7 +302,12 @@ struct EBookTextureSlice: View {
             }
             deferred = false
             if drawableSize != pending.visible.size { drawableSize = pending.visible.size }
-            draw()
+            // Blits need no MTKView render pass. Its drawableSize setter can
+            // defer the backing layer update until draw(), so sync both first.
+            if let metal = layer as? CAMetalLayer, metal.drawableSize != pending.visible.size {
+                metal.drawableSize = pending.visible.size
+            }
+            pending.present(on: self)
         }
 
         func complete(_ id: Int, time: Double?) {
@@ -355,7 +358,8 @@ struct EBookTextureSlice: View {
         let changes = visiblePatches
         guard !matches(view, patches: changes) else { return }
         guard let base = frame.texture, let queue = Surface.queue, base.device === queue.device,
-              let command = queue.makeCommandBuffer(), let drawable = view.currentDrawable,
+              let command = queue.makeCommandBuffer(),
+              let drawable = (view.layer as? CAMetalLayer)?.nextDrawable(),
               drawable.texture.width == Int(visible.width), drawable.texture.height == Int(visible.height),
               let blit = command.makeBlitCommandEncoder() else {
             Task { @MainActor in failed() }
