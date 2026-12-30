@@ -6,7 +6,10 @@
 // to retain the normal scroll margin when shrinking a spread.
 // Add pan to move 16 points immediately after zoom, previous to redraw
 // the whole window on a miss. Compare font changes with separate builds.
+// For continuous motion, pass book=/path/to/book.pdf (bundle-relative on iPad).
+// Use readback only in a separate pixel run. Analyze with pdf-motion-report.py.
 import Foundation
+@preconcurrency import Metal
 import MetalKit
 @_spi(PDFRendering) import PDFCore
 @_spi(PDFReplay) import PDFRenderer
@@ -187,6 +190,136 @@ func prepare() throws -> Data {
     guard bad == 0 else { exit(20) }
 }
 
+// Drive the actual scroll view once per display callback. These are timed
+// trajectories, not physical touch events. Use book=<path> or a bundle name.
+// Add readback in a separate run to sample the composited drawable.
+@MainActor final class BookMotion: NSObject {
+    private var start: Double?
+    private var change: (Double) -> Void = { _ in }
+    private var done: CheckedContinuation<Void, Never>?
+    private var phase = ""
+    @objc private func tick(_ link: CADisplayLink) {
+        let now = link.targetTimestamp
+        if start == nil { start = now }
+        guard let start else { return }
+        let t = min(1, (now - start) / 1.2)
+        print("TICK", phase, now, link.duration, CACurrentMediaTime())
+        change(t)
+        if t >= 1 {
+            link.invalidate()
+            done?.resume()
+            done = nil
+            change = { _ in }
+        }
+    }
+    func play(_ view: QAView, _ phase: String, _ change: @escaping (Double) -> Void) async {
+        self.phase = phase
+        self.change = change
+        start = nil
+        #if os(macOS)
+        guard let window = view.window else { exit(36) }
+        let link = window.displayLink(target: self, selector: #selector(tick))
+        #else
+        let link = CADisplayLink(target: self, selector: #selector(tick))
+        #endif
+        await withCheckedContinuation { continuation in
+            done = continuation
+            link.add(to: .main, forMode: .common)
+        }
+    }
+}
+
+@MainActor func measureBook(_ view: QAView, _ doc: PDFDocument) async throws {
+    guard let surface = view.metalSurface, let page = doc.page(at: min(24, doc.pageCount - 1)) else { exit(30) }
+    view.displayMode = .singlePageContinuous
+    view.scaleFactor = 1
+    view.go(to: page)
+    let read = CommandLine.arguments.contains("readback")
+    if read { surface.framebufferOnly = false }
+    try await Task.sleep(for: .milliseconds(600))
+    guard surface.presented > 0 else { exit(31) }
+    #if os(macOS)
+    guard let scroll = view.documentView?.enclosingScrollView else { exit(32) }
+    let origin = scroll.contentView.bounds.origin
+    func move(_ y: Double) {
+        scroll.contentView.scroll(to: CGPoint(x: origin.x, y: origin.y + y))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+    #else
+    guard let scroll = view.documentView?.superview as? UIScrollView else { exit(32) }
+    let origin = scroll.contentOffset
+    func move(_ y: Double) {
+        scroll.setContentOffset(CGPoint(x: origin.x, y: origin.y + y), animated: false)
+    }
+    #endif
+    print("BOOK", doc.pageCount, origin.y, surface.drawableSize.width, surface.drawableSize.height, footprint())
+    surface.observe = { sample in
+        switch sample {
+        case let .gpu(id, request, ready, draw, commit, start, end, completed):
+            print("GPU", id, request, ready, draw, commit, start, end, completed)
+        case let .display(id, presented, callback, main):
+            print("SHOW", id, presented, callback, main)
+        }
+    }
+    surface.frameProbe = { id, frame, pages, texture, command in
+        var covered = 0.0, visible = 0.0
+        for p in pages {
+            visible += p.visible.width * p.visible.height
+            guard frame.pages.contains(p), let window = frame.windows[p.number] else { continue }
+            let rect = window.coverage.applying(CGAffineTransform(scaleX: p.frame.width / window.pageSize.width,
+                                                                 y: p.frame.height / window.pageSize.height))
+            let hit = rect.intersection(p.visible)
+            if !hit.isNull { covered += hit.width * hit.height }
+        }
+        print("FRAME", id, frame.isPreview ? 1 : 0, covered, visible, pages.first?.number ?? 0)
+        guard read else { return }
+        for p in pages {
+            print("REGION", id, p.number, p.visible.minX / p.frame.width, p.visible.minY / p.frame.height,
+                  p.visible.maxX / p.frame.width, p.visible.maxY / p.frame.height)
+        }
+        let w = texture.width, h = texture.height, stride = ((w * 4 + 255) / 256) * 256
+        guard let buffer = texture.device.makeBuffer(length: stride * h, options: .storageModeShared),
+              let blit = command.makeBlitCommandEncoder() else { exit(33) }
+        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                  sourceSize: MTLSize(width: w, height: h, depth: 1), to: buffer, destinationOffset: 0,
+                  destinationBytesPerRow: stride, destinationBytesPerImage: stride * h)
+        blit.endEncoding()
+        command.addCompletedHandler { result in
+            guard result.status == .completed else { exit(34) }
+            var ink = 0, opaque = 0
+            let bytes = buffer.contents().assumingMemoryBound(to: UInt8.self)
+            for y in 0..<h {
+                for x in 0..<w {
+                    let i = y * stride + 4 * x
+                    if bytes[i + 3] > 0 {
+                        opaque += 1
+                        if min(bytes[i], bytes[i + 1], bytes[i + 2]) < 240 { ink += 1 }
+                    }
+                }
+            }
+            print("INK", id, ink, opaque)
+        }
+    }
+    let motion = BookMotion()
+    for name in ["scroll", "inertia", "zoom"] {
+        let before = surface.presented
+        print("BEGIN", name, CACurrentMediaTime(), surface.submitted)
+        await motion.play(view, name) { t in
+            switch name {
+            case "scroll": move(2200 * t)
+            case "inertia": move(2200 + 1100 * (1 - exp(-2.4 * t)))
+            default: view.scaleFactor = 1 + 0.38 * (1 - cos(2 * .pi * t))
+            }
+        }
+        print("STOP", name, CACurrentMediaTime())
+        try await Task.sleep(for: .milliseconds(500))
+        print("END", name, CACurrentMediaTime(), surface.submitted, surface.presented - before, footprint(), view.draws)
+    }
+    surface.frameProbe = nil
+    surface.observe = nil
+    guard view.draws == 0 else { exit(35) }
+}
+
 @MainActor func runView(_ view: QAView) async throws {
     let tracing = CommandLine.arguments.contains("trace")
     #if os(macOS)
@@ -198,7 +331,15 @@ func prepare() throws -> Data {
     #endif
     view.displayMode = .singlePage
     PDFMetalDocument.installPageDrawing()
-    let bytes = try prepare()
+    let book = CommandLine.arguments.first { $0.hasPrefix("book=") }.map { String($0.dropFirst(5)) }
+    let bytes: Data
+    if let book {
+        #if os(macOS)
+        bytes = try Data(contentsOf: URL(fileURLWithPath: book))
+        #else
+        bytes = try Data(contentsOf: Bundle.main.bundleURL.appendingPathComponent(book))
+        #endif
+    } else { bytes = try prepare() }
     let doc = PDFDocument(data: bytes)!
     #if !os(macOS)
         let activationDeadline = CACurrentMediaTime() + 5
@@ -260,6 +401,11 @@ func prepare() throws -> Data {
         if (view.metalSurface?.presented ?? 0) <= before { exit(4) }
     }
     try await step("first") { view.document = doc }
+    if book != nil {
+        try await measureBook(view, doc)
+        print("PASS", footprint())
+        return
+    }
     // Join GPU and SHOW by serial. A zero presentedTime is a skipped drawable.
     // GPU end to nonzero presentedTime includes compositor and refresh waits.
     if tracing {

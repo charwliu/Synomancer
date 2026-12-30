@@ -157,6 +157,55 @@ final class SurfaceTests: XCTestCase {
         }
     }
 
+    func testMotionSubmissionLimitAndLateCallbacks() {
+        for newestFirst in [true, false] {
+            var queue = ScreenSubmissions()
+            let first = queue.begin(zoomPreview: nil)
+            XCTAssertFalse(queue.allows(generation: 2, preview: true))
+            XCTAssertTrue(queue.allows(generation: 2, preview: true, stream: true))
+            let second = queue.begin(zoomPreview: 2)
+            XCTAssertFalse(queue.allows(generation: 2, preview: false, stream: true))
+            XCTAssertFalse(queue.allows(generation: 3, preview: true, stream: true))
+            XCTAssertEqual(queue.finish(newestFirst ? second : first), newestFirst)
+            XCTAssertEqual(queue.allows(generation: 3, preview: true, stream: true), !newestFirst)
+            XCTAssertEqual(queue.finish(newestFirst ? first : second), !newestFirst)
+            XCTAssertFalse(queue.busy)
+        }
+    }
+
+    @MainActor func testMotionPreviewCoverage() async throws {
+        let doc = try PDFMetalDocument(data: fixture(content))
+        let size = CGSize(width: 256, height: 160)
+        func page(_ y: Int, _ width: Int = 768) -> ScreenPage {
+            ScreenPage(number: 1, box: .mediaBox, rotation: 0,
+                       frame: CGRect(x: 0, y: -y, width: width, height: width * 5 / 6),
+                       visible: CGRect(x: 0, y: y, width: 256, height: 160))
+        }
+        let first = try await ScreenFrame.render([page(0)], size: size, document: doc, previous: nil)
+        let pan = [page(128)]
+        XCTAssertTrue(ScreenFrame.continuesPan(from: first.pages, to: pan))
+        XCTAssertFalse(ScreenFrame.continuesPan(from: first.pages, to: [page(300)]))
+        XCTAssertTrue(first.preview(pan, size: size).coversViewport(pan))
+        let zoom = [page(480, 1536)]
+        XCTAssertFalse(ScreenFrame.continuesPan(from: first.pages, to: zoom))
+        XCTAssertTrue(first.preview(zoom, size: size).coversPreview(zoom))
+        XCTAssertFalse(first.preview(zoom, size: size).coversViewport(zoom))
+        let missing = [page(700, 1536)]
+        XCTAssertFalse(first.preview(missing, size: size).coversPreview(missing))
+        var rotated = pan
+        rotated[0] = ScreenPage(number: 1, box: .mediaBox, rotation: 90,
+                                frame: pan[0].frame, visible: pan[0].visible)
+        XCTAssertFalse(ScreenFrame.continuesPan(from: first.pages, to: rotated))
+        XCTAssertFalse(first.preview(rotated, size: size).coversPreview(rotated))
+        let image = try await pixels(first.preview(pan, size: size))
+        for i in image.indices {
+            let red = i % 256 >= 64 && i / 256 + 128 >= 240
+            guard image[i] == (red ? 0xffff0000 : 0xffffffff) else {
+                return XCTFail("Incorrect moving page at pixel \(i)")
+            }
+        }
+    }
+
     func testOnlyMatchingFinalCanFollowZoomPreview() {
         for finalFirst in [true, false] {
             var queue = ScreenSubmissions()
