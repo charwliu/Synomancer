@@ -161,8 +161,8 @@
   },
   "pservers-grad-08-b.svg": {
     "category": "reference",
-    "review": "Blocky 首字母 G 的填充、空心描边与透明间隙通过独立 RGBA 对照，两行局部重放一致。整页 PNG 差异仍待核查。",
-    "verdict": "pending",
+    "review": "两行 Blocky 按字体单位展开为显式多边形后整图 RGBA 逐字节一致，填色与空心描边均从蓝到青柠绿。G 的横竖边符合 3 单位描边，固定 PNG 在两轴各偏移半像素。保留 PNG 差异。",
+    "verdict": "pass",
     "reviewedRGBA": [
       "e9f8bbad18f3a8d2ba67a977c42c89d475ddfc14d392db0d52db76cb994d258a"
     ]

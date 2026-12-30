@@ -2707,6 +2707,34 @@ extension ResvgSuiteTests {
                     }
                 }
             }
+            // The top and underside of G map to y=180..184.5 and 192.375..196.875.
+            // A half-pixel translation of either edge would change these alphas.
+            for y in 179..<199 {
+                let a = Double(y)
+                let area = max(0, min(a + 1, 184.5) - max(a, 180))
+                    + max(0, min(a + 1, 196.875) - max(a, 192.375))
+                for x in 33..<45 {
+                    XCTAssertEqual(rgba[offset(x, y) + 3], UInt8((255 * area).rounded()))
+                }
+            }
+            // Verify the gradient independently on fully covered interiors.
+            // The explicit path comparison below also includes all edge pixels.
+            for band in [30..<110, 170..<245] {
+                var samples = 0
+                for y in band {
+                    for x in 10..<474 {
+                        guard (y - 1 ... y + 1).allSatisfy({ row in
+                            (x - 1 ... x + 1).allSatisfy { rgba[offset($0, row) + 3] == 255 }
+                        }) else { continue }
+                        let t = min(1, (Double(x) - 9.5) / 430)
+                        let green = UInt8((255 * t).rounded())
+                        let i = offset(x, y)
+                        XCTAssertTrue(rgba[i..<(i + 4)].elementsEqual([0, green, 255 - green, 255]), "\(x),\(y)")
+                        samples += 1
+                    }
+                }
+                XCTAssertGreaterThan(samples, 1000)
+            }
         case "pservers-grad-17-b.svg", "pservers-grad-20-b.svg":
             guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
             // Both diagonals run from local x=70 to 410 at scale 0.3.
@@ -3432,6 +3460,53 @@ extension ResvgSuiteTests {
 
     private func positioningControl(_ data: Data, name: String, suite: W3CSelection) throws -> Data? {
         switch name {
+        case "pservers-grad-08-b.svg":
+            // Expand the pinned Blocky font directly into user-space polygons.
+            // Neither text layout nor a glyph transform scales the 3-unit pen.
+            let font = try String(contentsOf: suite.root.appendingPathComponent("resources/Blocky.svg"),
+                                  encoding: .utf8)
+            var xml = String(decoding: data, as: UTF8.self)
+            for (line, em, baseline, paint) in [
+                ("Gradient on fill", 68, 70, ##"fill="url(#Gradient)""##),
+                ("Gradient on stroke", 55, 160, ##"fill="none" stroke="url(#Gradient)" stroke-width="3""##)
+            ] {
+                var pen = 20000, paths = ""
+                for character in line {
+                    let glyph = try XCTUnwrap(font.split(separator: "\n").first {
+                        $0.contains("<glyph unicode=\"\(character)\"")
+                    })
+                    func attribute(_ key: String) -> String? {
+                        guard let start = glyph.range(of: " \(key)=\"") else { return nil }
+                        return String(glyph[start.upperBound...].prefix { $0 != "\"" })
+                    }
+                    if character != " " {
+                        var d = "", horizontal = true
+                        var input = try XCTUnwrap(attribute("d"))[...]
+                        while let token = input.first {
+                            if token.isNumber {
+                                let digits = input.prefix { $0.isNumber }
+                                let units = try XCTUnwrap(Int(digits)) * em
+                                let value = horizontal ? pen + units : baseline * 1000 - units
+                                d += " \(Double(value) / 1000)"
+                                horizontal.toggle()
+                                input = input.dropFirst(digits.count)
+                            } else {
+                                input.removeFirst()
+                                if token == " " { continue }
+                                XCTAssertTrue("MLHVZ".contains(token))
+                                horizontal = token != "V"
+                                d.append(token)
+                            }
+                        }
+                        paths += "<path \(paint) d=\"\(d)\"/>"
+                    }
+                    pen += try XCTUnwrap(attribute("horiz-adv-x").flatMap(Int.init)) * em
+                }
+                let end = try XCTUnwrap(xml.range(of: ">\(line)</text>"))
+                let begin = try XCTUnwrap(xml[..<end.lowerBound].range(of: "<text ", options: .backwards))
+                xml.replaceSubrange(begin.lowerBound..<end.upperBound, with: paths)
+            }
+            return Data(xml.utf8)
         case "text-text-11-t.svg":
             var xml = String(decoding: data, as: UTF8.self)
             // Multiply the four authored transforms analytically. The fan
