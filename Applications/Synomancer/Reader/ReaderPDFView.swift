@@ -14114,7 +14114,12 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 pane?.activate()
                 return true
             }
-            guard let menu = objectMenu(point) else { return false }
+            // An annotation or image has priority over the word underneath it.
+            guard let menu = objectMenu(point) else {
+                guard view.presentWordActions(at: point) else { return false }
+                pane?.activate()
+                return true
+            }
             pane?.activate()
             window.makeFirstResponder(view)
             menu.popUp(with: event, in: view)

@@ -1428,7 +1428,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         return canFindRecognizedWord?(page, location) == true
     }
 
-    private func requestRecognizedWord(on page: PDFPage, at location: CGPoint, holding: Bool) -> Bool {
+    private func requestRecognizedWord(on page: PDFPage, at location: CGPoint, holding: Bool,
+                                       menuPoint: CGPoint? = nil) -> Bool {
         guard let document, !document.isLocked, document.allowsCopying, let findRecognizedWord else { return false }
         let request = UUID()
         recognizedWordRequest = request
@@ -1438,6 +1439,14 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
             recognizedWordRequest = nil
             guard let page, page.document === self.document, selectsReaderWords,
                   currentPage === page || visiblePages.contains(where: { $0 === page }), let word else { return }
+            #if os(macOS)
+            if let menuPoint {
+                // OCR can finish after the page has scrolled or the reader has closed.
+                let current = convert(location, from: page)
+                guard window != nil, visibleRect.contains(menuPoint), !isInMarkupMode,
+                      hypot(current.x - menuPoint.x, current.y - menuPoint.y) < 1 else { return }
+            }
+            #endif
             readerWord = nil
             clearSelection()
             ocrCitation.removeAll()
@@ -1445,7 +1454,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
             ocrSelection = (document, .init(word: word, page: document.index(for: page)))
             ocrSelectionChanged()
             #if os(macOS)
-            if holding { lookUpReaderWord() }
+            if let menuPoint { presentSelectionActions(at: menuPoint) }
+            else if holding { lookUpReaderWord() }
             #else
             presentOCREditMenu(at: convert(location, from: page), wordPress: holding)
             #endif
@@ -2082,7 +2092,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         let point = convert(event.locationInWindow, from: nil)
         let page = page(for: point, nearest: false)
         let pagePoint = page.map { convert(point, to: $0) }
-        if presentSelectionActions(at: point) { return nil }
+        if presentSelectionActions(at: point) || presentWordActions(at: point) { return nil }
         let menu = super.menu(for: event) ?? NSMenu()
         removePageDisplayItems(from: menu)
         if readAloud != nil, let document, !document.isLocked, document.allowsCopying, let page, let pagePoint {
@@ -2094,6 +2104,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
 
     @discardableResult
     func presentSelectionActions(at point: CGPoint) -> Bool {
+        // A later context click supersedes any pending recognition at the old point.
+        recognizedWordRequest = nil
         guard let document, let page = page(for: point, nearest: false), canCopySelectedReaderText else { return false }
         let location = convert(point, to: page)
         let line: CGRect?
@@ -2175,20 +2187,39 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
 
     @discardableResult
     func lookupAtPress(at point: CGPoint) -> Bool {
+        handleWordPress(at: point, showMenu: false)
+    }
+
+    func presentWordActions(at point: CGPoint) -> Bool {
+        guard window != nil, visibleRect.contains(point) else { return false }
+        return handleWordPress(at: point, showMenu: true)
+    }
+
+    private func handleWordPress(at point: CGPoint, showMenu: Bool) -> Bool {
         guard selectsReaderWords, !isInMarkupMode, let document, !document.isLocked, document.allowsCopying,
               let page = page(for: point, nearest: false) else { return false }
         let hit = convert(point, to: page)
         guard page.annotation(at: hit) == nil else { return false }
-        if selectReaderWord(at: point, holding: true) {
+        if canFindRecognizedWord?(page, hit) == true,
+           requestRecognizedWord(on: page, at: hit, holding: !showMenu, menuPoint: showMenu ? point : nil) {
             releaseReaderWord()
-            if readerWord != nil { lookUpReaderWord() }
             return true
         }
-        guard let selection = page.selectionForWord(at: hit), selection.bounds(for: page).contains(hit),
-              let text = selection.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-              text.contains(where: { $0.isLetter || $0.isNumber }) else { return false }
-        readerWord = ReaderPDFWordSelection(selection: selection, text: text)
-        setCurrentSelection(selection, animate: false)
+
+        let word: ReaderPDFWordSelection
+        if let chinese = ReaderPDFWordSelection.chineseWord(at: hit, on: page) {
+            word = chinese
+        } else {
+            guard let selection = page.selectionForWord(at: hit), selection.bounds(for: page).contains(hit),
+                  let text = selection.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  text.contains(where: { $0.isLetter || $0.isNumber }) else { return false }
+            word = ReaderPDFWordSelection(selection: selection, text: text)
+        }
+        // Do not discard the previous selection for a click on whitespace.
+        clearOCRSelection()
+        readerWord = word
+        setCurrentSelection(word.selection, animate: false)
+        if showMenu { return presentSelectionActions(at: point) }
         lookUpReaderWord()
         return true
     }
