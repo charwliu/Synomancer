@@ -291,7 +291,30 @@ final class ReaderLibraryPresentation {
     private var readers: [String: ReaderLibraryPresentation] = [:]
     var requestsImportPicker = false
 
+    #if os(iOS)
+    // Only the active library scene may dismiss a standalone reader. Opening
+    // a window is asynchronous, especially when iPadOS must restore the shelf.
+    private(set) var returningReaders = Set<String>()
+
+    func returnToLibrary(from id: String, using openWindow: OpenWindowAction) {
+        returningReaders.insert(id)
+        openWindow(id: ReaderWindow.libraryID, value: ReaderWindow.libraryWorkspaceID)
+    }
+
+    func finishReturns(using dismissWindow: DismissWindowAction) {
+        let pending = returningReaders
+        returningReaders.removeAll()
+        for id in pending {
+            dismissWindow(id: ReaderWindow.readingGroupID, value: id)
+        }
+    }
+    #endif
+
     static func reader(_ id: String) -> ReaderLibraryPresentation {
+        #if os(iOS)
+        // Reopening the same book supersedes an outstanding close request.
+        shared.returningReaders.remove(id)
+        #endif
         if let window = shared.readers[id] { return window }
         let window = ReaderLibraryPresentation()
         shared.readers[id] = window
@@ -460,7 +483,6 @@ struct ReaderLibraryView: View {
     var sceneID: Binding<String?>? = nil
     #endif
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
     @State private var cloud = ReaderCloudController.shared
     @State private var incomingReading: ReaderHandoffRequest?
@@ -784,6 +806,14 @@ struct ReaderLibraryView: View {
                             showsLibraryTab: !usesSeparateReadingPage, closePublication: closePadPublication)
     }
 
+    #if os(iOS)
+    private func returnToLibrary(from id: String) {
+        guard ReaderLibraryPresentation.existingReader(id) === presentation else { return }
+        saveReadingPositionsBeforeSuspension()
+        ReaderLibraryPresentation.shared.returnToLibrary(from: id, using: openWindow)
+    }
+    #endif
+
     private var closePadPublication: (() -> Void)? {
         #if os(iOS)
         guard UIDevice.current.userInterfaceIdiom == .pad,
@@ -793,10 +823,10 @@ struct ReaderLibraryView: View {
         return {
             leavingPDF(id) {
                 if let readingWindowID {
-                    saveReadingPositionsBeforeSuspension()
-                    dismissWindow(id: ReaderWindow.readingGroupID, value: readingWindowID)
+                    returnToLibrary(from: readingWindowID)
                 } else {
                     readingTabs.close(id)
+                    readingTabs.select(.library)
                 }
             }
         }
@@ -1209,7 +1239,7 @@ struct ReaderLibraryView: View {
         .onChange(of: readingTabs.books.count, initial: true) { previous, current in
             guard let readingWindowID else { return }
             if previous > 0, current == 0, directOpenTask == nil {
-                dismissWindow(id: ReaderWindow.readingGroupID, value: readingWindowID)
+                returnToLibrary(from: readingWindowID)
             }
         }
         .onDisappear {
@@ -1217,7 +1247,7 @@ struct ReaderLibraryView: View {
         }
         .onChange(of: error) { previous, current in
             if let readingWindowID, previous != nil, current == nil, readingTabs.books.isEmpty, directOpenTask == nil {
-                dismissWindow(id: ReaderWindow.readingGroupID, value: readingWindowID)
+                returnToLibrary(from: readingWindowID)
             }
         }
         #endif

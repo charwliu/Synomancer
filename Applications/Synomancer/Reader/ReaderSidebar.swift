@@ -862,7 +862,16 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         #if os(macOS)
         if usesGroupedDocumentToolbar { return current.isPDFNavigation }
         #endif
-        return current != .ai || showsPublicationNavigationButtons
+        return showsPanelNavigation(current)
+    }
+
+    private func showsPanelNavigation(_ current: ReaderSidebarSection) -> Bool {
+        guard current == .ai else { return true }
+        #if os(iOS)
+        // On iPad the trailing AI toolbar button both opens and closes this panel.
+        if UIDevice.current.userInterfaceIdiom == .pad { return false }
+        #endif
+        return showsPublicationNavigationButtons
     }
 
     #if os(macOS)
@@ -875,7 +884,25 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     private func panelView(_ current: ReaderSidebarSection, close: @escaping () -> Void,
                            showsSections: Bool, compact: Bool? = nil) -> some View {
-        sidebar(current, close: close, showsSections: showsSections, compact: compact ?? (sidebarWidth < 210))
+        let narrow = compact ?? (sidebarWidth < 210)
+        return Group {
+            #if os(iOS)
+            if current == .ai, UIDevice.current.userInterfaceIdiom == .pad {
+                GeometryReader { geometry in
+                    let top = geometry.safeAreaInsets.top
+                    // Reserve the trailing end of the system row for battery and network icons.
+                    let fits = (20...40).contains(top) && geometry.size.width >= 248
+                        && geometry.frame(in: .global).minX >= 240
+                    sidebar(current, close: close, showsSections: showsSections, compact: narrow,
+                            titleInset: fits ? top : 0)
+                }
+            } else {
+                sidebar(current, close: close, showsSections: showsSections, compact: narrow)
+            }
+            #else
+            sidebar(current, close: close, showsSections: showsSections, compact: narrow)
+            #endif
+        }
             .frame(maxHeight: .infinity, alignment: .top)
             .background(.background, ignoresSafeAreaEdges: .vertical)
             .environment(\.layoutDirection, layoutDirection)
@@ -914,14 +941,24 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     }
 
     private func sidebar(_ current: ReaderSidebarSection, close: @escaping () -> Void,
-                         showsSections: Bool, compact: Bool) -> some View {
+                         showsSections: Bool, compact: Bool, titleInset: CGFloat = 0) -> some View {
         let selected = Binding<ReaderSidebarSection?>(
             get: { section.flatMap { sections.contains($0) ? $0 : nil } },
             set: { if let value = $0 { section = value } }
         )
         return VStack(spacing: 0) {
             if !placesDocumentToolbarAboveColumns || current != .search {
-                if placesDocumentToolbarAboveColumns && (current.isPublicationNavigation || current == .pages) {
+                if titleInset > 0 {
+                    Label(current.title, systemImage: current.icon)
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .environment(\.layoutDirection, .leftToRight)
+                        .frame(height: titleInset)
+                        .padding(.top, -titleInset)
+                        .allowsHitTesting(false)
+                } else if placesDocumentToolbarAboveColumns && (current.isPublicationNavigation || current == .pages) {
                     documentSidebarHeader(current, selection: selected)
                 } else {
                     sidebarHeader(current, compact: compact, showsSections: showsSections, close: close)
@@ -1013,7 +1050,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                     Label(current.title, systemImage: current.icon).font(.headline)
                 }
                 Spacer()
-                if (current != .ai || showsPublicationNavigationButtons) && (!usesGroupedDocumentToolbar || placesDocumentToolbarAboveColumns) {
+                if showsPanelNavigation(current) && (!usesGroupedDocumentToolbar || placesDocumentToolbarAboveColumns) {
                     Button("Close Reader Sidebar", systemImage: "xmark", action: close)
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderless)

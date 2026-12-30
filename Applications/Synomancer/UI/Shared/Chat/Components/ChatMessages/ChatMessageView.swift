@@ -44,6 +44,20 @@ struct ChatMessageView: View {
         message.image != nil ? Image(data: message.image!) : nil
     }
     
+    private static let assistantAvatar: Image = {
+        #if os(macOS)
+        return Image(nsImage: NSApplication.shared.applicationIconImage)
+        #else
+        let icons = Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons") as? [String: Any]
+        let primary = icons?["CFBundlePrimaryIcon"] as? [String: Any]
+        let files = primary?["CFBundleIconFiles"] as? [String] ?? []
+        for name in files.reversed() {
+            if let icon = UIImage(named: name) { return Image(uiImage: icon) }
+        }
+        return Image(systemName: "sparkles")
+        #endif
+    }()
+
     var body: some View {
         VStack(alignment: .trailing, spacing: 0) {
             HStack(alignment: .top, spacing: 8) {
@@ -54,10 +68,14 @@ struct ChatMessageView: View {
                         ProgressView().controlSize(.small)
                             .frame(width: 24, height: 24)
                     } else {
-                        Image("logo-nobg")
+                        Self.assistantAvatar
                             .resizable()
                             .scaledToFit()
                             .frame(width: 24, height: 24)
+                            #if os(iOS)
+                            .clipShape(.rect(cornerRadius: 5, style: .continuous))
+                            #endif
+                            .accessibilityHidden(true)
                     }
                 }
                 

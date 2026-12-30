@@ -208,8 +208,12 @@ private struct ReaderDocumentScene: View {
             ReaderLibraryView(presentation: presentation, readingWindowID: id)
         } else if UIDevice.current.userInterfaceIdiom == .pad && supportsMultipleWindows {
             ProgressView().task {
-                openWindow(id: ReaderWindow.libraryID, value: ReaderWindow.libraryWorkspaceID)
-                dismissWindow()
+                if let id {
+                    ReaderLibraryPresentation.shared.returnToLibrary(from: id, using: openWindow)
+                } else {
+                    openWindow(id: ReaderWindow.libraryID, value: ReaderWindow.libraryWorkspaceID)
+                    dismissWindow()
+                }
             }
         } else {
             ReaderWorkspaceScene()
@@ -257,6 +261,7 @@ private struct LibrarySessionProbe: UIViewRepresentable {
 }
 
 private struct ReaderWorkspaceScene: View {
+    @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openWindow) private var openWindow
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
@@ -296,6 +301,11 @@ private struct ReaderWorkspaceScene: View {
 
     private var library: some View {
         ReaderLibraryView(onOpenChat: { showingChat = true }, presentation: presentation)
+            .onChange(of: scenePhase == .active ? presentation.returningReaders : [], initial: true) { _, pending in
+                guard !pending.isEmpty, scenePhase == .active else { return }
+                showingChat = false
+                presentation.finishReturns(using: dismissWindow)
+            }
             .fullScreenCover(isPresented: $showingChat, onDismiss: enqueueQueuedBooks) {
                 ApplicationEntry()
                     .safeAreaInset(edge: .top, spacing: 0) {
