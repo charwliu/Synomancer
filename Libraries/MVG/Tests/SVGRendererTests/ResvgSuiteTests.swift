@@ -2368,15 +2368,19 @@ extension ResvgSuiteTests {
                 return Int(((c == 3 ? 1 : encoded) * color.w * 255).rounded())
             }
             var peak = [0, 0, 0, 0]
-            // At 3x scale the background bitmap ends at x=420 and the
-            // rectangles at x=450. The full PNG comparison includes both.
+            // The 300px bitmap occupies [120,420). Both uncovered strips
+            // expose the same blend, including its uncomposited alpha.
             for y in (30 + 39*band)..<(60 + 39*band) {
-                for x in 420..<450 {
+                for x in 90..<450 where x < 120 || x >= 420 {
                     for c in 0..<4 {
                         let i = 4 * (y * 480 + x) + c
                         peak[c] = max(peak[c], abs(Int(pixels[i]) - expected[c]))
                     }
                 }
+            }
+            if band == 2 || band == 3 {
+                // Two half-opaque inputs cover exactly 3/4 before rounding.
+                XCTAssertEqual(peak[3], 0)
             }
             print("W3C blend band=\(band) peak=\(peak)")
             XCTAssertLessThanOrEqual(peak.max() ?? 255, 1)

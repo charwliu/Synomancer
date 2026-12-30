@@ -365,22 +365,39 @@ extension RasterPlan {
         // storage. Index -1 is the initial content before primitive zero.
         var preciseInputs = Set<Int>()
         var straightInputs = Set<Int>()
+        // Flood colors cover their region continuously. Follow aliases once
+        // in recording order, excluding placeholders backed by raster input.
+        var floodInputs = Set<Int>()
+        for (index, filter) in layer.filters.enumerated() where layer.filterInputs[index] == nil {
+            switch filter {
+            case .flood: floodInputs.insert(index)
+            case .reference(let source) where floodInputs.contains(source): floodInputs.insert(index)
+            case .offset(0, 0, _, _) where floodInputs.contains(index - 1): floodInputs.insert(index)
+            default: break
+            }
+        }
         func precision(_ index: Int) -> Encoding.PaintPrecision {
             if straightInputs.contains(index) { return .straightRGB }
             return preciseInputs.contains(index) ? .gradients : .standard
         }
         for index in layer.filters.indices.reversed() where layer.filterInputs[index] == nil {
-            // Keep unrounded solids only upstream of RGB-derived alpha.
+            // Keep unrounded solids for filters sensitive to straight color.
             // Other precise inputs keep their established packed paint values.
             func requireInput(_ source: Int) {
                 preciseInputs.insert(source)
                 if straightInputs.contains(index) { straightInputs.insert(source) }
             }
             switch layer.filters[index] {
-            // Shadows always retain both inputs. For ordinary blends,
-            // propagate a downstream precision request through both the
-            // saved operand and the current one, including named aliases.
-            case .blend(let saved, _, _, let savedIsFront) where savedIsFront || preciseInputs.contains(index):
+            case .blend(let saved, let mode, let linear, let savedIsFront):
+                // Linear blending can expose tiny uncovered fractions as dark
+                // sRGB colors. Rounding either input alpha to 1 erases them.
+                let needsColor = linear && mode != .normal &&
+                    (floodInputs.contains(saved) || floodInputs.contains(index - 1))
+                guard needsColor || savedIsFront || preciseInputs.contains(index) else { continue }
+                if needsColor {
+                    straightInputs.insert(saved)
+                    straightInputs.insert(index - 1)
+                }
                 requireInput(saved)
                 requireInput(index - 1)
             case .displace(let pass, _):

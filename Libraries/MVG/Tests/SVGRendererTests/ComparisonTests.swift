@@ -9359,6 +9359,36 @@ extension ComparisonTests {
         }
     }
 
+    func testLinearBlendInputPrecision() async throws {
+        for (source, flood) in [(1.0, 0.999), (0.999, 1.0), (0.5, 0.5)] {
+            let drawing = try scene("""
+            <svg width="64" height="24">
+              <filter id="f" x="0" y="0" width="1" height="1" color-interpolation-filters="linearRGB">
+                <feFlood flood-color="lime" flood-opacity="\(flood)" result="green"/>
+                <feBlend in="SourceGraphic" in2="green" mode="multiply"/>
+              </filter>
+              <rect width="64" height="24" fill="blue" fill-opacity="\(source)" filter="url(#f)"/>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "linear-multiply-\(source)-\(flood)",
+                                           replayRegions: [try PixelRegion(x: 7, y: 3, width: 49, height: 19)])
+            // Blue times green is black. Only the two non-overlapping fractions contribute.
+            let alpha = source + flood - source * flood
+            func channel(_ light: Double) -> Int {
+                let v = light / alpha
+                let encoded = v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055
+                return Int((255 * alpha * encoded).rounded())
+            }
+            let expected = [0, channel(flood * (1 - source)), channel(source * (1 - flood)), Int((255 * alpha).rounded())]
+            var peak = [0, 0, 0, 0]
+            for i in pixels.indices {
+                let c = i % 4
+                peak[c] = max(peak[c], abs(Int(pixels[i]) - expected[c]))
+            }
+            XCTAssertEqual(peak, [0, 0, 0, 0], "source=\(source) flood=\(flood)")
+        }
+    }
+
     func testBlendFeedingArithmeticPrecision() async throws {
         for mode in ["multiply", "screen"] {
             for reversed in [false, true] {
