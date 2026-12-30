@@ -52,6 +52,30 @@ extension PDFMetalDocument {
                       height: ceil(visible.maxY / dy) * dy - top).intersection(page)
     }
 
+    #if os(macOS)
+    // Prepare serially on the document actor, then let the next page start
+    // while this single tile is submitted. The caller bounds outstanding work.
+    package func prepareSmallViewport(page: Int, box: CGPDFBox, rotation: Int32, pixels: CGSize,
+                                      visible: CGRect) async throws -> @Sendable () async throws -> Viewport {
+        let bounds = CGRect(origin: .zero, size: pixels)
+        guard bounds.integral == bounds, bounds.contains(visible), !visible.isEmpty,
+              visible.integral == visible, pixels.width * pixels.height <= 1_048_576 else {
+            throw PDFUnsupported("small viewport dimensions")
+        }
+        let area = Self.viewportCoverage(pixels: pixels, visible: visible)
+        let work = try await preparePage(page: page, box: box, rotation: rotation,
+                                         pixels: pixels, region: area, annotations: .screen,
+                                         displayZoom: nil, coverage: area)
+        return {
+            try Task.checkCancellation()
+            let tile = try await self.submit(work)
+            MVGFrameTrace.current?.viewportReady()
+            return Viewport(owner: self, page: page, box: box, rotation: rotation,
+                            pixels: pixels, coverage: area, tiles: [tile])
+        }
+    }
+    #endif
+
     /// Keep only the current window of tiles. A pan borrows matching output
     /// textures from the last complete frame, never from another revision.
     @_spi(PDFReplay) public func renderViewport(page: Int, box: CGPDFBox, rotation: Int32,

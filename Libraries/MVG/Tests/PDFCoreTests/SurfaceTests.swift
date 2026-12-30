@@ -21,6 +21,13 @@ final class SurfaceTests: XCTestCase {
         descriptor.storageMode = .shared
         descriptor.usage = [.renderTarget, .shaderWrite]
         let texture = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+        if frame.isPreview && frame.pages.isEmpty {
+            let seed = [UInt32](repeating: 0xffff00ff, count: w * h)
+            seed.withUnsafeBytes {
+                texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0,
+                                withBytes: $0.baseAddress!, bytesPerRow: w * 4)
+            }
+        }
         let buffer = try engine.encode(frame, into: texture)
         let ok = await withCheckedContinuation { continuation in
             buffer.addCompletedHandler { continuation.resume(returning: $0.status == .completed) }
@@ -114,6 +121,33 @@ final class SurfaceTests: XCTestCase {
                 guard actual[i] == expected, reference[i] == expected else {
                     return XCTFail("Mismatch at \(x), \(y), preview \(candidate.isPreview)")
                 }
+            }
+        }
+    }
+
+    @MainActor func testSpreadReplacementClearsOldPixelsAndKeepsValidPages() async throws {
+        let document = try PDFMetalDocument(data: fixture("1 0 0 rg 0 0 96 80 re f",
+                                                          second: "0 1 0 rg 0 0 96 80 re f"))
+        let size = CGSize(width: 200, height: 80)
+        func page(_ number: Int, _ x: Int) -> ScreenPage {
+            ScreenPage(number: number, box: .mediaBox, rotation: 0,
+                       frame: CGRect(x: x, y: 0, width: 96, height: 80),
+                       visible: CGRect(x: 0, y: 0, width: 96, height: 80))
+        }
+        let spread = [page(1, 0), page(2, 104)]
+        let frame = try await ScreenFrame.render(spread, size: size, document: document, previous: nil)
+        let empty = frame.preview([page(3, 0), page(4, 104)], size: size)
+        let partial = frame.preview([page(2, 0), page(3, 104)], size: size)
+        let failed = try await ScreenFrame.render([page(3, 0), page(2, 104)], size: size,
+                                                  document: document, previous: nil)
+        XCTAssertEqual(failed.windows.keys.sorted(), [2])
+        for (candidate, left, right) in [(frame, UInt32(0xffff0000), UInt32(0xff00ff00)),
+                                         (empty, 0, 0), (partial, 0xff00ff00, 0), (failed, 0, 0xff00ff00)] {
+            let actual = try await pixels(candidate)
+            for i in actual.indices {
+                let x = i % 200
+                let expected: UInt32 = x < 96 ? left : (x >= 104 ? right : 0)
+                guard actual[i] == expected else { return XCTFail("Incorrect spread pixel at \(i)") }
             }
         }
     }

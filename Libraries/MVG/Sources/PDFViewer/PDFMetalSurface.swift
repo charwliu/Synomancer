@@ -38,17 +38,58 @@ struct ScreenFrame: Sendable {
     static func render(_ pages: [ScreenPage], size: CGSize, document: PDFMetalDocument,
                        previous: ScreenFrame?) async throws -> Self {
         var windows = [Int: Window]()
+        let limit = 96 << 20
         var bytes = 0
-        for page in pages {
+        #if os(macOS)
+        // Cold spreads only. Leave tile reuse, zoom grids and near-budget
+        // admission on the serial path. One preparation at a time preserves
+        // the document cache generation, even when GPU work overlaps.
+        // At most 48 MiB of nominal BGRA output. Charge actual allocations below.
+        if pages.count > 1, pages.count <= 12, pages.allSatisfy({
+            $0.frame.width * $0.frame.height <= 1_048_576 &&
+                previous?.windows[$0.number]?.pageSize != $0.frame.size
+        }) {
+            try await withThrowingTaskGroup(of: (Int, Window?).self) { group in
+                var pending = 0
+                for page in pages {
+                    try Task.checkCancellation()
+                    if pending == 2, let (number, result) = try await group.next() {
+                        windows[number] = result
+                        pending -= 1
+                    }
+                    do {
+                        let draw = try await document.prepareSmallViewport(
+                            page: page.number, box: page.box, rotation: page.rotation,
+                            pixels: page.frame.size, visible: page.visible)
+                        group.addTask { (page.number, try? await draw()) }
+                        pending += 1
+                    } catch {
+                        try Task.checkCancellation()
+                    }
+                }
+                for try await (number, result) in group { windows[number] = result }
+            }
+            try Task.checkCancellation()
+            // A failed submission may reflect transient budget pressure.
+            // Retry missing pages alone after draining both tickets.
+            for page in pages {
+                guard let result = windows[page.number] else { continue }
+                let cost = result.tiles.reduce(0) { $0 + $1.texture.allocatedSize }
+                if cost <= limit - bytes { bytes += cost }
+                else { windows.removeValue(forKey: page.number) }
+            }
+        }
+        #endif
+        for page in pages where windows[page.number] == nil {
             try Task.checkCancellation()
             let area = PDFMetalDocument.viewportCoverage(pixels: page.frame.size, visible: page.visible)
-            guard area.width * area.height * 4 <= CGFloat((96 << 20) - bytes) else { continue }
+            guard area.width * area.height * 4 <= CGFloat(limit - bytes) else { continue }
             do {
                 let result = try await document.renderViewport(
                     page: page.number, box: page.box, rotation: page.rotation,
                     pixels: page.frame.size, visible: page.visible, previous: previous?.windows[page.number])
                 let cost = result.tiles.reduce(0) { $0 + $1.texture.allocatedSize }
-                guard bytes + cost <= 96 << 20 else { continue }
+                guard cost <= limit - bytes else { continue }
                 bytes += cost
                 windows[page.number] = result
             } catch {
@@ -284,11 +325,13 @@ final class PDFMetalSurface: MTKView {
         requestedAt = observe == nil ? 0 : CACurrentMediaTime()
         readyAt = 0
         #if os(macOS)
-        let replace = !isHidden && !submitting && refreshLink == nil && presented > 0
+        let attached = !isHidden && !submitting && refreshLink == nil && presented > 0
             && window?.occlusionState.contains(.visible) == true
-            && cached?.canReplaceInPlace(with: pages, size: size) == true
+        let spread = attached && pages.count > 1 && cached?.size == size
+        let replace = attached && cached?.canReplaceInPlace(with: pages, size: size) == true
         #else
         let replace = false
+        let spread = false
         #endif
         generation &+= 1
         work?.cancel()
@@ -299,7 +342,10 @@ final class PDFMetalSurface: MTKView {
         refreshLink = nil
         pending = cached?.preview(pages, size: size)
         active = Set(pages.map(\.number))
-        if let pending, !pending.pages.isEmpty {
+        // Across disjoint spreads, submit a transparent preview instead of
+        // detaching the layer. The paper below stays visible, and no old
+        // page is sampled at a new position.
+        if let pending, !pending.pages.isEmpty || spread {
             if observe != nil { readyAt = CACurrentMediaTime() }
             requestDisplay()
         } else {
@@ -332,7 +378,7 @@ final class PDFMetalSurface: MTKView {
                 if self.active.isEmpty {
                     self.pending = nil
                     self.isHidden = true
-                } else if replace, !self.submitting, self.window != nil {
+                } else if replace || spread, !self.submitting, self.refreshLink == nil, self.window != nil {
                     // Called after asynchronous preparation, outside layout and
                     // draw callbacks. MTKView.draw() manages drawable lifetime.
                     self.draw()
