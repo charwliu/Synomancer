@@ -4,14 +4,13 @@ extension PDFProtection {
     /// Always rewrite the reachable graph. An incremental trailer would leave
     /// previous plaintext revisions and deleted objects in the exported file.
     package func seal(_ data: Data) throws -> Data {
-        try ProtectedCopy(store: PDFObjectStore(data), protection: self, opening: false).write()
+        try ProtectedCopy(store: PDFObjectStore(data), protection: self).write()
     }
 
     package static func openForEditing(_ data: Data, ownerPassword: String) throws -> (PDFProtection, Data) {
         let index = try PDFObjectStore(data, permissionsOnly: true)
-        guard let encryption = index.trailer["Encrypt"] else { throw PDFObjectError.invalid }
-        let handler = try owner(index.dictionary(encryption), password: ownerPassword)
-        let clear = try ProtectedCopy(store: index, protection: handler, opening: true).write()
+        let handler = try index.authenticate(ownerPassword: ownerPassword)
+        let clear = try ProtectedCopy(store: index, protection: handler).write()
         _ = try PDFObjectStore(clear)
         return (handler, clear)
     }
@@ -20,15 +19,14 @@ extension PDFProtection {
 private final class ProtectedCopy {
     private let store: PDFObjectStore
     private let protection: PDFProtection
-    private let opening: Bool
+    private var opening: Bool { store.opening != nil }
     private var ids = [PDFObjectReference: Int]()
     private var pending = [PDFObjectReference]()
     private var remaining = 8_000_000
 
-    init(store: PDFObjectStore, protection: PDFProtection, opening: Bool) {
+    init(store: PDFObjectStore, protection: PDFProtection) {
         self.store = store
         self.protection = protection
-        self.opening = opening
     }
 
     private func reference(_ ref: PDFObjectReference) throws -> Int {
@@ -39,7 +37,7 @@ private final class ProtectedCopy {
         return pending.count
     }
 
-    private func encode(_ item: PDFValue, to out: inout Data, streamLength: Int? = nil) throws {
+    private func encode(_ item: PDFValue, at ref: PDFObjectReference, to out: inout Data, streamLength: Int? = nil) throws {
         remaining -= 1
         guard remaining >= 0 else { throw PDFObjectError.limit }
         if remaining.isMultiple(of: 512) { try Task.checkCancellation() }
@@ -49,7 +47,7 @@ private final class ProtectedCopy {
         case .array(let items):
             out.append(91)
             for value in items {
-                try encode(value, to: &out)
+                try encode(value, at: ref, to: &out)
                 out.append(32)
             }
             out.append(93)
@@ -65,7 +63,7 @@ private final class ProtectedCopy {
                 if name == "Length", let streamLength {
                     out.append(Data(String(streamLength).utf8))
                 } else {
-                    try encode(value, to: &out)
+                    try encode(value, at: ref, to: &out)
                 }
             }
             out.append(contentsOf: [32, 62, 62])
@@ -73,7 +71,13 @@ private final class ProtectedCopy {
             // Encrypted strings are hexadecimal, with an IV and up to a
             // block of padding. Keep the same decoded limit on both passes.
             let value = try item.stringBytes(limit: 2 * (65536 + 32) + 2)
-            let transformed = try protection.transform(value, opening: opening)
+            let transformed: Data
+            if let handler = store.opening {
+                // A packed value already passed through its container's cipher.
+                transformed = store.isPacked(ref) ? value : try handler.decrypt(value, at: ref)
+            } else {
+                transformed = try protection.encrypt(value)
+            }
             guard (opening ? transformed : value).count <= 65536 else { throw PDFObjectError.limit }
             out.appendHexString(transformed)
         default:
@@ -106,10 +110,15 @@ private final class ProtectedCopy {
                     guard let name = try store.resolve(f).name, name != "Crypt" else { throw PDFObjectError.unsupported }
                 }
             }
-            let payload = try stream.map { try protection.transform($0, opening: opening) }
+            let payload = try stream.map { bytes in
+                guard let handler = store.opening else { return try protection.encrypt(bytes) }
+                if !handler.metadata, let type = item.dictionary?["Type"],
+                   try store.resolve(type).name == "Metadata" { return bytes }
+                return try handler.decrypt(bytes, at: ref)
+            }
             guard (payload?.count ?? 0) <= 64 << 20 else { throw PDFObjectError.limit }
             beginObject()
-            try encode(item, to: &output, streamLength: payload?.count)
+            try encode(item, at: ref, to: &output, streamLength: payload?.count)
             if let payload {
                 guard payload.count <= (1 << 30) - output.count else { throw PDFObjectError.limit }
                 output.append(Data("\nstream\n".utf8))

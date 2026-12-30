@@ -863,7 +863,7 @@ import PDF
 
 [增量写入器](Sources/PDFObjectStore/ObjectStore.swift) 根据最后一次 `startxref` 实际指向的表或流选择追加格式。线性化文件的首页目录可向后指向主目录，需核对首对象位置、文件长度和主目录偏移，并保留循环检查。Flate 交叉引用流支持单通道 8 位 PNG 预测器和五种逐行滤波。
 
-[文档权限](Sources/PDFCore/Document.swift) 提供 `majorVersion`、`minorVersion`、`permissionsStatus` 和 `accessPermissions`。新建空文档的版本为 0.0。未加密文档报告 owner，锁定时报告 none 和零权限。加密文档经平台解锁后默认报告 user。只有标准安全处理器 R6 的所有者认证、权限块和可编辑对象图验证均通过后才报告 owner。不会用全部权限位推定所有权。
+[文档权限](Sources/PDFCore/Document.swift) 提供 `majorVersion`、`minorVersion`、`permissionsStatus` 和 `accessPermissions`。新建空文档的版本为 0.0。未加密文档报告 owner，锁定时报告 none 和零权限。加密文档经平台解锁后默认报告 user。只有标准安全处理器 R2 至 R6 的所有者认证、权限验证和可编辑对象图检查均通过后才报告 owner。不会用全部权限位推定所有权。
 
 `PDFAccessPermissions` 保留底层报告的八个权限位，供文档、阅读快照和异步阅读器查询。编辑相关的 `allowsDocumentChanges`、`allowsDocumentAssembly`、`allowsCommenting` 和 `allowsFormFieldEntry` 还受独立写入器能力约束。加密文件的普通用户会话只读。辅助功能权限不会授予复制权限。低质量打印文件的系统权限可能同时包含两个打印位，实际打印继续核对文件中的打印权限并限制分辨率。
 
@@ -886,8 +886,11 @@ func saveProtected(_ document: PDFDocument, to url: URL, user: String, owner: St
 
 - 新建保护时只传所有者密码，文档可以免密阅读。只传非空用户密码时生成随机所有者凭据，不提供可找回的所有者密码。需再次编辑时应同时传入两组不同密码。显式所有者密码不能为空。密码采用已完成 NFKC 规范化、无控制字符的 UTF-8，最多 127 字节，超限拒绝保存。
 - 权限默认全部允许。支持 `NSNumber`、整数、`PDFAccessPermissions` 或 `CGPDFAccessPermissions` 的八位掩码。新建时只给权限而未提供密码会失败。权限限制由阅读器执行，保护打开操作需要非空用户密码。
-- [写入器](Sources/PDFObjectStore/ProtectedCopy.swift) 从当前目录和文档信息重新遍历引用，保留共享资源，重建交叉引用表。使用 [标准安全处理器](Sources/PDFObjectStore/StandardSecurity.swift) 和系统密码库写出 PDF 2.0 AES-256（V5、R6、AESV3），逐个加密字符串和数据流，包括元数据。不会追加旧明文修订或创建明文临时 PDF。加密与烧录组合时先烧录再加密。输出副本不改变原文档的保护状态。
-- 用 `unlock(withPassword:)` 验证所有者后可在内存中编辑。普通保存和 `serialized()` 会保留两组密码和权限。只传权限可更改权限并保留密码。换密码需同时提供两组新凭据，未传权限时保留原限制。受保护文档的旧版处理器、加密对象流、特殊密码过滤器、签名和无法完整验证的对象图不进入编辑模式。平台可打开时仍可阅读。
+- [写入器](Sources/PDFObjectStore/ProtectedCopy.swift) 从当前目录和文档信息重新遍历引用，保留共享资源，重建交叉引用表。使用 [标准安全处理器](Sources/PDFObjectStore/StandardSecurity.swift) 和系统密码库为新文件写出 PDF 2.0 AES-256（V5、R6、AESV3），逐个加密字符串和数据流，包括元数据。不会追加旧明文修订或创建明文临时 PDF。加密与烧录组合时先烧录再加密。输出副本不改变原文档的保护状态。
+- 用 `unlock(withPassword:)` 验证所有者后可在内存中编辑。普通保存和 `serialized()` 会保留两组密码和权限。只传权限可更改权限并保留密码。换密码需同时提供两组新凭据，未传权限时保留原限制。调用者应检查 `permissionsStatus == .owner`，解锁成功也可能只获得阅读权限。
+- [旧版处理器](Sources/PDFObjectStore/LegacySecurity.swift) 接收 R2、R3 的 RC4 和 R4 的 RC4 或 AES-128。普通保存升级为 R6，按 R2 的打印、修改、复制和批注权限映射新增权限位。仅自动迁移可打印 ASCII、最多 32 字节且互不相同的旧密码，允许空用户密码。旧格式按前 32 字节认证，保存后应使用有效长度内的密码。R5 普通保存保留 R5 的 AES-256 凭据，同时指定两组新密码可升级为 R6。原来未加密的 XMP 在保存时一并加密。
+- [对象流](Sources/PDFObjectStore/ObjectStore.swift) 按交叉引用定位，先解密容器再解压，成员中的字符串直接读取。交叉引用流保持明文。支持无过滤器或单层 Flate、单元素过滤器数组、直接或独立间接长度。保存时展开成员并重新加密，保留引用共享关系。显式 `/Crypt`、分离的字符串与流加密方法、签名和无法完整验证的对象图不进入编辑模式。平台可以打开时仍可阅读。
+- [回归测试](../../Tests/run-pdf-independent.sh) 用 qpdf 构造六种加密组合，检查旧批注、明文或加密的元数据、密码轮换和权限。对样书副本生成 AES-128 加密对象流，编辑批注并保存，以自研接口和系统 PDFKit 交叉重开，最后用 qpdf 检查输出。
 
 组页后的保存和烧录导出会同步发送 `PDFDocumentDidBeginWrite`、每页配对的 `PDFDocumentDidBeginPageWrite` 与 `PDFDocumentDidEndPageWrite`、最后的 `PDFDocumentDidEndWrite`。通知对象为原文档，逐页通知的 `PDFDocumentPageIndexKey` 从 0 开始。组页时页面树已提前构建，通知覆盖对输出快照的逐页校验。烧录时通知覆盖逐页处理批注。单纯增量保存和内部 `serialized()` 快照不发进度通知。回调中对同一文档递归保存会失败。结束通知只表示页面处理结束，文件写入是否成功仍以 `write` 返回值为准。
 

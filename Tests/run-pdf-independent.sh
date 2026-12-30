@@ -332,6 +332,54 @@ done
 echo "Verified PDF view copy and print permission notifications"
 "$bin/PDFKitReference" "$out/system-protected.pdf" --encrypted
 "$bin/PDFAPIClient" "$out/system-protected.pdf" --encrypted --verify
+# Begin encryption matrix. Legacy algorithms are confined to test inputs.
+security="$out/security"
+mkdir -p "$security"
+"$bin/PDFAPIClient" "$security/source.pdf" --security-source
+for mode in r2 r3 r4-rc4 r4-aes r5 r6; do
+    case "$mode" in
+        r2) settings=(40 --modify=n --annotate=n) ;;
+        r3) settings=(128 --use-aes=n --modify=none) ;;
+        r4-rc4) settings=(128 --use-aes=n --force-V4 --modify=none) ;;
+        r4-aes) settings=(128 --use-aes=y --cleartext-metadata --modify=none) ;;
+        r5) settings=(256 --force-R5 --modify=none) ;;
+        r6) settings=(256 --cleartext-metadata --modify=none) ;;
+    esac
+    src="$security/$mode.pdf"
+    dest="$security/$mode-edited.pdf"
+    qpdf --object-streams=generate --allow-weak-crypto --encrypt fixture-reader fixture-owner "${settings[@]}" \
+        --extract=n -- "$security/source.pdf" "$src"
+    qpdf --password=fixture-reader --show-encryption "$src" > "$src.info"
+    grep -qx "R = ${mode:1:1}" "$src.info"
+    qpdf --password=fixture-reader --show-xref "$src" > "$src.xref"
+    grep -q ': compressed;' "$src.xref"
+    "$bin/PDFAPIClient" "$src" --edit-protected "$dest"
+    "$bin/PDFKitReference" "$dest" --edit-protected "$dest" --verify
+    qpdf --password=fixture-reader --check "$dest" > "$dest.info"
+    if [[ "$mode" == r5 ]]; then grep -qx 'R = 5' "$dest.info"; else grep -qx 'R = 6' "$dest.info"; fi
+    qpdf --password=fixture-reader --json --json-stream-data=inline "$dest" > "$dest.json"
+    grep -q 'Packed text' "$dest.json"
+    python3 - "$dest.json" <<'PYTHON'
+import base64, json, sys
+with open(sys.argv[1]) as source:
+    objects = json.load(source)["qpdf"][1]
+metadata, = [item["stream"] for item in objects.values()
+             if item.get("stream", {}).get("dict", {}).get("/Type") == "/Metadata"]
+assert b"metadata-marker" in base64.b64decode(metadata["data"])
+PYTHON
+done
+for file in "${files[@]}"; do
+    src="$security/packed-$(basename "$file")"
+    dest="$security/edited-$(basename "$file")"
+    qpdf --object-streams=generate --encrypt fixture-reader fixture-owner 128 --use-aes=y \
+        --modify=none --extract=n -- "$file" "$src"
+    "$bin/PDFAPIClient" "$src" --encrypted --source "$file" --verify
+    "$bin/PDFAPIClient" "$src" --edit-protected "$dest"
+    "$bin/PDFKitReference" "$dest" --edit-protected "$dest" --verify
+    qpdf --password=fixture-reader --check "$dest" > "$dest.info"
+    grep -qx 'R = 6' "$dest.info"
+done
+# End encryption matrix
 for file in "${files[@]}"; do
     protected="$out/protected-$(basename "$file")"
     "$bin/PDFAPIClient" "$protected" --encrypted --source "$file"

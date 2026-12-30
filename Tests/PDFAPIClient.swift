@@ -3481,8 +3481,7 @@ import GraphicsCoreCG
         let owner = PDFDocument(url: output)!
         precondition(owner.unlock(withPassword: "fixture-owner") && owner.allowsCopying)
         #if !REFERENCE_PDFKIT
-        // Legacy system output is read-only. PDFCore authenticates owner edits for R6.
-        if !verify { precondition(owner.permissionsStatus == .owner) }
+        precondition(owner.permissionsStatus == .owner)
         #endif
         for index in 0..<original.pageCount {
             let a = original.page(at: index)!, b = owner.page(at: index)!
@@ -3504,6 +3503,53 @@ import GraphicsCoreCG
         }
         #endif
         print("Verified encrypted Swift document", original.pageCount)
+    }
+
+    @MainActor static func editProtected(_ file: URL, output: URL, verify: Bool) throws {
+        let document = PDFDocument(url: file)!
+        precondition(document.isEncrypted && document.isLocked && !document.unlock(withPassword: "wrong"))
+        precondition(document.unlock(withPassword: "fixture-reader") && document.permissionsStatus == .user)
+        precondition(!document.allowsCopying && !document.allowsCommenting)
+        let page = document.page(at: 0)!
+        let marker = "Owner edit (protected)"
+        if verify {
+            precondition(page.annotations.contains { $0.contents == marker })
+            return
+        }
+        #if !REFERENCE_PDFKIT
+        let count = page.annotations.count
+        precondition(page.string == nil)
+        precondition(document.dataRepresentation(options: [PDFDocumentWriteOption.accessPermissionsOption: 255]) == nil)
+        precondition(document.unlock(withPassword: "fixture-owner") && document.permissionsStatus == .owner)
+        precondition(document.page(at: 0) === page && page.string != nil)
+        let note = PDFAnnotation(bounds: CGRect(x: 30, y: 40, width: 20, height: 20), forType: .text, withProperties: nil)
+        note.contents = marker
+        page.addAnnotation(note)
+        precondition(page.annotations.count == count + 1 && document.write(to: output))
+        let saved = try Data(contentsOf: output)
+        precondition(saved.range(of: Data(marker.utf8)) == nil)
+        let reopened = PDFDocument(data: saved)!
+        precondition(reopened.isLocked && reopened.unlock(withPassword: "fixture-owner"))
+        precondition(reopened.permissionsStatus == .owner && reopened.pageCount == document.pageCount)
+        for index in 0..<document.pageCount {
+            let a = document.page(at: index)!, b = reopened.page(at: index)!
+            precondition(a.rotation == b.rotation && a.string == b.string)
+            precondition(a.annotations.map(\.contents) == b.annotations.map(\.contents))
+        }
+        let restrictions: [PDFDocumentWriteOption: Any] = [.accessPermissionsOption: 0]
+        let restricted = PDFDocument(data: document.dataRepresentation(options: restrictions)!)!
+        precondition(restricted.unlock(withPassword: "fixture-reader") && restricted.permissionsStatus == .user)
+        precondition(!restricted.allowsPrinting && !restricted.allowsCopying)
+        precondition(restricted.unlock(withPassword: "fixture-owner") && restricted.permissionsStatus == .owner)
+        let options: [PDFDocumentWriteOption: Any] = [
+            .userPasswordOption: "next-reader", .ownerPasswordOption: "next-owner"
+        ]
+        let renewed = PDFDocument(data: document.dataRepresentation(options: options)!)!
+        precondition(!renewed.unlock(withPassword: "fixture-reader") && !renewed.unlock(withPassword: "fixture-owner"))
+        precondition(renewed.unlock(withPassword: "next-reader") && !renewed.allowsCopying)
+        precondition(renewed.unlock(withPassword: "next-owner") && renewed.permissionsStatus == .owner)
+        print("Verified protected owner edit", file.lastPathComponent, document.pageCount)
+        #endif
     }
 
     @MainActor static func checkPermissions(_ file: URL) {
@@ -3738,6 +3784,15 @@ import GraphicsCoreCG
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--security-source") {
+            try! fixture(entries: "/Annots [<< /Type /Annot /Subtype /Text /Rect [20 40 40 60] /Contents (Packed text) >>]",
+                         xmp: "<x:xmpmeta xmlns:x='adobe:ns:meta/'>metadata-marker</x:xmpmeta>").write(to: output)
+            return
+        }
+        if let index = args.firstIndex(of: "--edit-protected") {
+            try! editProtected(output, output: URL(fileURLWithPath: args[index + 1]), verify: args.contains("--verify"))
+            return
+        }
         if args.contains("--encrypted") {
             let input = args.firstIndex(of: "--source").map { URL(fileURLWithPath: args[$0 + 1]) }
             try! await checkEncryption(output, input: input, verify: args.contains("--verify"))

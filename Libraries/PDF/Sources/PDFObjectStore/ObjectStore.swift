@@ -41,6 +41,24 @@ package final class PDFObjectStore {
     }
     private var locations = [Int: Location]()
     private var groups = [Int: (Data, [(Int, Int)])]()
+    // Set only after the trailer and owner credential have been verified.
+    // XRef streams are always clear, even in an encrypted document.
+    private(set) var opening: PDFOpening?
+
+    func authenticate(ownerPassword: String) throws -> PDFProtection {
+        guard let encryption = trailer["Encrypt"], groups.isEmpty,
+              encryption.reference.map({ !isPacked($0) }) ?? true else { throw PDFObjectError.invalid }
+        let handler = try PDFProtection.owner(dictionary(encryption), password: ownerPassword,
+                                              id: trailer["ID"]?.array?.first?.stringBytes())
+        opening = handler
+        return handler.output
+    }
+
+    func isPacked(_ ref: PDFObjectReference) -> Bool {
+        if case .packed = locations[ref.number] { return true }
+        return false
+    }
+
     private var budget = 128 << 20
     private var remainingEntries = 2_000_000
     private(set) var trailer = PDFDictionary()
@@ -266,8 +284,14 @@ package final class PDFObjectStore {
         return d
     }
 
-    private func stream(_ d: PDFDictionary, scanner: inout PDFScanner) throws -> Data {
-        guard let length = d["Length"]?.integer, (0...32 << 20).contains(length),
+    private func stream(_ d: PDFDictionary, scanner: inout PDFScanner, group: Int? = nil) throws -> Data {
+        guard let size = d["Length"] else { throw PDFObjectError.invalid }
+        let lengthValue: PDFValue
+        if group != nil, let ref = size.reference {
+            guard !isPacked(ref) else { throw PDFObjectError.invalid }
+            lengthValue = try object(ref)
+        } else { lengthValue = size }
+        guard let length = lengthValue.integer, (0...32 << 20).contains(length),
             try scanner.token() == "stream", scanner.cursor < source.count
         else { throw PDFObjectError.invalid }
         let eol = source[scanner.cursor]
@@ -279,15 +303,24 @@ package final class PDFObjectStore {
         guard scanner.cursor <= source.count, try scanner.token() == "endstream",
             try scanner.token() == "endobj"
         else { throw PDFObjectError.invalid }
-        let bytes = source[start..<(start + length)]
+        var bytes = source[start..<(start + length)]
+        if let group, let opening {
+            bytes = try opening.decrypt(bytes, at: PDFObjectReference(number: group, generation: 0))
+        }
         if d["Filter"] == nil {
-            guard length <= budget else { throw PDFObjectError.limit }
-            budget -= length
+            guard bytes.count <= budget else { throw PDFObjectError.limit }
+            budget -= bytes.count
             return Data(bytes)
         }
-        guard d["Filter"]?.name == "FlateDecode" else { throw PDFObjectError.unsupported }
-        let parameters = d["DecodeParms"]?.dictionary
-        if d["DecodeParms"] != nil && parameters == nil { throw PDFObjectError.unsupported }
+        func single(_ value: PDFValue?) throws -> PDFValue? {
+            guard let array = value?.array else { return value }
+            guard array.count == 1 else { throw PDFObjectError.unsupported }
+            return array[0]
+        }
+        guard try single(d["Filter"])?.name == "FlateDecode" else { throw PDFObjectError.unsupported }
+        let params = try single(d["DecodeParms"])
+        let parameters = params?.dictionary
+        if let params, parameters == nil, params.raw != Data("null".utf8) { throw PDFObjectError.unsupported }
         let limit = min(budget, 32 << 20)
         var capacity = min(limit, max(4096, length * 3))
         while capacity > 0 {
@@ -297,7 +330,7 @@ package final class PDFObjectStore {
                 bytes.withUnsafeBytes { src in
                     uncompress(
                         dest.bindMemory(to: UInt8.self).baseAddress, &actual,
-                        src.bindMemory(to: UInt8.self).baseAddress, uLong(length))
+                        src.bindMemory(to: UInt8.self).baseAddress, uLong(bytes.count))
                 }
             }
             if status == Z_OK {
@@ -381,7 +414,7 @@ package final class PDFObjectStore {
                     let count = d["N"]?.integer, (1...65536).contains(count),
                     let first = d["First"]?.integer
                 else { throw PDFObjectError.invalid }
-                let bytes = try stream(d, scanner: &scanner)
+                let bytes = try stream(d, scanner: &scanner, group: group)
                 guard first >= 0, first < bytes.count else { throw PDFObjectError.invalid }
                 var reader = PDFScanner(bytes: bytes)
                 var pairs = [(Int, Int)]()
