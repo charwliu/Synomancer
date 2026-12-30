@@ -49,6 +49,52 @@ final class KernelTests: XCTestCase {
         }
     }
 
+    func testGlyphCoverageBroadcastsDenseSparseAndPartialEdgeBatches() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+        var pipelines = try Pipelines.pdf(device: device, glyphOnly: true)
+        let state = try pipelines.coverageState()
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: 72, height: 5, mipmapped: false)
+        desc.storageMode = .shared
+        desc.usage = .shaderWrite
+        let atlas = try XCTUnwrap(device.makeTexture(descriptor: desc))
+        let region = MTLRegionMake2D(0, 0, 72, 5)
+        for width in [32, 33, 64, 65] {
+            var pixels = [UInt8](repeating: 37, count: 72 * 5)
+            atlas.replace(region: region, mipmapLevel: 0, withBytes: pixels, bytesPerRow: 72)
+            var data = [SIMD4<UInt32>](repeating: .zero, count: 2 + 66)
+            data[0] = SIMD4(1, 0, UInt32(width), 5)
+            data[1] = SIMD4(2, 66, 0, 0)
+            // Sixteen narrow bars occupy all 32 lanes. A final pair in
+            // lanes 0 and 31 spans a sparse batch, then two tail edges.
+            func bar(_ x: Int, _ first: Int, _ last: Int) {
+                data[2 + first] = SIMD4((Float(x) + 0.25).bitPattern, 0, (Float(x) + 0.25).bitPattern, Float(5).bitPattern)
+                data[2 + last] = SIMD4(Float(x + 1).bitPattern, Float(5).bitPattern, Float(x + 1).bitPattern, 0)
+            }
+            for i in 0..<16 { bar(2 * i, 2 * i, 2 * i + 1) }
+            if width > 33 { bar(32, 32, 63) }
+            bar(width - 1, 64, 65)
+            let command = try XCTUnwrap(queue.makeCommandBuffer())
+            let encoder = try XCTUnwrap(command.makeComputeCommandEncoder())
+            encoder.setComputePipelineState(state)
+            encoder.setBytes(data, length: data.count * MemoryLayout<SIMD4<UInt32>>.stride, index: 0)
+            encoder.setTexture(atlas, index: 0)
+            encoder.dispatchThreadgroups(.init(width: 1, height: 2, depth: 1),
+                                         threadsPerThreadgroup: .init(width: 32, height: 4, depth: 1))
+            encoder.endEncoding()
+            command.commit()
+            command.waitUntilCompleted()
+            XCTAssertEqual(command.status, .completed)
+            atlas.getBytes(&pixels, bytesPerRow: 72, from: region, mipmapLevel: 0)
+            for i in pixels.indices {
+                let x = i % 72 - 1
+                let filled = (x <= 32 && x.isMultiple(of: 2)) || x == width - 1
+                let expected: UInt8 = (0..<width).contains(x) ? (filled ? 191 : 0) : 37
+                XCTAssertEqual(pixels[i], expected, "width \(width), pixel \(i)")
+            }
+        }
+    }
+
     func testStartupSharesTextStatesWithoutVectorPromotion() throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         try MVGRenderer.preparePDFTextPipelines(device: device)

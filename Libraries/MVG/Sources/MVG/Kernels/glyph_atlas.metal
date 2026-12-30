@@ -76,7 +76,9 @@ inline float glyph_area(float3 span, float col) {
 
 // Two uint4 records per slot, followed by float4 directed line segments.
 // One SIMD group clips a batch of edges together, then broadcasts only
-// the edges crossing this row to all its pixels.
+// the edges crossing this row to all its pixels. The reduction gives
+// every lane the same mask, so ctz(mask) is uniform on each iteration.
+// Keep even the padding lanes active until the final atlas write.
 kernel void glyph_coverage(device const uint4 *data [[buffer(0)]],
                            texture2d<float, access::write> atlas [[texture(0)]],
                            uint2 group [[threadgroup_position_in_grid]],
@@ -97,7 +99,7 @@ kernel void glyph_coverage(device const uint4 *data [[buffer(0)]],
             float3 span = i < end ? glyph_span(as_type<float4>(data[i]), float(row)) : float3(0);
             uint mask = simd_sum(span.z != 0.0f ? (1u << lane.x) : 0u);
             while (mask) {
-                float3 edge = simd_shuffle(span, ushort(ctz(mask)));
+                float3 edge = simd_broadcast(span, ushort(ctz(mask)));
                 leftArea += glyph_area(edge, float(lane.x));
                 // maxX <= 32 contributes zero throughout the second strip.
                 if (edge.y > 32.0f) rightArea += glyph_area(edge, float(right));
@@ -117,7 +119,7 @@ kernel void glyph_coverage(device const uint4 *data [[buffer(0)]],
                 float3 span = i < end ? glyph_span(as_type<float4>(data[i]), float(row)) : float3(0);
                 uint mask = simd_sum(span.z != 0.0f ? (1u << lane.x) : 0u);
                 while (mask) {
-                    area += glyph_area(simd_shuffle(span, ushort(ctz(mask))), float(col));
+                    area += glyph_area(simd_broadcast(span, ushort(ctz(mask))), float(col));
                     mask &= mask - 1;
                 }
             }
