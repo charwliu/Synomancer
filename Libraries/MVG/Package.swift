@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .library(name: "MVGCG", targets: ["MVGCG"]),
         .library(name: "MVG", targets: ["MVG"]),
+        .library(name: "MVGPresentation", targets: ["MVGPresentation"]),
         .library(name: "PDFRenderer", targets: ["PDFRenderer"]),
         .library(name: "PDFViewer", targets: ["PDFViewer"]),
         .library(name: "SVGRenderer", targets: ["SVGRenderer"])
@@ -18,6 +19,8 @@ let package = Package(
             "GraphicsCore",
             .product(name: "GraphicsCoreHB", package: "GraphicsCore")
         ], resources: [.process("Kernels")]),
+        .target(name: "MVGPresentation", dependencies: ["MVG"]),
+        .testTarget(name: "MVGPresentationTests", dependencies: ["MVGPresentation", "MVG"]),
         .target(name: "PDFRenderer", dependencies: [
             "MVG", "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
             .product(name: "PDFCore", package: "PDF")
