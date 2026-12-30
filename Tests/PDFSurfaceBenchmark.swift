@@ -237,6 +237,7 @@ func prepare() throws -> Data {
     view.go(to: page)
     let read = CommandLine.arguments.contains("readback")
     let motionTrace = CommandLine.arguments.contains("motionTrace")
+    let memoryTrace = CommandLine.arguments.contains("memoryTrace")
     if read { surface.framebufferOnly = false }
     try await Task.sleep(for: .milliseconds(600))
     guard surface.presented > 0 else { exit(31) }
@@ -274,6 +275,16 @@ func prepare() throws -> Data {
             if !hit.isNull { covered += hit.width * hit.height }
         }
         print("FRAME", id, frame.isPreview ? 1 : 0, covered, visible, pages.first?.number ?? 0)
+        if memoryTrace {
+            var seen = Set<ObjectIdentifier>()
+            var bytes = 0
+            for window in frame.windows.values {
+                for tile in window.tiles where seen.insert(ObjectIdentifier(tile.texture)).inserted {
+                    bytes += tile.texture.allocatedSize
+                }
+            }
+            print("MEM", id, footprint(), texture.device.currentAllocatedSize, bytes, seen.count)
+        }
         if motionTrace {
             command.addScheduledHandler { _ in print("SCHEDULED", id, CACurrentMediaTime()) }
         }

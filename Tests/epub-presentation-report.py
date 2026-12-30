@@ -52,6 +52,12 @@ def read(path, check=False, require_stages=False):
         elif any(float(row[4]) != 0 for row in missed):
             raise ValueError(f"{path}: positive timestamp counted as a miss")
     timing = {}
+    if not check:
+        # An image-heavy leaf can cost a refresh interval more than its neighbor.
+        # Keep both distributions instead of relying on the pooled median alone.
+        for phase, row in zip(("forward_1", "forward_2", "back_1", "back_0"), frames[1:]):
+            for metric, value in zip(("capture", "draw", "present", "total"), row[2:6]):
+                timing[f"{phase}_{metric}_ms"] = float(value)
     stages = [row for row in lines if row[0] == "STAGE"]
     if stages or require_stages:
         if len(stages) != len(frames) + len(skips):
@@ -89,7 +95,17 @@ def read(path, check=False, require_stages=False):
     }
 
 
-def report(folder, count=3, extended=False, require_stages=False):
+def artwork(path):
+    rows = [line.split() for line in path.read_text().splitlines() if line.startswith("BGRA_DIGEST ")]
+    if len(rows) != 1 or len(rows[0]) != 7:
+        raise ValueError(f"{path}: expected two artwork digests")
+    hashes = rows[0][3], rows[0][6]
+    if hashes[0] == hashes[1] or any(len(h) != 64 or len(bytes.fromhex(h)) != 32 for h in hashes):
+        raise ValueError(f"{path}: invalid artwork digests")
+    return hashes
+
+
+def report(folder, count=3, extended=False, require_stages=False, baseline=None):
     for platform in ("mac", "pad"):
         for mode in ("recover", "burst", "remount"):
             sample = folder / f"{platform}-{mode}"
@@ -98,7 +114,14 @@ def report(folder, count=3, extended=False, require_stages=False):
                 print(platform, mode, "BGRA PASS")
         for book in ("en", "zh"):
             prefix = f"{platform}-{book}"
-            read(folder / f"{prefix}-check", check=True)
+            sample = folder / f"{prefix}-check"
+            read(sample, check=True)
+            if baseline is not None:
+                reference = baseline / sample.name
+                read(reference, check=True)
+                if artwork(sample) != artwork(reference):
+                    raise ValueError(f"{prefix}: original page or patched pixels changed")
+                print(prefix, "artwork matches baseline")
             runs = [read(folder / f"{prefix}-{i}", require_stages=require_stages)
                     for i in range(1, count + 1)]
             if any(run.keys() != runs[0].keys() for run in runs):
@@ -120,7 +143,8 @@ if __name__ == "__main__":
     parser.add_argument("--count", type=int, default=3)
     parser.add_argument("--extended", action="store_true", help="require recover, burst and remount probes")
     parser.add_argument("--stages", action="store_true", help="require GPU and presentation timestamps")
+    parser.add_argument("--baseline", type=Path, help="compare original and patched BGRA digests")
     args = parser.parse_args()
     if args.count < 1:
         parser.error("--count must be positive")
-    report(args.folder, args.count, args.extended, args.stages)
+    report(args.folder, args.count, args.extended, args.stages, args.baseline)

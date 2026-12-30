@@ -1,5 +1,6 @@
 // Release host for the existing EPUB presenter. See prepare-epub-presentation.py.
 import MetalKit
+import CryptoKit
 @_spi(Reader) import MVGPresentation
 @_spi(Reader) import EBookRenderer
 @_spi(Reader) import EBookMVGRenderer
@@ -207,6 +208,8 @@ private struct EBookMetalPatch {
             }
             guard expected != base, memcmp(output.contents(), (expected as NSData).bytes, expected.count) == 0
             else { throw CocoaError(.fileReadCorruptFile) }
+            // In readback runs only, also compare the artwork across builds.
+            print("BGRA_DIGEST", SHA256.hash(data: base), SHA256.hash(data: expected))
             print("BGRA PASS", expected.count)
         }
     }
