@@ -200,9 +200,12 @@ final class GradientTests: XCTestCase {
         <rect width="10" height="10" fill="url(#negative-fr)"/>
         <rect width="10" height="10" fill="lime"/>
         """))
-        XCTAssertEqual(list.count, 3)
-        guard list.count == 3, case .gradient(let recovered) = list[0].fill,
-              case .color(let stroke) = list[1].stroke, case .color(let neighbor) = list[2].fill else { return XCTFail() }
+        XCTAssertEqual(list.count, 4)
+        guard list.count == 4, case .gradient(let recovered) = list[0].fill,
+              case .color(let stroke) = list[1].stroke, case .gradient(let radial) = list[2].fill,
+              case .radial(_, _, _, let fr) = radial.geometry,
+              case .color(let neighbor) = list[3].fill else { return XCTFail() }
+        XCTAssertEqual(fr, 0)
         XCTAssertEqual(recovered.spread, .pad)
         XCTAssertEqual(recovered.toUser, Affine2D(a: 20, b: 0, c: 0, d: 10, tx: 10, ty: 0))
         XCTAssertEqual(recovered.stops.map(\.offset), [0, 0.5, 0.5, 1])
@@ -342,5 +345,30 @@ extension GradientTests {
             XCTAssertEqual(f, Point2D(x: 0.5, y: 0.5))
             XCTAssertEqual(r, expected)
         }
+    }
+}
+
+extension GradientTests {
+    func testNegativeFocalRadiusPreservesInheritedRadialGeometry() throws {
+        let list = paints(try scene("""
+        <defs>
+          <radialGradient id="base" cx=".6" cy=".4" fx=".3" fy=".2" r=".5" fr=".1">
+            <stop stop-color="blue"/><stop offset="1" stop-color="cyan"/>
+          </radialGradient>
+          <radialGradient id="negative" href="#base" fr="-25%"/>
+          <radialGradient id="derived" href="#negative"/>
+        </defs>
+        <rect x="10" y="5" width="80" height="40" fill="url(#derived) red" stroke="url(#base)"/>
+        """))
+        XCTAssertEqual(list.count, 1)
+        guard case .gradient(let fill) = list.first?.fill, case .gradient(let stroke) = list.first?.stroke,
+              case let .radial(center, radius, focus, fr) = fill.geometry,
+              case let .radial(_, _, _, baseFR) = stroke.geometry else { return XCTFail("Expected both gradients") }
+        XCTAssertEqual(center, Point2D(x: 0.6, y: 0.4))
+        XCTAssertEqual(radius, 0.5)
+        XCTAssertEqual(focus, Point2D(x: 0.3, y: 0.2))
+        XCTAssertEqual(fr, 0)
+        XCTAssertEqual(baseFR, 0.1)
+        XCTAssertEqual(fill.toUser, Affine2D(a: 80, b: 0, c: 0, d: 40, tx: 10, ty: 5))
     }
 }

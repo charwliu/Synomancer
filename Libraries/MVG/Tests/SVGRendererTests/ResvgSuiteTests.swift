@@ -601,8 +601,9 @@ final class ResvgSuiteTests: XCTestCase {
             replacements = [(#"id="mask1" mask="url(#mask2)""#, #"id="mask1""#)]
         case "paint-servers/linearGradient/invalid-gradientTransform.svg":
             replacements = [(#"fill="url(#lg1)""#, #"fill="none""#)]
-        case "paint-servers/radialGradient/fr=-1.svg",
-             "paint-servers/radialGradient/invalid-gradientTransform.svg",
+        case "paint-servers/radialGradient/fr=-1.svg":
+            replacements = [(#"fr="-1""#, #"fr="0""#)]
+        case "paint-servers/radialGradient/invalid-gradientTransform.svg",
              "paint-servers/radialGradient/negative-r.svg":
             replacements = [(#"fill="url(#rg1)""#, #"fill="none""#)]
         case "painting/fill/invalid-FuncIRI-with-a-currentColor-fallback.svg":
@@ -5070,5 +5071,39 @@ extension ResvgSuiteTests {
             }
         }
         XCTAssertTrue(pixels.elementsEqual(expected))
+    }
+}
+
+extension ResvgSuiteTests {
+    func testNegativeFocalRadiusPixels() async throws {
+        let renderer = try MVGRenderer()
+        for (units, geometry) in [
+            ("userSpaceOnUse", "cx='20' cy='20' r='17' fr='-50'"),
+            ("objectBoundingBox", "cx='50%' cy='50%' r='50%' fr='-25%'")
+        ] {
+            let xml = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+              <radialGradient id="g" gradientUnits="\(units)" \(geometry)>
+                <stop stop-color="blue"/><stop offset="50%" stop-color="cyan"/>
+              </radialGradient>
+              <rect x="3" y="3" width="34" height="34" fill="url(#g) red" fill-opacity=".8"/>
+            </svg>
+            """
+            let scene = try SVGDocument(data: Data(xml.utf8), source: "radial.svg", limits: SVGLimits()).scene()
+            var stage = "record"
+            let pixels = try await metalPixels(scene, width: 40, height: 40, renderer: renderer, stage: &stage)
+            var expected = [UInt8](repeating: 0, count: 40 * 40 * 4)
+            // Blue to cyan over 8.5 pixels, with premultiplied alpha 204.
+            for y in 3..<37 {
+                for x in 3..<37 {
+                    let distance = hypot(Double(x) - 19.5, Double(y) - 19.5)
+                    let i = 4 * (40 * y + x)
+                    expected[i + 1] = UInt8(min(204, (24 * distance).rounded()))
+                    expected[i + 2] = 204
+                    expected[i + 3] = 204
+                }
+            }
+            XCTAssertTrue(pixels.elementsEqual(expected), units)
+        }
     }
 }

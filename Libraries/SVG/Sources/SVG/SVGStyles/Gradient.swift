@@ -33,7 +33,7 @@ private struct GradientDefinition {
      *
      * @param space 目标图元的包围盒与当前用户坐标系的视口。
      * @param reference 正在绑定的渐变引用。
-     * @return 绑定后的渐变或纯色画刷；空色标、不可逆变换与负半径不产生画刷。
+     * @return 绑定后的渐变或纯色画刷；空色标、不可逆变换与负外半径不产生画刷。
      * @throws SVGError 当对象框退化、坐标或几何映射求值失败时抛出。
      */
     func bind(in space: EffectSpace, reference: String) throws -> Brush? {
@@ -69,8 +69,10 @@ private struct GradientDefinition {
                                      length("cy", basis.height, basis.height / 2))
             var focus = try Point2D(length("fx", basis.width, center.x), length("fy", basis.height, center.y))
             let radius = try length("r", basis.diagonal, basis.diagonal / 2)
-            let fr = try length("fr", basis.diagonal)
-            guard radius >= 0, fr >= 0 else { return nil }
+            // A negative focal radius uses the initial point focus. Only a
+            // negative outer radius invalidates the radial paint.
+            let fr = max(0, try length("fr", basis.diagonal))
+            guard radius >= 0 else { return nil }
             guard radius > 0, stops.count > 1 else { return .color(last.color) }
             // Project the inherited SVG 1.1 point focus in gradient space, before
             // gradientTransform and the possibly nonuniform object box mapping.

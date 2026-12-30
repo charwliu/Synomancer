@@ -2690,7 +2690,8 @@ final class ComparisonTests: XCTestCase {
         // instead keeps the outer top-left corner fixed at (36,20).
         for (name, stroke, pen) in [
             ("empty", "url(#empty) red", false), ("singular", "url(#singular)", false),
-            ("negative", "url(#negative)", false), ("zero", "url(#zero)", false),
+            ("negative", "url(#negative)", false), ("negative-fr", "url(#negative-fr)", true),
+            ("zero", "url(#zero)", false),
             ("pattern-fallback", "url(#zero) red", true), ("inherited", "url(#derived)", true),
         ] {
             let onGroup = name == "zero" || name == "pattern-fallback"
@@ -2702,7 +2703,8 @@ final class ComparisonTests: XCTestCase {
                 <linearGradient id="base"><stop stop-color="red"/><stop offset="1" stop-color="red"/></linearGradient>
                 <linearGradient id="derived" href="#base"/>
                 <linearGradient id="singular" href="#base" gradientTransform="scale(0)"/>
-                <radialGradient id="negative" href="#base" fr="-1"/>
+                <radialGradient id="negative" href="#base" r="-1"/>
+                <radialGradient id="negative-fr" href="#base" fr="-1"/>
                 <pattern id="zero" width="0" height="1"><rect width="1" height="1"/></pattern>
               </defs>
               <g \(onGroup ? transform : "")>
