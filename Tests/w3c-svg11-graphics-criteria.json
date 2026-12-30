@@ -105,10 +105,10 @@
   },
   "masking-path-07-b.svg": {
     "category": "edge",
-    "review": "左右裁剪轮廓可见，边界仍有红分量残留，未认定满足无红色要求。",
-    "verdict": "pending",
+    "review": "左右两种裁剪顺序的 68032 个内部像素与独立几何和棋盘 RGBA 对照一致。黑色轮廓可见，整页无残留红色，框外无蓝色。保留固定 PNG 差异。",
+    "verdict": "pass",
     "reviewedRGBA": [
-      "0710acf2b7d9342a2bdb930da821644fd55bd9d6f36bcb135a55d25786bde099"
+      "e5745e3e2844c7f7f17b61a976104b9ab057efb16f99899a3b7c0878dafafe0c"
     ]
   },
   "painting-marker-03-f.svg": {

@@ -9359,6 +9359,44 @@ extension ComparisonTests {
         }
     }
 
+    func testClipUnionOccludesMatchingFills() async throws {
+        func draw(_ bottom: String, _ label: String, width: Int = 96,
+                  extra: String = "", clip: String = "both") async throws -> [UInt8] {
+            let s = try scene("""
+            <svg width="96" height="64">
+              <defs>
+                <circle id="disk" cx="50" cy="32" r="25"/>
+                <circle id="other" cx="30" cy="32" r="25"/>
+                <clipPath id="first"><use href="#disk"/></clipPath>
+                <clipPath id="second"><use href="#other"/></clipPath>
+                <clipPath id="both"><use href="#other" clip-path="url(#first)"/>
+                  <rect x="4" y="4" width="10" height="12"/></clipPath>
+              </defs>
+              \(bottom)
+              <rect width="\(width)" height="64" fill="blue" clip-path="url(#\(clip))" \(extra)/>
+            </svg>
+            """)
+            return try await compare(s, label: label, replayRegions: [
+                try PixelRegion(x: 5, y: 7, width: 76, height: 49)
+            ])
+        }
+        let lower = ##"<use href="#disk" fill="red" clip-path="url(#second)"/>"##
+        let only = try await draw("", "clip-union-only")
+        let both = try await draw(lower, "clip-union-over")
+        XCTAssertTrue(both == only)
+        func red(_ bytes: [UInt8], _ x: Int) -> UInt8 { bytes[4 * (96 * 32 + x)] }
+        XCTAssertEqual(both[4 * (96 * 32 + 40) + 2], 255)
+        let narrow = try await draw(lower, "clip-narrow", width: 38)
+        XCTAssertEqual(red(narrow, 45), 255)
+        let partial = try await draw(lower, "clip-partial", extra: "fill-opacity='.5'")
+        XCTAssertGreaterThan(red(partial, 40), 0)
+        let shifted = try await draw(lower, "clip-shifted", extra: "transform='translate(10 0)'")
+        XCTAssertEqual(red(shifted, 28), 255)
+        let different = try await draw(#"<circle cx="50" cy="32" r="25" fill="red"/>"#,
+                                       "clip-different", clip: "second")
+        XCTAssertEqual(red(different, 65), 255)
+    }
+
     func testCoincidentOpaqueStrokes() async throws {
         func render(_ body: String, _ label: String) async throws -> [UInt8] {
             let drawing = try scene("""

@@ -2060,6 +2060,49 @@ extension ResvgSuiteTests {
 
     // Additional checks only. The unmodified full PNG comparison still includes
     // the overlay and labels, and uses the same acceptance thresholds.
+    private func checkW3CClipUnion(_ pixels: [UInt8]) {
+        guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected clip canvas") }
+        func pixel(_ x: Int, _ y: Int) -> SIMD4<UInt8> {
+            let i = 4 * (480*y + x)
+            return SIMD4(pixels[i], pixels[i+1], pixels[i+2], pixels[i+3])
+        }
+        var red = 0, outside = 0, incorrect = 0
+        for y in 0..<360 {
+            for x in 0..<480 {
+                let p = pixel(x, y)
+                // Black, gray and blue all have equal red and green channels.
+                if p.x != p.y { red += 1 }
+                let left = x < 240
+                let u = Double(x - (left ? 20 : 250)) + 0.5, v = Double(y - 70) + 0.5
+                guard u > 2, u < 208, v > 2, v < 208 else {
+                    if p.z != p.x { outside += 1 }
+                    continue
+                }
+                let a = hypot(u - 100, v - 100), b = hypot(u - 150, v - 150)
+                // Interior colors are exact away from outlines. Check the
+                // antialiased boundaries separately, including all red residues.
+                if abs(a - 50) <= 2 || abs(b - 50) <= 2 ||
+                    [10.0, 50, 90, 110].contains(where: { abs(u - $0) <= 2 || abs(v - $0) <= 2 }) { continue }
+                let ring = u > 10 && u < 110 && v > 10 && v < 110 &&
+                    !(u > 50 && u < 90 && v > 50 && v < 90)
+                let blue = left ? ring || (a < 50 && b < 50) : (ring || b < 50) && a < 50
+                let gray = (x/10 + y/10).isMultiple(of: 2)
+                let expected: SIMD4<UInt8> = blue ? SIMD4(0, 0, 255, 255) :
+                    (gray ? SIMD4(128, 128, 128, 255) : .zero)
+                if p != expected { incorrect += 1 }
+            }
+        }
+        XCTAssertEqual(red, 0)
+        XCTAssertEqual(outside, 0)
+        XCTAssertEqual(incorrect, 0)
+        // The outer rectangle, hole and both arcs have a black outline.
+        for (x, y) in [(70,80), (70,120), (120,219), (169,170),
+                       (349,120), (399,170), (350,219), (300,170)] {
+            let p = pixel(x, y)
+            XCTAssertGreaterThan(p.w, p.z, "missing black outline at \(x),\(y)")
+        }
+    }
+
     private func checkW3CStrokeWidths(_ pixels: [UInt8]) {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C stroke size") }
         // Black covers the same half-pixel as red. The uncovered half stays
@@ -3826,6 +3869,7 @@ extension ResvgSuiteTests {
             if name == "filters-color-01-b.svg" { checkW3CColorMatrix(bytes) }
             if name == "filters-comptran-01-b.svg" { checkW3CTransfer(bytes) }
             if name == "paths-data-19-f.svg" { checkW3CStrokeWidths(bytes) }
+            if name == "masking-path-07-b.svg" { checkW3CClipUnion(bytes) }
             if name == "styling-css-04-f.svg" { checkW3CSelectorPixels(bytes) }
             if name == "struct-cond-03-t.svg" {
                 guard bytes.count == 480 * 360 * 4 else { return XCTFail("unexpected switch size") }

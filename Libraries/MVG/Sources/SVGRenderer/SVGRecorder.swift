@@ -58,7 +58,102 @@ private final class Builder {
     func record(_ commands: [SVGCommand], into r: MVGRecorder, depth: Int = 0,
                 parent: Affine2D = .identity) throws {
         var index = 0
-        try record(commands, index: &index, into: r, depth: depth, parent: parent, grouped: false)
+        try record(commands, index: &index, into: r, depth: depth, parent: parent, grouped: false,
+                   skips: hiddenFills(commands))
+    }
+
+    // Each leaf contributes its fill intersected with at most one clip.
+    // Sibling leaves form a union. Keep both rules and allow A∩B == B∩A.
+    private struct Shape: Equatable {
+        let path: [PathElement2D]
+        let rule: FillRule
+    }
+
+    private struct Term {
+        let fill: Shape
+        let clip: Shape?
+
+        func contains(_ other: Term) -> Bool {
+            if clip == nil { return fill == other.fill || fill == other.clip }
+            return (fill == other.fill && clip == other.clip) ||
+                   (fill == other.clip && clip == other.fill)
+        }
+    }
+
+    private func pureClip(_ group: SVGGroup) -> [SVGCommand]? {
+        guard group.opacity == 1, group.blend == .normal, group.mask == nil,
+              group.filters.isEmpty, !group.filterOptions.outputIsCropped,
+              let id = group.clip else { return nil }
+        return scene.definitions[id]
+    }
+
+    private func terms(_ stream: ArraySlice<SVGCommand>, allowClip: Bool = true) -> [Term]? {
+        var result = [Term]()
+        var clip: Shape?
+        for command in stream {
+            switch command {
+            case .push(_, .identity), .pop: break
+            case .beginGroup(let group):
+                guard allowClip, clip == nil, let definition = pureClip(group), definition.count <= 64,
+                      let nested = terms(definition[...], allowClip: false), nested.count == 1 else { return nil }
+                clip = nested[0].fill
+            case .endGroup: clip = nil
+            case .path(let path, let paint, _):
+                guard paint.stroke == nil, case .color(let color) = paint.fill,
+                      color.channels.w == 1, path.count <= 128 else { return nil }
+                result.append(Term(fill: Shape(path: path, rule: paint.rule), clip: clip))
+            default: return nil
+            }
+        }
+        return result.isEmpty ? nil : result
+    }
+
+    // Only remove complete adjacent siblings whose entire support is covered
+    // by an opaque clipped rectangle. Bound the proof, never the drawing.
+    private func hiddenFills(_ commands: [SVGCommand]) -> [Int: Int] {
+        var skips = [Int: Int]()
+        for i in commands.indices where i >= 3 && i + 4 < commands.count {
+            guard case .push(_, .identity) = commands[i], case .pop = commands[i - 1],
+                  case .beginGroup(let group) = commands[i + 1],
+                  case .path(let box, let paint, _) = commands[i + 2],
+                  case .endGroup = commands[i + 3], case .pop = commands[i + 4],
+                  paint.stroke == nil, case .color(let color) = paint.fill, color.channels.w == 1,
+                  box.count == 5, case .move(let a) = box[0], case .line(let b) = box[1],
+                  case .line(let c) = box[2], case .line(let d) = box[3], case .close = box[4],
+                  a.y == b.y, b.x == c.x, c.y == d.y, d.x == a.x, a.x < c.x, a.y < c.y,
+                  let definition = pureClip(group), definition.count <= 64,
+                  let cover = terms(definition[...]) else { continue }
+            func inside(_ p: Point2D) -> Bool {
+                a.x <= p.x && p.x <= c.x && a.y <= p.y && p.y <= c.y
+            }
+            func covered(_ term: Term) -> Bool {
+                guard cover.contains(where: { $0.contains(term) }) else { return false }
+                // A Bézier segment stays inside its control hull.
+                return term.fill.path.allSatisfy {
+                    switch $0 {
+                    case .move(let p), .line(let p): inside(p)
+                    case .quad(let p, let q): inside(p) && inside(q)
+                    case .cubic(let p, let q, let r): inside(p) && inside(q) && inside(r)
+                    case .close: true
+                    }
+                }
+            }
+            var end = i, level = 0
+            for j in stride(from: i - 1, through: max(0, i - 64), by: -1) {
+                if level == 0 { guard case .pop = commands[j] else { break } }
+                switch commands[j] {
+                case .pop: level += 1
+                case .push: level -= 1
+                default: continue
+                }
+                if level == 0 {
+                    guard let lower = terms(commands[j..<end]), lower.allSatisfy(covered) else { break }
+                    skips[j] = end
+                    end = j
+                }
+            }
+        }
+        return skips
     }
 
     // Apply coverage once for coincident opaque strokes. Comparing complete
@@ -83,9 +178,13 @@ private final class Builder {
     }
 
     private func record(_ commands: [SVGCommand], index: inout Int, into r: MVGRecorder,
-                        depth: Int, parent: Affine2D, grouped: Bool) throws {
+                        depth: Int, parent: Affine2D, grouped: Bool, skips: [Int: Int]) throws {
         guard depth <= 32 else { throw MVGError.capacityExceeded }
         while index < commands.count {
+            if !skips.isEmpty, let end = skips[index] {
+                index = end
+                continue
+            }
             let command = commands[index]
             index += 1
             try Task.checkCancellation()
@@ -103,7 +202,7 @@ private final class Builder {
                 let outputIsCropped = group.filterOptions.outputIsCropped
                 if group.filters.isEmpty, outputIsCropped, clip == nil, group.mask == nil,
                    group.opacity == 1, group.blend == .normal {
-                    try record(commands, index: &index, into: r, depth: depth + 1, parent: parent, grouped: true)
+                    try record(commands, index: &index, into: r, depth: depth + 1, parent: parent, grouped: true, skips: skips)
                     continue
                 }
                 let simple = try clip.flatMap { stream -> ([PathElement2D], GraphicsCore.Paint)? in
@@ -114,13 +213,13 @@ private final class Builder {
                     try r.beginLayer(.init(bounds: group.region, opacity: group.opacity),
                                      blend: group.blend.rasterMode)
                     if let (shape, paint) = simple { try r.clip(shape, rule: paint.rule) }
-                    try record(commands, index: &index, into: r, depth: depth + 1, parent: parent, grouped: true)
+                    try record(commands, index: &index, into: r, depth: depth + 1, parent: parent, grouped: true, skips: skips)
                     try r.endLayer()
                 } else {
                     let bounds = group.region
                     let world = try parent.compose(r.transform)
                     let content = try recorder(bounds)
-                    try record(commands, index: &index, into: content, depth: depth + 1, parent: world, grouped: true)
+                    try record(commands, index: &index, into: content, depth: depth + 1, parent: world, grouped: true, skips: skips)
                     func layer(_ stream: [SVGCommand]) throws -> DisplayList {
                         let child = try recorder(bounds)
                         try record(stream, into: child, depth: depth + 1, parent: world)
