@@ -5,7 +5,7 @@
 
 import Foundation
 import GraphicsCore
-@_spi(Values) import CSS
+@_spi(Parsing) @_spi(Values) import CSS
 
 /**
  * @brief 为 `Size2D` 提供 SVG 归一化对角线基准与正有限尺寸校验扩展。
@@ -206,6 +206,28 @@ struct Shapes {
  * @note 这些坐标独立于视口尺寸，因此在 XML 解析阶段仅对每个节点解析一次（包含被多个 `<use>` 实例复用的定义节点）。
  */
 extension Element {
+    // Resolve on a copy so use instances can substitute different custom
+    // properties. Keep the XML path and its recovery metadata immutable.
+    mutating func applyCSSPath(_ tokens: String, limit: Int) throws {
+        let value = tokens.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.lowercased() == "none" {
+            geometry = []
+            arcInteriors = []
+            return
+        }
+        guard value.prefix(5).lowercased() == "path(", value.last == ")" else { return }
+        let argument = value.dropFirst(5).dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let (data, rest) = CSSSyntax.quotedCSSString(argument[...]), rest.isEmpty else { return }
+        var parser = SVGPathParser(bytes: Array(data.utf8))
+        do {
+            geometry = try parser.parse(limit: limit)
+            arcInteriors = parser.arcInteriors
+        } catch SVGError.invalidGeometry {
+            // A malformed CSS path cannot partially replace the attribute.
+            return
+        }
+    }
+
     /**
      * @brief 解析 `path`、`polygon` 与 `polyline` 元素的静态路径几何，并在解析 `path` 时同步记录 `arcInteriors`。
      *

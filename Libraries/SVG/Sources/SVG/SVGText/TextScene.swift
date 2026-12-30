@@ -80,13 +80,16 @@ extension SceneBuilder {
             transform = .identity
         } else {
             guard let target = try textPathTarget(id) else { throw SVGError.invalidGeometry }
-            let shape = document.nodes[target]
+            var shape = document.nodes[target]
             if let raw = shape.attributes["pathLength"],
                let value = Double(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
                value.isFinite, value >= 0 {
                 calibration = value
             }
             let style = try gradients.style(target)
+            if shape.name == "path", let tokens = style["d"]?.tokens {
+                try shape.applyCSSPath(tokens, limit: segments)
+            }
             let shapes = Shapes(user: user, viewport: viewport.size, style: style, node: shape)
             (path, transform) = try textGuideGeometry(shapes, id: target, world: world)
         }

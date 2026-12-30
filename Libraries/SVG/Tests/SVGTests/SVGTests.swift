@@ -928,3 +928,55 @@ extension SVGTests {
         }
     }
 }
+
+extension SVGTests {
+    func testCSSPathCascadeAndInstanceGeometry() throws {
+        let scene = try document("""
+        <svg width="80" height="48">
+          <style>#a { d: path('M4 2h12v8H4z') !important } #b { d: path('M4 15h20v8H4z') }</style>
+          <path id="a" d="M50 4h20v6H50z" style="d:none"/>
+          <path id="b" style="d:path(unquoted)"/>
+          <path d="M50 4h20v6H50z" style="d:initial"/>
+          <path d="M50 4h20v6H50z" style="d:none"/>
+          <defs><path id="tile" style="d:var(--shape)"/></defs>
+          <use href="#tile" style="--shape:path('M2 30h8v8H2z')"/>
+          <use href="#tile" style="--shape:path('M40 30h16v8H40z')"/>
+        </svg>
+        """).scene()
+        let drawings = paths(scene)
+        XCTAssertEqual(drawings.count, 4)
+        XCTAssertEqual(drawings.first?.elements, [.move(.init(x: 4, y: 2)), .line(.init(x: 16, y: 2)),
+            .line(.init(x: 16, y: 10)), .line(.init(x: 4, y: 10)), .close])
+        XCTAssertEqual(scene.hitTest(.init(x: 20, y: 18))?.instance.node, "b")
+        XCTAssertNil(scene.hitTest(.init(x: 56, y: 6)))
+        for x in [5.0, 52.0] {
+            XCTAssertEqual(scene.hitTest(.init(x: x, y: 34))?.instance.node, "tile")
+        }
+        XCTAssertNil(scene.hitTest(.init(x: 28, y: 34)))
+    }
+
+    func testCSSPathReplacesArcMarkerVertices() throws {
+        let drawing = try document("""
+        <svg width="140" height="80">
+          <marker id="m"><rect width="2" height="2"/></marker>
+          <g marker-mid="url(#m)" stroke="red">
+            <path d="M10 30H30H50" style="d:path('M60 30 A20 20 0 0 1 100 30 L120 30')"/>
+            <path d="M60 60 A20 20 0 0 1 100 60 L120 60" style="d:path('M10 60H30H50')"/>
+          </g>
+        </svg>
+        """).scene()
+        let vertices = drawing.commands.compactMap { command -> Double? in
+            guard case .push(let key, let transform) = command, key.node == "marker-placement" else { return nil }
+            return transform.tx
+        }
+        XCTAssertEqual(vertices, [100, 30])
+    }
+
+    func testCSSPathElementBudget() throws {
+        let data = Data("<svg><path style=\"d:path('M0 0H4V4Z')\"/></svg>".utf8)
+        let doc = try SVGDocument(data: data, source: "budget.svg", limits: SVGLimits(inputBytes: data.count, pathElements: 3))
+        XCTAssertThrowsError(try doc.scene()) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("Unexpected error: \($0)") }
+        }
+    }
+}

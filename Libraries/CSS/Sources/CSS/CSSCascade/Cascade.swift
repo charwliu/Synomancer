@@ -335,7 +335,7 @@ private enum Properties {
     ]
     /// @brief 常用 CSS 属性的规范初始值字典。
     static let initial: [String: String] = [
-        "color": "black", "fill": "black", "stroke": "none", "stroke-width": "1px",
+        "color": "black", "fill": "black", "stroke": "none", "stroke-width": "1px", "d": "none",
         "fill-opacity": "1", "stroke-opacity": "1", "opacity": "1", "fill-rule": "nonzero",
         "visibility": "visible", "display": "inline", "position": "static", "direction": "ltr",
         "font-size": "medium", "font-family": "serif", "font-weight": "normal", "font-style": "normal",
@@ -398,6 +398,13 @@ private enum Properties {
 
     static func invalidSVGValue(_ name: String, _ value: String) -> Bool {
         switch name {
+        case "d":
+            let token = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if CSSSyntax.wide(token) || token.lowercased() == "none" { return false }
+            guard token.prefix(5).lowercased() == "path(", token.last == ")" else { return true }
+            let argument = token.dropFirst(5).dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let (_, rest) = CSSSyntax.quotedSlice(argument[...]) else { return true }
+            return !rest.isEmpty
         case "writing-mode":
             return CSSSyntax.invalidWritingMode(value)
         case "glyph-orientation-vertical":

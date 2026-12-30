@@ -781,7 +781,7 @@ final class SceneBuilder {
             if frames.contains(where: { $0.id == id }) { return }
             throw SVGError.cyclicReference
         }
-        let node = document.nodes[id]
+        var node = document.nodes[id]
         let renderable = Self.renderableElements.contains(node.name)
         // Non-rendering nodes remain in the document for styling and ID lookup.
         if definition == nil, !renderable, !(node.name == "symbol" && root == id) { return }
@@ -832,6 +832,10 @@ final class SceneBuilder {
         // Keep duplicate IDs for CSS matching, but never alias hit-test identities.
         let uniqueID = node.attributes["id"].flatMap { document.ids[$0] == id ? $0 : nil }
         let instance = SVGInstance(source: document.source, node: uniqueID ?? node.key, useChain: chain)
+        let cssPath = node.name == "path" ? style["d"]?.tokens : nil
+        if let cssPath { try node.applyCSSPath(cssPath, limit: segments) }
+        // Only immutable XML geometry can share a measure by document node ID.
+        let cachedMeasure = cssPath == nil ? measures[id] : nil
         let shapes = Shapes(user: user, viewport: viewport.size, style: style, node: node)
         var lengths: ShapeFontLengths?
         func fontContext(_ units: Set<String>, _ basis: Double) throws -> CSSLengthContext {
@@ -882,18 +886,18 @@ final class SceneBuilder {
                 sizedShape = outline
                 origin = origin ?? "0 0"
                 if strokeBox, let pen = try originStroke(id, style: style, user: user, bounds:
-                    outline.roundedBox?.bounds ?? measures[id]?.bounds ??
+                    outline.roundedBox?.bounds ?? cachedMeasure?.bounds ??
                     PathMeasure.bounds(of: outline.path, transformedBy: .identity)) {
                     // Moving the pivot changes translation only. The linear part already
                     // determines the local extent of a non-scaling pen.
                     let placement = try Geometry64.compose(transform, local)
                     guard (try? Geometry64.inverse(placement)) != nil else { return }
-                    let measure = try measures[id] ?? PathMeasure(outline.path, tolerance: 0.1)
+                    let measure = try cachedMeasure ?? PathMeasure(outline.path, tolerance: 0.1)
                     originMeasure = measure
                     reference = try clipStrokeBounds(outline.path, shape: node.name, measure: measure,
                         cornerRadii: outline.roundedBox?.radii, stroke: pen, world: placement,
                         nonScaling: style["vector-effect"]?.tokens == "non-scaling-stroke", needsLocalBox: true).0
-                } else if let bounds = outline.roundedBox?.bounds ?? measures[id]?.bounds {
+                } else if let bounds = outline.roundedBox?.bounds ?? cachedMeasure?.bounds {
                     reference = bounds
                 } else if geometry != nil {
                     reference = try PathMeasure.bounds(of: outline.path, transformedBy: .identity)
@@ -1078,9 +1082,9 @@ final class SceneBuilder {
                 // Cubic quarter arcs can overshoot the true conic after an axis mix.
                 // The host paint must use the geometric box, not the drawn approximation.
                 if geometry.stroke, let pen = try originStroke(id, style: style, user: user, bounds:
-                    originMeasure?.bounds ?? sizedShape?.roundedBox?.bounds ?? measures[id]?.bounds ??
+                    originMeasure?.bounds ?? sizedShape?.roundedBox?.bounds ?? cachedMeasure?.bounds ??
                     PathMeasure.bounds(of: path, transformedBy: .identity)) {
-                    let measure = try originMeasure ?? measures[id] ?? PathMeasure(path, tolerance: 0.1)
+                    let measure = try originMeasure ?? cachedMeasure ?? PathMeasure(path, tolerance: 0.1)
                     let (box, projection) = try clipStrokeBounds(path, shape: node.name, measure: measure,
                         cornerRadii: sizedShape?.roundedBox?.radii, stroke: pen, world: world,
                         nonScaling: style["vector-effect"]?.tokens == "non-scaling-stroke", needsLocalBox: true)
@@ -1089,15 +1093,15 @@ final class SceneBuilder {
                     try geometry.include(projectedRoundedBoxBounds(box.bounds, cornerRadii: box.radii,
                                                                    halfWidth: 0, penToLocal: .identity, toReference: world))
                 } else {
-                    try geometry.include(path, cachedBounds: measures[id]?.bounds, in: world)
+                    try geometry.include(path, cachedBounds: cachedMeasure?.bounds, in: world)
                 }
                 break
             }
             let measure: PathMeasure
-            if let existing = measures[id] { measure = existing }
+            if let existing = cachedMeasure { measure = existing }
             else {
                 measure = try originMeasure ?? PathMeasure(path, tolerance: 0.1)
-                if node.geometry != nil { measures[id] = measure }
+                if cssPath == nil, node.geometry != nil { measures[id] = measure }
             }
             bounds = measure.bounds
             let cornerRadii = clipAncestor == nil ? nil : sizedShape?.roundedBox?.radii

@@ -2952,3 +2952,21 @@ extension TextTests {
         XCTAssertEqual(runs.flatMap(\.glyphs).map(\.advance.x), [12, 10, 16])
     }
 }
+
+extension TextTests {
+    func testTextPathUsesCSSGuideGeometry() throws {
+        let drawing = try scene("""
+        <defs>
+          <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+            <glyph unicode="A" d="M0 0V500H300V0Z"/>
+          </font>
+          <path id="rail" d="M0 26H40" style="d:path('M12 26H92')"/>
+        </defs>
+        <text font-family="Boxes" font-size="20"><textPath href="#rail" startOffset="25%">A</textPath></text>
+        """)
+        let origins: [Double] = layouts(drawing).flatMap(\.text.runs).flatMap { run in
+            run.glyphs.map { run.runToUser.tx + $0.position.x }
+        }
+        XCTAssertEqual(origins, [32])
+    }
+}

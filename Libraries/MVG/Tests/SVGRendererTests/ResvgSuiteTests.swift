@@ -4915,3 +4915,44 @@ extension ResvgSuiteTests {
         }
     }
 }
+
+extension ResvgSuiteTests {
+    func testCSSPathPropertyPixels() async throws {
+        let xml = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="48" height="32">
+          <style>
+            #top { d: path('M4 8h16h20'); }
+            #bottom { d: path('M0 0H48V32H0Z'); }
+          </style>
+          <defs>
+            <marker id="m" markerUnits="userSpaceOnUse" markerWidth="4" markerHeight="4" refX="2" refY="7">
+              <rect width="4" height="4" fill="lime" fill-opacity=".8"/>
+            </marker>
+          </defs>
+          <path id="top" d="M0 24H48" stroke="blue" stroke-width="2" stroke-opacity=".6"
+                marker-start="url(#m)" marker-mid="url(#m)" marker-end="url(#m)"/>
+          <path id="bottom" style='d: path("M8 16H36V22H8Z")' fill="red" fill-opacity=".4"/>
+          <path d="M0 0H48V32H0Z" style="d:none"/>
+        </svg>
+        """
+        let scene = try SVGDocument(data: Data(xml.utf8), source: "css-path.svg", limits: SVGLimits()).scene()
+        var stage = "record"
+        let pixels = try await metalPixels(scene, width: 48, height: 32, renderer: MVGRenderer(), stage: &stage)
+        // Marker vertices are at x = 4, 20 and 40, seven pixels below each marker's top.
+        for y in 0..<32 {
+            var row = [UInt8]()
+            for x in 0..<48 {
+                if (1..<5).contains(y), [4, 20, 40].contains(where: { ($0 - 2)..<($0 + 2) ~= x }) {
+                    row += [0, 204, 0, 204]
+                } else if (7..<9).contains(y), (4..<40).contains(x) {
+                    row += [0, 0, 153, 153]
+                } else if (16..<22).contains(y), (8..<36).contains(x) {
+                    row += [102, 0, 0, 102]
+                } else {
+                    row += [0, 0, 0, 0]
+                }
+            }
+            XCTAssertEqual(Array(pixels[(y * 192)..<((y + 1) * 192)]), row, "row \(y)")
+        }
+    }
+}
