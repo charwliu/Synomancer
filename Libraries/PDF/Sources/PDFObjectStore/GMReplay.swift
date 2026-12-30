@@ -2,29 +2,27 @@ import Compression
 import Foundation
 
 extension GMEnvelope {
-    // Only full blocks beyond the first MiB need disk. Grow anonymous
-    // segments geometrically and release each one as the consumer advances.
+    // Budget resident storage by encoded size. Spill only whole blocks
+    // beyond that budget and keep the final partial block in memory.
     actor Replay {
         private let queue = DispatchSerialQueue(label: "PDFCore.GMReplay")
         nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
-        private var prefix = Data()
+        private var resident = [Frame?]()
+        private var budget = 1 << 20
         private var pending = Data()
         private var files = ArraySlice<Segment>()
         private var capacity = 1
         private var available = 0
+        private var index = 0
         private var reading = false
 
-        // One signed length per block. Full length means raw, positive
-        // shorter lengths mean LZ4 and negative lengths mean LZFSE.
-        // The table is private and never parsed from the container.
-        private final class Segment {
-            let file: FileHandle
-            var lengths = [Int32]()
-            var index = 0
+        // Full length denotes raw data. Positive shorter lengths denote LZ4,
+        // negative lengths LZFSE. Lengths never come from the container.
+        private struct Frame {
+            let bytes: Data
+            let entry: Int32
 
-            init() throws { file = try scratch() }
-
-            func append(_ block: Data) throws {
+            static func encode(_ block: Data) -> Frame {
                 func compress(_ algorithm: compression_algorithm, below limit: Int) -> Data? {
                     guard limit > 1 else { return nil }
                     var encoded = Data(count: limit - 1)
@@ -35,31 +33,20 @@ extension GMEnvelope {
                                                       nil, algorithm)
                         }
                     }
-                    return size == 0 ? nil : encoded.prefix(size)
+                    guard size > 0 else { return nil }
+                    // A Data slice could retain a full block for a tiny frame.
+                    return encoded.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: size) }
                 }
 
                 let fast = compress(COMPRESSION_LZ4, below: block.count) ?? block
                 if let smaller = compress(COMPRESSION_LZFSE, below: fast.count) {
-                    try file.write(contentsOf: smaller)
-                    lengths.append(-Int32(smaller.count))
-                } else {
-                    try file.write(contentsOf: fast)
-                    lengths.append(Int32(fast.count))
+                    return Frame(bytes: smaller, entry: -Int32(smaller.count))
                 }
+                return Frame(bytes: fast, entry: Int32(fast.count))
             }
 
-            func next() throws -> Data {
-                if index == 0 { try file.seek(toOffset: 0) }
-                let entry = lengths[index]
-                let size = abs(Int(entry))
-                var bytes = Data()
-                while bytes.count < size {
-                    guard let part = try file.read(upToCount: size - bytes.count), !part.isEmpty
-                    else { throw PDFObjectError.invalid }
-                    bytes.append(part)
-                }
-                index += 1
-                if size == GMStream.block { return bytes }
+            func decode() throws -> Data {
+                if bytes.count == GMStream.block { return bytes }
                 var decoded = Data(count: GMStream.block)
                 let count = decoded.withUnsafeMutableBytes { dst in
                     bytes.withUnsafeBytes { src in
@@ -73,26 +60,69 @@ extension GMEnvelope {
             }
         }
 
+        private final class Segment {
+            let file: FileHandle
+            var lengths = [Int32]()
+            private var head = Data()
+            var index = 0
+
+            init() throws { file = try scratch() }
+
+            func append(_ frame: Frame, keeping count: Int) throws {
+                // Split the first overflow frame so unused resident space
+                // is not wasted on partially compressible PDF documents.
+                if count > 0 {
+                    guard lengths.isEmpty, count < frame.bytes.count else { throw PDFObjectError.invalid }
+                    head = frame.bytes.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: count) }
+                }
+                try file.write(contentsOf: frame.bytes.dropFirst(count))
+                lengths.append(frame.entry)
+            }
+
+            func next() throws -> Data {
+                if index == 0 { try file.seek(toOffset: 0) }
+                let entry = lengths[index]
+                let size = abs(Int(entry))
+                var bytes = head
+                head = Data()
+                while bytes.count < size {
+                    guard let part = try file.read(upToCount: size - bytes.count), !part.isEmpty
+                    else { throw PDFObjectError.invalid }
+                    bytes.append(part)
+                }
+                index += 1
+                return try Frame(bytes: bytes, entry: entry).decode()
+            }
+        }
+
+        private func store(_ frame: Frame) throws {
+            if files.isEmpty, frame.bytes.count <= budget, resident.count < 1024 {
+                resident.append(frame)
+                budget -= frame.bytes.count
+                return
+            }
+            if available == 0 {
+                files.append(try Segment())
+                available = capacity
+                capacity *= 2
+            }
+            guard let file = files.last else { throw PDFObjectError.invalid }
+            try file.append(frame, keeping: resident.count < 1024 ? budget : 0)
+            budget = 0
+            available -= 1
+        }
+
         func append(_ bytes: Data) throws {
             try Task.checkCancellation()
             guard !reading else { throw PDFObjectError.invalid }
-            let kept = min(bytes.count, (1 << 20) - prefix.count)
-            prefix.append(bytes.prefix(kept))
-            var rest = bytes.dropFirst(kept)
+            var rest = bytes
             while !rest.isEmpty {
                 let part = rest.prefix(GMStream.block - pending.count)
                 pending.append(part)
                 rest = rest.dropFirst(part.count)
                 if pending.count == GMStream.block {
-                    if available == 0 {
-                        files.append(try Segment())
-                        available = capacity
-                        capacity *= 2
-                    }
-                    guard let file = files.last else { throw PDFObjectError.invalid }
-                    try file.append(pending)
-                    available -= 1
-                    pending.removeAll(keepingCapacity: true)
+                    try store(Frame.encode(pending))
+                    pending = Data()
                 }
             }
         }
@@ -100,10 +130,11 @@ extension GMEnvelope {
         func next() throws -> Data? {
             try Task.checkCancellation()
             reading = true
-            if !prefix.isEmpty {
-                let part = prefix.prefix(GMStream.block)
-                prefix = part.count == prefix.count ? Data() : prefix.dropFirst(part.count)
-                return Data(part)
+            if index < resident.count {
+                guard let frame = resident[index] else { throw PDFObjectError.invalid }
+                resident[index] = nil
+                index += 1
+                return try frame.decode()
             }
             if let segment = files.first {
                 let bytes = try segment.next()

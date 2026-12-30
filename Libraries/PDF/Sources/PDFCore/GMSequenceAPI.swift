@@ -14,6 +14,13 @@ extension PDFGMEnvelope {
         /// Discard unread content. Already verified signer information remains available.
         public func cancel() { content.cancel() }
 
+        public func withThrowingStream<T: Sendable>(
+            isolation: isolated (any Actor)? = #isolation,
+            _ body: (ByteStream) async throws -> T
+        ) async rethrows -> T {
+            try await content.withThrowingStream(isolation: isolation, body)
+        }
+
         fileprivate init(_ result: GMEnvelope.AsyncResult) {
             content = ContentStream(result.pull)
             signers = result.signers.map(SignerInfo.init)
@@ -122,6 +129,31 @@ extension PDFGMEnvelope {
         try await ContentStream(GMEnvelope.encode(reader(source), recipients: certificates, cipher: cipher.method, signing: options.value))
     }
 
+    /// The signature and detached content can come from different transports.
+    public static func verify<S: AsyncSequence, D: AsyncSequence>(
+        _ source: sending S, policy: VerificationPolicy, detachedContent: sending D,
+        exportContent: Bool = true, isolation: isolated (any Actor)? = #isolation
+    ) async throws -> VerifiedStream where S.Element == Data, D.Element == Data {
+        try await VerifiedStream(GMEnvelope.processAsync(reader(source), policy: policy.value,
+                                                        detached: reader(detachedContent), export: exportContent))
+    }
+
+    public static func verify<S: AsyncSequence, D: AsyncSequence>(
+        _ source: sending S, certificate: SecCertificate, detachedContent: sending D,
+        exportContent: Bool = true, isolation: isolated (any Actor)? = #isolation
+    ) async throws -> VerifiedStream where S.Element == Data, D.Element == Data {
+        try await verify(source, policy: .pinned([certificate]), detachedContent: detachedContent,
+                         exportContent: exportContent)
+    }
+
+    public static func verify<S: AsyncSequence, D: AsyncSequence>(
+        _ source: sending S, signers: [SecCertificate], anchors: [SecCertificate], revocation: RevocationService,
+        detachedContent: sending D, exportContent: Bool = true, isolation: isolated (any Actor)? = #isolation
+    ) async throws -> VerifiedStream where S.Element == Data, D.Element == Data {
+        try await verifyOnline(reader(source), signers: signers, anchors: anchors, revocation: revocation,
+                               detached: reader(detachedContent), export: exportContent)
+    }
+
     public static func verify<S: AsyncSequence>(_ source: sending S, policy: VerificationPolicy,
                                                detachedContent: sending S? = nil, exportContent: Bool = true,
                                                isolation: isolated (any Actor)? = #isolation)
@@ -162,8 +194,16 @@ extension PDFGMEnvelope {
         async throws -> VerifiedStream where S.Element == Data {
         let external: AsyncRead?
         if let detachedContent { external = reader(detachedContent) } else { external = nil }
-        let result = try await GMEnvelope.processAsync(reader(source), policy: (signers, anchors, [], Date(), true),
-                                                       detached: external, export: exportContent)
+        return try await verifyOnline(reader(source), signers: signers, anchors: anchors, revocation: revocation,
+                                      detached: external, export: exportContent)
+    }
+
+    private static func verifyOnline(_ source: @escaping AsyncRead, signers: [SecCertificate],
+                                     anchors: [SecCertificate], revocation: RevocationService,
+                                     detached: AsyncRead?, export: Bool, isolation: isolated (any Actor)? = #isolation)
+        async throws -> VerifiedStream {
+        let result = try await GMEnvelope.processAsync(source, policy: (signers, anchors, [], Date(), true),
+                                                       detached: detached, export: export)
         try await revocation.check(result.signers.map { $0.path.map { SecCertificateCopyData($0) as Data } })
         try Task.checkCancellation()
         return VerifiedStream(result)

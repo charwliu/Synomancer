@@ -110,12 +110,13 @@ extension GMEnvelope {
     }
 
     package static func process(_ input: InputStream, with credential: PDFRecipient? = nil,
-                                cipher: Cipher = .sm4GCM, policy: Policy?, detached: InputStream? = nil) throws -> FileResult {
+                                cipher: Cipher = .sm4GCM, policy: Policy?, detached: InputStream? = nil,
+                                export: Bool = true) throws -> FileResult {
         try using(input) {
             let reader = GMSequential(input)
             func run(_ content: GMStream?) throws -> FileResult {
                 let result = try process(GMStream(reader), with: credential, cipher: cipher, policy: policy,
-                                         detached: content)
+                                         detached: content, export: export)
                 try reader.finish()
                 return result
             }

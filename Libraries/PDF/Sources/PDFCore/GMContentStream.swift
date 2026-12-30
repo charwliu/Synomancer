@@ -19,9 +19,22 @@ extension PDFGMEnvelope {
             Iterator(owner.claim() ? owner : nil)
         }
 
-        /// Standard-library adapter for APIs requiring AsyncThrowingStream.
-        /// Retain the original handle to cancel if the adapter is kept alive.
-        public var throwingStream: ByteStream {
+        /// Each loop owns a standard stream iterator. Keeping this adapter
+        /// alive does not keep the iterator or unread segments alive.
+        public var throwingStream: ThrowingStreamAdapter { ThrowingStreamAdapter(source: self) }
+
+        /// Use this scope when a client requires the concrete standard type.
+        /// A stream saved by the client ends when the scope returns or throws.
+        public func withThrowingStream<T: Sendable>(
+            isolation: isolated (any Actor)? = #isolation,
+            _ body: (ByteStream) async throws -> T
+        ) async rethrows -> T {
+            let iterator = makeAsyncIterator()
+            defer { iterator.cancel() }
+            return try await body(ByteStream(unfolding: { try await iterator.next() }))
+        }
+
+        fileprivate var standardStream: ByteStream {
             let iterator = makeAsyncIterator()
             return ByteStream(unfolding: { try await iterator.next() })
         }
@@ -108,4 +121,20 @@ extension PDFGMEnvelope {
             }
         }
     }
+
+    public struct ThrowingStreamAdapter: AsyncSequence, Sendable {
+        fileprivate let source: ContentStream
+
+        public func makeAsyncIterator() -> ByteStream.Iterator {
+            source.standardStream.makeAsyncIterator()
+        }
+
+        public func cancel() { source.cancel() }
+    }
+}
+
+// Preserve explicitly typed standard-stream calls. A bare standard stream
+// shares its context with its iterator. Prefer the scoped API if it escapes.
+extension AsyncSequence where Self == PDFGMEnvelope.ContentStream {
+    public var throwingStream: PDFGMEnvelope.ByteStream { self.standardStream }
 }

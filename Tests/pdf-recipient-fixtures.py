@@ -525,8 +525,7 @@ def pipe_checks(directory, client):
                           ("sign", "verify"), ("combined", "restore"), ("combined-cbc", "restore-cbc")]:
         value, peak = run("async-" + mode, data)
         output, restored = run("async-" + restore, value)
-        spill = len(data) - (1 << 20)
-        assert output == data and 0 < restored < spill // 4
+        assert output == data and restored == 0
         assert peak == (0 if mode.startswith("seal") else restored)
         if mode in {"sign", "combined"}:
             assert run("async-verify-only" if mode == "sign" else "async-check-only", value) == (b"", 0)
@@ -551,21 +550,29 @@ def pipe_checks(directory, client):
                           ("combined", "restore"), ("combined-cbc", "restore-cbc")]:
         value, peak = run("seq-" + mode, data)
         restored, staged = run("seq-" + restore, value)
-        assert restored == data and 0 < staged < (len(data) - (1 << 20)) // 4
+        assert restored == data and staged == 0
         assert peak == (0 if mode == "seal" else staged)
         if mode == "combined":
             assert run("seq-check", value) == (b"", 0)
-            for action in ("seq-verified-break", "seq-verified-cancel"):
-                assert not run(action, value)[0]
         print("Native sequence", mode, "scratch bytes", peak, staged)
     random_data = os.urandom(len(data))
     value, peak = run("seq-unknown", random_data)
     restored, staged = run("seq-open", value)
     assert restored == random_data and peak == staged == 2 << 20
-    assert not run("seq-adapter", value)[0]
+    for mode in ("seq-adapter", "seq-adapter-throw", "seq-adapter-return",
+                 "seq-scope", "seq-scope-throw", "seq-scope-unused"):
+        assert not run(mode, value)[0]
+    for mode in ("seq-adapter-full", "seq-typed"):
+        assert run(mode, value)[0] == random_data
+    combined = run("seq-combined", random_data)[0]
+    for mode in ("seq-verified-break", "seq-verified-cancel"):
+        assert not run(mode, combined)[0]
+    assert run("combined-only", combined) == (b"", 0)
+    assert run("verify-only", run("seq-sign", random_data)[0]) == (b"", 0)
+    print("Verified retained standard iterators, escaped scoped streams and spool-free verification")
     print("Native sequence uncompressible scratch bytes", peak, staged)
     for mode in ("seq-early", "seq-cancel", "seq-throw", "seq-explicit", "seq-before"):
-        assert not run(mode, data)[0]
+        assert not run(mode, random_data)[0]
     raw, _ = run("seq-native", data)
     assert run("verify", raw)[0] == data
     assert not run("seq-reject", value[:-1] + bytes([value[-1] ^ 1]))[0]

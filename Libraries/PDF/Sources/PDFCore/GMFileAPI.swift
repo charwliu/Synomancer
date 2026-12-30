@@ -46,7 +46,7 @@ extension PDFGMEnvelope {
     @discardableResult
     public static func verify(_ source: URL, to destination: URL? = nil, policy: VerificationPolicy,
                               detachedContent: URL? = nil) throws -> [SignerInfo] {
-        try finish(GMEnvelope.process(source, policy: policy.value, detached: detachedContent), to: destination)
+        try finish(GMEnvelope.process(source, policy: policy.value, detached: detachedContent, export: destination != nil), to: destination)
     }
 
     @discardableResult
@@ -58,7 +58,7 @@ extension PDFGMEnvelope {
     @discardableResult
     public static func openAndVerify(_ source: URL, to destination: URL? = nil, with identity: PDFRecipientIdentity,
                                      policy: VerificationPolicy, cipher: Cipher = .sm4GCM) throws -> [SignerInfo] {
-        try finish(GMEnvelope.process(source, with: identity.credential, cipher: cipher.method, policy: policy.value),
+        try finish(GMEnvelope.process(source, with: identity.credential, cipher: cipher.method, policy: policy.value, export: destination != nil),
                    to: destination)
     }
 
@@ -72,7 +72,7 @@ extension PDFGMEnvelope {
     public static func verify(_ source: URL, to destination: URL? = nil, signers: [SecCertificate],
                               anchors: [SecCertificate], revocation: RevocationService, detachedContent: URL? = nil,
                               isolation: isolated (any Actor)? = #isolation) async throws -> [SignerInfo] {
-        let result = try GMEnvelope.process(source, policy: (signers, anchors, [], Date(), true), detached: detachedContent)
+        let result = try GMEnvelope.process(source, policy: (signers, anchors, [], Date(), true), detached: detachedContent, export: destination != nil)
         try await revocation.check(result.signers.map { $0.path.map { SecCertificateCopyData($0) as Data } })
         return try finish(result, to: destination)
     }
@@ -83,7 +83,7 @@ extension PDFGMEnvelope {
                                      cipher: Cipher = .sm4GCM,
                                      isolation: isolated (any Actor)? = #isolation) async throws -> [SignerInfo] {
         let result = try GMEnvelope.process(source, with: identity.credential, cipher: cipher.method,
-                                            policy: (signers, anchors, [], Date(), true))
+                                            policy: (signers, anchors, [], Date(), true), export: destination != nil)
         try await revocation.check(result.signers.map { $0.path.map { SecCertificateCopyData($0) as Data } })
         return try finish(result, to: destination)
     }

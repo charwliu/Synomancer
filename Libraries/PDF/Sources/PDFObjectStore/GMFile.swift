@@ -106,27 +106,37 @@ extension GMEnvelope {
     }
 
     package static func process(_ url: URL, with credential: PDFRecipient? = nil, cipher: Cipher = .sm4GCM,
-                                policy: Policy?, detached: URL? = nil) throws -> FileResult {
-        try process(input(url), with: credential, cipher: cipher, policy: policy, detached: detached.map(input))
+                                policy: Policy?, detached: URL? = nil,
+                                export: Bool = true) throws -> FileResult {
+        try process(input(url), with: credential, cipher: cipher, policy: policy, detached: detached.map(input), export: export)
     }
 
     static func process(_ source: GMStream, with credential: PDFRecipient?, cipher: Cipher,
-                        policy: Policy?, detached: GMStream?) throws -> FileResult {
+                        policy: Policy?, detached: GMStream?, export: Bool) throws -> FileResult {
+        guard export || policy != nil else { throw PDFObjectError.invalid }
         let spool = Buffer()
+        let verification = try export ? nil : policy.map(Verification.init)
+        func consume(_ bytes: Data) throws {
+            if let verification { try verification.update(bytes) }
+            else { try spool.append(bytes) }
+        }
         var body: GMStream
         if let credential {
             guard let tail = try decrypt(source, with: credential, cipher: cipher, signed: policy != nil,
-                                         write: spool.append)
+                                         write: consume)
             else { throw PDFObjectError.protectedDocument }
             body = tail
         } else {
             guard policy != nil else { throw PDFObjectError.invalid }
             let (content, tail) = try signedPayload(source, detached: detached)
-            try content.chunks(spool.append)
+            try content.chunks(consume)
             body = tail
         }
         let plain = try spool.stream()
-        let signers = try policy.map { try checkSignature(&body, data: plain, policy: $0, allowAttributes: credential == nil) }
+        let signers = try policy.map {
+            try checkSignature(&body, data: export ? plain : nil, policy: $0,
+                               allowAttributes: credential == nil, verification: verification)
+        }
         return FileResult(payload: plain, signers: signers ?? [])
     }
 }

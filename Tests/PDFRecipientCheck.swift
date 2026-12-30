@@ -484,20 +484,23 @@ import Security
     // The Python harness supplies real stdin/stdout pipes. Cap calls to
     // exercise short reads and writes, and sample anonymous scratch files.
     // Compare identical signed bytes. The signature varies between runs.
-    private static func lz4SnapshotSize(_ data: Data) -> Int {
+    private static func previousSnapshotSize(_ data: Data) -> Int {
         let block = 256 << 10
         var remaining = data.dropFirst(1 << 20)
         var total = 0
         var encoded = Data(count: block - 1)
         while remaining.count >= block {
-            let size = encoded.withUnsafeMutableBytes { dst in
-                remaining.prefix(block).withUnsafeBytes { src in
-                    compression_encode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, dst.count,
-                                              src.bindMemory(to: UInt8.self).baseAddress!, src.count,
-                                              nil, COMPRESSION_LZ4)
+            func size(_ codec: compression_algorithm) -> Int {
+                let result = encoded.withUnsafeMutableBytes { dst in
+                    remaining.prefix(block).withUnsafeBytes { src in
+                        compression_encode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, dst.count,
+                                                  src.bindMemory(to: UInt8.self).baseAddress!, src.count,
+                                                  nil, codec)
+                    }
                 }
+                return result == 0 ? block : result
             }
-            total += size == 0 ? block : size
+            total += min(size(COMPRESSION_LZ4), size(COMPRESSION_LZFSE))
             remaining = remaining.dropFirst(block)
         }
         return total
@@ -631,7 +634,7 @@ import Security
                         precondition(received == 0, "producer read ahead")
                     }
                     offset += bytes.count
-                    if mode == "seq-open" && offset == 5 * (256 << 10) {
+                    if mode == "seq-open" && initial > 0 && offset == 5 * (256 << 10) {
                         precondition(scratchBytes() < initial, "first segment was retained")
                     }
                     try await pipe.write(bytes)
@@ -706,12 +709,53 @@ import Security
                     result.cancel()
                 }
                 withExtendedLifetime((result, retained)) { precondition(scratchUsage().files == 0) }
-            case "seq-adapter":
+            case "seq-adapter", "seq-adapter-throw", "seq-adapter-return", "seq-adapter-full":
                 let retained = try await GM.open(source, with: identity)
-                let raw = retained.throwingStream
-                for try await _ in raw { break }
-                retained.cancel()
-                withExtendedLifetime((raw, retained)) { precondition(scratchUsage().files == 0) }
+                let adapter = retained.throwingStream
+                let copy = adapter
+                precondition(scratchUsage().files > 0)
+                if mode == "seq-adapter-throw" {
+                    do {
+                        for try await _ in adapter { throw POSIXError(.EIO) }
+                        fatalError("no data")
+                    } catch let error as POSIXError where error.code == .EIO {}
+                } else if mode == "seq-adapter-return" {
+                    func one() async throws -> Data {
+                        for try await chunk in copy { return chunk }
+                        fatalError("no data")
+                    }
+                    let first = try await one()
+                    precondition(first.count == 256 << 10)
+                } else if mode == "seq-adapter-full" {
+                    for try await part in adapter { try await pipe.write(part) }
+                } else {
+                    for try await _ in adapter { break }
+                }
+                withExtendedLifetime((adapter, copy, retained)) { precondition(scratchUsage().files == 0) }
+                for try await _ in copy { fatalError("adapter reused") }
+            case "seq-scope", "seq-scope-throw", "seq-scope-unused":
+                let retained = try await GM.open(source, with: identity)
+                precondition(scratchUsage().files > 0)
+                var saved: AsyncThrowingStream<Data, Error>?
+                do {
+                    try await retained.withThrowingStream { raw in
+                        saved = raw
+                        if mode == "seq-scope-unused" { return }
+                        for try await _ in raw {
+                            if mode == "seq-scope-throw" { throw POSIXError(.EIO) }
+                            break
+                        }
+                    }
+                    precondition(mode != "seq-scope-throw")
+                } catch let error as POSIXError where error.code == .EIO && mode == "seq-scope-throw" {}
+                withExtendedLifetime((retained, saved)) {
+                    precondition(saved != nil && scratchUsage().files == 0)
+                }
+            case "seq-typed":
+                let retained = try await GM.open(source, with: identity)
+                let raw: AsyncThrowingStream<Data, Error> = retained.throwingStream
+                for try await chunk in raw { try await pipe.write(chunk) }
+                precondition(scratchUsage().files == 0)
             case "seq-native":
                 let raw: AsyncThrowingStream<Data, Error> = try await GM.sign(source, using: signer)
                 for try await part in raw { try await pipe.write(part) }
@@ -838,6 +882,9 @@ import Security
         case "read-error":
             input.failAfterFirstRead = true
             precondition((try? GM.sign(input, to: output, using: signer, detached: true)) == nil && output.sent == 0)
+        case "combined-only":
+            let signers = try GM.openAndVerify(input, with: identity, certificate: cert)
+            precondition(signers.count == 1)
         case "verify-only":
             let signers = try GM.verify(input, certificate: cert)
             precondition(signers.count == 1)
@@ -889,6 +936,8 @@ import Security
         let end = try reader.read(upToCount: 18)
         precondition(end == Data(repeating: 73, count: 17))
         try reader.close()
+        let fileOnly = try GM.openAndVerify(container, with: identity, certificate: cert)
+        precondition(fileOnly.count == 1)
         let incoming = try FileHandle(forReadingFrom: container)
         let read: GM.AsyncRead = { limit in
             try await withCheckedThrowingContinuation { continuation in
@@ -980,6 +1029,8 @@ import Security
                                              revocation: online.service, detachedContent: detached ? source : nil)
             precondition(result.count == 2)
             try matches(data)
+            let filesOnly = try GM.verify(envelope, policy: chain.policy, detachedContent: detached ? source : nil)
+            precondition(filesOnly.count == 2)
             let cross = try GM.verify(Data(contentsOf: envelope), policy: chain.policy, detachedContent: detached ? data : nil)
             precondition(cross.data == data)
             let signed = OutputStream.toMemory(), recovered = OutputStream.toMemory()
@@ -988,6 +1039,9 @@ import Security
                 signers: online.signers, anchors: [online.root], revocation: online.service,
                 detachedContent: detached ? InputStream(data: data) : nil)
             precondition(verified.count == 2 && bytes(recovered) == data)
+            let streamOnly = try await GM.verify(InputStream(data: bytes(signed)), signers: online.signers,
+                anchors: [online.root], revocation: online.service, detachedContent: detached ? InputStream(data: data) : nil)
+            precondition(streamOnly.count == 2)
             let signature = Channel(), resultBytes = Channel()
             try await GM.sign(Channel(data).read, to: signature.write, options: chain.options, detached: detached)
             let infos = try await GM.verify(signature.read, to: resultBytes.write, signers: online.signers,
@@ -996,9 +1050,30 @@ import Security
             precondition(infos.count == 2 && actual == data)
             let native = try await GM.sign(Blocks(bytes: data), options: chain.options, detached: detached)
             let nativeSigned = try await collect(native)
+            if detached {
+                func stream(_ data: Data) -> GM.ByteStream {
+                    GM.ByteStream { continuation in
+                        continuation.yield(data)
+                        continuation.finish()
+                    }
+                }
+                let mixed = try await GM.verify(Blocks(bytes: nativeSigned), policy: chain.policy,
+                                                detachedContent: stream(data), exportContent: false)
+                let mixedOnline = try await GM.verify(stream(nativeSigned), signers: online.signers,
+                    anchors: [online.root], revocation: online.service, detachedContent: Blocks(bytes: data),
+                    exportContent: false)
+                let single = try await GM.sign(Blocks(bytes: data), using: signer, detached: true)
+                let pinned = try await GM.verify(single, certificate: cert, detachedContent: Blocks(bytes: data))
+                let restored = try await collect(pinned.content)
+                precondition(mixed.signers.count == 2 && mixedOnline.signers.count == 2 && restored == data)
+                let altered = try? await GM.verify(stream(nativeSigned), policy: chain.policy,
+                    detachedContent: Blocks(bytes: data.dropLast()), exportContent: false)
+                precondition(altered == nil)
+            }
             let checked = try await GM.verify(Blocks(bytes: nativeSigned), signers: online.signers,
                 anchors: [online.root], revocation: online.service, detachedContent: detached ? Blocks(bytes: data) : nil)
-            let plain = try await collect(checked.content)
+            var plain = Data()
+            for try await part in checked.content.throwingStream { plain.append(part) }
             precondition(checked.signers.count == 2 && plain == data)
             let noExport = try await GM.verify(Blocks(bytes: nativeSigned), policy: chain.policy,
                 detachedContent: detached ? Blocks(bytes: data) : nil, exportContent: false)
@@ -1012,6 +1087,9 @@ import Security
                 anchors: [online.root], revocation: online.service, cipher: cipher)
             precondition(result.count == 2)
             try matches(data)
+            let filesOnly = try await GM.openAndVerify(envelope, with: identity, signers: online.signers,
+                anchors: [online.root], revocation: online.service, cipher: cipher)
+            precondition(filesOnly.count == 2)
             let sealed = OutputStream.toMemory(), restored = OutputStream.toMemory()
             try GM.signAndSeal(InputStream(data: data), to: sealed, options: chain.options,
                                for: [recipient], cipher: cipher)
@@ -1037,14 +1115,18 @@ import Security
             let staged = scratchBytes()
             let checked = try await GM.openAndVerify(native, with: identity, signers: online.signers,
                 anchors: [online.root], revocation: online.service, cipher: cipher)
-            let plain = try await collect(checked.content)
+            let plain = try await checked.withThrowingStream { raw in
+                var value = Data()
+                for try await part in raw { value.append(part) }
+                return value
+            }
             precondition(checked.signers.count == 2 && plain == data)
             let revoked = try? await GM.openAndVerify(Blocks(bytes: bytes(sealed)), with: identity,
                                                         policy: chain.revoked, cipher: cipher)
             precondition(revoked == nil && scratchBytes() == 0)
-            let baseline = lz4SnapshotSize(data)
+            let baseline = previousSnapshotSize(data)
             precondition(staged <= baseline)
-            print("Native sequence sample bytes", data.count, "LZ4", baseline, "snapshot scratch", staged)
+            print("Native sequence sample bytes", data.count, "previous", baseline, "snapshot scratch", staged)
             try marker.write(to: output)
             precondition((try? GM.openAndVerify(envelope, to: output, with: identity, policy: chain.revoked,
                                                  cipher: cipher)) == nil)

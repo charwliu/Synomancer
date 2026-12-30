@@ -953,7 +953,7 @@ let signers = try PDFGMEnvelope.openAndVerify(
 - [流接口](Sources/PDFCore/GMStreamAPI.swift) 沿用上述方法名，输入和输出分别换为 Foundation 的 `InputStream` 和 `OutputStream`。分离原文同样可用输入流。适用于阻塞式管道，调用方已打开的流保持打开，库自行打开的流在返回或抛错时关闭。异步验签只在吊销检查时挂起，读写本身会阻塞。短读和短写继续处理，读到零字节视为 EOF，写入零字节视为失败。
 - `try PDFGMEnvelope.seal(input, to: output, for: [recipient], contentLength: count)` 精确读取指定字节数，提前结束会抛错。要连续传输多帧，请事先打开输入流。没有提供长度时读取至 EOF。解封、验签要求每条输入流恰好包含一个容器，拒绝尾随字节。全部检查通过后才向输出流写明文。流写出失败时可能留下部分结果，需要原子替换时使用 URL 接口。
 - [DER 读写](Sources/PDFObjectStore/GMStream.swift) 使用确定长度编码和溢出检查。[顺序读取](Sources/PDFObjectStore/GMSequential.swift) 只预读一个标签字节，在密文之后读取 GCM 标签。内容以 256 KiB 为一块。SM3、SM2 及 SM4 的 OpenSSL 上下文跨块保持，GCM 每条消息只有一个认证标签。取消原文 512 MiB 和容器 530 MiB 固定上限，实际容量取决于平台整数范围、算法实现和可用存储。证书、CRL、签名属性等元数据仍需内存。`Data` 入口仍会持有输入和输出。
-- [文件输出](Sources/PDFObjectStore/GMFile.swift) 对内嵌签名和联合容器先固定原文快照，防止计算签名和写出过程中原文变化。未知长度的普通信封也需暂存原文。已知长度的普通加密和分离签名无需暂存。原文快照或待验证明文在 1 MiB 以内使用内存，超出后转入一个已取消目录链接的私有临时文件。即使省略验签输出，也可能需要回读原文。URL 解封或验签通过后，在目标目录从尾部逐块写出，同时截短暂存文件，最后原子替换，支持原地转换。实际磁盘峰值受文件系统稀疏文件支持和空间回收影响。生成附带内容的签名文件仍需同时容纳快照和目标文件。单独使用 CBC 解封仍不能证明内容真实性。
+- [文件输出](Sources/PDFObjectStore/GMFile.swift) 对内嵌签名和联合容器先固定原文快照，防止计算签名和写出过程中原文变化。未知长度的普通信封也需暂存原文。已知长度的普通加密和分离签名无需暂存。原文快照或待验证明文在 1 MiB 以内使用内存，超出后转入一个已取消目录链接的私有临时文件。文件和 Foundation 流在省略验签输出时直接增量验证，不暂存正文。URL 解封或验签通过后，在目标目录从尾部逐块写出，同时截短暂存文件，最后原子替换，支持原地转换。实际磁盘峰值受文件系统稀疏文件支持和空间回收影响。生成附带内容的签名文件仍需同时容纳快照和目标文件。单独使用 CBC 解封仍不能证明内容真实性。
 - 独立进程默认对 531 MiB 加 17 字节的合成内容执行联合容器往返，逐块比对并记录峰值 RSS。设置 `PDF_GM_WIDE_DER=1` 改测 4 GiB 加 17 字节，覆盖五个长度字节。三本样书覆盖内嵌、分离、联合签名，两种 SM4 模式、吊销失败、损坏标签、截断、原地写入及失败时保留旧文件。
 
 #### 异步读写与背压
@@ -971,7 +971,7 @@ func transmit(_ read: @escaping PDFGMEnvelope.AsyncRead,
 - `AsyncRead` 是 `@Sendable (Int) async throws -> Data`。每次最多请求 256 KiB，允许短读。上游暂时无数据时应挂起，空块表示 EOF。提供长度的普通加密只消费对应帧。其余操作读至 EOF，每条容器流只允许一个完整值。
 - `AsyncWrite` 是 `@Sendable (Data) async throws -> Void`。下游接收完整块后返回，库再发送下一块。调用方负责传输层的就绪通知、部分写入重试、取消和关闭。等待期间应响应任务取消。抛错后已交付的字节无法撤回。加解密与验证计算沿用调用方的隔离上下文，大负载可从非 UI 隔离上下文调用。
 - [顺序解码](Sources/PDFObjectStore/GMAsyncInput.swift) 检查 DER 边界、长度及尾随数据。已知长度加密、分离签名和省略输出的验签无需暂存正文。签名者信息位于正文之后，因此按指定证书提前建立 SM2 校验上下文并同步计算 SM3 摘要。只有完成全部配置的检查才交付明文。单独的 CBC 解封仍不提供真实性保证。
-- [暂存](Sources/PDFObjectStore/GMReplay.swift) 在独立串行队列中读写匿名文件，前 1 MiB 和末尾不足 256 KiB 的部分留在内存。其余每 256 KiB 选择原块、LZ4 和 LZFSE 中最小的结果。每块在内存保留四字节带符号长度。文件按原文 256 KiB、512 KiB、1 MiB 等依次分段，消费完一段就关闭该段。单份快照的逻辑磁盘用量至多为超过 1 MiB 部分向下取整到 256 KiB 的大小。证书、CRL 等元数据另占内存。文件系统的实际分配量可能不同。
+- [暂存](Sources/PDFObjectStore/GMReplay.swift) 在独立串行队列中读写匿名文件，每 256 KiB 选择原块、LZ4 和 LZFSE 中最小的结果。按编码后的大小保留最多 1 MiB 的数据和最多 1024 个完整块。首个溢出块会利用剩余预算，只将超出的部分写入文件。最后不足 256 KiB 的原文单独留在内存。每个磁盘块另用四字节记录带符号长度。文件按原文 256 KiB、512 KiB、1 MiB 等依次分段，消费完一段就关闭该段。单份快照的逻辑磁盘用量至多为超过 1 MiB 部分向下取整到 256 KiB 的大小。证书、CRL 等元数据另占内存。文件系统的实际分配量可能不同。
 
 #### 原生异步序列
 
@@ -985,12 +985,29 @@ for try await chunk in result.content {
 }
 ```
 
-- 输入跳过空数据块，只有迭代器返回 `nil` 才表示结束。分离签名的容器和原文使用相同的序列类型。已知长度加密只处理指定长度的前缀，最后取到的输入块若跨越帧边界，多余部分不会交还调用方。需要保留下一帧时用按长度读取的回调。
+- 输入跳过空数据块，只有迭代器返回 `nil` 才表示结束。分离签名的容器和原文可使用不同的异步序列类型，均以 `Data` 为元素。证书、离线策略和在线吊销检查均可使用，原有可选参数调用仍然有效。已知长度加密只处理指定长度的前缀，最后取到的输入块若跨越帧边界，多余部分不会交还调用方。需要保留下一帧时用按长度读取的回调。
 - [按需输出](Sources/PDFObjectStore/GMOutput.swift) 每次 `next()` 最多返回 256 KiB。已知长度加密先交付头部，之后按需读取原文。需要计算长度或签名时先读完输入。解封、验签与在线吊销检查完成后才返回内容流。上游自己的预取和队列容量由上游控制。
 - 只有第一个迭代器能消费内容。循环 `break`、`return` 或抛错后，迭代器释放时会丢弃未读数据，即使仍持有流副本或验签结果也会关闭暂存文件。手工持有迭代器时可调用 `iterator.cancel()`。流副本共享状态，`stream.cancel()`、`result.cancel()` 和 `result.content.cancel()` 可重复调用，已验证的签名者信息仍然可读。
 - 每次请求最多有一次读取在途。显式取消会取消该次读取，无需取消消费任务。当前或下次读取抛出 `CancellationError`，之后返回 `nil`。正在等待的外部数据源需要响应任务取消。流创建完成前取消调用任务即可停止准备工作。
-- `PDFGMEnvelope.ByteStream` 仍表示标准 `AsyncThrowingStream<Data, Error>`。对明确要求该返回类型的加密、签名、解封及字节分块调用保留重载。把验签内容传给只接受标准流的函数时使用 `result.content.throwingStream`。该适配器持有迭代器，保留适配器并提前跳出循环时，请通过原始 `ContentStream` 或 `VerifiedStream` 调用 `cancel()`。
-- 外部 Swift 客户端在 `O_NONBLOCK` 管道上验证短读短写、背压、上游取消、提前退出、损坏容器和分段释放。样书覆盖自定义序列、超大块和空块、分离签名、双签名者、在线验证及两种 SM4 模式。大文件同时用回调和原生序列执行无输出验签。
+- `content.throwingStream` 默认返回 `ThrowingStreamAdapter`。适配器按需创建标准 `AsyncThrowingStream<Data, Error>.Iterator`，自身不保留迭代器。正常遍历、提前退出或消费方抛错后，即使继续持有适配器及其副本，也会随循环迭代器释放未读内容。
+- 明确要求标准流类型的接口可使用 `content.withThrowingStream` 或 `result.withThrowingStream`。闭包返回或抛错时关闭该次读取，即使外部保存了原始标准流也会释放资源。以下两段示例各自使用新的单次消费结果。
+
+```swift
+let adapter = result.content.throwingStream
+for try await part in adapter {
+    try await inspect(part)
+    break
+}
+```
+
+```swift
+try await result.withThrowingStream { (raw: AsyncThrowingStream<Data, Error>) in
+    try await consumer.readPrefix(from: raw)
+}
+```
+
+- 为保留 Swift 源码兼容，显式声明为 `PDFGMEnvelope.ByteStream` 的旧调用仍可直接获取标准流。Swift 标准流与迭代器共享上下文，裸流长期保存时无法单靠 `break` 确定是否还要继续读取。要求提前释放时采用以上任一写法。调用方自行创建的标准流仍负责自己的生产任务。
+- 外部 Swift 客户端在 `O_NONBLOCK` 管道上验证短读短写、背压、上游取消、提前退出、损坏容器和分段释放。使用随机数据强制落盘，在保留适配器和原始流时核对临时文件描述符。样书覆盖三类容器的文件、同步流、异步回调、原生序列和标准流适配，检查双签名、分离原文、在线验证、吊销失败和两种 SM4 模式。大文件用文件、回调和原生序列执行无输出验签。
 
 #### 多签名与离线验证
 
