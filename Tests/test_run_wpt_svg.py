@@ -187,10 +187,39 @@ class WPTTests(unittest.TestCase):
         self.assertEqual(inspect(svg(LINK + '<use href=" other.svg#green "/>'))[2],
                          "external-resource")
 
+    def test_external_svg_closed_inventory(self):
+        name = "struct/reftests/use-same-origin.svg"
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            page = folder / name
+            support = page.parent / "support/sprites.svg"
+            support.parent.mkdir(parents=True)
+            (page.parent / "ref.svg").write_bytes(svg())
+            page.write_bytes(svg(LINK + '<use href="support/sprites.svg#green"/>'))
+            select = self.runner["select"]
+            self.assertEqual(select(folder)[2][name], "external-resource")
+            for body in ("<script/>", '<image href="other.svg"/>', LINK, "<text/>"):
+                support.write_bytes(svg(body))
+                self.assertEqual(select(folder)[2][name], "external-resource")
+            support.write_bytes(svg('<rect id="green"/>'))
+            self.assertIn(name, select(folder)[1])
+            with tempfile.TemporaryDirectory() as out:
+                self.runner["prepare"](folder, Path(out))
+                jobs = json.loads((Path(out) / "jobs.json").read_text())
+                self.assertEqual(len(jobs), 2)
+                for job in jobs:
+                    if job["source"] == page.as_uri():
+                        self.assertEqual(job["resources"], ["support/sprites.svg"])
+                    else:
+                        self.assertNotIn("resources", job)
+            for url in ("../sprites.svg", "/sprites.svg", "https://example.org/a.svg"):
+                page.write_bytes(svg(LINK + f'<use href="{url}#green"/>'))
+                self.assertEqual(select(folder)[2][name], "external-resource")
+
     def test_local_url_full_rgba(self):
         image = np.zeros((101, 102, 4), dtype=np.uint8)
         image[:100, :100] = [0, 128, 0, 255]
-        for name in self.runner["LOCAL_URL_CASES"]:
+        for name in self.runner["LOCAL_URL_CASES"] | self.runner["EXTERNAL_SVG"].keys():
             self.runner["verify_geometry"](name, image)
             for point in ((100, 100, 3), (99, 99, 1), (0, 0, 3)):
                 wrong = image.copy()
@@ -202,7 +231,7 @@ class WPTTests(unittest.TestCase):
         report = json.loads(self.runner["BASELINE"].read_text())
         self.assertEqual(report["revision"], self.runner["REVISION"])
         self.assertEqual(report["digest"], self.runner["DIGEST"])
-        self.assertEqual(len(report["cases"]), 239)
+        self.assertEqual(len(report["cases"]), 245)
         for name, row in report["cases"].items():
             if row.get("different") != 0:
                 self.assertNotEqual(self.runner["diagnosis"](name), "unclassified", name)

@@ -94,7 +94,22 @@ def static_svg_image(value):
     return exclusion(child, raw) is None
 
 
-def exclusion(root, raw):
+# Reviewed one-hop dependencies relative to each source page. No filesystem
+# discovery from an authored URL, and no implicit resources on the reference side.
+EXTERNAL_SVG = {
+    "painting/reftests/gradient-external-reference.svg": "support/resources.svg",
+    "painting/reftests/pattern-external-reference.svg": "support/resources.svg",
+    "painting/reftests/marker-external-reference.svg": "support/resources.svg",
+    "struct/reftests/use-same-origin.svg": "support/sprites.svg",
+    "struct/reftests/use-external-use.svg": "reference/use-external-use-ref.svg",
+    "struct/reftests/image-symbol.svg": "reference/symbol-not-rendered.svg",
+}
+
+
+def exclusion(root, raw, resource=None):
+    def allowed(url):
+        return url.startswith("#") or (resource is not None and url.partition("#")[0] == resource)
+
     if root.tag != SVG + "svg":
         return "non-svg"
     if b"{{" in raw or b"<?xml-stylesheet" in raw:
@@ -119,7 +134,7 @@ def exclusion(root, raw):
         for key, value in node.attrib.items():
             if (local_base or (ahem and node.tag == SVG + "a")) and key.split("}")[-1] == "href":
                 continue
-            if key.split("}")[-1] in ("href", "src") and not value.strip().startswith("#"):
+            if key.split("}")[-1] in ("href", "src") and not allowed(value.strip()):
                 if node.tag == SVG + "image" and static_svg_image(value):
                     continue
                 return "external-resource"
@@ -133,13 +148,13 @@ def exclusion(root, raw):
             return "font-face"
         if re.search(r"@import|@keyframes|animation\s*:|transition\s*:|:hover|:active|:focus", css, re.I):
             return "dynamic-css"
-        if any(not url.strip().strip("'\"").strip().startswith("#")
+        if any(not allowed(url.strip().strip("'\"").strip())
                for url in re.findall(r"url\s*\((.*?)\)", css, re.I | re.S)):
             return "external-resource"
     return None
 
 
-def inspect(raw):
+def inspect(raw, resource=None):
     try:
         root = ET.fromstring(raw)
     except ET.ParseError:
@@ -149,7 +164,7 @@ def inspect(raw):
                          for node in root.iter()):
         return [], None, "non-xhtml-match"
     size = dimension(root.get("width"), 800), dimension(root.get("height"), 600)
-    reason = exclusion(root, raw)
+    reason = exclusion(root, raw, resource)
     if any(n.get("rel") == "mismatch" for n in root.iter(LINK)):
         reason = "mismatch"
     return links, size, reason or ("viewport" if None in size else None)
@@ -165,7 +180,14 @@ def select(folder):
             continue
         raw = path.read_bytes()
         digest.update(name.encode() + b"\0" + hashlib.sha256(raw).digest())
-        docs[name] = inspect(raw)
+        docs[name] = inspect(raw, EXTERNAL_SVG.get(name))
+    for name, resource in EXTERNAL_SVG.items():
+        if name not in docs:
+            continue
+        dependency = (Path(name).parent / resource).as_posix()
+        if dependency not in docs or dependency in EXTERNAL_SVG or docs[dependency][0] or docs[dependency][2]:
+            links, size, _ = docs[name]
+            docs[name] = links, size, "external-resource"
     pairs, excluded = {}, {}
     for name, (links, size, reason) in docs.items():
         if not links:
@@ -194,10 +216,11 @@ def prepare(folder, run, font=None):
     names = sorted(set(pairs) | set(pairs.values()))
     jobs = [dict(source=(folder / name).as_uri(), width=docs[name][1][0], height=docs[name][1][1])
             for name in names]
-    if font is not None:
-        for name, job in zip(names, jobs):
-            if uses_ahem(ET.parse(folder / name).getroot()):
-                job["ahem"] = font.as_uri()
+    for name, job in zip(names, jobs):
+        if name in EXTERNAL_SVG:
+            job["resources"] = [EXTERNAL_SVG[name]]
+        if font is not None and uses_ahem(ET.parse(folder / name).getroot()):
+            job["ahem"] = font.as_uri()
     print(run, len(docs), "SVG files", len(pairs), "pairs", len(jobs), "jobs", digest, flush=True)
     print(Counter(excluded.values()), flush=True)
     unpaired = {name: reason or "no-link" for name, (_, _, reason) in docs.items()
@@ -275,7 +298,7 @@ def verify_geometry(name, image):
                 np.any(image[outside]) or np.any(image[:, :, :2]) or
                 not np.array_equal(image[:, :, 2], image[:, :, 3])):
             raise ValueError("Unexpected blue disk coverage: " + name)
-    elif name in LOCAL_URL_CASES or name in ("struct/reftests/nested-svg-through-display-contents.svg",
+    elif name in EXTERNAL_SVG or name in LOCAL_URL_CASES or name in ("struct/reftests/nested-svg-through-display-contents.svg",
                   "struct/reftests/use-svg-inline-css.svg",
                   "struct/reftests/use-symbol-inline-css-001.svg",
                   "struct/reftests/use-symbol-inline-css-002.svg",
@@ -357,7 +380,7 @@ def compare(pairs, jobs, ahem_cases=()):
             for image in images:
                 verify_ahem(name, image)
         ok, metrics = compare_images(*images)
-        if name in LOCAL_URL_CASES or (ok and images[0].shape != images[1].shape):
+        if name in EXTERNAL_SVG or name in LOCAL_URL_CASES or (ok and images[0].shape != images[1].shape):
             for image in images:
                 verify_geometry(name, image)
         results[name] = dict(status="match" if ok else "difference", **metrics)

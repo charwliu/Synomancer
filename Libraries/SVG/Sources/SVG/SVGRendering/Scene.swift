@@ -585,6 +585,48 @@ final class SceneBuilder {
 
     var importedPatterns: [String: (owner: SceneBuilder, id: Int)] = [:]
 
+    var importedMarkers: [String: (owner: SceneBuilder, id: Int)] = [:]
+    private var paintDocuments: [String: SceneBuilder] = [:]
+
+    // Bind URLs before inheritance. The host supplies bytes by package key, never by
+    // fragment. Only the definition lookup and cascade belong to the other document.
+    private func bindExternalPaints(_ style: CSSComputedStyle, at id: Int) throws -> CSSComputedStyle {
+        guard !supplied.isEmpty else { return style }
+        var replacements = [String: String]()
+        for property in ["fill", "stroke", "marker-start", "marker-mid", "marker-end"] {
+            guard let token = style[property]?.tokens, token.contains("#"),
+                  let address = CSSSyntax.address(token[...], quoted: false),
+                  let ref = SVGTextReference(address.url), let file = ref.file,
+                  SVGTextReference.isSVGFile(file) else { continue }
+            let key = try SVGDocument.resourceKey(base: document.base(for: id), reference: file)
+            guard key != document.source, !activeExternalDocuments.contains(key),
+                  let source = try suppliedSVGDocument(key) else { continue }
+            let owner: SceneBuilder
+            if let cached = paintDocuments[key] {
+                owner = cached
+            } else {
+                owner = try externalBuilder(source, viewport: viewport.size)
+                paintDocuments[key] = owner
+            }
+            try gradients.charge()
+            let fragment = ref.useFragment
+            let scoped = "#" + UUID().uuidString
+            if property.hasPrefix("marker-") {
+                guard let target = source.ids[fragment], source.nodes[target].name == "marker" else {
+                    replacements[property] = "none"
+                    continue
+                }
+                importedMarkers[scoped] = (owner, target)
+            } else if let target = source.ids[fragment], source.nodes[target].name == "pattern" {
+                importedPatterns[scoped] = (owner, target)
+            } else {
+                gradients.imported[scoped] = (owner.gradients, "#" + fragment)
+            }
+            replacements[property] = "url(" + scoped + ") " + address.rest
+        }
+        return replacements.isEmpty ? style : style.replacingTokens(replacements)
+    }
+
     // Only inherited URLs travel across the boundary. An explicit declaration
     // in the target can have exactly the same spelling but a different owner.
     private func inheritPaints(_ style: CSSComputedStyle, from owner: SceneBuilder) -> CSSComputedStyle {
@@ -600,6 +642,12 @@ final class SceneBuilder {
                 gradients.imported[scoped] = (owner.gradients, address.url)
             }
             replacements[key] = "url(" + scoped + ") " + address.rest
+        }
+        for key in ["marker-start", "marker-mid", "marker-end"] {
+            guard let token = style[key]?.tokens,
+                  let address = CSSSyntax.address(token[...], quoted: false),
+                  let marker = owner.importedMarkers[address.url] else { continue }
+            importedMarkers[address.url] = marker
         }
         return replacements.isEmpty ? style : style.replacingTokens(replacements)
     }
@@ -646,6 +694,7 @@ final class SceneBuilder {
                                  hasSheets: owner.hasSheets, hasStackRules: owner.hasStackRules, conditions: conditions)
         child.ancestors = owner.ancestors
         child.expansionDepth = owner.expansionDepth
+        child.importedMarkers = owner.importedMarkers
         child.importedPatterns = owner.importedPatterns
         child.gradients.imported = owner.gradients.imported
         child.output = Output(target: output.target, toScene: output.toScene)
@@ -821,7 +870,7 @@ final class SceneBuilder {
             guard conditions.matches(node) else { return }
         }
         let tree = Tree(nodes: document.nodes, root: root)
-        let style: CSSComputedStyle
+        var style: CSSComputedStyle
         var shared: PathStyle?
         if id == 0 {
             style = rootStyle
@@ -865,6 +914,7 @@ final class SceneBuilder {
         // A child of that definition still observes its own display property.
         let markerDefinition = definition != nil && node.name == "marker"
         if style["display"]?.tokens == "none", !maskDefinition, node.name != "clipPath", !markerDefinition { return }
+        style = try bindExternalPaints(style, at: id)
         let useTarget: Int?
         var externalHref: String?
         if node.name == "use" {

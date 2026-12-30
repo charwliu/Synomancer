@@ -149,7 +149,14 @@ extension SceneBuilder {
                                        patterns: patterns, context: output.context, world: world,
                                        strokeWidth: width, dashLength: dashLength)
         let order = style["paint-order"].flatMap { CSSSyntax.svgPaintOrder($0.tokens) } ?? ["fill", "stroke", "markers"]
-        let markers = try ["marker-start", "marker-mid", "marker-end"].map { try reference(style[$0]?.tokens, "marker") }
+        let markers = try ["marker-start", "marker-mid", "marker-end"].map { property -> MarkerReference? in
+            let token = style[property]?.tokens
+            if let token, let url = CSSSyntax.address(token[...], quoted: false),
+               url.rest.allSatisfy(\.isWhitespace), let imported = importedMarkers[url.url] {
+                return MarkerReference(owner: imported.owner, id: imported.id)
+            }
+            return try reference(token, "marker").map { MarkerReference(owner: nil, id: $0) }
+        }
         let marked = markers.contains { $0 != nil }
         let tiled = patterns.values.contains {
             if case .tile = $0 { return true }

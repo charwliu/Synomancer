@@ -18,6 +18,33 @@ final class SVGTests: XCTestCase {
         }
     }
 
+    func testExternalGradientOwnershipAndFallback() throws {
+        let doc = try document("""
+        <svg width="30" height="10">
+          <linearGradient id="g"><stop stop-color="blue"/></linearGradient>
+          <g xml:base="lib/" fill="url(colors.svg#g) red">
+            <rect width="10" height="10"/>
+            <rect x="10" width="10" height="10" fill="url(#g)"/>
+            <rect x="20" width="10" height="10" fill="url(colors.svg#missing) red"/>
+          </g>
+        </svg>
+        """)
+        let library = """
+        <svg><linearGradient id="g" href="#local"/>
+          <linearGradient id="local"><stop stop-color="lime"/></linearGradient></svg>
+        """
+        let resource = SVGResource(bytes: Data(library.utf8), revision: "1")
+        let drawing = try doc.scene(resources: ["images/lib/colors.svg": resource])
+        let colors = paths(drawing).compactMap { item -> SIMD4<Double>? in
+            guard case .color(let color) = item.paint.fill else { return nil }
+            return color.channels
+        }
+        XCTAssertEqual(colors, [.init(0, 1, 0, 1), .init(0, 0, 1, 1), .init(1, 0, 0, 1)])
+        XCTAssertThrowsError(try document("""
+        <svg><rect width="10" height="10" fill="url(../../outside.svg#g)"/></svg>
+        """).scene(resources: ["outside.svg": resource]))
+    }
+
     func testInlineSVGViewAndURLBoundaries() throws {
         let data = "data:image/svg+xml,%3Csvg viewBox='0 0 40 20'%3E%3Cview id='half' viewBox='0 0 20 20'/%3E%3Crect width='20' height='20' fill='%23008000'/%3E%3C/svg%3E"
         let doc = try document("""

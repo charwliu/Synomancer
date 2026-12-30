@@ -4746,6 +4746,7 @@ extension ResvgSuiteTests {
 extension ResvgSuiteTests {
     private struct WPTJob: Decodable {
         let source: URL
+        let resources: [String]?
         let ahem: URL?
         let width: Int
         let height: Int
@@ -4794,9 +4795,17 @@ extension ResvgSuiteTests {
             let bytes: [UInt8]
             do {
                 let document = try SVGDocument(data: data, source: job.source.lastPathComponent, limits: SVGLimits())
+                let directory = job.source.deletingLastPathComponent()
+                var resources = [String: SVGResource]()
+                for name in job.resources ?? [] {
+                    let file = directory.appendingPathComponent(name).resolvingSymlinksInPath()
+                    guard name.hasSuffix(".svg"), file.path == directory.resolvingSymlinksInPath().path + "/" + name,
+                          !name.split(separator: "/").contains("..") else { throw CocoaError(.fileReadCorruptFile) }
+                    resources[name] = SVGResource(bytes: try Data(contentsOf: file), revision: "wpt")
+                }
                 stage = "scene"
                 let scene = try document.scene(viewport: .init(width: Double(job.width), height: Double(job.height)),
-                                               text: job.ahem == nil ? nil : ahem, preferredLanguages: ["en"])
+                                               resources: resources, text: job.ahem == nil ? nil : ahem, preferredLanguages: ["en"])
                 bytes = try await metalPixels(scene, width: job.width, height: job.height,
                                               renderer: renderer, stage: &stage)
             } catch {
@@ -4856,6 +4865,44 @@ extension ResvgSuiteTests {
 }
 
 extension ResvgSuiteTests {
+    func testExternalSVGPaintPixels() async throws {
+        let library = """
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <linearGradient id="g"><stop stop-color="red"/></linearGradient>
+          <pattern id="p" width="1" height="1" viewBox="0 0 1 1">
+            <rect width="1" height="1" fill="lime"/>
+          </pattern>
+          <marker id="m" markerWidth="4" markerHeight="3" refX="1" refY="1">
+            <rect width="4" height="3" fill="blue"/>
+          </marker>
+        </svg>
+        """
+        let xml = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="48" height="20">
+          <linearGradient id="g"><stop stop-color="black"/></linearGradient>
+          <rect x="2" y="2" width="10" height="8" fill="url(lib.svg#g) black" fill-opacity=".8"/>
+          <rect x="16" y="2" width="10" height="8" fill="url(lib.svg#p) black"/>
+          <path d="M34 6h8" stroke-width="2" marker-start="url(lib.svg#m)"/>
+        </svg>
+        """
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "a.svg", limits: SVGLimits())
+        let scene = try doc.scene(resources: ["lib.svg": SVGResource(bytes: Data(library.utf8), revision: "1")])
+        var stage = "record"
+        let pixels = try await metalPixels(scene, width: 48, height: 20, renderer: MVGRenderer(), stage: &stage)
+        var expected = [UInt8](repeating: 0, count: 48 * 20 * 4)
+        for y in 0..<20 {
+            for x in 0..<48 {
+                let i = (48 * y + x) * 4
+                if (2..<10).contains(y) && (2..<12).contains(x) { expected[i] = 204 }
+                // xMidYMid meet fits the square viewBox into 10 by 8 with one clear column on each side.
+                if (2..<10).contains(y) && (17..<25).contains(x) { expected[i + 1] = 255 }
+                if (4..<10).contains(y) && (32..<40).contains(x) { expected[i + 2] = 255 }
+                expected[i + 3] = max(expected[i], expected[i + 1], expected[i + 2])
+            }
+        }
+        XCTAssertTrue(pixels.elementsEqual(expected), "External definitions, marker placement and premultiplied RGBA")
+    }
+
     func testNestedSVGViewportPixels() async throws {
         let renderer = try MVGRenderer()
         let rect = "<rect id='ink' width='100' height='100' fill='lime' fill-opacity='.8'/>"

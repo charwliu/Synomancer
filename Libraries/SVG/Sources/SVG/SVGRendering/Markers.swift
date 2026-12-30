@@ -6,6 +6,11 @@
 import Foundation
 import GraphicsCore
 
+struct MarkerReference {
+    let owner: SceneBuilder?
+    let id: Int
+}
+
 /**
  * @brief 路径子段上的单个顶点及其入射/出射切向角信息。
  */
@@ -67,12 +72,12 @@ extension SceneBuilder {
      * @param world 当前路径到输出空间的累计仿射变换。
      * @throws 当任务取消、标记属性非法或展开标记子树失败时抛出错误。
      */
-    func drawMarkers(_ path: [PathElement2D], ignored: Set<Int>, ids: [Int?], width: Double,
+    func drawMarkers(_ path: [PathElement2D], ignored: Set<Int>, ids: [MarkerReference?], width: Double,
                      nonScaling: Bool, context: Paint?, patterns: [String: PaintBinding], user: Size2D, world: Affine2D,
                      generatedShape: Bool) throws {
         let usesPen = nonScaling && ids.contains { id in
             guard let id else { return false }
-            return document.nodes[id].attributes["markerUnits"] != "userSpaceOnUse"
+            return (id.owner ?? self).document.nodes[id.id].attributes["markerUnits"] != "userSpaceOnUse"
         }
         let transform = try strokePen(world, nonScaling: usesPen)
         let pen = try transform == .identity ? nil : MarkerPen(transform)
@@ -147,7 +152,7 @@ extension SceneBuilder {
     /**
      * @brief 在单个顶点位置解析 `<marker>` 几何参数、展开其内容并发射放置变换命令。
      *
-     * @param id `<marker>` 元素在文档中的节点索引。
+     * @param reference `<marker>` 元素在文档中的节点索引。
      * @param v 目标顶点及其切向角信息。
      * @param start 是否放置整条路径的起点标记（用于 `auto-start-reverse` 方向翻转）。
      * @param width 宿主路径的描边宽度。
@@ -158,8 +163,18 @@ extension SceneBuilder {
      * @param world 当前路径到输出空间的累计仿射变换。
      * @throws 当方向、长度或视口映射解析失败，或超出预算时抛出错误。
      */
-    private func marker(_ id: Int, at v: Vertex, start: Bool, width: Double, pen: MarkerPen?,
+    private func marker(_ reference: MarkerReference, at v: Vertex, start: Bool, width: Double, pen: MarkerPen?,
                         context: Paint?, patterns: [String: PaintBinding], user: Size2D, world: Affine2D) throws {
+        if let owner = reference.owner {
+            let child = try patternBuilder(from: owner)
+            child.activeExternalDocuments.insert(document.source)
+            try child.marker(MarkerReference(owner: nil, id: reference.id), at: v, start: start,
+                             width: width, pen: pen, context: context, patterns: patterns, user: user, world: world)
+            try adoptExternal(child)
+            output.commands += child.output.commands
+            return
+        }
+        let id = reference.id
         try gradients.charge()
         guard !ancestors.contains(id) else { return }
         let node = document.nodes[id], a = node.attributes
