@@ -4785,3 +4785,46 @@ extension ResvgSuiteTests {
         }
     }
 }
+
+extension ResvgSuiteTests {
+    func testCSSColor4FillPixels() async throws {
+        // Each row independently encodes the same unquantized sRGB color.
+        // The expected bytes come from the primary chromaticities, not a rendered reference.
+        let colors = [
+            "lab(54.9182952 -34.7227492 6.3628745)",
+            "lch(54.9182952 35.3009275 169.6158723)",
+            "color(a98-rgb 0.3616266 0.5722774 0.4687185)",
+            "color(prophoto-rgb 0.3353498 0.4775274 0.4028578)",
+            "color(rec2020 0.4203502 0.5829114 0.5022449)",
+            "color(xyz 0.1515153 0.2298175 0.2108785)",
+            "color(xyz-d50 0.1534665 0.2285077 0.1606136)",
+            "color(xyz-d65 0.1515153 0.2298175 0.2108785)"
+        ]
+        let samples: [(String, [UInt8])] = [
+            ("", [51, 147, 119, 255]), (" / 40%", [20, 59, 48, 102]),
+            (" / .8", [40, 118, 95, 204]), (" / 0", [0, 0, 0, 0])
+        ]
+        let width = samples.count * 2, height = colors.count
+        var rules = "", body = "", expected = [UInt8]()
+        for (y, color) in colors.enumerated() {
+            for (i, sample) in samples.enumerated() {
+                let paint = color.dropLast() + sample.0 + ")"
+                let id = "c\(y)-\(i)"
+                rules += "#\(id) { fill: \(paint); }"
+                body += "<rect x='\(2*i)' y='\(y)' width='1' height='1' fill='\(paint)'/>"
+                body += "<rect x='\(2*i+1)' y='\(y)' width='1' height='1' id='\(id)'/>"
+                expected += sample.1 + sample.1
+            }
+        }
+        let xml = "<svg xmlns='http://www.w3.org/2000/svg' width='\(width)' height='\(height)'>" +
+            "<style>\(rules)</style>\(body)</svg>"
+        let scene = try SVGDocument(data: Data(xml.utf8), source: "colors.svg", limits: SVGLimits()).scene()
+        var stage = "record"
+        let pixels = try await metalPixels(scene, width: width, height: height,
+                                           renderer: MVGRenderer(), stage: &stage)
+        for (y, color) in colors.enumerated() {
+            let row = (y * width * 4)..<((y + 1) * width * 4)
+            XCTAssertEqual(Array(pixels[row]), Array(expected[row]), color)
+        }
+    }
+}

@@ -111,3 +111,46 @@ final class ValuesTests: XCTestCase {
         XCTAssertEqual(try color("oklch(50% 0 180deg)"), gray)
     }
 }
+
+extension ValuesTests {
+    func testAbsoluteColorProfiles() throws {
+        // Independent linear values from chromaticities and D65/D50 white points.
+        let samples: [(String, SIMD3<Double>)] = [
+            ("rec2020 0.4203502 0.5829114 0.5022449", SIMD3(0.032592771007, 0.293037923656, 0.184443910701)),
+            ("a98-rgb 0.3616266 0.5722774 0.4687185", SIMD3(0.032592700455, 0.293037958229, 0.184443866627)),
+            ("prophoto-rgb 0.3353498 0.4775274 0.4028578", SIMD3(0.032593498592, 0.293038856241, 0.184443703807)),
+            ("xyz-d50 0.1534665 0.2285077 0.1606136", SIMD3(0.032592680247, 0.293037944680, 0.184443900002)),
+            ("xyz 0.1515153 0.2298175 0.2108785", SIMD3(0.032592685413, 0.293037989127, 0.184443900931))
+        ]
+        for (sample, expected) in samples {
+            let value = try color("color(\(sample) / 40%)")
+            XCTAssertEqual(value.space, .linearSRGB)
+            for i in 0..<3 { XCTAssertEqual(value.channels[i], expected[i], accuracy: 1e-10, sample) }
+            XCTAssertEqual(value.channels.w, 0.4)
+        }
+        XCTAssertEqual(try color("color(xyz 10% 20% 30%)"), try color("color(xyz-d65 .1 .2 .3)"))
+        for (profile, encoded, linear) in [("rec2020", -0.5, -pow(0.5, 2.4)),
+                                           ("a98-rgb", 1.2, pow(1.2, 563.0 / 256)),
+                                           ("prophoto-rgb", -0.02, -0.02 / 16)] {
+            let value = try color("color(\(profile) \(encoded) \(encoded) \(encoded) / 0)")
+            for i in 0..<3 { XCTAssertEqual(value.channels[i], linear, accuracy: 1e-12) }
+            XCTAssertEqual(value.channels.w, 0)
+        }
+    }
+
+    func testCIELabAndLCH() throws {
+        let gray = try color("lab(50% 0 0)")
+        for i in 0..<3 {
+            XCTAssertEqual(gray.channels[i], pow(66.0 / 116, 3), accuracy: 1e-12)
+            XCTAssertEqual(try color("lab(4 none none)").channels[i], 108.0 / 24389, accuracy: 1e-12)
+        }
+        XCTAssertEqual(try color("lch(50 -10 90deg)"), gray)
+        XCTAssertEqual(try color("lab(120 20% -20%)"), try color("lab(100 25 -25)"))
+        XCTAssertEqual(try color("lch(50% 20% .5turn)"), try color("lch(50 30 180)"))
+        XCTAssertEqual(try color("lab(-1 0 0 / none)").channels, .zero)
+        for bad in ["lab(0,0,0)", "lch(50 10 50%)", "lab(10 1deg 0)", "color(xyz 1 2)",
+                    "color(rec2020 1,0,0)", "color(wrong 0 0 0)"] {
+            XCTAssertNil(CSSColorParser.resolve(bad), bad)
+        }
+    }
+}

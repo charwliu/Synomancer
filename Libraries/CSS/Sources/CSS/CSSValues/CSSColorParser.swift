@@ -10,7 +10,7 @@ import Foundation
  * @brief 供原生电子书渲染器共享的 CSS 绝对颜色解析器。
  *
  * 支持命名颜色、十六进制、`rgb()`/`rgba()`、`hsl()`/`hsla()`、`hwb()`、
- * `color(...)` 以及 `oklab()`/`oklch()` 函数语法。
+ * `color(...)`、`lab()`/`lch()` 以及 `oklab()`/`oklch()` 函数语法。
  */
 @_spi(Values) public enum CSSColorParser {
     /**
@@ -46,10 +46,16 @@ import Foundation
             return cylindrical(parts, hwb: name == "hwb")
         case "color":
             guard let parts = Arguments(body, allowsCommas: false, count: 4),
-                  let space = spaces[parts.channels[0]],
                   let r = component(parts.channels[1]), let g = component(parts.channels[2]),
                   let b = component(parts.channels[3]) else { return nil }
-            return Channels(space, SIMD4(r, g, b, parts.alpha))
+            let profile = parts.channels[0]
+            if let space = spaces[profile] {
+                return Channels(space, SIMD4(r, g, b, parts.alpha))
+            }
+            return converted(profile, SIMD3(r, g, b), alpha: parts.alpha)
+        case "lab", "lch":
+            guard let parts = Arguments(body, allowsCommas: false, count: 3) else { return nil }
+            return cieLab(parts, polar: name == "lch")
         case "oklab", "oklch":
             return perceptual(value)?.rgb
         default:
@@ -215,6 +221,70 @@ import Foundation
         return CSSNumeric(String(token), dimension: .percentage).map {
             $0.resolve(relative: 1, em: 0) * percentageScale
         }
+    }
+
+    // CSS Color 4, https://www.w3.org/TR/css-color-4/#color-conversion-code
+    // Each column is a source primary in extended linear sRGB. D50 sources
+    // include Bradford adaptation to D65. Never premultiply or clip here.
+    private static func converted(_ profile: Substring, _ input: SIMD3<Double>, alpha: Double) -> Channels? {
+        func transform(_ x: SIMD3<Double>, _ y: SIMD3<Double>, _ z: SIMD3<Double>,
+                       decode: (Double) -> Double = { $0 }) -> SIMD3<Double> {
+            let first = x * decode(input.x)
+            let second = y * decode(input.y)
+            return first + second + z * decode(input.z)
+        }
+        let rgb: SIMD3<Double>
+        switch profile {
+        case "xyz", "xyz-d65":
+            rgb = transform(SIMD3(3.24096994190452, -0.96924363628088, 0.05563007969699),
+                            SIMD3(-1.53738317757009, 1.87596750150772, -0.20397695888898),
+                            SIMD3(-0.49861076029300, 0.04155505740718, 1.05697151424288))
+        case "xyz-d50":
+            rgb = transform(SIMD3(3.13413585290012, -0.97879547655578, 0.07195539255795),
+                            SIMD3(-1.61738599801804, 1.91625437739599, -0.22897675981518),
+                            SIMD3(-0.49066221791110, 0.03344287339037, 1.40538603511312))
+        case "rec2020":
+            // BT.1886 display transfer with zero black lift, not the camera OETF.
+            rgb = transform(SIMD3(1.66049100210843, -0.12455047452159, -0.01815076335491),
+                            SIMD3(-0.58764113878855, 1.13289989712596, -0.10057889800801),
+                            SIMD3(-0.07284986331988, -0.00834942260437, 1.11872966136291)) {
+                copysign(pow(abs($0), 2.4), $0)
+            }
+        case "a98-rgb":
+            rgb = transform(SIMD3(1.39835574396078, 0, 0),
+                            SIMD3(-0.39835574396078, 1, -0.04292898929447),
+                            SIMD3(0, 0, 1.04292898929447)) {
+                copysign(pow(abs($0), 563.0 / 256), $0)
+            }
+        case "prophoto-rgb":
+            rgb = transform(SIMD3(2.03436754347780, -0.22882679819539, -0.00855842433666),
+                            SIMD3(-0.72763447417336, 1.23175339622623, -0.15326820352831),
+                            SIMD3(-0.30673306930444, -0.00292659803084, 1.16182662786497)) {
+                abs($0) <= 1.0 / 32 ? $0 / 16 : copysign(pow(abs($0), 1.8), $0)
+            }
+        default:
+            return nil
+        }
+        guard rgb.x.isFinite, rgb.y.isFinite, rgb.z.isFinite else { return nil }
+        return Channels(.linearSRGB, SIMD4(rgb, alpha))
+    }
+
+    private static func cieLab(_ parts: Arguments, polar: Bool) -> Channels? {
+        let tokens = parts.channels
+        guard let lightness = component(tokens[0], percentageScale: 100),
+              let second = component(tokens[1], percentageScale: polar ? 150 : 125),
+              let third = polar ? hueTurns(tokens[2]) : component(tokens[2], percentageScale: 125) else {
+            return nil
+        }
+        let a = polar ? max(0, second) * cos(third * 2 * .pi) : second
+        let b = polar ? max(0, second) * sin(third * 2 * .pi) : third
+        func inverse(_ t: Double) -> Double {
+            t > 6.0 / 29 ? t * t * t : (116 * t - 16) * 27 / 24389
+        }
+        let fy = (min(100, max(0, lightness)) + 16) / 116
+        let d50 = SIMD3(0.3457 / 0.3585, 1.0, 0.2958 / 0.3585)
+        let xyz = d50 * SIMD3(inverse(fy + a / 500), inverse(fy), inverse(fy - b / 200))
+        return converted("xyz-d50", xyz, alpha: parts.alpha)
     }
 
     /**

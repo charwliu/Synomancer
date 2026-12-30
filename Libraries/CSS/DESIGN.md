@@ -30,7 +30,8 @@ CSS 解析器把颜色值和渐变插值空间统一映射到 `GraphicsCore.Colo
 
 [CSS 包](Package.swift) 仅依赖 [GraphicsCore](../GraphicsCore/Package.swift) 的纯值产品。提供 CSSError、CSSColor、CSSLengthContext、CSSLength 和 CSSComputedStyle 的颜色、长度及原始值访问器。
 
-- [颜色](Sources/CSS/CSSValues/CSSColorParser.swift) 支持命名色、透明色、短长十六进制、RGB、HSL、HWB、Oklab、Oklch，以及 color 的 sRGB、Display P3 和对应线性变体。currentColor 保留到继承或使用阶段。普通颜色用 ColorValue 保存，Oklab 和 Oklch 转为线性 sRGB，线性 P3 使用带符号的传递函数转为 Display P3，超出常规范围的通道不提前裁切。
+- [颜色](Sources/CSS/CSSValues/CSSColorParser.swift) 支持命名色、透明色、短长十六进制、RGB、HSL、HWB、Lab、LCH、Oklab、Oklch，以及 color 的 sRGB、Display P3 和对应线性变体、A98 RGB、ProPhoto RGB、Rec.2020、XYZ D50 与 XYZ D65。currentColor 保留到继承或使用阶段。普通颜色用 ColorValue 保存，Oklab 和 Oklch 转为线性 sRGB，线性 P3 使用带符号的传递函数转为 Display P3，超出常规范围的通道不提前裁切。
+- [CSS Color 4 绝对颜色转换](https://www.w3.org/TR/css-color-4/#color-conversion-code)使用双精度。Lab 与 LCH 的 L 范围为 0 到 100，a/b 和 C 的 100% 分别映射到 125 和 150。LCH 负色度归零。还原 D50 XYZ 后，以包含 Bradford 白点适配的矩阵转换到线性 sRGB。xyz 等价于 xyz-d65。ProPhoto RGB 使用 D50，暗部除以 16，其余通道按 1.8 次幂解码。A98 RGB 和 Rec.2020 分别使用 563/256 和 2.4 次幂。负值保留符号。仅在绘制时预乘 Alpha，不为新语法扩展公共色彩空间枚举。
 - [数值](Sources/CSS/CSSValues/CSSNumeric.swift) 先校验量纲再保存表达式。支持绝对单位、百分比、em、rem、ex、ch、视口单位、calc、min、max、clamp、round 和数学函数。vi、vb 按水平书写模式，动态视口变体使用同一个宿主视口。每值限 4096 个 UTF-8 字节、数值表达式限 256 个词元、嵌套深度小于 24。单个数值字面量绝对值不超过 1000000。非法或超限的值访问器返回 nil，原始声明仍可查询。缺少百分比基准或结果非有限时抛 invalidEnvironment。
 - [值访问器](Sources/CSS/CSSValues/Values.swift) 的输入是已处理的属性名、值文本及来源，普通属性键用小写，自定义属性区分大小写。应用通过 CSSCascade 获取计算样式。测试和 EBook 通过 `@_spi(Values)` 访问数值和颜色分量。EBook 保留既有视口开关、限幅与原生颜色空间，未提供实际字体度量时不自行推算 ex、ch。
 
