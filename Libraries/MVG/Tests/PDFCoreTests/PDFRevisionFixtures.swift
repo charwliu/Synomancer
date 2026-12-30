@@ -1,4 +1,4 @@
-// Test-only editing and rendering fixtures for PDFProgramTests.
+// Test-only editing and rendering fixtures for PDFCoreTests.
 import PDFViewer
 import PDFRenderer
 import Foundation

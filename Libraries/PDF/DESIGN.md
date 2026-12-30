@@ -55,7 +55,7 @@
 | PanZoom、TrackpadSlide | `zoom-viewport` 覆盖主视图接收浮窗目标的路径。`previews` 检查四种旋转、偏移裁切、Retina 像素和托管批注前景。实体触控板手势与浮窗拖动仍需界面验收。 |
 | IPadContentEditor、View | 以正式编译清单和入口检查为准。独立 Metal 窗口覆盖四种显示模式、双视图与密集批注缩放。宿主菜单、另存为面板和 Pencil 交互不在该窗口测试范围内。 |
 
-本次分批运行的 36 个书库 PDF 测试入口均通过。其中 `print` 单独复测。测试用 qpdf 给已保存的副本设置密码与打印权限，再核对 150 和 300 DPI 的受限打印、禁止打印、旋转裁切和墨迹可见性。三本样书逐页核对打印尺寸并比较原件字节。PDFCore 的原生加密写出另由 [Swift 对照客户端](../../Tests/PDFAPIClient.swift) 和 [加密测试](../MVG/Tests/PDFProgramTests/EncryptionTests.swift) 验证。
+本次分批运行的 36 个书库 PDF 测试入口均通过。其中 `print` 单独复测。测试用 qpdf 给已保存的副本设置密码与打印权限，再核对 150 和 300 DPI 的受限打印、禁止打印、旋转裁切和墨迹可见性。三本样书逐页核对打印尺寸并比较原件字节。PDFCore 的原生加密写出另由 [Swift 对照客户端](../../Tests/PDFAPIClient.swift) 和 [加密测试](../MVG/Tests/PDFCoreTests/EncryptionTests.swift) 验证。
 
 ### 自定义批注的原生扩展方案
 
@@ -408,7 +408,7 @@ macOS 默认单列，`maximumNumberOfColumns = 0` 自动适配可用宽度。可
 
 `PDFTextCluster.utf8` 用于阅读引擎，`@_spi(PDFRendering)` 的 `utf16` 对应同一字形簇在 `PDFPage.string` 中的范围。两者都计入前面推断出的空格与换行，分隔符本身没有字形。合并组合附标时同步合并两个范围。使用当前每页 4 MiB 文本和 50,000 个字形上限，把三组下标以 32 位整数存储，对外仍提供 `Range<Int>`。提高上限时须同步检查存储宽度。
 
-`characterBounds(at:)`、`PDFSelection.bounds(for:)`、高亮和引用按有序范围二分定位。连字或 ActualText 的一部分可以单独引用，其区域仍覆盖完整字形。引用两端须落在 Unicode 标量边界，拒绝截断 UTF-16 代理对。四种页面旋转、分段选区和偏移裁切框由 [ProgramTests](../MVG/Tests/PDFProgramTests/ProgramTests.swift) 覆盖。
+`characterBounds(at:)`、`PDFSelection.bounds(for:)`、高亮和引用按有序范围二分定位。连字或 ActualText 的一部分可以单独引用，其区域仍覆盖完整字形。引用两端须落在 Unicode 标量边界，拒绝截断 UTF-16 代理对。四种页面旋转、分段选区和偏移裁切框由 [ProgramTests](../MVG/Tests/PDFCoreTests/ProgramTests.swift) 覆盖。
 
 ### 视图图像采样、阴影与背景
 
@@ -1200,7 +1200,7 @@ PDFMetalDocument 按修订持有文档，按页码、裁切框、旋转和输出
 
 ### P1 初版离屏基线与实测
 
-在项目根目录运行 `bash Tests/run-pdf-replay.sh`，或追加逗号分隔的页码。脚本在本地 .build/PDFReplayQA 中保存每本书的源文件 SHA-256、Quartz BGRA、系统文字、MVG BGRA 和逐页日志。运行 `swift test --package-path Libraries/MVG -c release --filter PDFProgramTests` 检查合成页和 Metal 分块。GPU 不可用时不能计为通过。
+在项目根目录运行 `bash Tests/run-pdf-replay.sh`，或追加逗号分隔的页码。脚本在本地 .build/PDFReplayQA 中保存每本书的源文件 SHA-256、Quartz BGRA、系统文字、MVG BGRA 和逐页日志。运行 `swift test --package-path Libraries/MVG -c release --filter PDFCoreTests` 检查合成页和 Metal 分块。GPU 不可用时不能计为通过。
 
 本次使用 macOS arm64 Release，依赖快照 dc43b5f8 加本次改动。《如何阅读一本书》160 页、《怎样记好笔记》77 页和《打造第二大脑》115 页均按 CropBox、原始旋转、白底和 sRGB 输出。样书无须绘制额外批注外观。每本书、倍率、后端单独启动进程。首绘包含本页准备和绘制，进程初始化单列。热绘取随后三次的中位数。MVG 计到 GPU 完成，排除测试读回与文件写入。下表按每倍率 352 页汇总，RSS 取三个进程中的最大值，包含测试缓冲。MVG 自管 GPU 峰值与 RSS 不相加。
 

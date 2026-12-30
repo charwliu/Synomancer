@@ -32,7 +32,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -O Applications/Synomancer/Reade
 # A premature successful Quit also exits with status 0.
 grep -q '^PASS clean PDF closes$' "$out/window-close.log"
 PDF_PRINT_SAMPLES="$(cd output/pdf && pwd -P)" PDF_PRINT_OUTPUT="$out" \
-    swift test --package-path "$pkg" -c release --jobs 5 --filter PDFProgramTests
+    swift test --package-path "$pkg" -c release --jobs 5 --filter PDFCoreTests
 swift build --package-path "$pkg" -c release --jobs 5
 build=$PWD/$pkg/.build
 bin=$build/release
