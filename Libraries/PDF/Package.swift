@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.1
 import PackageDescription
 
 let package = Package(
@@ -10,7 +10,7 @@ let package = Package(
         .library(name: "PDFLabelCore", targets: ["PDFLabelCore"]),
         .library(name: "PDFCatalogCore", targets: ["PDFCatalogCore"])
     ],
-    dependencies: [.package(path: "../GraphicsCore")],
+    dependencies: [.package(path: "../GraphicsCore", traits: [])],
     targets: [
         .target(name: "PDFLabelCore"),
         .target(name: "PDFCatalogCore", dependencies: ["PDFCore"]),
@@ -22,7 +22,6 @@ let package = Package(
         .target(name: "PDFObjectStore", dependencies: ["OpenSSL"]),
         .target(name: "PDFCore", dependencies: [
             "PDFObjectStore", "PDFLabelCore", "GraphicsCore",
-            .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
             .product(name: "GraphicsCoreHB", package: "GraphicsCore")
         ], resources: [.copy("CMaps"), .copy("OpenSSL-LICENSE.txt")]),
         .target(name: "PDF", dependencies: ["PDFLabelCore", "PDFCatalogCore", "PDFCore"]),

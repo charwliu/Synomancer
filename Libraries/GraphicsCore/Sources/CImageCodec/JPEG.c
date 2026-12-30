@@ -130,3 +130,76 @@ failed:
     free(reader);
     return 0;
 }
+
+// Keep the current buffer reachable on every libjpeg failure, including
+// failures after a destination resize. Input is top-down unassociated RGB.
+typedef struct {
+    struct jpeg_compress_struct encoder;
+    struct jpeg_error_mgr errors;
+    struct jpeg_destination_mgr destination;
+    jmp_buf failure;
+    uint8_t *bytes;
+    size_t capacity;
+} JPEGWriter;
+
+static void encode_failure(j_common_ptr codec) {
+    longjmp(((JPEGWriter *)codec)->failure, 1);
+}
+
+static boolean grow_output(j_compress_ptr codec) {
+    JPEGWriter *writer = (JPEGWriter *)codec;
+    size_t old = writer->capacity;
+    if (old > SIZE_MAX / 2) longjmp(writer->failure, 1);
+    size_t capacity = old ? old * 2 : 4096;
+    uint8_t *bytes = realloc(writer->bytes, capacity);
+    if (!bytes) longjmp(writer->failure, 1);
+    writer->bytes = bytes;
+    writer->capacity = capacity;
+    codec->dest->next_output_byte = bytes + old;
+    codec->dest->free_in_buffer = capacity - old;
+    return TRUE;
+}
+
+static void start_output(j_compress_ptr codec) { grow_output(codec); }
+static void end_output(j_compress_ptr codec) { (void)codec; }
+
+uint8_t *gc_encode_rgb_jpeg(const uint8_t *samples, size_t count, int width, int height,
+                            int quality, size_t *length) {
+    if (!samples || !length || width < 1 || height < 1 || width > JPEG_MAX_DIMENSION ||
+        height > JPEG_MAX_DIMENSION || count != (size_t)width * height * 3 ||
+        quality < 0 || quality > 100) return NULL;
+    JPEGWriter *writer = calloc(1, sizeof(*writer));
+    if (!writer) return NULL;
+    j_compress_ptr c = &writer->encoder;
+    c->err = jpeg_std_error(&writer->errors);
+    c->err->error_exit = encode_failure;
+    c->err->output_message = quiet;
+    if (setjmp(writer->failure)) {
+        jpeg_destroy_compress(c);
+        free(writer->bytes);
+        free(writer);
+        return NULL;
+    }
+    jpeg_create_compress(c);
+    c->dest = &writer->destination;
+    c->dest->init_destination = start_output;
+    c->dest->empty_output_buffer = grow_output;
+    c->dest->term_destination = end_output;
+    c->image_width = width;
+    c->image_height = height;
+    c->input_components = 3;
+    c->in_color_space = JCS_RGB;
+    jpeg_set_defaults(c);
+    jpeg_set_quality(c, quality, TRUE);
+    jpeg_start_compress(c, TRUE);
+    while (c->next_scanline < c->image_height) {
+        JSAMPROW row = (JSAMPROW)(samples + (size_t)c->next_scanline * width * 3);
+        if (jpeg_write_scanlines(c, &row, 1) != 1) longjmp(writer->failure, 1);
+    }
+    jpeg_finish_compress(c);
+    *length = writer->capacity - c->dest->free_in_buffer;
+    uint8_t *result = writer->bytes;
+    jpeg_destroy_compress(c);
+    free(writer);
+    return result;
+}

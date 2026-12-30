@@ -18,18 +18,19 @@ final class OutputFont {
     func code(glyph: UInt16, text: String, advance: Double, path: () throws -> CGPath?,
               writer: PDFObjectStore.Writer) throws -> Int? {
         let unicode = text.utf16.map { String(format: "%04X", $0) }.joined()
-        let key = "\(glyph):\(unicode)"
-        if let code = codes[key] { return code }
-        guard entries.count < 255 else { return nil }
         let outline = try path()
         let width = try outputNumber(advance)
         var commands = "\(width) 0 d0\n"
         if let outline, !outline.isEmpty {
-            box = box.union(outline.boundingBoxOfPath)
             commands += try outputPath(outline) + "f\n"
         } else if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw PDFUnsupported("missing glyph outline")
         }
+        // The same initial GID and Unicode can have different mark offsets.
+        let key = "\(glyph):\(unicode):\(commands)"
+        if let code = codes[key] { return code }
+        guard entries.count < 255 else { return nil }
+        if let outline, !outline.isEmpty { box = box.union(outline.boundingBoxOfPath) }
         entries.append((width, try writer.stream(Data(commands.utf8)), unicode))
         codes[key] = entries.count
         return entries.count

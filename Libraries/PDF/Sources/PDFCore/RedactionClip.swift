@@ -1,6 +1,5 @@
 import CoreGraphics
 import GraphicsCore
-import GraphicsCoreCG
 
 /// Rectangular intersections stay cheap for ordinary pages. A nonrectangular
 /// clip is applied to the retained geometry before anything is serialized.

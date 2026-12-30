@@ -23,7 +23,8 @@ final class SystemFontsTests: XCTestCase {
         let reference = try XCTUnwrap(full.pdfFace(postScriptName: "Helvetica-Bold"))
         XCTAssertEqual(try bold.nominalPDFAdvance(b, scalar: "A"), try full.nominalPDFAdvance(reference, scalar: "A"))
         let external = try HBSystemFonts.pdfFonts(postScriptNames: ["HelveticaNeue"])
-        XCTAssertEqual(external.scope, catalog.scope)
+        XCTAssertEqual(external.scope, HBSystemFonts.pdf.scope)
+        XCTAssertNotEqual(external.scope, catalog.scope)
         XCTAssertNotNil(external.pdfFace(postScriptName: "HelveticaNeue"))
     }
     #endif

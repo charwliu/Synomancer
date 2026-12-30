@@ -1,5 +1,4 @@
 @_spi(PDFRendering) import PDFCore
-import CoreText
 #if os(macOS)
 import AppKit
 #else
@@ -28,40 +27,18 @@ typealias AnnotationFont = UIFont
 #endif
 
 struct ReaderPDFAnnotationTextLayout {
-    let lines: [(line: CTLine, baselineFromTop: CGFloat)]
-    let height: CGFloat
+    let lines: [(path: CGPath, baselineFromTop: Double, advance: Double)]
+    let height: Double
+    let color: CGColor
 
     init(_ string: String, font: AnnotationFont, color: CGColor, width: CGFloat) {
-        let ctFont = CTFontCreateWithName(font.fontName as CFString, font.pointSize, nil)
-        let text = NSAttributedString(string: string, attributes: [
-            NSAttributedString.Key(kCTFontAttributeName as String): ctFont,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
-        ])
-        let typesetter = CTTypesetterCreateWithAttributedString(text)
-        let fontAscent = CTFontGetAscent(ctFont)
-        let fontDescent = CTFontGetDescent(ctFont)
-        let fontLeading = max(0, CTFontGetLeading(ctFont))
-        var lines: [(CTLine, CGFloat)] = []
-        var height: CGFloat = 0
-        var start = 0
-        var leading: CGFloat = 0
-        while start < text.length {
-            let length = CTTypesetterSuggestLineBreak(typesetter, start, Double(max(1, width)))
-            let count = length > 0 ? length : (string as NSString).rangeOfComposedCharacterSequence(at: start).length
-            let line = CTTypesetterCreateLine(typesetter, CFRange(location: start, length: count))
-            var ascent: CGFloat = 0, descent: CGFloat = 0, lineLeading: CGFloat = 0
-            CTLineGetTypographicBounds(line, &ascent, &descent, &lineLeading)
-            let baseline = height + leading + max(ascent, fontAscent)
-            lines.append((line, baseline))
-            height = baseline + max(descent, fontDescent)
-            leading = max(lineLeading, fontLeading)
-            start += count
+        self.color = color
+        let layout = (try? PDFShapedText(string, font: font.fontName, size: font.pointSize, width: max(1, width)))?.lines ?? []
+        lines = layout.compactMap { line in
+            guard let ink = try? line.path() else { return nil }
+            return (ink, line.origin.y, line.advance)
         }
-        if lines.isEmpty || string.last?.isNewline == true {
-            height += leading + fontAscent + fontDescent
-        }
-        self.lines = lines
-        self.height = height
+        height = layout.last.map { $0.origin.y + $0.descent } ?? font.pointSize
     }
 
     func draw(in frame: CGRect, alignment: NSTextAlignment = .left, centerGlyphs: Bool = false, context: CGContext) {
@@ -71,19 +48,21 @@ struct ReaderPDFAnnotationTextLayout {
             // A fallback font's typographic descent can extend past a short
             // imported rectangle. Center visible ink, including punctuation.
             var ink = CGRect.null
-            for (line, baseline) in lines {
-                let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+            for (line, baseline, _) in lines {
+                let bounds = line.boundingBoxOfPath
                 if !bounds.isEmpty { ink = ink.union(bounds.offsetBy(dx: 0, dy: -baseline)) }
             }
             if !ink.isEmpty, ink.height <= frame.height { top = frame.midY - ink.midY }
         }
         let flush: CGFloat = alignment == .center ? 0.5 : alignment == .right ? 1 : 0
         context.clip(to: frame)
-        context.textMatrix = .identity
-        for (line, baseline) in lines {
-            let offset = CTLineGetPenOffsetForFlush(line, flush, frame.width)
-            context.textPosition = CGPoint(x: frame.minX + offset, y: top - baseline)
-            CTLineDraw(line, context)
+        context.setFillColor(color)
+        for (line, baseline, advance) in lines {
+            context.saveGState()
+            context.translateBy(x: frame.minX + (frame.width - advance) * flush, y: top - baseline)
+            context.addPath(line)
+            context.fillPath()
+            context.restoreGState()
         }
     }
 }
@@ -95,20 +74,16 @@ extension ReaderPDFSignatureAppearance {
         defer { context.restoreGState() }
         switch self {
         case .typed(let name):
-            let font = CTFontCreateWithName("SnellRoundhand" as CFString, 72, nil)
-            let text = NSAttributedString(string: name, attributes: [
-                NSAttributedString.Key(kCTFontAttributeName as String): font,
-                NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
-            ])
-            let line = CTLineCreateWithAttributedString(text)
-            let glyphs = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+            guard let line = try? PDFShapedText(name, font: "SnellRoundhand", size: 72).lines.first?.path() else { return }
+            let glyphs = line.boundingBoxOfPath
             guard !glyphs.isEmpty else { return }
             let scale = min(bounds.width / glyphs.width, bounds.height / glyphs.height)
             context.translateBy(x: bounds.midX, y: bounds.midY)
             context.scaleBy(x: scale, y: scale)
-            context.textMatrix = .identity
-            context.textPosition = CGPoint(x: -glyphs.midX, y: -glyphs.midY)
-            CTLineDraw(line, context)
+            context.translateBy(x: -glyphs.midX, y: -glyphs.midY)
+            context.setFillColor(color)
+            context.addPath(line)
+            context.fillPath()
         case .image:
             guard let image = image() else { return }
             let scale = min(bounds.width / CGFloat(image.width), bounds.height / CGFloat(image.height))
@@ -1695,23 +1670,18 @@ enum ReaderPDFAnnotations {
 
     private static func drawStampText(_ label: String, size: CGFloat, color: CGColor, in frame: CGRect,
                                       context: CGContext, trailing: Bool = false) {
-        let font = CTFontCreateUIFontForLanguage(.emphasizedSystem, size, nil)
-            ?? CTFontCreateWithName("Helvetica-Bold" as CFString, size, nil)
-        let text = NSAttributedString(string: label, attributes: [
-            NSAttributedString.Key(kCTFontAttributeName as String): font,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
-        ])
-        let line = CTLineCreateWithAttributedString(text)
-        let textBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        guard let line = try? PDFShapedText(label, font: "Helvetica-Bold", size: size).lines.first?.path() else { return }
+        let textBounds = line.boundingBoxOfPath
         guard !textBounds.isEmpty, !frame.isEmpty else { return }
         let scale = min(1, frame.width / textBounds.width, frame.height / textBounds.height)
         context.saveGState()
         defer { context.restoreGState() }
         context.translateBy(x: trailing ? frame.maxX : frame.midX, y: frame.midY)
         context.scaleBy(x: scale, y: scale)
-        context.textMatrix = .identity
-        context.textPosition = CGPoint(x: trailing ? -textBounds.maxX : -textBounds.midX, y: -textBounds.midY)
-        CTLineDraw(line, context)
+        context.translateBy(x: trailing ? -textBounds.maxX : -textBounds.midX, y: -textBounds.midY)
+        context.setFillColor(color)
+        context.addPath(line)
+        context.fillPath()
     }
 
     static func drawNoteIcon(in bounds: CGRect, fill: CGColor, context: CGContext) {

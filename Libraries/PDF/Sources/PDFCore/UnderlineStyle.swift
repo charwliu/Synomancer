@@ -1,6 +1,5 @@
 import Foundation
 import GraphicsCore
-import GraphicsCoreCG
 
 /// Wave dimensions in unrotated PDF user units. The period is fitted to whole cycles per quad.
 public struct PDFUnderlineStyle: Equatable, Sendable {
@@ -60,7 +59,7 @@ public struct PDFUnderlineStyle: Equatable, Sendable {
             let along = lineWidth / 2 + half * t
             let offset = (height < 0 ? -1.0 : 1.0) * (lineWidth / 2 + amplitude + peak)
             let p = Point2D(x: a.x + along * x - offset * y, y: a.y + along * y + offset * x)
-            return try pointString(GraphicsCG.point(p))
+            return try pointString(PDFGeometry.point(p))
         }
         var result = try numberString(lineWidth) + " w 1 J 1 j " + point(0) + " m "
         for i in 0..<count {

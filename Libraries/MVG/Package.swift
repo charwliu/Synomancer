@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.1
 import PackageDescription
 
 let package = Package(
@@ -12,7 +12,7 @@ let package = Package(
         .library(name: "PDFViewer", targets: ["PDFViewer"]),
         .library(name: "SVGRenderer", targets: ["SVGRenderer"])
     ],
-    dependencies: [.package(path: "../PDF"), .package(path: "../SVG"), .package(path: "../GraphicsCore")],
+    dependencies: [.package(path: "../PDF"), .package(path: "../SVG"), .package(path: "../GraphicsCore", traits: [])],
     targets: [
         .target(name: "MVGCG", dependencies: ["MVG", "SVGRenderer", "SVG"]),
         .target(name: "MVG", dependencies: [
@@ -22,7 +22,7 @@ let package = Package(
         .target(name: "MVGPresentation", dependencies: ["MVG"], resources: [.process("Shaders")]),
         .testTarget(name: "MVGPresentationTests", dependencies: ["MVGPresentation", "MVG"]),
         .target(name: "PDFRenderer", dependencies: [
-            "MVG", "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
+            "MVG", "GraphicsCore",
             .product(name: "PDFCore", package: "PDF")
         ]),
         .target(name: "PDFViewer", dependencies: ["MVGPresentation", "PDFRenderer", .product(name: "PDFCore", package: "PDF")]),

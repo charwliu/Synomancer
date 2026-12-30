@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.1
 import PackageDescription
 
 let package = Package(
@@ -11,11 +11,12 @@ let package = Package(
         .library(name: "GraphicsCoreHBCG", targets: ["GraphicsCoreHBCG"]),
         .library(name: "GraphicsCoreHB", targets: ["GraphicsCoreHB"])
     ],
+    traits: [.default(enabledTraits: ["AppleFontAccess"]), "AppleFontAccess"],
     targets: [
         .target(name: "CHarfBuzz", exclude: ["COPYING", "README.md"],
-                sources: ["upstream/harfbuzz.cc"],
-                cxxSettings: [.define("HAVE_CORETEXT")],
-                linkerSettings: [.linkedFramework("CoreFoundation"), .linkedFramework("CoreText"), .linkedFramework("CoreGraphics")]),
+                sources: ["GraphicsHarfBuzz.cc"],
+                cxxSettings: [.define("HAVE_CORETEXT", .when(traits: ["AppleFontAccess"]))],
+                linkerSettings: [.linkedFramework("CoreFoundation", .when(traits: ["AppleFontAccess"])), .linkedFramework("CoreText", .when(traits: ["AppleFontAccess"])), .linkedFramework("CoreGraphics", .when(traits: ["AppleFontAccess"]))]),
         .target(name: "CTextBoundary", linkerSettings: [.linkedLibrary("icucore")]),
         .target(name: "GraphicsCoreCJK", resources: [.copy("Fonts")]),
         .target(name: "GraphicsCoreHB", dependencies: [

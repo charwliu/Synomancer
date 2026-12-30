@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import GraphicsCore
-import GraphicsCoreCG
 
 /// Editing runs can outlive the page cache. Keep the owner of the resource pointers alive.
 struct Type3Font {

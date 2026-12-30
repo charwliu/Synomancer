@@ -1,8 +1,7 @@
 import BookCompression
 import CoreGraphics
-import CoreText
 import Foundation
-import ImageIO
+@_spi(PDFRendering) import enum GraphicsCore.ImageDecoder
 @_spi(PDFRendering) import PDFCore
 #if os(macOS)
 import AppKit
@@ -192,16 +191,10 @@ struct PDFScanner {
             if marker == 217 {
                 guard frame, scans > 0 else { throw failure }
                 let input = bytes.subdata(in: start..<cursor)
-                guard let provider = CGDataProvider(data: input as CFData),
-                      let image = CGImage(jpegDataProviderSource: provider, decode: nil,
-                                          shouldInterpolate: false, intent: .defaultIntent),
-                      image.width == width, image.height == height, image.colorSpace?.numberOfComponents == channels,
-                      let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
-                      let pixels = ctx.data else { throw failure }
-                ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-                return Data(bytes: pixels, count: width * height * 4)
+                guard let decoded = input.withUnsafeBytes({
+                    ImageDecoder.jpegSamples($0, width: width, height: height, components: channels, transform: nil)
+                }), decoded.consumed == input.count else { throw failure }
+                return decoded.samples
             }
             guard cursor + 2 <= bytes.count else { throw failure }
             func word(_ offset: Int) -> Int { Int(bytes[offset]) * 256 + Int(bytes[offset + 1]) }
@@ -252,10 +245,8 @@ struct PDFScanner {
         if !consume([13, 10]) { cursor += 1 }
         let count = w * h * channels
         var samples = Data()
-        var decodedChannels = channels
         if case .name(let filter) = fields["F"], ["DCT", "DCTDecode"].contains(filter) {
             samples = try inlineJPEG(width: w, height: h, channels: channels)
-            decodedChannels = 4
         } else if case .name(let filter) = fields["F"], ["Fl", "FlateDecode"].contains(filter) {
             guard let result = try BookDeflate.prefix(bytes[cursor...], size: count, zlibHeader: true) else { throw failure }
             samples = result.data
@@ -287,7 +278,7 @@ struct PDFScanner {
             cursor += count
         }
         guard cursor < bytes.count, Self.whitespace(bytes[cursor]), try token() == "EI" else { throw failure }
-        return PDFInlineImage(width: w, height: h, channels: decodedChannels, samples: samples)
+        return PDFInlineImage(width: w, height: h, channels: channels, samples: samples)
     }
 
     let bytes: Data

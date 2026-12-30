@@ -15,8 +15,14 @@ for root in sys.argv[1:]:
     for path in pathlib.Path(root).rglob("*.swift"):
         if re.search(r"\bimport\s+(?:\w+\s+)?PDFKit\b", path.read_text()):
             sys.exit(f"Unexpected PDFKit import in {path}. Keep comparison adapters in Tests/PDFKitAdapters.")
+for root in ["Libraries/PDF/Sources", "Libraries/MVG/Sources/PDFRenderer", "Libraries/MVG/Sources/PDFViewer",
+             "Applications/Synomancer/Reader"]:
+    for path in pathlib.Path(root).rglob("ReaderPDF*.swift" if root.endswith("/Reader") else "*.swift"):
+        if re.search(r"\b(?:GraphicsCoreCG|GraphicsCG|CoreText|k?CT(?:Font|Frame|Line|Run|Typesetter|Paragraph)\w*)\b",
+                     re.sub(r"//.*", "", path.read_text())):
+            sys.exit(f"Unexpected platform graphics or text dependency in {path}")
 # Preserve PDFKit write-option mask compatibility.
-for base in ["Libraries/PDF/Sources", "Libraries/GraphicsCore/Sources/GraphicsCoreCG", "Applications/Synomancer", "Libraries/EBook/Sources/EBookSystemRenderer/EBookPDFTextContours.swift"]:
+for base in ["Libraries/PDF/Sources", "Libraries/MVG/Sources/PDFRenderer", "Libraries/MVG/Sources/PDFViewer", "Applications/Synomancer", "Libraries/EBook/Sources/EBookSystemRenderer/EBookPDFTextContours.swift"]:
     root = pathlib.Path(base)
     for path in ([root] if root.is_file() else root.rglob("*.swift")):
         code = re.sub(r"//.*", "", path.read_text())
@@ -44,14 +50,14 @@ PDF_PRINT_SAMPLES="$(cd output/pdf && pwd -P)" PDF_PRINT_OUTPUT="$out" \
 swift build --package-path "$pkg" -c release --jobs 5
 build=$PWD/$pkg/.build
 bin=$build/release
-xcrun nm -u "$bin"/{PDFObjectStore,PDFCore,PDFCatalogCore,PDFLabelCore,GraphicsCoreCG}.o > "$out/pdfcore-imports.txt"
-if grep -E '_(k)?CGPDF|_CGDataConsumer|_CGContextDrawPDF|GraphicsPDFCanvas' "$out/pdfcore-imports.txt"; then
-    echo "Unexpected direct CGPDF dependency in PDF libraries" >&2
+xcrun nm -u "$bin"/{PDFObjectStore,PDFCore,PDFCatalogCore,PDFLabelCore,PDFRenderer,PDFViewer,GraphicsCoreHB,CHarfBuzz}.o > "$out/pdfcore-imports.txt"
+if grep -E '_(k)?CGPDF|_CGDataConsumer|_CGContextDrawPDF|GraphicsPDFCanvas|GraphicsCoreCG|_(k)?CT(Font|Line|Run|Frame|Typesetter|Paragraph)|_hb_coretext' "$out/pdfcore-imports.txt"; then
+    echo "Unexpected system PDF, GraphicsCoreCG or Core Text dependency in PDF libraries" >&2
     exit 1
 fi
 # Compile the client independently of the Quartz/PDFKit comparison executable.
 # Link only current targets, even when SwiftPM leaves objects from a renamed module.
-core=("$bin"/{CHarfBuzz,CImageCodec,CTextBoundary,GraphicsCore,GraphicsCoreCG,GraphicsCoreHB,PDFCatalogCore,PDFLabelCore,PDFObjectStore,PDFCore}.o)
+core=("$bin"/{CHarfBuzz,CImageCodec,CTextBoundary,GraphicsCore,GraphicsCoreHB,PDFCatalogCore,PDFLabelCore,PDFObjectStore,PDFCore}.o)
 viewer=("${core[@]}" "$bin"/{MVG,MVGPresentation,PDFRenderer,PDFViewer}.o)
 flags=(-F "$bin" -Xlinker -rpath -Xlinker "$bin")
 for path in "$build"/out/Intermediates.noindex/GeneratedModuleMaps/*.modulemap; do

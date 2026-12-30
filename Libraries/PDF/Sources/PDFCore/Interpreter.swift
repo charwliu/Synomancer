@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import GraphicsCore
-import GraphicsCoreCG
 
 struct FontResource: Hashable {
     enum Kind: String { case font = "Font", graphicsState = "ExtGState" }
@@ -345,8 +344,8 @@ final class Interpreter {
             let bounds = CGRect(x: 0, y: 0, width: 1, height: 1).applying(state.ctm).intersection(state.readingClip)
             guard !bounds.isEmpty, !bounds.isInfinite else { return }
             let m = state.ctm
-            if m.a * m.d != m.b * m.c, let inverse = try? GraphicsCG.transform(m.inverted()),
-               let rect = try? GraphicsCG.rect(bounds) {
+            if m.a * m.d != m.b * m.c, let inverse = try? PDFGeometry.transform(m.inverted()),
+               let rect = try? PDFGeometry.rect(bounds) {
                 imageAreas.append(ReadingImageArea(bounds: rect, inverse: inverse))
             }
             if let index = imageSpan() { spanImages[index] = (spanImages[index] ?? .null).union(bounds) }
@@ -505,7 +504,7 @@ final class Interpreter {
                             if let cached = inkBounds[face]?[id] {
                                 bounds = cached
                             } else {
-                                bounds = try GraphicsCG.path(outline).boundingBox
+                                bounds = try PDFGeometry.path(outline).boundingBox
                                 inkBounds[face, default: [:]][id] = bounds
                             }
                             if !bounds.applying(t).intersects(inkWindow) {
@@ -524,7 +523,7 @@ final class Interpreter {
                             if let cached = inkBounds[face]?[id] {
                                 box = cached
                             } else {
-                                box = try GraphicsCG.path(outline).boundingBox
+                                box = try PDFGeometry.path(outline).boundingBox
                                 inkBounds[face, default: [:]][id] = box
                             }
                             func corner(_ x: Double, _ y: Double) -> Point2D {
@@ -557,16 +556,16 @@ final class Interpreter {
                                 bitmapBounds = CGRect(x: 0, y: 0, width: 1, height: 1).applying(placement)
                                 if visible, state.fillsText {
                                     guard case .solid(let color) = state.fill else { throw PDFUnsupported("bitmap fill") }
-                                    try appendPaint(.image(image, GraphicsCG.transform(placement), false),
+                                    try appendPaint(.image(image, PDFGeometry.transform(placement), false),
                                                     opacity: color.components.w)
                                 }
                             }
                             if visible, state.strokesText, let contour = bitmap.contour, !contour.isEmpty {
                                 var matrix = t
-                                let path = try require(GraphicsCG.path(contour).copy(using: &matrix))
+                                let path = try require(PDFGeometry.path(contour).copy(using: &matrix))
                                 let pen = try strokeStyle()
                                 let paint = try Paint(fill: nil, stroke: state.stroke, style: pen.style)
-                                try appendDrawing(.path(GraphicsCG.path(path), paint), space: pen.space)
+                                try appendDrawing(.path(PDFGeometry.path(path), paint), space: pen.space)
                             }
                             // Redact fill and stroke together, including their transparency groups.
                             if commands.count > first, scale == nil, type3Stencil == nil {
@@ -576,7 +575,7 @@ final class Interpreter {
                         if clips, let outline = clipOutline {
                             if textClip == nil { textClip = CGMutablePath() }
                             if !outline.isEmpty {
-                                let path = try GraphicsCG.path(outline)
+                                let path = try PDFGeometry.path(outline)
                                 textClip?.addPath(path, transform: t)
                                 // A clip is a union of glyphs, not a single character.
                                 // Only semantic replay needs the individual outlines.
@@ -585,7 +584,7 @@ final class Interpreter {
                                     let glyph = try require(path.copy(using: &transform))
                                     let pen = visible && state.strokesText ? try strokeStyle() : nil
                                     clipGlyphs.append(TextClipGlyph(bitmapBounds: bitmapBounds,
-                                                                    path: try GraphicsCG.path(glyph),
+                                                                    path: try PDFGeometry.path(glyph),
                                                                     pen: pen?.style, space: pen?.space))
                                 }
                             }
@@ -598,7 +597,7 @@ final class Interpreter {
                                 knockoutCutBudget -= redactionCuts.count
                                 guard knockoutCutBudget >= 0 else { throw PDFUnsupported("knockout cut budget") }
                                 var placement = t
-                                let path = try require(GraphicsCG.path(outline).copy(using: &placement))
+                                let path = try require(PDFGeometry.path(outline).copy(using: &placement))
                                 var bounds = path.boundingBoxOfPath
                                 if state.strokesText {
                                     let pen = try strokeStyle()
@@ -819,7 +818,7 @@ final class Interpreter {
                         path = CGMutablePath()
                         break
                     }
-                    let elements = try GraphicsCG.path(path)
+                    let elements = try PDFGeometry.path(path)
                     if hiddenAt == nil, op != "n", !elements.isEmpty, fill || stroke {
                         let pen = stroke ? try strokeStyle() : nil
                         let rule: FillRule = op.hasSuffix("*") ? .evenOdd : .nonZero
@@ -876,7 +875,7 @@ final class Interpreter {
                             textClips[commands.count] = clipGlyphs
                             clipGlyphs = []
                         }
-                        commands.append(.clip(try GraphicsCG.path(accumulated), .nonZero))
+                        commands.append(.clip(try PDFGeometry.path(accumulated), .nonZero))
                         textClip = nil
                     }
                 case "Tf":

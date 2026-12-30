@@ -1,6 +1,5 @@
 import CoreGraphics
 import GraphicsCore
-import GraphicsCoreCG
 
 extension Interpreter {
     struct StrikeKey: Hashable {
@@ -119,6 +118,6 @@ private extension GlyphImage {
         }
         var matrix = CGAffineTransform(a: emBounds.size.width / Double(width), b: 0,
             c: 0, d: emBounds.size.height / Double(height), tx: emBounds.origin.x, ty: emBounds.origin.y)
-        return try GraphicsCG.path(require(runs.normalized(using: .winding).copy(using: &matrix)))
+        return try PDFGeometry.path(require(runs.normalized(using: .winding).copy(using: &matrix)))
     }
 }

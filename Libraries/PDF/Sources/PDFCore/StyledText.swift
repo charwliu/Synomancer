@@ -1,8 +1,7 @@
 import CoreGraphics
 import Foundation
 import GraphicsCore
-import GraphicsCoreHB
-import GraphicsCoreCG
+@_spi(PDFText) import GraphicsCoreHB
 import PDFObjectStore
 
 /// Coordinates are in visible page space for edits and PDF user space for library snapshots.
@@ -36,7 +35,7 @@ public struct PDFTextBoxStyle: Sendable, Equatable {
                 points: [CGPoint], ending: Ending = .open, border: Ink? = nil, width: Double = 1.5,
                 dash: [Double] = [], autoFit: Bool = false, alignment: Int = 0) throws {
         try self.init(font: font, size: size, rotation: rotation, ink: ink, paper: paper,
-                      points: points.map(GraphicsCG.point), ending: ending, border: border, width: width,
+                      points: points.map(PDFGeometry.point), ending: ending, border: border, width: width,
                       dash: dash, autoFit: autoFit, alignment: alignment)
     }
 
@@ -73,7 +72,7 @@ public struct PDFTextBoxStyle: Sendable, Equatable {
         let compact = anchor.width <= 24
         let limit = min(available, compact ? 360 : anchor.width)
         let sample = text.isEmpty ? " " : text
-        let fonts = try HBSystemFonts.shared.fonts(for: sample, families: families)
+        let fonts = try HBSystemFonts.pdf.fonts(for: sample, families: families)
         let range = try TextIndexMap(sample).range(0..<sample.utf8.count, in: .utf8)
         let request = try FontRequest(descriptor: FontDescriptor(families: families), size: size, style: .normal,
             language: nil, script: nil, features: FontFeatures([:]), orientation: .horizontal)
@@ -134,7 +133,7 @@ struct StyledText {
          existing: CGRect? = nil, opacity: Double = 1, defaultAppearance: String? = nil,
          defaultStyle: DefaultStyle = .automatic) throws {
         let box = frame.applying(map)
-        let points = try style.points.map { try GraphicsCG.point($0).applying(map) }
+        let points = try style.points.map { try PDFGeometry.point($0).applying(map) }
         let angle = (style.rotation + Int((atan2(map.b, map.a) * 2 / .pi).rounded()) * 90 + 360) % 360
         let ink = style.ink, paper = style.paper, border = style.border
         let width = style.width
@@ -168,10 +167,10 @@ struct StyledText {
             fields += " /BS << /W 0 >>"
         } else {
             let tip = points[0]
-            let (outer, wings) = try Self.calloutGeometry(GraphicsCG.rect(box), points: points.map(GraphicsCG.point),
+            let (outer, wings) = try Self.calloutGeometry(PDFGeometry.rect(box), points: points.map(PDFGeometry.point),
                                                           width: width, ending: style.ending)
-            let head = try wings.map(GraphicsCG.point)
-            bounds = try existing ?? GraphicsCG.rect(outer)
+            let head = try wings.map(PDFGeometry.point)
+            bounds = try existing ?? PDFGeometry.rect(outer)
             let rd = [box.minX - bounds.minX, box.minY - bounds.minY, bounds.maxX - box.maxX, bounds.maxY - box.maxY]
             let dash = try array(style.dash)
             let dashed = style.dash.isEmpty ? "" : " /S /D /D \(dash)"

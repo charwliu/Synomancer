@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import GraphicsCore
-import GraphicsCoreCG
 
 extension PDFReadingDocument {
     /// Look up the text under each markup's QuadPoints, not the whole Rect
@@ -136,7 +135,7 @@ func markupQuads(_ values: [Double], geometry: PageGeometry) -> [PDFMarkupQuad] 
     let count = values.count
     guard count.isMultiple(of: 8) else { return [] }
     func point(_ i: Int) throws -> Point2D {
-        try GraphicsCG.point(CGPoint(x: values[i], y: values[i + 1]).applying(geometry.userToPage))
+        try PDFGeometry.point(CGPoint(x: values[i], y: values[i + 1]).applying(geometry.userToPage))
     }
     return stride(from: 0, to: count, by: 8).compactMap { i in
         try? PDFMarkupQuad(point(i), point(i + 2), point(i + 4), point(i + 6))

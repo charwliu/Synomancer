@@ -1,11 +1,10 @@
 import CoreGraphics
 import Foundation
 import GraphicsCore
-import GraphicsCoreCG
 
 func strokePath(_ path: CGPath, _ pen: StrokeStyle, _ space: PDFStrokeSpace?) throws -> CGPath {
     guard pen.startCap == pen.endCap else { throw PDFUnsupported("asymmetric stroke") }
-    var forward = try space.map { try GraphicsCG.transform($0.userToPage) } ?? .identity
+    var forward = try space.map { try PDFGeometry.transform($0.userToPage) } ?? .identity
     var inverse = forward.inverted()
     let local = try require(path.copy(using: &inverse))
     let dashed = pen.dash.isEmpty ? local : local.copy(
@@ -47,7 +46,7 @@ extension PageProgram {
             guard case .solid(let color) = brush else {
                 throw PDFUnsupported("native redaction requires solid fills")
             }
-            output.setFillColor(try GraphicsCG.color(color))
+            output.setFillColor(try PDFGeometry.color(color))
         }
         func draw(_ path: CGPath, rule: FillRule, gradient: Gradient? = nil) throws {
             let clip = try require(clips.last)
@@ -133,19 +132,19 @@ extension PageProgram {
                   let t = glyph.transform else { throw PDFUnsupported("redaction glyph") }
             var matrix = CGAffineTransform(a: t.a, b: t.b, c: t.c, d: t.d,
                                            tx: glyph.position.x, ty: glyph.position.y)
-            return try require(GraphicsCG.path(outline).copy(using: &matrix))
+            return try require(PDFGeometry.path(outline).copy(using: &matrix))
         }
         func hairline(_ path: CGPath, _ paint: Paint, _ space: PDFStrokeSpace, trimmed: Bool = false) throws {
             guard clips.last?.contour == nil else { throw PDFUnsupported("complex hairline clip") }
             guard case .solid(let color) = paint.stroke, let pen = paint.style else {
                 throw PDFUnsupported("hairline paint")
             }
-            let forward = try trimmed ? CGAffineTransform.identity : GraphicsCG.transform(space.userToPage)
+            let forward = try trimmed ? CGAffineTransform.identity : PDFGeometry.transform(space.userToPage)
             var inverse = forward.inverted()
             output.saveGState()
             defer { output.restoreGState() }
             output.concatenate(forward)
-            output.setStrokeColor(try GraphicsCG.color(color))
+            output.setStrokeColor(try PDFGeometry.color(color))
             output.setLineWidth(0)
             output.setLineCap(pen.startCap == .round ? .round : pen.startCap == .square ? .square : .butt)
             output.setLineJoin(pen.join == .round ? .round : pen.join == .miter ? .miter : .bevel)
@@ -169,7 +168,7 @@ extension PageProgram {
                 switch drawing {
                 case .transformedStroke: throw PDFUnsupported("nested stroke space")
                 case .path(let elements, let paint):
-                    let path = try GraphicsCG.path(elements)
+                    let path = try PDFGeometry.path(elements)
                     var box = path.boundingBoxOfPath
                     if let pen = paint.style {
                         box = try box.union(strokePath(path, pen, space).boundingBoxOfPath)
@@ -177,7 +176,7 @@ extension PageProgram {
                     bounds = bounds.union(box)
                 case .image(_, let transform, _):
                     bounds = try bounds.union(CGRect(x: 0, y: 0, width: 1, height: 1)
-                        .applying(GraphicsCG.transform(transform)))
+                        .applying(PDFGeometry.transform(transform)))
                 case .text(let run, let paint):
                     for glyph in run.glyphs {
                         bounds = try bounds.union(glyphPaths(glyph, run, paint, space).2)
@@ -195,7 +194,7 @@ extension PageProgram {
             case .beginSoftMask, .endSoftMask: throw PDFUnsupported("native soft mask redaction")
             case .save, .restore, .clip, .beginTransparency, .endTransparency: throw PDFUnsupported("unexpected clipping state")
             case .path(let elements, let paint):
-                let path = try GraphicsCG.path(elements)
+                let path = try PDFGeometry.path(elements)
                 if let brush = paint.fill { try emit(path, brush: brush, rule: paint.rule, clip: clip) }
                 if let brush = paint.stroke, let pen = paint.style {
                     if let space, space.hairline {
@@ -236,7 +235,7 @@ extension PageProgram {
                     }
                 }
             case .image(let id, let transform, let nearest):
-                let t = try GraphicsCG.transform(transform)
+                let t = try PDFGeometry.transform(transform)
                 let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
                 let bounds = unit.applying(t)
                 guard clip.intersects(bounds) else { return }
@@ -297,7 +296,7 @@ extension PageProgram {
                     // Keep the sanitized alpha plane independent of group opacity,
                     // including when every retained sample is opaque.
                     let (rgb, alpha) = try bytes.withUnsafeBytes {
-                        try PDFStampImage.split(width: image.width, height: image.height, rgba: $0,
+                        try RasterPixels.unassociatedSamples(width: image.width, height: image.height, rgba: $0,
                                                 stride: image.rowBytes, preserveAlpha: true)
                     }
                     try page.paintSamples(rgb, alpha: alpha, width: image.width, height: image.height,
@@ -323,7 +322,7 @@ extension PageProgram {
                 case .close:
                     var box = CGRect.zero
                     guard rectangles.count < 256,
-                          try GraphicsCG.path(Array(elements[start...index])).isRect(&box),
+                          try PDFGeometry.path(Array(elements[start...index])).isRect(&box),
                           !rectangles.contains(where: { !$0.intersection(box).isEmpty }) else { return nil }
                     rectangles.append(box)
                     start = index + 1
@@ -460,7 +459,7 @@ extension PageProgram {
                         }
                         guard next.rectangles.count <= 256 else { throw PDFUnsupported("redaction clip count") }
                     } else {
-                        try next.constrain(GraphicsCG.path(elements), rule: rule, budget: &budget)
+                        try next.constrain(PDFGeometry.path(elements), rule: rule, budget: &budget)
                     }
                     clips[clips.count - 1] = next
                 default:

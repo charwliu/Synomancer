@@ -1,5 +1,7 @@
 import CHarfBuzz
+#if AppleFontAccess
 import CoreText
+#endif
 import Foundation
 import GraphicsCore
 
@@ -13,6 +15,7 @@ final class InstalledFace {
     let width: Double
     let italic: Bool
 
+    #if AppleFontAccess
     // On iPad the first enumeration can omit Heiti, and the first lookup
     // can return PingFang. Retry once by full name, never by family alone.
     private static let heiti = [
@@ -52,7 +55,7 @@ final class InstalledFace {
             next = key == name ? fullName : nil
             let ct = lookup(key)
             guard CTFontCopyPostScriptName(ct) as String == name,
-                  let native = hb_coretext_font_create(ct) else { continue }
+                  let native = graphicscore_installed_font(Unmanaged.passUnretained(ct).toOpaque()) else { continue }
             // Heiti is static. Variable families can share a default name table.
             guard hb_font_is_immutable(native) == 0,
                   fullName == nil || OpenTypeFace.name(in: hb_font_get_face(native),
@@ -67,7 +70,6 @@ final class InstalledFace {
     }
 
     private init(_ ct: CTFont, native: OpaquePointer, name: String) {
-        hb_coretext_font_set_funcs(native)
         font = native
         postScript = name
         let family = CTFontCopyFamilyName(ct) as String
@@ -85,6 +87,10 @@ final class InstalledFace {
         let trait = (traits[kCTFontWeightTrait] as? NSNumber)?.doubleValue ?? 0
         weight = Self.cssWeight(fullName: Self.heiti[name] ?? full, variation: variable, trait: trait)
     }
+
+    #else
+    private init?() { return nil }
+    #endif
 
     deinit { hb_font_destroy(font) }
 

@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import GraphicsCoreCG
 import struct GraphicsCore.Point2D
 
 /// Swift PDFKit boundary for an omitted XYZ operand. Never write this as a PDF number.
@@ -169,7 +168,7 @@ extension PDFAction {
             return .resetForm(fields: reset.fields, included: reset.fieldsIncludedAreCleared)
         }
         if let remote = self as? PDFActionRemoteGoTo {
-            return try .remote(pageIndex: remote.pageIndex, point: GraphicsCG.point(remote.point), fileURL: remote.url)
+            return try .remote(pageIndex: remote.pageIndex, point: PDFGeometry.point(remote.point), fileURL: remote.url)
         }
         throw PDFUnsupported("unsupported widget action")
     }
@@ -267,7 +266,7 @@ final class NavigationAction {
                 reset.fieldsIncludedAreCleared = included
                 action = reset
             case .remote(let index, let point, let url):
-                action = try PDFActionRemoteGoTo(pageIndex: index, at: GraphicsCG.point(point), fileURL: url)
+                action = try PDFActionRemoteGoTo(pageIndex: index, at: PDFGeometry.point(point), fileURL: url)
             }
             original = .extra(extra)
             return
@@ -277,7 +276,7 @@ final class NavigationAction {
         case .web(let url): action = PDFActionURL(url: url)
         case .page(let number):
             let page = try require(document.page(at: number - 1))
-            let point = try target.xyz.map(GraphicsCG.point) ?? target.point
+            let point = try target.xyz.map(PDFGeometry.point) ?? target.point
                 ?? CGPoint.zero.applying(page.reader.geometry(number).userToPage.inverted())
             let dest = PDFDestination(page: page, at: point)
             dest.zoom = target.zoom

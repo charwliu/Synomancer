@@ -3,7 +3,6 @@ import Foundation
 import Metal
 import os
 @_spi(Rendering) import GraphicsCore
-import GraphicsCoreCG
 @_spi(PDFReplay) @_spi(PDFImage) import MVG
 @_exported import PDFCore
 @_spi(PDFRendering) import PDFCore
@@ -306,7 +305,7 @@ public actor PDFMetalDocument {
             bounds.contains(rect), rect == rect.integral, rect.width * rect.height <= 16_000_000
         else { throw PDFUnsupported("pixel region") }
         let request = try RenderRequest.pdfPage(
-            pageToPixels: GraphicsCG.transform(
+            pageToPixels: PDFGeometry.transform(
                 CGAffineTransform(scaleX: pixels.width / geometry.size.width, y: pixels.height / geometry.size.height)),
             region: PixelRegion(x: Int(rect.minX), y: Int(rect.minY), width: Int(rect.width), height: Int(rect.height)),
             antialias: PDFPageDrawing.shouldAntiAlias)
@@ -415,7 +414,7 @@ public actor PDFMetalDocument {
             switch command {
             case .save, .restore: continue
             case .image(_, let transform, _):
-                let t = try GraphicsCG.transform(transform)
+                let t = try PDFGeometry.transform(transform)
                 guard t.b == 0, t.c == 0, t.a > 0, t.d > 0,
                       t.a * scale.width >= 1, t.d * scale.height >= 1 else { return nil }
                 tiles.append(CGRect(x: t.tx, y: t.ty, width: t.a, height: t.d))
@@ -494,8 +493,8 @@ public actor PDFMetalDocument {
 
     private static func record(_ program: PageProgram, pixels: CGSize, opaque: Bool = true) throws -> DisplayList {
         let rect = CGRect(origin: .zero, size: program.geometry.size)
-        let recorder = try MVGRecorder(bounds: GraphicsCG.rect(rect), resources: program.resources)
-        let paper = try GraphicsCG.path(CGPath(rect: rect, transform: nil))
+        let recorder = try MVGRecorder(bounds: PDFGeometry.rect(rect), resources: program.resources)
+        let paper = try PDFGeometry.path(CGPath(rect: rect, transform: nil))
         try recorder.clip(paper, rule: .nonZero)
         if opaque { try recorder.draw(path: paper, paint: Paint(fill: .solid(SRGBA(1, 1, 1)))) }
         // A single mask list can be invoked repeatedly by another mask.
@@ -514,7 +513,7 @@ public actor PDFMetalDocument {
         if !costs.isEmpty { _ = try cost(program.commands) }
         var masks = [DisplayList]()
         for mask in program.masks {
-            let child = try MVGRecorder(bounds: GraphicsCG.rect(rect), resources: program.resources)
+            let child = try MVGRecorder(bounds: PDFGeometry.rect(rect), resources: program.resources)
             let raw = try replay(mask.commands, program, pixels, child, masks, grid: nil)
             guard let transfer = mask.transfer else {
                 masks.append(raw)
@@ -522,15 +521,15 @@ public actor PDFMetalDocument {
             }
             // Extract coverage first. TR acts on the final scalar mask, not
             // on unpremultiplied RGB or on each individual object.
-            let white = try MVGRecorder(bounds: GraphicsCG.rect(rect), resources: program.resources)
+            let white = try MVGRecorder(bounds: PDFGeometry.rect(rect), resources: program.resources)
             try white.draw(path: paper, paint: Paint(fill: .solid(SRGBA(1, 1, 1))))
-            let coverage = try MVGRecorder(bounds: GraphicsCG.rect(rect), resources: program.resources)
+            let coverage = try MVGRecorder(bounds: PDFGeometry.rect(rect), resources: program.resources)
             try coverage.composite(white.finish(), filters: [], clip: nil, mask: raw,
                                    mode: mask.luminosity ? .pdfLuminosity : .alpha, opacity: 1)
             // The PDF sRGB coverage surface is UNorm8. Evaluate every
             // representable input, without interpolating across stitch jumps.
             let function = LayerChannelFunction.table(transfer.coverageTable, discrete: true)
-            let mapped = try MVGRecorder(bounds: GraphicsCG.rect(rect), resources: program.resources)
+            let mapped = try MVGRecorder(bounds: PDFGeometry.rect(rect), resources: program.resources)
             let filter = LayerFilter.componentTransfer([.identity, .identity, .identity, function], linear: false)
             try mapped.composite(coverage.finish(), filters: [filter], clip: nil, mask: nil, mode: .alpha, opacity: 1)
             masks.append(try mapped.finish())
@@ -579,7 +578,7 @@ public actor PDFMetalDocument {
             case .beginSoftMask(let id):
                 guard masks.indices.contains(id) else { throw PDFUnsupported("soft mask reference") }
                 stack.append((recorder, id))
-                recorder = try MVGRecorder(bounds: GraphicsCG.rect(rect), resources: program.resources)
+                recorder = try MVGRecorder(bounds: PDFGeometry.rect(rect), resources: program.resources)
             case .endSoftMask:
                 guard let (parent, id) = stack.popLast() else { throw PDFUnsupported("soft mask stack") }
                 try parent.composite(recorder.finish(), filters: [], clip: nil, mask: masks[id],
@@ -606,7 +605,7 @@ public actor PDFMetalDocument {
                 }
                 // Match the 8-bit alpha used by MVG for solid PDF paints.
                 let alpha = (opacity * 255).rounded() / 255
-                try recorder.beginLayer(MVGLayer(bounds: GraphicsCG.rect(rect), opacity: alpha), blend: mode)
+                try recorder.beginLayer(MVGLayer(bounds: PDFGeometry.rect(rect), opacity: alpha), blend: mode)
             case .endTransparency: try recorder.endLayer()
             case .save: try recorder.save()
             case .restore: try recorder.restore()
@@ -627,7 +626,7 @@ public actor PDFMetalDocument {
                     var path = CGMutablePath()
                     func flush() throws {
                         guard !path.isEmpty else { return }
-                        try draw(GraphicsCG.path(path), paint, space)
+                        try draw(PDFGeometry.path(path), paint, space)
                         path = CGMutablePath()
                     }
                     for glyph in run.glyphs {
@@ -642,7 +641,7 @@ public actor PDFMetalDocument {
                         }
                         let matrix = CGAffineTransform(
                             a: t.a, b: t.b, c: t.c, d: t.d, tx: glyph.position.x, ty: glyph.position.y)
-                        path.addPath(try GraphicsCG.path(outline), transform: matrix)
+                        path.addPath(try PDFGeometry.path(outline), transform: matrix)
                     }
                     try flush()
                 } else {
@@ -651,17 +650,17 @@ public actor PDFMetalDocument {
             case .image(let id, let t, let nearest):
                 try recorder.save()
                 if let grid {
-                    let m = try GraphicsCG.transform(t)
+                    let m = try PDFGeometry.transform(t)
                     let x = (m.tx * grid.width).rounded(), y = (m.ty * grid.height).rounded()
                     let w = ((m.tx + m.a) * grid.width).rounded() - x
                     let h = ((m.ty + m.d) * grid.height).rounded() - y
-                    try recorder.concat(GraphicsCG.transform(CGAffineTransform(
+                    try recorder.concat(PDFGeometry.transform(CGAffineTransform(
                         a: w / grid.width, b: 0, c: 0, d: h / grid.height, tx: x / grid.width, ty: y / grid.height)))
                 } else {
                     try recorder.concat(t)
                 }
                 try recorder.draw(
-                    image: id, in: GraphicsCG.rect(CGRect(x: 0, y: 0, width: 1, height: 1)), interpolate: !nearest)
+                    image: id, in: PDFGeometry.rect(CGRect(x: 0, y: 0, width: 1, height: 1)), interpolate: !nearest)
                 try recorder.restore()
             }
         }
@@ -818,7 +817,7 @@ extension PDFMetalDocument {
         let w = Int(target.width), h = Int(target.height)
         let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: -target.minX, ty: target.maxY)
         let matrix = geometry.userToPage.inverted().concatenating(transform).concatenating(flip)
-        let request = try RenderRequest.pdfPage(pageToPixels: GraphicsCG.transform(matrix),
+        let request = try RenderRequest.pdfPage(pageToPixels: PDFGeometry.transform(matrix),
             region: PixelRegion(x: 0, y: 0, width: w, height: h), antialias: PDFPageDrawing.shouldAntiAlias)
         let program = try build()
         let list = try record(program, pixels: frame.size, opaque: opaque)
@@ -980,7 +979,7 @@ extension PDFMetalDocument {
                         scene = try await driver.compilePDF(list)
                     }
                     guard let scene else { throw PDFUnsupported("annotation scene") }
-                    let request = try RenderRequest.pdfPage(pageToPixels: GraphicsCG.transform(scale),
+                    let request = try RenderRequest.pdfPage(pageToPixels: PDFGeometry.transform(scale),
                         region: PixelRegion(x: Int(region.minX), y: Int(region.minY),
                                             width: Int(region.width), height: Int(region.height)))
                     work = try await driver.prepare(scene, request: request)

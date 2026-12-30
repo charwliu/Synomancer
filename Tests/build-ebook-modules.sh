@@ -36,7 +36,7 @@ build_reader_hb_dependencies() {
         xcrun libtool -static -o ../../libCImageCodec.a ./*.o && rm -- ./*.o)
     rmdir "$objects"
     xcrun clang++ "${flags[@]}" -std=c++17 -DHAVE_CORETEXT -I "$root/CHarfBuzz/include" \
-        -c "$root/CHarfBuzz/upstream/harfbuzz.cc" -o "$out/CHarfBuzz.o"
+        -c "$root/CHarfBuzz/GraphicsHarfBuzz.cc" -o "$out/CHarfBuzz.o"
     xcrun clang "${flags[@]}" -I "$root/CTextBoundary/include" \
         -c "$root/CTextBoundary/Boundary.c" -o "$out/CTextBoundary.o"
 }
@@ -55,7 +55,11 @@ build_ebook_modules() {
             SVG*) package=SVG ;;
             *) package="$module" ;;
         esac
-        build_reader_module "$out" "$package" "$module" "$@"
+        if [[ $module == GraphicsCoreHB ]]; then
+            build_reader_module "$out" "$package" "$module" "$@" -D AppleFontAccess
+        else
+            build_reader_module "$out" "$package" "$module" "$@"
+        fi
         ebook_flags+=("$out/lib$module.a")
     done
     cat > "$out/MVGResources.swift" <<'SWIFT'

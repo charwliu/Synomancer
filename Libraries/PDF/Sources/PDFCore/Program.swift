@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import GraphicsCore
-import GraphicsCoreCG
 
 public struct PageGeometry: Sendable {
     public let userBounds: CGRect
@@ -103,7 +102,7 @@ struct TextClipGlyph: Sendable {
     }
 
     private func geometry(stroke: (CGPath, StrokeStyle, PDFStrokeSpace?) throws -> CGPath) throws -> (CGPath, CGRect) {
-        let outline = try GraphicsCG.path(path)
+        let outline = try PDFGeometry.path(path)
         var bounds = outline.boundingBoxOfPath.union(bitmapBounds ?? .null)
         if let pen { bounds = try bounds.union(stroke(outline, pen, space).boundingBoxOfPath) }
         return (outline, bounds)
@@ -281,7 +280,7 @@ extension PDFPageRef {
         return try engine.commands.compactMap {
             guard case .image(_, let placement, _) = $0 else { return nil }
             return try CGRect(x: 0, y: 0, width: 1, height: 1)
-                .applying(GraphicsCG.transform(placement).concatenating(inverse))
+                .applying(PDFGeometry.transform(placement).concatenating(inverse))
         }
     }
 }

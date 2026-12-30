@@ -1,6 +1,5 @@
 import CoreGraphics
 import GraphicsCore
-import GraphicsCoreCG
 
 /// A soft mask resolved into disjoint regions of constant or gradient coverage.
 /// No mask stream, source font or unpainted mask outline goes into the copy.
@@ -167,7 +166,7 @@ struct RedactionMask {
             open = current
         }
         for (run, start) in open { try close(run, from: start, to: height) }
-        var matrix = try GraphicsCG.transform(placement).scaledBy(x: 1 / Double(width), y: 1 / Double(height))
+        var matrix = try PDFGeometry.transform(placement).scaledBy(x: 1 / Double(width), y: 1 / Double(height))
         for key in paths.keys.sorted() {
             let path = try require(paths[key]?.copy(using: &matrix))
             try charge(clip)
@@ -351,13 +350,13 @@ struct RedactionMask {
                     shape = try TextClipGlyph.retainedPath(glyphs, cuts: cuts, budget: &budget,
                                                            excluded: excluded, stroke: stroke)
                 } else {
-                    shape = try GraphicsCG.path(path)
+                    shape = try PDFGeometry.path(path)
                 }
                 try charge(shape)
                 try charge(clip)
                 clip = clip.intersection(shape.normalized(using: rule == .evenOdd ? .evenOdd : .winding))
             case .path(let elements, let paint):
-                let path = try GraphicsCG.path(elements)
+                let path = try PDFGeometry.path(elements)
                 if let fill = paint.fill { try self.paint(path, fill, rule: paint.rule) }
                 if let brush = paint.stroke, let pen = paint.style {
                     try self.paint(stroke(path, pen, space), brush, rule: .nonZero)

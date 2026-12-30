@@ -1,6 +1,5 @@
 import CoreGraphics
 @_spi(Rendering) import GraphicsCore
-import GraphicsCoreCG
 
 /// Clip centerlines, never the painted width. A PDF hairline has no fixed
 /// page-space width. Expanding it to a filled outline would bake in a DPI.
@@ -16,11 +15,11 @@ struct HairlineRedaction {
         } else {
             // Match MVG's user-space dash subdivision before removing any
             // portion of the line. Every surviving run is then solid.
-            var forward = try GraphicsCG.transform(space.userToPage)
+            var forward = try PDFGeometry.transform(space.userToPage)
             var inverse = forward.inverted()
             let local = try require(path.copy(using: &inverse))
-            let dashed = try pen.dashedPath(GraphicsCG.path(local))
-            center = try require(GraphicsCG.path(dashed).copy(using: &forward))
+            let dashed = try pen.dashedPath(PDFGeometry.path(local))
+            center = try require(PDFGeometry.path(dashed).copy(using: &forward))
         }
         let result = CGMutablePath()
         var start = CGPoint.zero, current = CGPoint.zero
@@ -142,24 +141,24 @@ struct HairlineRedaction {
             try append(right.reversed(), depth: depth + 1)
         }
 
-        for element in try GraphicsCG.path(center) {
+        for element in try PDFGeometry.path(center) {
             switch element {
             case .move(let point):
-                start = try GraphicsCG.point(point)
+                start = try PDFGeometry.point(point)
                 current = start
                 connected = false
                 intact = true
             case .line(let point):
-                let end = try GraphicsCG.point(point)
+                let end = try PDFGeometry.point(point)
                 try append([current, end])
                 current = end
             case .quad(let a, let point):
-                let end = try GraphicsCG.point(point)
-                try append([current, GraphicsCG.point(a), end])
+                let end = try PDFGeometry.point(point)
+                try append([current, PDFGeometry.point(a), end])
                 current = end
             case .cubic(let a, let b, let point):
-                let end = try GraphicsCG.point(point)
-                try append([current, GraphicsCG.point(a), GraphicsCG.point(b), end])
+                let end = try PDFGeometry.point(point)
+                try append([current, PDFGeometry.point(a), PDFGeometry.point(b), end])
                 current = end
             case .close:
                 try append([current, start], closing: true)

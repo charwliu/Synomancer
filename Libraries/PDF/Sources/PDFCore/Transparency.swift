@@ -1,6 +1,5 @@
 import CoreGraphics
 @_spi(Rendering) import GraphicsCore
-import GraphicsCoreCG
 
 public enum PDFPaintBlend: String, Sendable {
     case normal = "Normal", multiply = "Multiply", screen = "Screen"
@@ -323,10 +322,9 @@ extension Interpreter {
         budget -= path.count
         guard budget >= 0 else { throw PDFUnsupported("knockout stroke complexity") }
         func transformed(_ points: [PathElement2D], by matrix: CGAffineTransform) throws -> [PathElement2D] {
-            var t = matrix
-            return try GraphicsCG.path(require(GraphicsCG.path(points).copy(using: &t)))
+            return try Geometry64.apply(PDFGeometry.transform(matrix), to: points)
         }
-        var forward = try space.map { try GraphicsCG.transform($0.userToPage) } ?? .identity
+        var forward = try space.map { try PDFGeometry.transform($0.userToPage) } ?? .identity
         var center = path
         if let space, space.hairline || space.adjust {
             // Native output has no target pixel grid. Never bake an
@@ -337,7 +335,7 @@ extension Interpreter {
                 center = try transformed(dashed, by: forward)
             }
             let resolved = try space.devicePen(center, width: style.width, scale: scale)
-            let inverse = try GraphicsCG.transform(resolved.pageToPen)
+            let inverse = try PDFGeometry.transform(resolved.pageToPen)
             center = try transformed(resolved.center, by: inverse)
             forward = inverse.inverted()
         } else {
@@ -364,15 +362,15 @@ extension Interpreter {
             guard budget >= 0 else { throw PDFUnsupported("knockout text complexity") }
             let transform = CGAffineTransform(a: t.a, b: t.b, c: t.c, d: t.d,
                                               tx: glyph.position.x, ty: glyph.position.y)
-            path.addPath(try GraphicsCG.path(outline), transform: transform)
+            path.addPath(try PDFGeometry.path(outline), transform: transform)
         }
-        return try GraphicsCG.path(path)
+        return try PDFGeometry.path(path)
     }
 
     // Soft masks modulate opacity over the entire image. A hard mask
     // instead excludes cells from the shape, even at zero group opacity.
     private func knockoutImage(_ id: ImageID, _ placement: Affine2D, nearest: Bool, budget: inout Int) throws -> CGPath {
-        var t = try GraphicsCG.transform(placement)
+        var t = try PDFGeometry.transform(placement)
         guard hardKnockoutImages.contains(id) else {
             return CGPath(rect: CGRect(x: 0, y: 0, width: 1, height: 1), transform: &t)
         }
@@ -434,7 +432,7 @@ extension Interpreter {
         func shape(_ path: [PathElement2D], _ rule: FillRule) throws -> CGPath {
             budget -= path.count
             guard budget >= 0 else { throw PDFUnsupported("knockout path complexity") }
-            return try GraphicsCG.path(path).normalized(using: rule == .evenOdd ? .evenOdd : .winding)
+            return try PDFGeometry.path(path).normalized(using: rule == .evenOdd ? .evenOdd : .winding)
         }
         for i in start..<commands.count {
             try Task.checkCancellation()
@@ -469,7 +467,7 @@ extension Interpreter {
                     boundary = try TextClipGlyph.retainedPath(glyphs, cuts: redactionCuts, budget: &budget,
                                                              stroke: strokePath)
                 } else {
-                    boundary = try GraphicsCG.path(path)
+                    boundary = try PDFGeometry.path(path)
                 }
                 try clip.constrain(boundary, rule: rule, budget: &budget)
             case .image(let id, let placement, let nearest):
@@ -519,11 +517,11 @@ extension Interpreter {
                     try charge(covered)
                     let remaining = original.subtracting(covered)
                     try charge(remaining)
-                    commands[i] = .path(try GraphicsCG.path(remaining), try Paint(fill: paint.fill))
+                    commands[i] = .path(try PDFGeometry.path(remaining), try Paint(fill: paint.fill))
                 }
             }
             if let covered, case .image(_, let placement, _) = commands[i] {
-                let bounds = CGRect(x: 0, y: 0, width: 1, height: 1).applying(try GraphicsCG.transform(placement))
+                let bounds = CGRect(x: 0, y: 0, width: 1, height: 1).applying(try PDFGeometry.transform(placement))
                 if bounds.intersects(covered.boundingBox) {
                     guard i > start, case .clip(let path, let rule) = commands[i - 1] else {
                         throw PDFUnsupported("missing knockout image clip")
@@ -531,7 +529,7 @@ extension Interpreter {
                     try charge(covered)
                     let remaining = try shape(path, rule).subtracting(covered)
                     try charge(remaining)
-                    commands[i - 1] = .clip(try GraphicsCG.path(remaining), .nonZero)
+                    commands[i - 1] = .clip(try PDFGeometry.path(remaining), .nonZero)
                 }
             }
             if let ink = shapes[i], !ink.isEmpty {
@@ -553,7 +551,7 @@ extension Interpreter {
             // Reserve a private clip before other command indices escape.
             // Native redaction uses the same clip to discard hidden samples.
             commands.append(.save)
-            commands.append(.clip(try GraphicsCG.path(CGPath(rect: pageRect, transform: nil)), .nonZero))
+            commands.append(.clip(try PDFGeometry.path(CGPath(rect: pageRect, transform: nil)), .nonZero))
             commands.append(command)
             commands.append(.restore)
         } else {
@@ -620,7 +618,7 @@ extension Interpreter {
         type3Stencil = nil
         // BC covers the entire mask, including space outside the form BBox.
         if let background {
-            let paper = try GraphicsCG.path(CGPath(rect: pageRect, transform: nil))
+            let paper = try PDFGeometry.path(CGPath(rect: pageRect, transform: nil))
             commands.append(.path(paper, try Paint(fill: background)))
         }
         try object(form, resources, depth)

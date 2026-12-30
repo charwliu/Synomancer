@@ -30,7 +30,9 @@ PDFRenderer 从 PDFDocumentRef 读取页面和资源。跨线程的屏幕修订�
 
 OCR、内容写入和批注读取使用 PDFObjectStore 的同一修订。PDFRendering SPI 通过 PDFPageRef 的 contentData()、resources(named:) 和 imageBounds() 访问页面内容、资源和未旋转用户空间中的图像范围。PDFObjectRef 的身份包含所属存储，不能跨修订复用。内容提取遵守复制权限。打开或认证失败时不调用系统解析器重试。已移除 renderingDocument 和 renderingPage，显式使用 CGPDF 句柄的调用方需迁移。
 
-PDFCore 原生模型和计算的浮点标量使用 Double。PDFKit 签名兼容和系统绘制适配边界保留必要的 CGFloat 转换。写入选项仍接受系统权限值。正文、图片、涂黑和受保护打印均由 PDFObjectStore.Writer 写入新文档。正文通过宿主传入排版后的字形轮廓和 Unicode 映射，图片使用无损采样和独立软蒙版。编辑时只合入新增资源与内容。涂黑只接收裁切、清理后的绘制指令，不导入原文件对象，直接生成细线、插值和渐变蒙版。受保护打印按权限栅格化后逐页写入文件，普通打印保留矢量对象。位图合成和系统打印界面仍使用系统适配。独立回归同时检查 PDFCore、PDFCatalogCore、PDFLabelCore 的目标文件和宿主源码。系统 PDF 解析仅用于 Tests/PDFKitAdapters 等对照测试。
+PDFCore 原生模型和计算的浮点标量使用 Double。PDFKit 签名兼容和系统绘制适配边界保留必要的 CGFloat 转换。写入选项仍接受系统权限值。正文、图片、涂黑和受保护打印均由 PDFObjectStore.Writer 写入新文档。正文由 PDFShapedText 调用 GraphicsCoreHB 排版，以字形簇为单位嵌入轮廓和 Unicode 映射。图片使用无损采样和独立软蒙版。编辑时只合入新增资源与内容。涂黑只接收裁切、清理后的绘制指令，不导入原文件对象，直接生成细线、插值和渐变蒙版。受保护打印按权限栅格化后逐页写入文件，普通打印保留矢量对象。位图合成和系统打印界面仍使用系统适配。独立回归同时检查 PDFCore、PDFCatalogCore、PDFLabelCore 的目标文件和宿主源码。系统 PDF 解析仅用于 Tests/PDFKitAdapters 等对照测试。
+
+PDF 包和独立 MVG 构建使用 SwiftPM 6.1，关闭 GraphicsCore 的 AppleFontAccess。即使 EPUB 同时启用该选项，PDF 仍从 HBSystemFonts.pdf 读取字体文件，支持 TTC 和多语言回退。仅由系统注册且无可读字体文件的字体可能由其他字体替代。正文、批注预览和精确涂黑共用 HB 字形定位。Geometry64 处理仿射变换，RasterPixels 和 ImageDecoder 处理透明度、行跨度和 JPEG 解码。PDFGeometry 只在 PDFRendering SPI 暴露系统几何转换，公开 PDFKit 兼容签名保留平台类型。
 
 PDFCatalogCore 依赖 PDFCore，并重新导出批注、表单与检查结果类型。PDFCatalogSource 的 documentRef、cover 和批注回调分别使用 PDFDocumentRef、PDFPageRef 和 PDFObjectRef。目录和书库共用同一份修订，锁定文件没有页面引用，已认证的加密文件仍禁止目录导入批注和封面。页码树由 PDFDocumentRef 解析，PDFLabelCore 负责编号规则与合并。
 
@@ -137,7 +139,7 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
 
 #### 外观与几何类型
 
-原生扩展的几何模型使用 GraphicsCore 的 `Point2D`、`Size2D` 和 `Rect2D`，坐标为双精度。`PDFCallout.textBounds` 使用 `Rect2D`，引线点、`vertices`、`PDFTextBoxStyle.points` 和签名分笔使用 `Point2D`。缩放、移动及箭头包围框计算保留这些类型。签名从平台路径展开后以 Point2D 分笔并校验边界，仅在交给既有 PDFPageEdit.ink 时转为 CGPoint。云线边框的三次曲线控制点和外接框同样使用 `Point2D` 和 `Rect2D`。预览和保存共用曲线算法，装饰曲线不写回可编辑顶点。兼容层的 `PDFAnnotation.bounds`、`startPoint`、`endPoint` 与平台路径保持原签名。在平台和现有编辑动作边界通过 `GraphicsCG.point` 和 `GraphicsCG.rect` 转换。旧编辑器可继续用显式 `[CGPoint]` 初始化 `PDFTextBoxStyle`。
+原生扩展的几何模型使用 GraphicsCore 的 `Point2D`、`Size2D` 和 `Rect2D`，坐标为双精度。`PDFCallout.textBounds` 使用 `Rect2D`，引线点、`vertices`、`PDFTextBoxStyle.points` 和签名分笔使用 `Point2D`。缩放、移动及箭头包围框计算保留这些类型。签名从平台路径展开后以 Point2D 分笔并校验边界，仅在交给既有 PDFPageEdit.ink 时转为 CGPoint。云线边框的三次曲线控制点和外接框同样使用 `Point2D` 和 `Rect2D`。预览和保存共用曲线算法，装饰曲线不写回可编辑顶点。兼容层的 `PDFAnnotation.bounds`、`startPoint`、`endPoint` 与平台路径保持原签名。在平台和现有编辑动作边界通过 `PDFGeometry` 转换。旧编辑器可继续用显式 `[CGPoint]` 初始化 `PDFTextBoxStyle`。
 
 下列结构体提供与所列字段同名的公开初始化参数。新增的页面几何采用未旋转的 PDF 用户坐标，长度单位为点。已有相对坐标接口保持原义，见下方坐标表。引线的点序从箭头尖端指向文字框。签名只表达可见外观，不提供证书签署或验证。
 
@@ -315,7 +317,6 @@ macOS 的 `removeAllAppearanceStreams()` 清除可重绘批注的普通、按下
 ```swift
 import CoreGraphics
 import GraphicsCore
-import GraphicsCoreCG
 import PDFCore
 
 func addCallout(to page: PDFPage) throws {
@@ -324,7 +325,8 @@ func addCallout(to page: PDFPage) throws {
     note.contents = "这里需要修改"
     note.color = .yellow
     note.fontColor = .red
-    note.callout = PDFCallout(textBounds: try GraphicsCG.rect(box), tip: Point2D(x: 30, y: 60),
+    note.callout = PDFCallout(textBounds: Rect2D(origin: Point2D(x: box.minX, y: box.minY),
+                                               size: Size2D(width: box.width, height: box.height)), tip: Point2D(x: 30, y: 60),
                               knee: Point2D(x: 80, y: 140),
                               anchor: Point2D(x: 100, y: 140), ending: .openArrow)
     try note.validate()

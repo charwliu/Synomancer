@@ -2,7 +2,6 @@ import Accelerate
 import CoreGraphics
 import Foundation
 import GraphicsCore
-import GraphicsCoreCG
 
 private struct MeshVertex {
     let point: CGPoint
@@ -273,7 +272,7 @@ extension Interpreter {
                                         format: .premultipliedRGBA8, space: .sRGB, orientation: .up, bytes: pixels))
         let placement = CGAffineTransform(a: grid.width / sx, b: 0, c: 0, d: grid.height / sy,
                                           tx: grid.minX / sx, ty: grid.minY / sy)
-        try appendPaint(.image(id, try GraphicsCG.transform(placement), true), opacity: opacity)
+        try appendPaint(.image(id, try PDFGeometry.transform(placement), true), opacity: opacity)
     }
 
     private func meshRamp(_ fields: ResourceDict, channels: Int) throws -> PDFColorRamp {

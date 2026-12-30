@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import GraphicsCore
-import GraphicsCoreCG
 
 extension Interpreter {
     // Match ReaderPDFAnnotations.drawPattern's 24-point weave with
@@ -32,7 +31,7 @@ extension Interpreter {
                 }
             }
         }
-        if !bands.isEmpty { try appendPaint(.path(GraphicsCG.path(bands), Paint(fill: state.fill))) }
+        if !bands.isEmpty { try appendPaint(.path(PDFGeometry.path(bands), Paint(fill: state.fill))) }
     }
 
     // Pattern space is anchored to the enclosing page or Form, independent
@@ -89,7 +88,7 @@ extension Interpreter {
                     var t = transform.translatedBy(x: Double(x) * dx, y: Double(y) * dy)
                     state.ctm = t
                     commands.append(.save)
-                    commands.append(.clip(try GraphicsCG.path(CGPath(rect: box, transform: &t)), .nonZero))
+                    commands.append(.clip(try PDFGeometry.path(CGPath(rect: box, transform: &t)), .nonZero))
                     try run(data, local, depth: depth + 1, formStream: source)
                     commands.append(.restore)
                 }
@@ -188,9 +187,9 @@ extension Interpreter {
         }
         guard !path.isEmpty else { return }
         let gradient = Gradient(geometry: geometry, stops: stops, interpolation: .sRGB,
-                                spread: .pad, toUser: try GraphicsCG.transform(t))
+                                spread: .pad, toUser: try PDFGeometry.transform(t))
         var matrix = t
-        let elements = try GraphicsCG.path(require(path.copy(using: &matrix)))
+        let elements = try PDFGeometry.path(require(path.copy(using: &matrix)))
         try appendPaint(.path(elements, Paint(fill: .gradient(gradient))))
     }
 
@@ -613,7 +612,7 @@ extension Gradient {
         let colors = try stops.map { stop -> CGColor in
             let v = stop.color.channels
             guard v.w == alpha else { throw PDFUnsupported("variable shading opacity") }
-            return try GraphicsCG.color(SRGBA(v.x, v.y, v.z))
+            return try PDFGeometry.color(SRGBA(v.x, v.y, v.z))
         }
         let space = try require(CGColorSpace(name: CGColorSpace.sRGB))
         let ramp = try require(CGGradient(colorsSpace: space, colors: colors as CFArray,
@@ -659,7 +658,7 @@ extension Gradient {
     }
 
     private func drawRamp(_ ramp: CGGradient, in context: CGContext) throws {
-        context.concatenate(try GraphicsCG.transform(toUser))
+        context.concatenate(try PDFGeometry.transform(toUser))
         let options: CGGradientDrawingOptions = [.drawsBeforeStartLocation, .drawsAfterEndLocation]
         switch geometry {
         case .linear(let a, let b):

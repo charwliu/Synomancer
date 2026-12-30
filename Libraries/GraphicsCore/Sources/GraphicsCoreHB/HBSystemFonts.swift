@@ -11,6 +11,9 @@ import GraphicsCoreCJK
 public final class HBSystemFonts: Sendable {
     public static let shared = HBSystemFonts()
 
+    /// Keep PDF reproducible even in apps that also enable platform fonts for EPUB.
+    @_spi(PDFText) public static let pdf = HBSystemFonts(directories: systemDirectories, platform: false)
+
     // Reading a standard PDF font should not materialize the multilingual
     // fallback catalog. Keep a separate scope so TTC slots cannot alias it.
     private static let pdfBaseFonts: HBFonts = {
@@ -29,7 +32,7 @@ public final class HBSystemFonts: Sendable {
         if names.contains(where: { pdfBaseFonts.pdfFace(postScriptName: $0) != nil }) {
             return pdfBaseFonts
         }
-        return try shared.fonts(for: "", families: names)
+        return try pdf.fonts(for: "", families: names)
     }
 
     public static var systemDirectories: [URL] {
@@ -55,7 +58,11 @@ public final class HBSystemFonts: Sendable {
     private let index: [String: [OpenTypeFace]]
     public let files: [URL]
 
-    public init(directories: [URL] = HBSystemFonts.systemDirectories) {
+    public convenience init(directories: [URL] = HBSystemFonts.systemDirectories) {
+        self.init(directories: directories, platform: directories == Self.systemDirectories)
+    }
+
+    private init(directories: [URL], platform: Bool) {
         let scope = SIMD2(UInt64.random(in: .min ... .max), UInt64.random(in: .min ... .max))
         self.scope = scope
         var files: [URL] = []
@@ -93,9 +100,9 @@ public final class HBSystemFonts: Sendable {
             files.append(urls[slot])
             faces.append(contentsOf: members)
         }
-        if directories == Self.systemDirectories {
-            InstalledFace.supplement(&faces, scope: scope)
-        }
+        #if AppleFontAccess
+        if platform { InstalledFace.supplement(&faces, scope: scope) }
+        #endif
         for face in faces {
             for name in Set(face.names + face.namedStyles.compactMap(\.postScript)) {
                 index[name, default: []].append(face)

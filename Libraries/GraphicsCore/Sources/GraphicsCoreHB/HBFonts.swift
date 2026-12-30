@@ -67,6 +67,12 @@ public struct HBFonts: FontResources {
         return ordered.first { $0.postScriptName == key }?.id
     }
 
+    @_spi(PDFText) public func pdfName(_ id: FontID) throws -> String {
+        let face = try lookup(id)
+        return OpenTypeFace.name(in: hb_font_get_face(face.font), id: HB_OT_NAME_ID_POSTSCRIPT_NAME.rawValue,
+                                 preserveCase: true) ?? face.names.first ?? "HBFont"
+    }
+
     /// Family, full and PostScript names from the OpenType name table.
     public func names(for id: FontID) throws -> [String] { try lookup(id).names }
 
@@ -127,7 +133,7 @@ public struct HBFonts: FontResources {
     /// initial nonspacing mark in visual order to the preceding Latin text.
     @_spi(PDFText)
     public static var pdfRightToLeftSource: (font: HBFontFile, glyph: UInt16)? {
-        guard let fonts = try? HBSystemFonts.shared.fonts(for: "\u{200F}", families: ["Arial", "Tahoma"]) else { return nil }
+        guard let fonts = try? HBSystemFonts.pdf.fonts(for: "\u{200F}", families: ["Arial", "Tahoma"]) else { return nil }
         for face in fonts.ordered {
             var glyph: hb_codepoint_t = 0
             if hb_font_get_nominal_glyph(face.font, 0x200F, &glyph) != 0,
@@ -421,7 +427,7 @@ final class OpenTypeFace: @unchecked Sendable {
         installedName?.lowercased() ?? Self.name(in: hb_font_get_face(font), id: HB_OT_NAME_ID_POSTSCRIPT_NAME.rawValue)
     }
 
-    static func name(in face: OpaquePointer?, id: hb_ot_name_id_t, language: hb_language_t? = nil) -> String? {
+    static func name(in face: OpaquePointer?, id: hb_ot_name_id_t, language: hb_language_t? = nil, preserveCase: Bool = false) -> String? {
         guard id != HB_OT_NAME_ID_INVALID.rawValue else { return nil }
         let locale = language ?? hb_language_from_string("en", -1)
         let length = hb_ot_name_get_utf8(face, id, locale, nil, nil)
@@ -431,7 +437,8 @@ final class OpenTypeFace: @unchecked Sendable {
         bytes.withUnsafeMutableBytes {
             _ = hb_ot_name_get_utf8(face, id, locale, &capacity, $0.baseAddress?.assumingMemoryBound(to: CChar.self))
         }
-        return String(decoding: bytes.prefix(Int(capacity)), as: UTF8.self).lowercased()
+        let value = String(decoding: bytes.prefix(Int(capacity)), as: UTF8.self)
+        return preserveCase ? value : value.lowercased()
     }
 
     func closest(_ value: Double, axis tag: hb_tag_t, default defaultValue: Double) -> Double {

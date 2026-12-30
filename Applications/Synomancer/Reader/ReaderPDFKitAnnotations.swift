@@ -1,6 +1,4 @@
-import CoreText
 @_spi(PDFRendering) import PDFCore
-import GraphicsCoreCG
 #if os(macOS)
 import AppKit
 #else
@@ -743,16 +741,16 @@ extension ReaderPDFAnnotations {
                 case .openArrow: .openArrow
                 case .closedArrow: .closedArrow
                 }
-                annotation.callout = try PDFCallout(textBounds: GraphicsCG.rect(mark.bounds),
-                                                    tip: GraphicsCG.point(callout.tip),
-                                                    knee: GraphicsCG.point(callout.knee),
-                                                    anchor: GraphicsCG.point(callout.attachment), ending: ending)
+                annotation.callout = try PDFCallout(textBounds: PDFGeometry.rect(mark.bounds),
+                                                    tip: PDFGeometry.point(callout.tip),
+                                                    knee: PDFGeometry.point(callout.knee),
+                                                    anchor: PDFGeometry.point(callout.attachment), ending: ending)
             }
             if let shape = mark.vertexShape {
-                annotation.vertices = try shape.points.map(GraphicsCG.point)
+                annotation.vertices = try shape.points.map(PDFGeometry.point)
             }
             if mark.kind == .signature, let strokes = mark.paths {
-                annotation.signature = .handwritten(try strokes.map { try $0.map(GraphicsCG.point) })
+                annotation.signature = .handwritten(try strokes.map { try $0.map(PDFGeometry.point) })
             }
         } catch { return nil }
         if mark.isHandwrittenSignature {

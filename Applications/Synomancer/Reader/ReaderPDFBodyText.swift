@@ -1,5 +1,4 @@
 import CoreGraphics
-import CoreText
 import Foundation
 @_spi(PDFRendering) import PDFCore
 
@@ -262,87 +261,33 @@ extension ReaderPDFBodyText {
     }
 
     static func typeset(_ edit: Edit, baseline: CGFloat?, page: CGRect) throws -> Data {
-        let font = edit.style.fontName.map { CTFontCreateWithName($0 as CFString, edit.style.size, nil) }
-            ?? CTFontCreateUIFontForLanguage(.system, edit.style.size, nil)
-            ?? CTFontCreateWithName("Helvetica" as CFString, edit.style.size, nil)
-        let color = edit.style.foreground?.cgColor ?? CGColor(gray: 0, alpha: 1)
-        var alignment = edit.alignment.coreTextValue
-        let paragraph = withUnsafePointer(to: &alignment) {
-            var setting = CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: $0)
-            return CTParagraphStyleCreate(&setting, 1)
-        }
-        let text = NSAttributedString(string: edit.text, attributes: [
-            NSAttributedString.Key(kCTFontAttributeName as String): font,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
-            NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph,
-        ])
-        let setter = CTFramesetterCreateWithAttributedString(text)
         let width = min(edit.frame.width, page.maxX - edit.frame.minX)
-        let height = edit.frame.maxY - page.minY
-        guard width >= 1, height >= 1 else { throw ReaderFailure.pdfTextBoxOverflow }
-        let layout = CGPath(rect: CGRect(x: 0, y: 0, width: width, height: height), transform: nil)
-        let frame = CTFramesetterCreateFrame(setter, CFRange(), layout, nil)
-        guard CTFrameGetVisibleStringRange(frame).length == text.length,
-              let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else {
-            throw ReaderFailure.pdfTextBoxOverflow
+        guard width >= 1, edit.frame.maxY - page.minY >= 1 else { throw ReaderFailure.pdfTextBoxOverflow }
+        let alignment: PDFShapedText.Alignment = switch edit.alignment {
+        case .left: .left
+        case .center: .center
+        case .right: .right
+        case .justified: .justified
         }
-        var origins = [CGPoint](repeating: .zero, count: lines.count)
-        CTFrameGetLineOrigins(frame, CFRange(), &origins)
-        let offset = baseline.map { $0 - origins[0].y } ?? page.minY
-        let top = origins[0].y + offset + CTFontGetAscent(font)
-        let bottom = origins[lines.count - 1].y + offset - CTFontGetDescent(font)
-        guard top <= page.maxY + 0.5, bottom >= page.minY - 0.5 else { throw ReaderFailure.pdfTextBoxOverflow }
-
+        let lines = try PDFShapedText(edit.text, font: edit.style.fontName, size: edit.style.size,
+                                      width: width, alignment: alignment).lines
+        guard let first = lines.first else { throw ReaderFailure.pdfTextBoxOverflow }
+        let top = baseline.map { $0 + first.origin.y } ?? edit.frame.maxY
+        guard lines.allSatisfy({
+            $0.advance <= width + 0.5 && top - $0.origin.y + $0.ascent <= page.maxY + 0.5
+                && top - $0.origin.y - $0.descent >= page.minY - 0.5
+        }) else { throw ReaderFailure.pdfTextBoxOverflow }
         let canvas = try PDFOutput()
         try canvas.drawPage(in: page) { context in
             if let ink = edit.style.foreground {
                 context.setFillColor(red: ink.red, green: ink.green, blue: ink.blue, alpha: ink.alpha)
             }
-            for (line, origin) in zip(lines, origins) {
-                try write(line, text: text.string as NSString, to: context,
-                          at: CGAffineTransform(translationX: edit.frame.minX + origin.x, y: origin.y + offset))
+            for line in lines {
+                try line.write(to: context, at: CGAffineTransform(translationX: edit.frame.minX + line.origin.x,
+                                                                  y: top - line.origin.y))
             }
         }
         return try canvas.finish()
-    }
-
-    // Use the shaped positions and fallback fonts without drawing into a system PDF context.
-    static func write(_ line: CTLine, text: NSString, to page: PDFOutputPage, at transform: CGAffineTransform) throws {
-        guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { throw ReaderFailure.unsupportedPDFBodyText }
-        for run in runs {
-            try Task.checkCancellation()
-            let attributes = CTRunGetAttributes(run) as NSDictionary
-            guard let value = attributes[kCTFontAttributeName] else { throw ReaderFailure.unsupportedPDFBodyText }
-            let font = value as! CTFont
-            let name = CTFontCopyPostScriptName(font) as String
-            let size = CTFontGetSize(font)
-            let count = CTRunGetGlyphCount(run)
-            guard count > 0 else { continue }
-            var glyphs = [CGGlyph](repeating: 0, count: count)
-            var positions = [CGPoint](repeating: .zero, count: count)
-            var indices = [CFIndex](repeating: 0, count: count)
-            CTRunGetGlyphs(run, CFRange(), &glyphs)
-            CTRunGetPositions(run, CFRange(), &positions)
-            CTRunGetStringIndices(run, CFRange(), &indices)
-            let range = CTRunGetStringRange(run)
-            let starts = Set(indices).sorted()
-            let ends = starts.dropFirst() + [range.location + range.length]
-            let boundaries = Dictionary(uniqueKeysWithValues: zip(starts, ends))
-            for i in glyphs.indices {
-                let start = indices[i]
-                guard start >= 0, let end = boundaries[start], start < end, end <= text.length,
-                      i == 0 || start != indices[i - 1] else { throw ReaderFailure.unsupportedPDFBodyText }
-                let cluster = text.substring(with: NSRange(location: start, length: end - start))
-                var glyph = glyphs[i]
-                let scale = 1000 / size
-                let advance = CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, nil, 1) * scale
-                let matrix = CGAffineTransform(translationX: positions[i].x, y: positions[i].y).concatenating(transform)
-                try page.glyph(glyph, text: cluster, font: name, size: size, matrix: matrix, advance: advance) {
-                    var t = CGAffineTransform(scaleX: scale, y: scale)
-                    return CTFontCreatePathForGlyph(font, glyph, &t)
-                }
-            }
-        }
     }
 
     #if os(macOS)

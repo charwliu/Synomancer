@@ -1,5 +1,4 @@
 import CoreGraphics
-import GraphicsCoreCG
 import struct GraphicsCore.Rect2D
 import Foundation
 import PDFObjectStore
@@ -324,8 +323,8 @@ struct AnnotationWriter {
                 let tokens = try raw.map(pointString)
                 points += "\(tokens[0]) \(tokens[1]) \(tokens[3]) \(tokens[2]) "
                 // Retain the original QuadPoints order on disk, but paint along the perimeter.
-                let paired = try PDFMarkupQuad.paired(GraphicsCG.point(raw[0]), GraphicsCG.point(raw[1]),
-                                                       GraphicsCG.point(raw[3]), GraphicsCG.point(raw[2]))
+                let paired = try PDFMarkupQuad.paired(PDFGeometry.point(raw[0]), PDFGeometry.point(raw[1]),
+                                                       PDFGeometry.point(raw[3]), PDFGeometry.point(raw[2]))
                 let p = paired ? raw : [raw[2], raw[3], raw[1], raw[0]]
                 let v = paired ? tokens : [tokens[2], tokens[3], tokens[1], tokens[0]]
                 switch style {
@@ -338,8 +337,8 @@ struct AnnotationWriter {
                 case .squiggly:
                     margin = 2
                     if let wave = snapshot?.underlineStyle {
-                        body += try wave.path(GraphicsCG.point(p[0]), GraphicsCG.point(p[1]),
-                                              GraphicsCG.point(p[3]), GraphicsCG.point(p[2]), remaining: &remaining) + "S\n"
+                        body += try wave.path(PDFGeometry.point(p[0]), PDFGeometry.point(p[1]),
+                                              PDFGeometry.point(p[3]), PDFGeometry.point(p[2]), remaining: &remaining) + "S\n"
                     } else {
                         body += try "0.8 w " + squiggle(from: p[3], to: p[2], remaining: &remaining) + "S\n"
                     }
@@ -369,7 +368,7 @@ struct AnnotationWriter {
                 budget -= path.count
                 let points = try path.map(convert)
                 lines += "[" + (try points.map(pointString).joined(separator: " ")) + "]"
-                body += try brush.stroke(points.map(GraphicsCG.point), index: i)
+                body += try brush.stroke(points.map(PDFGeometry.point), index: i)
             }
             lines += "]"
             let style = try border ?? "<< /W \(numberString(width)) >>"
@@ -397,8 +396,8 @@ struct AnnotationWriter {
                 bounds = bounds.insetBy(dx: pad, dy: pad)
                 let ellipse: Bool
                 if case .ellipse = action { ellipse = true } else { ellipse = false }
-                let cloud = try PDFCloudBorder(rect: GraphicsCG.rect(bounds), ellipse: ellipse, width: width, intensity: intensity)
-                let extent = try GraphicsCG.rect(cloud.bounds)
+                let cloud = try PDFCloudBorder(rect: PDFGeometry.rect(bounds), ellipse: ellipse, width: width, intensity: intensity)
+                let extent = try PDFGeometry.rect(cloud.bounds)
                 margin = max(pad, bounds.minX - extent.minX, bounds.minY - extent.minY,
                              extent.maxX - bounds.maxX, extent.maxY - bounds.maxY)
                 body = try cloud.path()
@@ -485,9 +484,9 @@ struct AnnotationWriter {
             }
             var shape = ""
             if let pen, let intensity = pen.cloudIntensity {
-                let cloud = try PDFCloudBorder(vertices: locations.map(GraphicsCG.point), width: width, intensity: intensity)
+                let cloud = try PDFCloudBorder(vertices: locations.map(PDFGeometry.point), width: width, intensity: intensity)
                 extra += try " /BE " + pen.effect + " /SynomancerFreeformCloud true"
-                bounds = try GraphicsCG.rect(cloud.bounds)
+                bounds = try PDFGeometry.rect(cloud.bounds)
                 margin = 0
                 shape += try cloud.path()
             } else {
@@ -1183,10 +1182,10 @@ public actor PDFEditingDocument {
                     let target = try link.destination(in: store, landing: edit.landing ?? linkLanding, zoom: edit.zoom)
                     entries.append(try edit.linkPatch.create(in: store, on: ref, box: box, geometry: PageGeometry(page), target: target))
                 case .actionLink(let box, let action):
-                    entries.append(try edit.linkPatch.create(in: store, on: ref, box: GraphicsCG.rect(box),
+                    entries.append(try edit.linkPatch.create(in: store, on: ref, box: PDFGeometry.rect(box),
                                                              geometry: PageGeometry(page), target: ("A", action.encodedAction())))
                 case .namedLink(let box, let name):
-                    entries.append(try edit.linkPatch.create(in: store, on: ref, box: GraphicsCG.rect(box),
+                    entries.append(try edit.linkPatch.create(in: store, on: ref, box: PDFGeometry.rect(box),
                                                              geometry: PageGeometry(page), target: ("A", name.encodedAction())))
                 case .reshapeLink(let i, _, _), .retarget(let i, _), .comment(let i, _), .remove(let i), .move(let i, _):
                     guard old.indices.contains(i), changed.insert(i).inserted else {

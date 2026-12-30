@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import enum GraphicsCore.ImageDecoder
+import GraphicsCore
 import PDFObjectStore
 import zlib
 
@@ -19,9 +19,8 @@ public struct PDFStampImage: Sendable, Equatable {
             try Task.checkCancellation()
             throw PDFUnsupported("Cannot load image")
         }
-        let image = try pixels.bytes.withUnsafeBytes { raw in
-            try Self(width: pixels.width, height: pixels.height, rgba: raw)
-        }
+        let (rgb, alpha) = try pixels.unassociatedSamples()
+        let image = try Self(width: pixels.width, height: pixels.height, samples: rgb, alpha: alpha)
         return (image, CGSize(width: pixels.width, height: pixels.height))
     }
 
@@ -37,8 +36,16 @@ public struct PDFStampImage: Sendable, Equatable {
     static func samples(_ image: CGImage, tint: CGColor? = nil) throws -> ([UInt8], [UInt8]?) {
         let w = image.width, h = image.height
         guard w > 0, h > 0, w < 65536, h < 65536, w <= (64 << 20) / h,
-              let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { throw PDFUnsupported("stamp image dimensions") }
+        if tint == nil, image.colorSpace == space, image.bitsPerComponent == 8, image.bitsPerPixel == 32,
+           image.alphaInfo == .premultipliedLast, image.decode == nil,
+           [CGBitmapInfo(rawValue: 0), .byteOrder32Big].contains(image.bitmapInfo.intersection(.byteOrderMask)),
+           let data = image.dataProvider?.data,
+           let pixels = RasterPixels(width: w, height: h, bytesPerRow: image.bytesPerRow, bytes: data as Data) {
+            return try pixels.unassociatedSamples()
+        }
+        // Normalize other platform pixel layouts and profile conversions at the CGImage boundary.
+        guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
                                       bytesPerRow: w * 4, space: space,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
               let buffer = context.data else { throw PDFUnsupported("stamp image dimensions") }
@@ -51,32 +58,7 @@ public struct PDFStampImage: Sendable, Equatable {
             context.fill(box)
         }
         defer { withExtendedLifetime(context) {} }
-        return try Self.split(width: w, height: h, rgba: UnsafeRawBufferPointer(start: buffer, count: w * h * 4))
-    }
-
-    private init(width w: Int, height h: Int, rgba bytes: UnsafeRawBufferPointer) throws {
-        let (samples, alpha) = try Self.split(width: w, height: h, rgba: bytes)
-        try self.init(width: w, height: h, samples: samples, alpha: alpha)
-    }
-
-    static func split(width w: Int, height h: Int, rgba bytes: UnsafeRawBufferPointer,
-                      stride: Int? = nil, preserveAlpha: Bool = false) throws -> ([UInt8], [UInt8]?) {
-        let row = stride ?? w * 4
-        guard w > 0, h > 0, row >= 4 * w, h <= bytes.count / row else { throw PDFUnsupported("RGBA dimensions") }
-        var samples = [UInt8](repeating: 0, count: 3 * w * h)
-        var alpha = [UInt8](repeating: 255, count: w * h)
-        for i in 0..<(w * h) {
-            if i.isMultiple(of: 16384) { try Task.checkCancellation() }
-            let offset = (i / w) * row + (i % w) * 4
-            let a = Int(bytes[offset + 3])
-            alpha[i] = UInt8(a)
-            if a > 0 {
-                for j in 0..<3 {
-                    samples[i * 3 + j] = UInt8(clamping: (Int(bytes[offset + j]) * 255 + a / 2) / a)
-                }
-            }
-        }
-        return (samples, !preserveAlpha && alpha.allSatisfy { $0 == 255 } ? nil : alpha)
+        return try RasterPixels.unassociatedSamples(width: w, height: h, rgba: UnsafeRawBufferPointer(start: buffer, count: w * h * 4))
     }
 
     /// Preserve unassociated samples on a PDF round trip, including the soft mask.

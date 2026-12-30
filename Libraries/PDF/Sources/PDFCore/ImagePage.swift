@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
-import GraphicsCore
-import GraphicsCoreCG
+@_spi(PDFRendering) import GraphicsCore
 import PDFObjectStore
 #if os(macOS)
 import AppKit
@@ -57,7 +56,7 @@ enum ImagePage {
         var box = Rect2D(origin: .init(x: 0, y: 0), size: size)
         if let value = options[.mediaBox] {
             guard let rect = value as? CGRect, rect.size.width > 0, rect.size.height > 0 else { throw invalid }
-            box = try GraphicsCG.rect(rect)
+            box = try PDFGeometry.rect(rect)
         }
         let x = box.origin.x, y = box.origin.y, width = box.size.width, height = box.size.height
         let media = try [x, y, x + width, y + height].map { try numberString(Double($0)) }.joined(separator: " ")
@@ -72,7 +71,9 @@ enum ImagePage {
         let content = "q \(matrix) cm /Im1 Do Q"
         let store = try PDFObjectStore(PDFPage.blank)
         let (samples, alpha) = try PDFStampImage.samples(raster)
-        let bytes = try quality < 1 ? jpeg(samples, raster.width, raster.height, quality) : PDFStampImage.compress(samples)
+        let bytes = try quality < 1
+            ? RasterPixels.jpeg(rgb: samples, width: raster.width, height: raster.height, quality: quality)
+            : PDFStampImage.compress(samples)
         let token = try PDFStampImage.writeImage(to: store, width: raster.width, height: raster.height,
             rgb: bytes, mask: alpha.map(PDFStampImage.compress), jpeg: quality < 1)
         let page = store.pages[0]
@@ -84,18 +85,5 @@ enum ImagePage {
             "Resources": Data("<< /XObject << /Im1 \(token) >> >>".utf8)
         ]))
         return try store.export()
-    }
-
-    private static func jpeg(_ samples: [UInt8], _ width: Int, _ height: Int, _ quality: Double) throws -> Data {
-        let provider = try require(CGDataProvider(data: Data(samples) as CFData))
-        let image = try require(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 24,
-            bytesPerRow: width * 3, space: require(CGColorSpace(name: CGColorSpace.sRGB)),
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider,
-            decode: nil, shouldInterpolate: true, intent: .defaultIntent))
-        #if os(macOS)
-        return try require(NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: quality]))
-        #else
-        return try require(UIImage(cgImage: image).jpegData(compressionQuality: quality))
-        #endif
     }
 }

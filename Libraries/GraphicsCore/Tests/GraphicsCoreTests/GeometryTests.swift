@@ -5,6 +5,16 @@ private func p(_ x: Double, _ y: Double) -> Point2D { Point2D(x: x, y: y) }
 private func size(_ x: Double, _ y: Double) -> Size2D { Size2D(width: x, height: y) }
 
 final class GeometryTests: XCTestCase {
+    func testAffinePathMapsAllControlPointsAndChecksOverflow() throws {
+        let t = Affine2D(a: 0, b: 2, c: -1, d: 0, tx: 9, ty: -4)
+        let path: [PathElement2D] = [.move(p(1, 2)), .quad(p(2, 3), p(3, 4)),
+                                     .cubic(p(4, 5), p(5, 6), p(6, 7)), .close]
+        XCTAssertEqual(try Geometry64.apply(t, to: path), [
+            .move(p(7, -2)), .quad(p(6, 0), p(5, 2)), .cubic(p(4, 4), p(3, 6), p(2, 8)), .close
+        ])
+        XCTAssertThrowsError(try Geometry64.apply(t, to: p(.greatestFiniteMagnitude, 1)))
+    }
+
     func testClosingEdgeBelowCumulativePrecision() throws {
         let path: [PathElement2D] = [.move(p(1, 0)), .line(p(100, 0)), .line(p(1, 100)),
                                      .line(p(1.nextUp, 0)), .close]

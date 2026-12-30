@@ -13,7 +13,6 @@ import PDFRenderer
 #if !REFERENCE_PDFKIT
 import PDFCatalogCore
 import struct GraphicsCore.Point2D
-import GraphicsCoreCG
 #endif
 
 // Keep all calls below identical for the system and independent clients.
@@ -2325,7 +2324,7 @@ import GraphicsCoreCG
         note.font = NSFont(name: "Helvetica", size: 11)
         note.alignment = .center
         note.opacity = 0.75
-        note.callout = .init(textBounds: try GraphicsCG.rect(box), tip: Point2D(x: 36, y: 42), knee: Point2D(x: 70, y: 75),
+        note.callout = .init(textBounds: try PDFGeometry.rect(box), tip: Point2D(x: 36, y: 42), knee: Point2D(x: 70, y: 75),
                              anchor: Point2D(x: 90, y: 75), ending: .closedArrow)
         let style = note.textBoxStyle!
         note.textBoxStyle = try PDFTextBoxStyle(font: "MissingFont-Preserve", size: style.size, ink: style.ink,
@@ -2335,7 +2334,7 @@ import GraphicsCoreCG
         precondition((note.copy() as? PDFAnnotation)?.textBoxStyle?.font == "MissingFont-Preserve")
         let archivedCallout = try roundTripArchive(note)
         precondition(archivedCallout.callout == note.callout && archivedCallout.textBoxStyle == note.textBoxStyle)
-        precondition(note.bounds.contains(box) && note.bounds.contains(try! GraphicsCG.point(note.callout!.tip)))
+        precondition(note.bounds.contains(box) && note.bounds.contains(try! PDFGeometry.point(note.callout!.tip)))
         doc.page(at: 0)!.addAnnotation(note)
         let sticky = PDFAnnotation(bounds: CGRect(x: 30, y: 55, width: 15, height: 16), forType: .text)
         sticky.noteStyle = .init(size: 17, weight: .italic)

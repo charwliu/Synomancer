@@ -2,7 +2,6 @@ import Accelerate
 import CoreGraphics
 import Foundation
 @_spi(PDFRendering) import GraphicsCore
-import GraphicsCoreCG
 
 extension Interpreter {
     /// Return the displayed clip bounds for a Form invocation.
@@ -39,7 +38,7 @@ extension Interpreter {
             commands.append(.save)
             let local = dict(d, "Resources") ?? resources
             let grouped = try beginTransparency(d, resources: local, pageGroup: false)
-            commands.append(.clip(try GraphicsCG.path(CGPath(rect: rect, transform: &t)), .nonZero))
+            commands.append(.clip(try PDFGeometry.path(CGPath(rect: rect, transform: &t)), .nonZero))
             // A local resource dictionary replaces the enclosing scope in full.
             try run(decoded(s), local, depth: depth + 1, formStream: s,
                     windowed: ordinary)
@@ -363,7 +362,7 @@ extension Interpreter {
                 if soft { softKnockoutImages.insert(id) }
                 else if has(d, "Mask") { hardKnockoutImages.insert(id) }
             }
-            try appendPaint(.image(id, try GraphicsCG.transform(t), !interpolate), opacity: color.components.w)
+            try appendPaint(.image(id, try PDFGeometry.transform(t), !interpolate), opacity: color.components.w)
         default: throw PDFUnsupported("XObject subtype")
         }
         return nil
@@ -407,7 +406,7 @@ extension Interpreter {
                     if !inner.isEmpty { shape.addRect(inner, transform: geometry.userToPage) }
                 }
                 let color = try invert ? SRGBA(1, 1, 1, 1) : SRGBA(0.15, 0.35, 0.8, 0.25)
-                feedback = try .path(GraphicsCG.path(shape), Paint(fill: .solid(color), rule: .evenOdd))
+                feedback = try .path(PDFGeometry.path(shape), Paint(fill: .solid(color), rule: .evenOdd))
             }
             defer {
                 if let feedback {
@@ -438,7 +437,7 @@ extension Interpreter {
                 state.fill = .solid(try SRGBA(0, 0, 0, drawing.fillAlpha))
                 state.stroke = .solid(try SRGBA(0, 0, 0, drawing.alpha))
                 commands.append(.save)
-                commands.append(.clip(try GraphicsCG.path(CGPath(rect: drawing.rect, transform: &t)), .nonZero))
+                commands.append(.clip(try PDFGeometry.path(CGPath(rect: drawing.rect, transform: &t)), .nonZero))
                 try run(drawing.operations, nil, depth: 1, generated: true)
                 commands.append(.restore)
             }

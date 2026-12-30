@@ -1,3 +1,4 @@
+import GraphicsCore
 import CoreGraphics
 import Foundation
 import PDFObjectStore
@@ -278,6 +279,12 @@ import PDFObjectStore
         let (rgb, alpha) = try PDFStampImage.samples(image)
         try paintSamples(rgb, alpha: alpha, width: image.width, height: image.height,
                          interpolate: image.shouldInterpolate, in: rect)
+    }
+
+    public func paintRaster(_ pixels: RasterPixels, in rect: CGRect) throws {
+        guard pixels.space == .sRGB else { throw PDFUnsupported("output image color space") }
+        let (rgb, alpha) = try pixels.unassociatedSamples()
+        try paintSamples(rgb, alpha: alpha, width: pixels.width, height: pixels.height, interpolate: false, in: rect)
     }
 
     func paintSamples(_ rgb: [UInt8], alpha: [UInt8]?, width: Int, height: Int,

@@ -1,5 +1,4 @@
 import CoreGraphics
-import GraphicsCoreCG
 import Foundation
 import PDFObjectStore
 
@@ -498,9 +497,9 @@ struct GeneratedAppearance {
                 inset = CGRect(origin: shapePoints[0], size: .zero).union(CGRect(origin: shapePoints[1], size: .zero))
                 guard !inset.isEmpty else { throw PDFUnsupported("shape size") }
             }
-            let border = try cloud.map { try PDFCloudBorder(rect: GraphicsCG.rect(inset), ellipse: kind == "Circle", width: cloudWidth, intensity: $0) }
+            let border = try cloud.map { try PDFCloudBorder(rect: PDFGeometry.rect(inset), ellipse: kind == "Circle", width: cloudWidth, intensity: $0) }
             if pen != nil {
-                let extent = try border.map { try GraphicsCG.rect($0.bounds) } ?? inset.insetBy(dx: -width / 2, dy: -width / 2)
+                let extent = try border.map { try PDFGeometry.rect($0.bounds) } ?? inset.insetBy(dx: -width / 2, dy: -width / 2)
                 paintBox = shapePoints == nil && originalCloud == nil && cloud == nil ? box.union(extent) : extent
                 borderInsets = [inset.minX - paintBox.minX, inset.minY - paintBox.minY,
                                 paintBox.maxX - inset.maxX, paintBox.maxY - inset.maxY]
@@ -509,7 +508,7 @@ struct GeneratedAppearance {
             if let border { outline = try border.path() }
             else if kind == "Circle" { outline = try ellipsePath(inset) }
             else { outline = try "\(pointString(inset.origin)) \(numberString(inset.width)) \(numberString(inset.height)) re" }
-            body += try closedShape(outline, border.map { try GraphicsCG.rect($0.bounds) } ?? inset)
+            body += try closedShape(outline, border.map { try PDFGeometry.rect($0.bounds) } ?? inset)
         case "Line", "PolyLine", "Polygon":
             let closed = kind == "Polygon"
             var vertices = try points(list(item, kind == "Line" ? "L" : "Vertices"), minimum: closed ? 3 : 2)
@@ -521,8 +520,8 @@ struct GeneratedAppearance {
             }
             guard kind != "Line" || vertices.count == 2 else { throw PDFUnsupported("line endpoints") }
             if let cloud {
-                let border = try PDFCloudBorder(vertices: vertices.map(GraphicsCG.point), width: cloudWidth, intensity: cloud)
-                let extent = try GraphicsCG.rect(border.bounds)
+                let border = try PDFCloudBorder(vertices: vertices.map(PDFGeometry.point), width: cloudWidth, intensity: cloud)
+                let extent = try PDFGeometry.rect(border.bounds)
                 if pen != nil { paintBox = extent }
                 body += try closedShape(border.path(), extent)
             } else if closed {
@@ -552,7 +551,7 @@ struct GeneratedAppearance {
                 guard resourceArray(ink, i, &line) else { throw PDFUnsupported("ink stroke") }
                 var vertices = try points(line, minimum: 1)
                 if vertices.count == 1 { vertices.append(vertices[0]) }
-                if stroke { body += try brush.stroke(vertices.map(GraphicsCG.point), index: i) }
+                if stroke { body += try brush.stroke(vertices.map(PDFGeometry.point), index: i) }
             }
         case "Text":
             let icon = noteIcon ?? PDFTextAnnotationIconType(name: name(item, "Name") ?? "Note") ?? .note
@@ -572,8 +571,8 @@ struct GeneratedAppearance {
             for i in stride(from: 0, to: quads.count, by: 4) {
                 let a = quads[i], b = quads[i + 1], c = quads[i + 2], d = quads[i + 3]
                 // Readers use both perimeter order and paired, parallel edges.
-                let paired = try PDFMarkupQuad.paired(GraphicsCG.point(a), GraphicsCG.point(b),
-                                                       GraphicsCG.point(c), GraphicsCG.point(d))
+                let paired = try PDFMarkupQuad.paired(PDFGeometry.point(a), PDFGeometry.point(b),
+                                                       PDFGeometry.point(c), PDFGeometry.point(d))
                 let lower = paired ? (c, d) : (a, b)
                 let upper = paired ? (a, b) : (d, c)
                 if kind == "Highlight" || kind == "Redact" {
@@ -584,8 +583,8 @@ struct GeneratedAppearance {
                 } else if kind == "Underline" {
                     body += try path([lower.0, lower.1], closed: false)
                 } else if let wave {
-                    body += try wave.path(GraphicsCG.point(a), GraphicsCG.point(b),
-                                          GraphicsCG.point(c), GraphicsCG.point(d), remaining: &remaining)
+                    body += try wave.path(PDFGeometry.point(a), PDFGeometry.point(b),
+                                          PDFGeometry.point(c), PDFGeometry.point(d), remaining: &remaining)
                 } else {
                     body += try squiggle(from: lower.0, to: lower.1, remaining: &remaining)
                 }

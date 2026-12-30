@@ -1,5 +1,6 @@
+import class GraphicsCore.RasterPixels
+@_spi(PDFRendering) import enum GraphicsCore.ImageDecoder
 import CoreGraphics
-import CoreText
 import Foundation
 #if os(macOS)
 import AppKit
@@ -1620,16 +1621,11 @@ extension ReaderPDFPageContent {
                             let box = selection.bounds(for: page)
                             guard !box.isEmpty, crop.contains(box) else { throw failure }
                             if masks.contains(where: { $0.intersects(box) }) { continue }
-                            let font = CTFontCreateWithName("Helvetica" as CFString, 16, nil)
-                            let run = CTLineCreateWithAttributedString(NSAttributedString(string: value, attributes: [
-                                NSAttributedString.Key(kCTFontAttributeName as String): font,
-                                NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true
-                            ]))
-                            let width = CTLineGetTypographicBounds(run, nil, nil, nil)
-                            guard width > 0 else { throw failure }
+                            guard let line = try PDFShapedText(value, size: 16).lines.first,
+                                  line.advance > 0, line.ascent + line.descent > 0 else { throw failure }
                             let t = CGAffineTransform(translationX: box.minX, y: base.origin.y)
-                                .scaledBy(x: box.width / width, y: box.height / (CTFontGetAscent(font) + CTFontGetDescent(font)))
-                            try ReaderPDFBodyText.write(run, text: value as NSString, to: out, at: t)
+                                .scaledBy(x: box.width / line.advance, y: box.height / (line.ascent + line.descent))
+                            try line.write(to: out, at: t)
                             retained += value
                         }
                     }
@@ -1733,17 +1729,10 @@ extension ReaderPDFPageContent {
         guard var samples = try? stream.streamData(format: &format) else { throw failure }
         if format == .jpegEncoded {
             // Decode before editing. Never pass the source JPEG or its metadata to the PDF writer.
-            guard let provider = CGDataProvider(data: samples as CFData),
-                  let decoded = CGImage(jpegDataProviderSource: provider, decode: nil,
-                                        shouldInterpolate: false, intent: .defaultIntent),
-                  decoded.width == w, decoded.height == h, decoded.colorSpace?.numberOfComponents == channels,
-                  let bitmap = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                                         space: CGColorSpaceCreateDeviceRGB(),
-                                         bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
-                  let buffer = bitmap.data else { throw failure }
-            bitmap.draw(decoded, in: CGRect(x: 0, y: 0, width: w, height: h))
-            channels = 4
-            samples = Data(bytes: buffer, count: w * h * channels)
+            guard let decoded = samples.withUnsafeBytes({
+                ImageDecoder.jpegSamples($0, width: w, height: h, components: channels, transform: nil)
+            }) else { throw failure }
+            samples = decoded.samples
         } else if format != .raw { throw failure }
         guard samples.count == w * h * channels else { throw failure }
         let alpha = try opacity(dict, width: &w, height: &h, channels: channels, samples: &samples,
@@ -1847,26 +1836,10 @@ extension ReaderPDFPageContent {
     private static func drawSamples(_ input: Data, alpha: Data?, width w: Int, height h: Int, channels count: Int,
                                     into out: any PDFPaintTarget, placement: CGAffineTransform, masks: [CGRect],
                                     style: Redaction, failure: Error) throws {
-        var samples = input
-        var channels = count
-        if let alpha {
-            // Discard invisible color samples. Rebuild opacity from scratch and overwrite
-            // both color and alpha in every marked pixel, including erase mode.
-            samples = Data(count: w * h * 4)
-            samples.withUnsafeMutableBytes { (output: UnsafeMutableRawBufferPointer) in
-                input.withUnsafeBytes { (source: UnsafeRawBufferPointer) in
-                    for i in 0..<(w * h) {
-                        let a = Int(alpha[i])
-                        for channel in 0..<3 {
-                            let value = Int(source[i * count + (count == 1 ? 0 : channel)])
-                            output[i * 4 + channel] = UInt8((value * a + 127) / 255)
-                        }
-                        output[i * 4 + 3] = UInt8(a)
-                    }
-                }
-            }
-            channels = 4
-        }
+        // Scrub premultiplied pixels so fully transparent colors cannot survive export.
+        var samples = try RasterPixels.premultiplied(width: w, height: h, channels: count,
+                                                     samples: input, alpha: alpha).bytes
+        let channels = 4
         let stride = w * channels
         let unit = PlacedImage.unitSquare
         let frame = unit.applying(placement)
@@ -1889,16 +1862,19 @@ extension ReaderPDFPageContent {
                 for row in top..<bottom {
                     let start = row * stride + left * channels
                     memset(bytes.baseAddress!.advanced(by: start), style == .erase ? 255 : 0, (right - left) * channels)
-                    if alpha != nil {
-                        for column in left..<right { bytes[row * stride + column * 4 + 3] = 255 }
-                    }
+                    for column in left..<right { bytes[row * stride + column * 4 + 3] = 255 }
                 }
             }
         }
-        let info: CGImageAlphaInfo = alpha != nil ? .premultipliedLast : (channels == 4 ? .noneSkipLast : .none)
+        if let page = out as? PDFOutputPage {
+            guard let pixels = RasterPixels(width: w, height: h, bytesPerRow: stride, bytes: samples) else { throw failure }
+            try page.paintRaster(pixels, in: unit)
+            return
+        }
+        let info: CGImageAlphaInfo = .premultipliedLast
         guard let provider = CGDataProvider(data: samples as CFData),
               let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: channels * 8,
-                                  bytesPerRow: stride, space: channels == 1 ? CGColorSpaceCreateDeviceGray() : CGColorSpaceCreateDeviceRGB(),
+                                  bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(),
                                   bitmapInfo: CGBitmapInfo(rawValue: info.rawValue),
                                   provider: provider, decode: nil,
                                   shouldInterpolate: false, intent: .defaultIntent) else { throw failure }

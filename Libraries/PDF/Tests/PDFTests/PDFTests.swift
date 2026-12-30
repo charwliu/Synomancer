@@ -111,4 +111,17 @@ extension PDFTests {
         let data = try output.finish()
         XCTAssertEqual(try PDFReadingSnapshot(data: data).text(1).text, values.joined())
     }
+
+    func testShapedTextSharesInkAndSearchableClusters() throws {
+        let text = "office x\u{0301} 校订版"
+        let line = try XCTUnwrap(PDFShapedText(text, size: 20, width: 400, alignment: .center).lines.first)
+        XCTAssertEqual(line.origin.x, (400 - line.advance) / 2, accuracy: 0.01)
+        XCTAssertFalse(try line.path().isEmpty)
+        let output = try PDFOutput()
+        try output.drawPage(in: CGRect(x: 0, y: 0, width: 400, height: 100)) { page in
+            try line.write(to: page, at: CGAffineTransform(translationX: line.origin.x, y: 50))
+        }
+        let reopened = try PDFReadingSnapshot(data: output.finish())
+        XCTAssertEqual(try reopened.text(1).text.filter { !$0.isWhitespace }, text.filter { !$0.isWhitespace })
+    }
 }

@@ -35,3 +35,7 @@ size_t gc_pdf_jpeg_target(const uint8_t *data, size_t n, int width, int height, 
 // Opaque JPX. Zero components requests sRGB triples using the embedded
 // profile. Otherwise return the requested PDF components without ICC conversion.
 uint8_t *gc_pdf_jpx(const uint8_t *data, size_t n, int width, int height, int components);
+
+// Returns malloc-owned JPEG bytes or NULL on failure.
+uint8_t *gc_encode_rgb_jpeg(const uint8_t *samples, size_t count, int width, int height,
+                            int quality, size_t *length);

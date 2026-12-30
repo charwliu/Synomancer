@@ -1,5 +1,4 @@
 import CoreGraphics
-import CoreText
 import Foundation
 import PDFCore
 
@@ -238,15 +237,6 @@ enum ReaderPDFEditing {
 enum ReaderPDFBodyText {
     enum Alignment: String, CaseIterable, Codable, Sendable {
         case left, center, right, justified
-
-        var coreTextValue: CTTextAlignment {
-            switch self {
-            case .left: .left
-            case .center: .center
-            case .right: .right
-            case .justified: .justified
-            }
-        }
     }
 
     struct Line: Codable, Sendable {

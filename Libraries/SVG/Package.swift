@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.1
 import PackageDescription
 
 let package = Package(
@@ -8,7 +8,7 @@ let package = Package(
         .library(name: "SVG", targets: ["SVG"]),
         .library(name: "SVGHBText", targets: ["SVGHBText"]),
     ],
-    dependencies: [.package(path: "../GraphicsCore"), .package(path: "../CSS")],
+    dependencies: [.package(path: "../GraphicsCore", traits: []), .package(path: "../CSS")],
     targets: [
         .target(name: "SVG", dependencies: ["GraphicsCore", "CSS"]),
         .target(name: "SVGHBText", dependencies: [

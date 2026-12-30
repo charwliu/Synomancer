@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import GraphicsCore
-import GraphicsCoreCG
 import PDFObjectStore
 
 extension PDFOutputPage {
@@ -68,7 +67,7 @@ extension PDFOutputPage {
                 """
         }
         let function = try parts.count > 1 ? stitch(parts.indices) : require(parts.first)
-        let t = try GraphicsCG.transform(ramp.toUser)
+        let t = try PDFGeometry.transform(ramp.toUser)
         let matrix = try numbers([t.a, t.b, t.c, t.d, t.tx, t.ty])
         let shading = try """
             << /ShadingType \(type) /ColorSpace /\(space) /Coords [\(numbers(coords))]

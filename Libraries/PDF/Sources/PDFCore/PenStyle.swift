@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import GraphicsCore
-import GraphicsCoreCG
 
 /// Width is in PDF user units. Optional normalized pressure rows correspond to InkList subpaths.
 public struct PDFPenStyle: Sendable, Equatable {
@@ -97,7 +96,7 @@ public struct PDFPenStyle: Sendable, Equatable {
     func stroke(_ points: [Point2D], index: Int) throws -> String {
         guard points.count >= 2 else { throw PDFUnsupported("ink path") }
         let samples = pressureSamples?[index]
-        func encode(_ p: Point2D) throws -> String { try pointString(GraphicsCG.point(p)) }
+        func encode(_ p: Point2D) throws -> String { try pointString(PDFGeometry.point(p)) }
         if tip != .fountain && samples == nil {
             var path = try encode(points[0]) + " m "
             for p in points.dropFirst() { path += try encode(p) + " l " }

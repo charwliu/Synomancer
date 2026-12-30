@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 @_spi(Rendering) import GraphicsCore
-import GraphicsCoreCG
 #if os(macOS)
 import AppKit
 public typealias PDFAnnotationFont = NSFont
@@ -704,14 +703,14 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
             guard let leader else { return frame }
             let outer = StyledText.calloutGeometry(leader.textBounds, points: leader.points,
                 width: Double(border?.lineWidth ?? 1.5), ending: leader.styleEnding).0
-            return (try? GraphicsCG.rect(outer)) ?? .null
+            return (try? PDFGeometry.rect(outer)) ?? .null
         }
         set {
             let before = bounds
             guard newValue != before else { return }
             frame = newValue
             guard leader != nil || vertices != nil, !before.isEmpty, !newValue.isEmpty else { return }
-            guard let old = try? GraphicsCG.rect(before), let new = try? GraphicsCG.rect(newValue) else { return }
+            guard let old = try? PDFGeometry.rect(before), let new = try? PDFGeometry.rect(newValue) else { return }
             let sx = new.size.width / old.size.width, sy = new.size.height / old.size.height
             func moved(_ point: Point2D) -> Point2D {
                 Point2D(x: new.origin.x + (point.x - old.origin.x) * sx, y: new.origin.y + (point.y - old.origin.y) * sy)
@@ -733,7 +732,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         get { leader }
         set {
             guard newValue != leader else { return }
-            if let previous = leader { frame = (try? GraphicsCG.rect(previous.textBounds)) ?? .null }
+            if let previous = leader { frame = (try? PDFGeometry.rect(previous.textBounds)) ?? .null }
             leader = newValue
             textDirty = true
         }
@@ -747,7 +746,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         set {
             guard newValue != textBoxStyle else { return }
             textDirty = true
-            let box = leader.flatMap { try? GraphicsCG.rect($0.textBounds) } ?? frame
+            let box = leader.flatMap { try? PDFGeometry.rect($0.textBounds) } ?? frame
             baseTextStyle = newValue
             leader = nil
             frame = box
@@ -759,7 +758,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
             border = nil
             guard let style = newValue else { return }
             color = Self.platformColor(style.paper)
-            if let tip = style.points.first, let anchor = style.points.last, let box = try? GraphicsCG.rect(box) {
+            if let tip = style.points.first, let anchor = style.points.last, let box = try? PDFGeometry.rect(box) {
                 leader = PDFCallout(textBounds: box, tip: tip, knee: style.points.count == 3 ? style.points[1] : nil,
                     anchor: anchor, ending: style.ending == .open ? .openArrow : style.ending == .closed ? .closedArrow : .none)
                 let edge = PDFBorder()
@@ -806,7 +805,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         guard visibleForDrawing, bounds.contains(point) else { return false }
         guard markupStyle != nil, quadrilateralPoints != nil else { return true }
         if localQuads == nil {
-            guard let points = try? markupPoints(relative: true).map(GraphicsCG.point) else { return false }
+            guard let points = try? markupPoints(relative: true).map(PDFGeometry.point) else { return false }
             localQuads = stride(from: 0, to: points.count, by: 4).compactMap { i in
                 PDFMarkupQuad(points[i], points[i + 1], points[i + 2], points[i + 3])
             }
@@ -880,13 +879,13 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
 
     private func inkStrokes() throws -> [[Point2D]] {
         guard let paths, (1...2048).contains(paths.count) else { throw PDFUnsupported("empty or oversized ink") }
-        let box = try GraphicsCG.rect(bounds)
+        let box = try PDFGeometry.rect(bounds)
         let tolerance = 0.00001
         var strokes = [[Point2D]]()
         var budget = 65536
         for path in paths {
             try Task.checkCancellation()
-            let elements = try GraphicsCG.path(path.cgPath)
+            let elements = try PDFGeometry.path(path.cgPath)
             guard !elements.isEmpty, elements.count <= budget else { throw PDFUnsupported("ink path") }
             // InkList is a polyline per subpath. Preserve pen lifts instead
             // of connecting the end of one contour to the next.
@@ -1018,7 +1017,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
             let minCount = type == "Polygon" ? 3 : 2
             guard (minCount...8192).contains(vertices.count),
                   vertices.allSatisfy({ $0.x.isFinite && $0.y.isFinite && bounds.minX - 0.0001 <= $0.x && $0.x <= bounds.maxX + 0.0001 && bounds.minY - 0.0001 <= $0.y && $0.y <= bounds.maxY + 0.0001 }),
-                  Set(try vertices.map { try pointString(GraphicsCG.point($0)) }).count >= minCount else { throw PDFUnsupported("invalid vertices") }
+                  Set(try vertices.map { try pointString(PDFGeometry.point($0)) }).count >= minCount else { throw PDFUnsupported("invalid vertices") }
         }
         _ = try pen.validated(for: type)
         return pen
@@ -1566,19 +1565,19 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
             case "Text": action = .note(at: CGPoint(x: bounds.midX, y: bounds.midY), text: contents ?? "", color: ink)
             case "FreeText":
                 if baseTextStyle != nil || textDirty {
-                    action = try .styledText(in: leader.map { try GraphicsCG.rect($0.textBounds) } ?? bounds, text: contents ?? "", style: try resolvedTextStyle())
+                    action = try .styledText(in: leader.map { try PDFGeometry.rect($0.textBounds) } ?? bounds, text: contents ?? "", style: try resolvedTextStyle())
                     alpha = 1
                 } else {
                     action = .freeText(in: bounds, text: contents ?? "", size: 12, color: ink)
                 }
             case "Ink":
-                let paths = try inkStrokes().map { try $0.map(GraphicsCG.point) }
+                let paths = try inkStrokes().map { try $0.map(PDFGeometry.point) }
                 action = .ink(paths: paths, width: borderWidth, color: ink)
             case "Line":
                 action = try .line(from: absolute(startPoint), to: absolute(endPoint), arrow: false,
                                    width: borderWidth, color: ink)
             case "PolyLine", "Polygon":
-                action = .polyline(points: try require(vertices).map(GraphicsCG.point), closed: type == "Polygon", width: borderWidth, color: ink)
+                action = .polyline(points: try require(vertices).map(PDFGeometry.point), closed: type == "Polygon", width: borderWidth, color: ink)
             case "Square": action = .square(bounds, width: borderWidth, color: ink)
             case "Circle": action = .ellipse(bounds, width: borderWidth, color: ink)
             default: throw PDFUnsupported("annotation subtype")
@@ -1874,12 +1873,12 @@ public struct PDFAreaOfInterest: OptionSet, Sendable {
 
 extension PDFPage {
     @_spi(PDFRendering) public func areas(at point: Point2D) -> PDFAreaOfInterest {
-        guard let user = try? GraphicsCG.point(point) else { return [] }
+        guard let user = try? PDFGeometry.point(point) else { return [] }
         var result: PDFAreaOfInterest = .pageArea
         if let content = try? readingPage(), let map = try? reader.geometry(index + 1).userToPage {
             let location = user.applying(map)
             if content.position(at: location, tolerance: 0) != nil { result.insert(.textArea) }
-            if let p = try? GraphicsCG.point(location), content.imageAreas.contains(where: { $0.contains(p) }) {
+            if let p = try? PDFGeometry.point(location), content.imageAreas.contains(where: { $0.contains(p) }) {
                 result.insert(.imageArea)
             }
         }
@@ -2292,14 +2291,14 @@ extension PDFPage {
                         edit = PDFEdit(page: index + 1, action: .reshapeLink(index: original.index, in: box, to: nil))
                         if changed { edit.linkPatch.replacementAction = try action.encodedAction() }
                     } else {
-                        edit = PDFEdit(page: index + 1, action: .actionLink(in: try GraphicsCG.rect(box), action: action))
+                        edit = PDFEdit(page: index + 1, action: .actionLink(in: try PDFGeometry.rect(box), action: action))
                     }
                 case .named(let name):
                     if let original {
                         edit = PDFEdit(page: index + 1, action: .reshapeLink(index: original.index, in: box, to: nil))
                         if changed { edit.linkPatch.replacementAction = try name.encodedAction() }
                     } else {
-                        edit = PDFEdit(page: index + 1, action: .namedLink(in: try GraphicsCG.rect(box), name: name))
+                        edit = PDFEdit(page: index + 1, action: .namedLink(in: try PDFGeometry.rect(box), name: name))
                     }
                 case .link(let link, let point, let zoom):
                     if let original {

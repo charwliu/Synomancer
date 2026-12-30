@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import GraphicsCore
-import GraphicsCoreHB
+@_spi(PDFText) import GraphicsCoreHB
 import PDFObjectStore
 
 /// Resolve newly entered text through the same multilingual font service
@@ -24,7 +24,7 @@ struct TextAppearance {
             return
         }
         let ink = measure ? CGMutablePath() : nil
-        let fonts = try HBSystemFonts.shared.fonts(for: text, families: families)
+        let fonts = try HBSystemFonts.pdf.fonts(for: text, families: families)
         let input = try TextIndexMap(text).range(0..<text.utf8.count, in: .utf8)
         var pointSize = requested
         var lines: [HBLine]

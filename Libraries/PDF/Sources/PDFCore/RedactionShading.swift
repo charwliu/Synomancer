@@ -1,11 +1,10 @@
 import CoreGraphics
 import GraphicsCore
-import GraphicsCoreCG
 
 extension Gradient {
     /// Half-plane or nested disk containing all parameters up to a stitch.
     func maskPrefix(_ offset: Double, in bounds: CGRect) throws -> CGPath {
-        var transform = try GraphicsCG.transform(toUser)
+        var transform = try PDFGeometry.transform(toUser)
         switch geometry {
         case .linear(let start, let end):
             let dx = end.x - start.x, dy = end.y - start.y
@@ -33,7 +32,7 @@ extension Gradient {
     /// Fill gaps from the new endpoints so the PDF cannot reveal hidden stops
     /// even if its clipping operators are subsequently removed.
     func retainingColors(in path: CGPath, rule: CGPathFillRule, budget: inout Int) throws -> Gradient {
-        var inverse = try GraphicsCG.transform(toUser).inverted()
+        var inverse = try PDFGeometry.transform(toUser).inverted()
         let local = try require(path.copy(using: &inverse))
         var intervals = [ClosedRange<Double>]()
         let components = local.componentsSeparated(using: rule)
