@@ -15647,6 +15647,13 @@ struct ReaderLibraryTests {
         let marked = markdown.chineseWord(at: markdown.blocks[0].range.lowerBound + 11)!
         let runs = markdown.sourceRanges(in: marked)!
         precondition(runs.map { (markdown.source as NSString).substring(with: NSRange($0)) } == ["火", "车"])
+        precondition(ReaderWordSelection.dictionaryTerm("  book, ") == "book")
+        precondition(ReaderWordSelection.dictionaryTerm("don't") == "don't")
+        precondition(ReaderWordSelection.dictionaryTerm("two words") == nil)
+        precondition(ReaderWordSelection.dictionaryTerm("two\nwords") == nil)
+        precondition(ReaderWordSelection.dictionaryTerm("阅读") == "阅读")
+        precondition(ReaderWordSelection.dictionaryTerm("阅读书籍") == nil)
+        precondition(ReaderWordSelection.dictionaryTerm("…") == nil)
         precondition(ReaderWordSelection.chineseWord(in: "生命", paragraph: 0..<2, at: 0, language: "ja") == nil)
         precondition(ReaderWordSelection.chineseWord(in: "生命。", paragraph: 0..<3, at: 2) == nil)
         print("Shared Chinese words preserve contextual Simplified and Traditional ranges, graphemes and EPUB/Markdown mapping (rules v\(ReaderWordSelection.version))")

@@ -1393,7 +1393,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     }
 
     private func isLookupTitle(_ title: String) -> Bool {
-        ["Look Up", "查询", "查詢", "查找", "調べる"].contains { title.hasPrefix($0) }
+        ["Look Up", "查词", "查詞", "查询", "查詢", "查找", "調べる"].contains { title.hasPrefix($0) }
     }
 
     func selectReaderWord(at point: CGPoint, holding: Bool = false) -> Bool {
@@ -1448,7 +1448,11 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
             guard let document = self.document else { return }
             ocrSelection = (document, .init(word: word, page: document.index(for: page)))
             ocrSelectionChanged()
+            #if os(macOS)
+            if holding { lookUpReaderWord() }
+            #else
             presentOCREditMenu(at: convert(location, from: page), wordPress: holding)
+            #endif
         }
         if !accepted {
             recognizedWordRequest = nil
@@ -2179,6 +2183,35 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         if let origin = item.representedObject as? ReaderPDFSpeech.Origin { readAloud?(origin) }
     }
 
+    let dictionaryPress = ReaderDictionaryPress()
+
+    @discardableResult
+    func lookupAtPress(at point: CGPoint) -> Bool {
+        guard selectsReaderWords, !isInMarkupMode, let document, !document.isLocked, document.allowsCopying,
+              let page = page(for: point, nearest: false) else { return false }
+        let hit = convert(point, to: page)
+        guard page.annotation(at: hit) == nil else { return false }
+        if selectReaderWord(at: point, holding: true) {
+            releaseReaderWord()
+            if readerWord != nil { lookUpReaderWord() }
+            return true
+        }
+        guard let selection = page.selectionForWord(at: hit), selection.bounds(for: page).contains(hit),
+              let text = selection.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+              text.contains(where: { $0.isLetter || $0.isNumber }) else { return false }
+        readerWord = ReaderPDFWordSelection(selection: selection, text: text)
+        setCurrentSelection(selection, animate: false)
+        lookUpReaderWord()
+        return true
+    }
+
+    override func quickLook(with event: NSEvent) {
+        dictionaryPress.cancel()
+        if !lookupAtPress(at: convert(event.locationInWindow, from: nil)) {
+            super.quickLook(with: event)
+        }
+    }
+
     @objc private func lookUpReaderWord() {
         guard let word = selectedReaderWord else { return }
         let rect: CGRect
@@ -2201,7 +2234,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     }
 
     func presentNativeReadingMenu(at point: CGPoint, existingSelection: Bool) {
-        guard selectsReaderWords, readAloud != nil, selectedOCRText == nil, let document,
+        guard selectsReaderWords, selectedOCRText == nil, let document, document.allowsCopying,
               let page = page(for: point, nearest: false), containsNativeSelection(at: point) else { return }
         nativeMenuReadingOrigin = existingSelection ? .fromSelection
             : .point(page: document.index(for: page), point: convert(point, to: page))
@@ -2226,20 +2259,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
             }
         }
         builder.replaceChildren(ofMenu: .lookup) { children in
-            var updated = children.map { element -> UIMenuElement in
-                if let word = self.wordNeedingMenuOverride, self.isLookupTitle(element.title) {
-                    return UIAction(title: String(appLocalized: "Look Up “\(word)”"), image: element.image) { [weak self] _ in
-                        self?.lookUpReaderWord()
-                    }
-                }
-                guard self.offersSelectionTranslation, let command = element as? UICommand,
-                      ReaderPDFTranslation.isSystemTranslationTitle(command.title) else { return element }
-                let action = UIAction(title: command.title, image: command.image) { [weak self] _ in
-                    self?.translateSelectedPDFText()
-                }
-                action.attributes = command.attributes
-                return action
-            }
+            var updated = children.compactMap { self.withoutLanguageActions($0) }
+            if let action = self.selectionLanguageAction() { updated.insert(action, at: 0) }
             if self.readAloud != nil {
                 updated.append(UIAction(title: String(appLocalized: "Read Selection"), image: UIImage(systemName: "text.cursor")) {
                     [weak self] _ in self?.readAloud?(.selection)
@@ -2264,8 +2285,32 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         }
     }
 
-    private func lookUpReaderWord() {
-        guard let word = selectedReaderWord else { return }
+    private func withoutLanguageActions(_ element: UIMenuElement) -> UIMenuElement? {
+        guard !isLookupTitle(element.title), !ReaderPDFTranslation.isSystemTranslationTitle(element.title),
+              element.title != String(appLocalized: "Translate Selection"),
+              element.title != String(appLocalized: "Translate") else { return nil }
+        guard let menu = element as? UIMenu else { return element }
+        let children = menu.children.compactMap { withoutLanguageActions($0) }
+        return children.isEmpty ? nil : menu.replacingChildren(children)
+    }
+
+    private func selectionLanguageAction() -> UIAction? {
+        guard let document, !document.isLocked, document.allowsCopying else { return nil }
+        let nativeWord = selectedOCRText == nil ? selectedReaderWord : nil
+        let text = selectedOCRText?.text ?? currentSelection?.string ?? ""
+        if let term = nativeWord ?? ReaderWordSelection.dictionaryTerm(text) {
+            return UIAction(title: String(appLocalized: "Look Up"), image: UIImage(systemName: "character.book.closed")) {
+                [weak self] _ in self?.lookUpReaderWord(term)
+            }
+        }
+        guard offersSelectionTranslation else { return nil }
+        return UIAction(title: String(appLocalized: "Translate"), image: UIImage(systemName: "translate")) {
+            [weak self] _ in self?.translateSelectedPDFText()
+        }
+    }
+
+    private func lookUpReaderWord(_ word: String) {
+        guard let document, !document.isLocked, document.allowsCopying else { return }
         var responder = next
         while let current = responder {
             if let controller = current as? UIViewController {
@@ -4739,28 +4784,24 @@ extension ReaderPDFNavigationView: @preconcurrency UIEditMenuInteractionDelegate
                 let children = menu.children.compactMap(withoutReadingActions)
                 return children.isEmpty ? nil : menu.replacingChildren(children)
             }
-            var actions = suggestedActions.compactMap(withoutReadingActions)
-            actions.append(UIAction(title: fromHere, image: UIImage(systemName: "play")) {
-                [weak self] _ in self?.readAloud?(origin)
-            })
-            actions.append(UIAction(title: selected, image: UIImage(systemName: "text.cursor")) {
-                [weak self] _ in self?.readAloud?(.selection)
-            })
+            var actions = suggestedActions.compactMap(withoutReadingActions).compactMap { withoutLanguageActions($0) }
+            if let action = selectionLanguageAction() { actions.append(action) }
+            if readAloud != nil {
+                actions.append(UIAction(title: fromHere, image: UIImage(systemName: "play")) {
+                    [weak self] _ in self?.readAloud?(origin)
+                })
+                actions.append(UIAction(title: selected, image: UIImage(systemName: "text.cursor")) {
+                    [weak self] _ in self?.readAloud?(.selection)
+                })
+            }
             if annotateSelection != nil { actions.append(newPDFNoteAction()) }
             return UIMenu(children: actions)
         }
         guard let selection = selectedOCRText else { return nil }
         var actions: [UIMenuElement] = [
             UIAction(title: String(appLocalized: "Copy"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in self?.copy(nil) },
-            UIAction(title: String(appLocalized: "Look Up"), image: UIImage(systemName: "character.book.closed")) {
-                [weak self] _ in self?.lookUpReaderWord()
-            },
         ]
-        if offersSelectionTranslation {
-            actions.append(UIAction(title: String(appLocalized: "Translate Selection"), image: UIImage(systemName: "translate")) {
-                [weak self] _ in self?.translateSelectedPDFText()
-            })
-        }
+        if let action = selectionLanguageAction() { actions.append(action) }
         if annotateSelection != nil {
             actions.append(newPDFNoteAction())
             actions.append(UIAction(title: String(appLocalized: "Highlight"), image: UIImage(systemName: "highlighter")) {

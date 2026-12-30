@@ -563,7 +563,7 @@ private struct EBookPlatformPage: NSViewRepresentable {
         private var origin: CGPoint?
         private var selecting = false
         private var lookupConsumedPress = false
-        private var lookupTask: Task<Void, Never>?
+        private let dictionaryPress = ReaderDictionaryPress()
 
         override var isFlipped: Bool { true }
         override var isOpaque: Bool { false }
@@ -627,12 +627,10 @@ private struct EBookPlatformPage: NSViewRepresentable {
             selecting = event.clickCount > 1
             if selecting {
                 if let word = page?.word(at: point) { page?.onSelection?(word, nil) }
-            } else if event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-                      let word = page?.dictionaryWord(at: point) {
-                lookupTask = Task { [weak self] in
-                    do { try await Task.sleep(for: .milliseconds(500)) }
-                    catch { return }
-                    guard let self, origin != nil, window?.isKeyWindow == true else { return }
+            } else if page?.onDictionaryLookup != nil {
+                dictionaryPress.begin(event) { [weak self] in
+                    guard let self, origin != nil, window?.isKeyWindow == true, !isHiddenOrHasHiddenAncestor,
+                          let word = page?.dictionaryWord(at: point) else { return }
                     showLookup(word, consumingPress: true)
                 }
             }
@@ -660,6 +658,7 @@ private struct EBookPlatformPage: NSViewRepresentable {
         }
 
         override func mouseUp(with event: NSEvent) {
+            dictionaryPress.update(event)
             if pressedLink != nil { page?.onLinkPointer?(currentLink, false) }
             pressedLink = nil
             cancelLookup()
@@ -713,8 +712,7 @@ private struct EBookPlatformPage: NSViewRepresentable {
         }
 
         private func cancelLookup() {
-            lookupTask?.cancel()
-            lookupTask = nil
+            dictionaryPress.cancel()
         }
 
         private func showLookup(_ word: EBookPageView.DictionaryWord, consumingPress: Bool) {

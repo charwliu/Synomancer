@@ -4,6 +4,15 @@ import NaturalLanguage
 enum ReaderWordSelection {
     static let version = 1
 
+    static func dictionaryTerm(_ selection: String) -> String? {
+        let term = selection.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        guard !term.isEmpty, term.utf16.count <= 128, term.contains(where: { $0.isLetter || $0.isNumber }) else {
+            return nil
+        }
+        let bounds = 0..<term.utf16.count
+        return word(in: term, paragraph: bounds, at: 0) == bounds ? term : nil
+    }
+
     static func word(in text: String, paragraph: Range<Int>, at offset: Int, language: String? = nil) -> Range<Int>? {
         if let word = chineseWord(in: text, paragraph: paragraph, at: offset, language: language) { return word }
         let body = text as NSString
@@ -159,3 +168,55 @@ private struct ChineseLexicon: Sendable {
         Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
     }
 }
+
+#if os(macOS)
+import AppKit
+
+/// A stationary primary press can outlast the AppKit mouse tracking loop.
+/// Also check the event timestamps on release if the timer was deferred.
+@MainActor
+final class ReaderDictionaryPress {
+    private var timer: Timer?
+    private var start: (point: CGPoint, time: TimeInterval)?
+    private var action: (() -> Void)?
+    private let delay: TimeInterval = 0.5
+
+    func begin(_ event: NSEvent, action: @escaping () -> Void) {
+        cancel()
+        guard event.clickCount == 1,
+              event.modifierFlags.intersection([.control, .command, .shift, .option]).isEmpty else { return }
+        start = (event.locationInWindow, event.timestamp)
+        self.action = action
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if NSEvent.pressedMouseButtons & 1 != 0 { self?.fire() }
+            }
+        }
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    func update(_ event: NSEvent) {
+        guard let start else { return }
+        let point = event.locationInWindow
+        if hypot(point.x - start.point.x, point.y - start.point.y) >= 3 { cancel() }
+        else if event.type == .leftMouseUp {
+            if event.timestamp - start.time >= delay { fire() }
+            else { cancel() }
+        }
+    }
+
+    private func fire() {
+        let callback = action
+        cancel()
+        callback?()
+    }
+
+    func cancel() {
+        timer?.invalidate()
+        timer = nil
+        start = nil
+        action = nil
+    }
+}
+#endif

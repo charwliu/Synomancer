@@ -13621,6 +13621,11 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                                                                       .scrollWheel, .keyDown, .magnify, .mouseMoved,
                                                                       .mouseEntered, .mouseExited, .cursorUpdate]) { [weak self] event in
                     guard let self else { return event }
+                    switch event.type {
+                    case .leftMouseUp, .leftMouseDragged: self.view?.dictionaryPress.update(event)
+                    case .leftMouseDown, .rightMouseDown, .scrollWheel, .magnify, .keyDown: self.view?.dictionaryPress.cancel()
+                    default: break
+                    }
                     if handleAnnotationHover(event) { return nil }
                     if event.window === self.view?.window {
                         // PDFKit and SwiftUI can set their own cursors while dispatching these events.
@@ -14106,6 +14111,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         }
 
         func stop() {
+            view?.dictionaryPress.cancel()
             endPan()
             endNoteDrag()
             restoreAnnotationCursor()
@@ -14175,6 +14181,17 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 if plainClick {
                     if textMarkup == nil, eraserCursor == nil, pane?.isReading != false, view.selectsReaderWords {
                         cursorMouseDown = textClickPoint(event, view: view)
+                        if let down = cursorMouseDown, let page = view.page(for: down, nearest: false) {
+                            let hit = view.convert(down, to: page)
+                            view.dictionaryPress.begin(event) { [weak self, weak view, weak page] in
+                                guard let self, let view, let page, view.window?.isKeyWindow == true,
+                                      !view.isHiddenOrHasHiddenAncestor, view.document === page.document,
+                                      view.page(for: down, nearest: false) === page,
+                                      view.convert(down, to: page) == hit, textMarkup == nil,
+                                      eraserCursor == nil, pane?.isReading != false, !pansPDF else { return }
+                                if view.lookupAtPress(at: down) { cursorMouseDown = nil }
+                            }
+                        }
                     }
                     endFieldEditing(in: window, focusing: view)
                     view.clearOCRSelection()
@@ -14587,11 +14604,12 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
                 view.releaseReaderWord()
                 if pressesMarkup, wordPress.state == .ended, let wordOrigin, let action = markupColorAction?(wordOrigin) {
                     view.presentMarkupColorMenu(at: wordOrigin, choose: action)
-                } else if !pressesMarkup, wordPress.state == .ended, let wordOrigin, !pressesRecognizedWord {
-                    let existing = pressesNativeSelection
+                } else if !pressesMarkup, wordPress.state == .ended, !pressesRecognizedWord {
+                    let existing = pressesNativeSelection || wordOrigin == nil
+                    let anchor = wordOrigin ?? point
                     Task { @MainActor [weak view] in
                         await Task.yield()
-                        view?.presentNativeReadingMenu(at: wordOrigin, existingSelection: existing)
+                        view?.presentNativeReadingMenu(at: anchor, existingSelection: existing)
                     }
                 } else if pressesRecognizedWord, wordPress.state != .ended {
                     view.clearOCRSelection()

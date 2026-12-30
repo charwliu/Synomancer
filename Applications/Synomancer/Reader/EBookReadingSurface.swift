@@ -1983,11 +1983,13 @@ struct EBookReadingSurface: View {
                 })
             }
         }
-        if mark == nil, let word = session.selectedDictionaryWord, let anchor = padSelectionMenuTarget {
+        if mark == nil, let word = session.selectedDictionaryWord ?? ReaderWordSelection.dictionaryTerm(session.translationSelectionText()),
+           let anchor = padSelectionMenuTarget {
             actions.append(.init(title: "Look Up", icon: "book") {
                 padMenuTarget = nil
                 padDictionary = .init(term: word, anchor: anchor)
             })
+            return actions
         }
         actions.append(.init(title: "Translate", icon: "translate") {
             anchorPadTranslation()
