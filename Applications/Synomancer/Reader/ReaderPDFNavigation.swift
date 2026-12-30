@@ -1454,7 +1454,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
             ocrSelection = (document, .init(word: word, page: document.index(for: page)))
             ocrSelectionChanged()
             #if os(macOS)
-            if let menuPoint { presentSelectionActions(at: menuPoint) }
+            if let menuPoint { presentWordMenu(at: menuPoint) }
             else if holding { lookUpReaderWord() }
             #else
             presentOCREditMenu(at: convert(location, from: page), wordPress: holding)
@@ -2082,6 +2082,30 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     #if os(macOS)
     var highlightSelection: ((ReaderTextMark.Color) -> Void)?
     private var selectionPopover: NSPopover?
+    private var dismissMenuWord: (() -> Void)?
+
+    @discardableResult
+    private func presentWordMenu(at point: CGPoint) -> Bool {
+        let dismiss: () -> Void
+        if let ocr = selectedOCRText {
+            dismiss = { [weak self, weak document, start = ocr.start, end = ocr.end] in
+                guard let self, self.document === document, let current = self.selectedOCRText,
+                      current.start == start, current.end == end, !self.isSelectingOCR else { return }
+                self.clearOCRSelection()
+            }
+        } else {
+            dismiss = { [weak self, weak selection = currentSelection] in
+                guard let self, let selection, self.currentSelection === selection else { return }
+                self.readerWord = nil
+                self.clearSelection()
+            }
+        }
+        guard presentSelectionActions(at: point, onDismiss: dismiss) else {
+            dismiss()
+            return false
+        }
+        return true
+    }
 
     private var lookupTerm: String? {
         if selectedOCRText == nil, let word = selectedReaderWord { return word }
@@ -2103,7 +2127,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     }
 
     @discardableResult
-    func presentSelectionActions(at point: CGPoint) -> Bool {
+    func presentSelectionActions(at point: CGPoint, onDismiss: (() -> Void)? = nil) -> Bool {
         // A later context click supersedes any pending recognition at the old point.
         recognizedWordRequest = nil
         guard let document, let page = page(for: point, nearest: false), canCopySelectedReaderText else { return false }
@@ -2122,12 +2146,17 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         let panel = NSPopover()
         panel.behavior = .transient
         panel.animates = false
+        panel.delegate = self
         let buttons = ReaderPDFSelectionButtons(canMark: annotateSelection != nil, canLookUp: lookupTerm != nil,
                                                 canTranslate: offersSelectionTranslation, canSave: addSelectionToNote != nil,
                                                 canRead: readAloud != nil) { [weak self, weak panel] action in
             guard let self, let panel, self.selectionPopover === panel else { return }
-            panel.close()
+            // AppKit can deliver didClose synchronously. Let the command consume the word first.
+            let dismiss = self.dismissMenuWord
+            self.dismissMenuWord = nil
             self.selectionPopover = nil
+            panel.close()
+            defer { dismiss?() }
             guard self.canCopySelectedReaderText else { return }
             switch action {
             case .highlight(let color): self.highlightSelection?(color)
@@ -2148,9 +2177,15 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         panel.contentViewController = controller
         panel.contentSize = size
         selectionPopover = panel
+        dismissMenuWord = onDismiss
 
         let edge: NSRectEdge = anchor.prefersAbove == isFlipped ? .minY : .maxY
         panel.show(relativeTo: anchor.rect, of: self, preferredEdge: edge)
+        guard panel.isShown else {
+            selectionPopover = nil
+            dismissMenuWord = nil
+            return false
+        }
         return true
     }
 
@@ -2219,7 +2254,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         clearOCRSelection()
         readerWord = word
         setCurrentSelection(word.selection, animate: false)
-        if showMenu { return presentSelectionActions(at: point) }
+        if showMenu { return presentWordMenu(at: point) }
         lookUpReaderWord()
         return true
     }
@@ -5072,6 +5107,18 @@ private struct ReaderPDFSelectionButtons: View {
         .fixedSize()
         .background(Color(nsColor: .windowBackgroundColor))
         .accessibilityIdentifier("ReaderPDFSelectionActions")
+    }
+}
+#endif
+
+#if os(macOS)
+extension ReaderPDFNavigationView: NSPopoverDelegate {
+    func popoverDidClose(_ notification: Notification) {
+        guard let panel = notification.object as? NSPopover, selectionPopover === panel else { return }
+        let dismiss = dismissMenuWord
+        dismissMenuWord = nil
+        selectionPopover = nil
+        dismiss?()
     }
 }
 #endif

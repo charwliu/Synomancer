@@ -561,6 +561,7 @@ struct EBookReadingSurface: View {
     #if os(macOS)
     @State private var lookupConsumedPress = false
     @State private var selectionActionsAnchor: ReaderSelectionAnchor?
+    @State private var contextWordID: UUID?
     @State private var contextLookup: (() -> Void)?
     @State private var lookupAfterDismissal: (() -> Void)?
     @State private var showsSelectionActions = false
@@ -884,7 +885,6 @@ struct EBookReadingSurface: View {
         .overlay(alignment: .topLeading) { selectionActionsPopover }
         .onChange(of: showsSelectionActions) { _, visible in
             guard !visible else { return }
-            if selectionActionsAnchor != nil, highlightActionIDs.isEmpty { session.dismissSelection() }
             hideSelectionActions()
         }
         .onChange(of: session.marks) { _, marks in
@@ -1067,7 +1067,9 @@ struct EBookReadingSurface: View {
             if session.hasCompletedSelection { page.onCopySelection = copySelection }
             page.spaceTurnsRight = spaceTurnsRight
             page.onShowContextActions = presentContextActions
-            page.onSelectLookupWord = { session.selectLookupWord($0, on: layout, index: index) }
+            page.onSelectLookupWord = { range, temporary in
+                session.selectLookupWord(range, on: layout, index: index, temporary: temporary)
+            }
             page.onDictionaryLookup = {
                 lookupConsumedPress = true
                 hideSelectionActions()
@@ -1461,17 +1463,19 @@ struct EBookReadingSurface: View {
             }, lookup: contextLookup.map { lookup in
                 {
                     guard let selection = session.selectedLocation else { return }
+                    let wordID = contextWordID
                     lookupAfterDismissal = {
+                        defer { session.dismissMenuWord(wordID) }
                         guard session.acceptsPageArrows, session.selectedLocation == selection else { return }
                         lookup()
                     }
-                    hideSelectionActions()
+                    hideSelectionActions(keepingWord: true)
                 }
             }, translate: {
                 if let mark { useHighlightText(mark, translating: true) }
                 else {
-                    hideSelectionActions()
                     translateSelection()
+                    hideSelectionActions()
                 }
             })
             if !session.readOnly, let mark, let editHighlightNote {
@@ -1482,14 +1486,14 @@ struct EBookReadingSurface: View {
                 }
             } else if !session.readOnly, mark == nil, let addSelectionToNote {
                 Button("Add to Note", systemImage: "note.text") {
-                    hideSelectionActions()
+                    hideSelectionActions(keepingWord: true)
                     addSelectionToNote()
                 }
             }
             Button("Read Selection", systemImage: "speaker.wave.2") {
-                hideSelectionActions()
                 if let mark { Task { await session.readAloud(highlight: mark) } }
                 else if let selector = session.selectedLocation?.selector { session.readAloud(selection: selector) }
+                hideSelectionActions()
             }
             if !session.readOnly, let mark {
                 Button("Delete Highlight", systemImage: "trash", role: .destructive) {
@@ -1507,7 +1511,10 @@ struct EBookReadingSurface: View {
 
     private func presentContextActions(isSelected: Bool, highlightIDs: [String], windowPoint: CGPoint,
                                        windowLine: CGRect?, lookup: (() -> Void)?) -> Bool {
-        guard let anchor = contextAnchor.placement(at: windowPoint, line: windowLine) else { return false }
+        guard let anchor = contextAnchor.placement(at: windowPoint, line: windowLine) else {
+            session.dismissMenuWord(session.menuWordID)
+            return false
+        }
         let hasSelection = isSelected && session.hasCompletedSelection
         let matches = hasSelection ? [] : session.marks.filter { highlightIDs.contains($0.id) }.map(\.id)
         if !hasSelection { session.dismissSelection() }
@@ -1515,6 +1522,7 @@ struct EBookReadingSurface: View {
             hideSelectionActions()
             return false
         }
+        contextWordID = session.menuWordID
         contextLookup = hasSelection ? lookup : nil
         highlightActionIDs = matches
         activeHighlightID = matches.count == 1 ? matches.first : nil
@@ -1532,7 +1540,9 @@ struct EBookReadingSurface: View {
         lookupConsumedPress = false
     }
 
-    private func hideSelectionActions() {
+    private func hideSelectionActions(keepingWord: Bool = false) {
+        if !keepingWord { session.dismissMenuWord(contextWordID) }
+        contextWordID = nil
         showsSelectionActions = false
         selectionActionsAnchor = nil
         contextLookup = nil
@@ -1543,7 +1553,6 @@ struct EBookReadingSurface: View {
     private func cancelSelectionActions() -> Bool {
         guard showsSelectionActions else { return false }
         hideSelectionActions()
-        session.dismissSelection()
         return true
     }
 
@@ -1578,10 +1587,12 @@ struct EBookReadingSurface: View {
 
     private func copySelection() {
         guard let location = session.selectedLocation, let selector = location.selector else { return }
+        let wordID = session.menuWordID
         #if os(macOS)
-        hideSelectionActions()
+        hideSelectionActions(keepingWord: true)
         #endif
         Task {
+            defer { session.dismissMenuWord(wordID) }
             guard let text = await session.selectionText(selector), !text.isEmpty, !Task.isCancelled,
                   session.acceptsPageArrows, session.selectedLocation == location else { return }
             #if os(macOS)
@@ -1590,7 +1601,7 @@ struct EBookReadingSurface: View {
             #elseif os(iOS)
             UIPasteboard.general.string = text
             #endif
-            session.dismissSelection()
+            if wordID == nil { session.dismissSelection() }
         }
     }
 

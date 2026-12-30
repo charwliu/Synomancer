@@ -1194,7 +1194,9 @@ struct ReaderReflowBookView: View {
 
     private func saveExcerpt(mark: ReaderTextMark? = nil, inbox: Bool = false) {
         guard isTabActive, let saveReaderNoteExcerpt else { return }
+        let wordID = mark == nil ? session.menuWordID : nil
         Task {
+            defer { session.dismissMenuWord(wordID) }
             do {
                 let passage: ReaderAITextPassage?
                 if let mark { passage = try await session.excerptPassage(for: mark) }

@@ -104,7 +104,7 @@ struct EBookPageView: View {
     var onShowContextActions: ((_ isSelected: Bool, _ highlightIDs: [String], _ windowPoint: CGPoint,
                                 _ windowLine: CGRect?, _ lookup: (() -> Void)?) -> Bool)?
     var onDictionaryLookup: (() -> Void)?
-    var onSelectLookupWord: ((Range<Int>) -> Void)?
+    var onSelectLookupWord: ((_ range: Range<Int>, _ temporary: Bool) -> Void)?
     #endif
     var onSwipe: ((Bool) -> Void)?
     var hasMetalSurface = false
@@ -718,7 +718,7 @@ private struct EBookPlatformPage: NSViewRepresentable {
                 lookupConsumedPress = true
                 page.onDictionaryLookup?()
             }
-            page.onSelectLookupWord?(word.range)
+            page.onSelectLookupWord?(word.range, false)
             showWordDefinition(word)
         }
 
@@ -778,7 +778,7 @@ private struct EBookPlatformPage: NSViewRepresentable {
                 if page.onShowContextActions?(selected, ids, event.locationInWindow, line, lookup) == true { return nil }
             } else if let word = page.dictionaryWord(at: point, character: character),
                       let select = page.onSelectLookupWord, let showActions = page.onShowContextActions {
-                select(word.range)
+                select(word.range, true)
                 if showActions(true, [], event.locationInWindow, convert(word.rect, to: nil),
                                { [weak self] in self?.showWordDefinition(word) }) {
                     return nil

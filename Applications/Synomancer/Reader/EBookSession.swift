@@ -304,7 +304,10 @@ final class EBookSession: ReaderReflowSession {
     }
     private var pendingHighlights: [String: PendingHighlight] = [:]
     private var citedRanges: [Int: Range<Int>] = [:]
-    private(set) var selectedLocation: ReaderLocation?
+    private(set) var selectedLocation: ReaderLocation? {
+        didSet { menuWordID = nil }
+    }
+    private(set) var menuWordID: UUID?
     private(set) var selection: Range<Int>?
     private(set) var rubySearchMatch: EBookChapter.RubySearchMatch?
     private(set) var error: String?
@@ -3377,11 +3380,17 @@ final class EBookSession: ReaderReflowSession {
         setSelection(range, on: page, index: pageIndex, pressedOffset: pressedOffset, movesReadingPoint: true)
     }
 
-    func selectLookupWord(_ range: Range<Int>, on page: EBookLayout, index: Int) {
+    func selectLookupWord(_ range: Range<Int>, on page: EBookLayout, index: Int, temporary: Bool = false) {
         guard !range.isEmpty, selectionDrag == nil, !selectionTurning,
               page === layout || fixedSpread?.layouts[page.chapter.spineIndex] === page
                   || visibleContinuation?.layout === page || continuousLayouts.contains(where: { $0 === page }) else { return }
         setSelection(range, on: page, index: index, pressedOffset: nil, movesReadingPoint: false)
+        if temporary, hasCompletedSelection { menuWordID = UUID() }
+    }
+
+    func dismissMenuWord(_ id: UUID?) {
+        guard let id, menuWordID == id, hasCompletedSelection else { return }
+        dismissSelection()
     }
 
     private func setSelection(_ requestedRange: Range<Int>, on page: EBookLayout, index: Int,
