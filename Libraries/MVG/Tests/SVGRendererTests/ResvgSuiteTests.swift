@@ -3800,6 +3800,29 @@ extension ResvgSuiteTests {
                 }
             }
         }
+        if name == "text-intro-03-b.svg", suite.localFaces?.contains("Arial Unicode.ttf") == true {
+            // Arial Unicode MS lacks vmtx. Each upright glyph consumes one em.
+            let mixed = samples.filter { $0.size == 13 }
+            let upright = samples.filter { $0.size == 10 }
+            let caption = "Japanese: "
+            let body = "私はガラスを食べられます。それは私を傷つけません。"
+            XCTAssertEqual(mixed.count, caption.count + body.count)
+            XCTAssertEqual(mixed.map(\.glyph), upright.map(\.glyph))
+            XCTAssertTrue(mixed.allSatisfy { $0.glyph != 0 && $0.face.contains("arial unicode ms") })
+            XCTAssertTrue(upright.allSatisfy { $0.dx == 0 && $0.dy == 10 })
+            var pen = 10.0
+            for sample in mixed.prefix(caption.count) {
+                XCTAssertEqual(sample.y, pen, accuracy: 1e-8)
+                XCTAssertGreaterThan(sample.dx, 0)
+                pen += sample.dx
+            }
+            for (a, b) in zip(mixed.suffix(body.count), upright.suffix(body.count)) {
+                XCTAssertEqual(a.dy, 13)
+                // Same bearings at two sizes, measured from the start of the Japanese run.
+                XCTAssertEqual((a.y - pen) / 13, (b.y - 13) / 10 - Double(caption.count), accuracy: 1e-8)
+            }
+            XCTAssertGreaterThan(try XCTUnwrap(mixed.last).y, 360)
+        }
         if name == "text-path-01-b.svg" {
             // M113 233 L413 233, 33% along a 300-unit guide.
             let line = samples.filter { $0.size == 24 && $0.y == 233 }
@@ -3850,9 +3873,19 @@ extension ResvgSuiteTests {
             }
         }
         if name == "text-spacing-01-b.svg" {
+            let fonts = try suite.localFaces?.contains("Arial.ttf") == true ? HBFonts(files: suite.fonts) : nil
             for row in spacingRows {
                 let glyphs = samples.filter { $0.y == row.y }
                 XCTAssertEqual(glyphs.count, row.label.count)
+                if let fonts {
+                    let range = try TextIndexMap(row.label).range(0..<row.label.count, in: .unicodeScalar)
+                    let request = try FontRequest(descriptor: FontDescriptor(families: ["Arial"]),
+                        size: 8, style: .normal, language: nil, script: nil,
+                        features: FontFeatures([:]), orientation: .horizontal)
+                    let direct = try fonts.shape(range, request: request).runs.flatMap(\.glyphs)
+                    XCTAssertEqual(glyphs.map(\.glyph), direct.map { $0.id.value })
+                    XCTAssertEqual(glyphs.map(\.dx), direct.map { $0.advance.x })
+                }
                 var x = 3.0
                 for (glyph, letter) in zip(glyphs, row.label) {
                     let space = letter == " " ? row.word : 0
@@ -4166,6 +4199,9 @@ extension ResvgSuiteTests {
             var xml = String(decoding: data, as: UTF8.self)
             let range = try XCTUnwrap(xml.range(of: #"startOffset="33%""#))
             xml.replaceSubrange(range, with: #"startOffset="4.125em""#)
+            // Replace the cumulative -12/+12 dy pair with a local normal offset.
+            xml = xml.replacingOccurrences(of: #"dy="-12" fill="fuchsia""#, with: #"baseline-shift="12" fill="fuchsia""#)
+                .replacingOccurrences(of: #"<tspan dy="12">x</tspan>"#, with: "<tspan>x</tspan>")
             return Data(xml.utf8)
         case "text-path-02-b.svg":
             var xml = String(decoding: data, as: UTF8.self)
@@ -4498,8 +4534,23 @@ extension ResvgSuiteTests {
                 let count = zip(bytes, expected).filter { $0 != $1 }.count
                 XCTAssertEqual(count, 0, name)
             }
+            if name == "text-intro-03-b.svg", suite.localFaces?.contains("Arial Unicode.ttf") == true {
+                // Extend both viewport and viewBox so the scale stays exactly one.
+                let xml = String(decoding: data, as: UTF8.self)
+                    .replacingOccurrences(of: "0 0 480 360", with: "0 0 480 420")
+                let tall = try SVGDocument(data: Data(xml.utf8), source: source, limits: SVGLimits(), defaultSVG11: true)
+                    .scene(viewport: .init(width: 480, height: 420), resources: resources, text: text, preferredLanguages: ["en"])
+                let expanded = try await metalPixels(tall, width: 480, height: 420, renderer: renderer, stage: &stage)
+                XCTAssertTrue(expanded.prefix(bytes.count).elementsEqual(bytes))
+                XCTAssertTrue((360..<400).contains { y in
+                    (220..<240).contains { x in expanded[(480 * y + x) * 4 + 3] != 0 }
+                })
+            }
             let replay: (Int, Int, Int)?
             switch name {
+            case "text-intro-03-b.svg": replay = (207, 270, 189)
+            case "text-path-01-b.svg": replay = (7, 67, 146)
+            case "text-spacing-01-b.svg": replay = (19, 216, 427)
             case "filters-blend-01-b.svg": replay = (113, 17, 311)
             case "coords-viewattr-03-b.svg": replay = (350, 185, 90)
             case "painting-marker-03-f.svg": replay = (55, 205, 370)

@@ -56,6 +56,30 @@ REGIONS = {
 }
 
 
+TEXT_REGIONS = {
+    'text-intro-03-b': [(x, 6, 44, 349) for x in (48, 208, 348)],
+    'text-path-01-b': [(166, 2, 268, 103), (8, 37, 154, 130), (172, 108, 97, 59), (207, 208, 206, 28)],
+    'text-spacing-01-b': [(12, y, 456, 48) for y in (6, 54, 102, 156, 204, 252)],
+}
+
+
+def text_controls(inputs):
+    intro = inputs['text-intro-03-b']
+    inputs['upright'] = intro.replace('glyph-orientation-vertical="0"', 'style="text-orientation:upright"')
+    inputs['fallback'] = intro.replace("'Arial Unicode MS', 'LucidaSansUnicode','MS-Gothic'", "sans-serif")
+    path = inputs['text-path-01-b']
+    inputs['no-shift'] = path.replace('dy="-12"', 'dy="0"').replace('dy="12"', 'dy="0"')
+    inputs['no-kern-path'] = path.replace('font-family="Georgia"', 'font-family="Georgia" style="font-kerning:none"')
+    inputs['serif'] = path.replace('font-family="Georgia"', 'font-family="serif"')
+    spacing = inputs['text-spacing-01-b']
+    inputs['no-kern-spacing'] = spacing.replace('font-family="Arial"', 'font-family="Arial" style="font-kerning:none"')
+    inputs['no-kern-line'] = path.replace('font-family="Arial"', 'font-family="Arial" style="font-kerning:none"')
+    inputs['criteria-em'] = spacing.replace('letter-spacing=".3"', 'letter-spacing=".3em"').replace(
+        'word-spacing="3"', 'word-spacing="3em"')
+    inputs['explicit-px'] = spacing.replace('letter-spacing=".3"', 'letter-spacing=".3px"').replace(
+        'word-spacing="3"', 'word-spacing="3px"')
+
+
 def controls(inputs):
     # Counterfactuals only. The four primary images always use original attributes.
     def project(match):
@@ -77,16 +101,19 @@ def controls(inputs):
             '<rect x=', f'<rect transform="translate({shift} {shift})" x=')
 
 
-def render(run, output):
+def render(run, output, *, text=False):
     inputs = {}
-    for name in REGIONS:
+    for name in (TEXT_REGIONS if text else REGIONS):
         xml = (run / 'fixtures/svg' / (name + '.svg')).read_text()
         for path, mime in [('resources/SVGFreeSans.svg', 'image/svg+xml'), ('images/bluesquidj.png', 'image/png')]:
             if '../' + path in xml:
                 data = base64.b64encode((run / 'fixtures' / path).read_bytes()).decode()
                 xml = xml.replace('../' + path, f'data:{mime};base64,{data}')
         inputs[name] = xml
-    controls(inputs)
+    if text:
+        text_controls(inputs)
+    else:
+        controls(inputs)
     (output / 'inputs.json').write_text(json.dumps(inputs))
     (output / 'probe.js').write_text(PROBE)
     for name, cmd in [('webkit', ['swift', str(Path(__file__).with_name('w3c-graphics-webkit.swift').resolve()), str(output)]),
@@ -111,6 +138,23 @@ def browser_pixels(path):
     return data
 
 
+def pink_ink(data):
+    # Measure magenta above the second guide, rejecting neutral and blue pixels.
+    r, g, b = white(data)[65:160, 5:90].transpose(2, 0, 1)
+    weight = np.maximum(0, np.minimum(r, b) - g)
+    y, x = np.indices(weight.shape)
+    mass = int(weight.sum())
+    return dict(pinkMass=mass, centroid=None if not mass else [
+        float((weight * (x + 5.5)).sum() / mass), float((weight * (y + 65.5)).sum() / mass)])
+
+
+def body_mask(regions):
+    mask = np.zeros((360, 480), dtype=bool)
+    for x, y, w, h in regions:
+        mask[y:y+h, x:x+w] = True
+    return mask
+
+
 def diagnostics(output, name, images, regions):
     comparisons = {}
     if name == 'filters-light-02-f':
@@ -128,8 +172,16 @@ def diagnostics(output, name, images, regions):
     if name == 'filters-morph-01-f':
         for engine, data in images.items():
             comparisons[engine] = [data[y, x].tolist() for x, y in [(83, 167), (340, 165)]]
-    variants = {'pservers-grad-13-b': ['rim'], 'masking-path-04-b': ['no-kern'],
+    if name == 'text-path-01-b':
+        for engine, data in images.items():
+            comparisons[engine] = pink_ink(data)
+    variants = {'text-intro-03-b': ['upright', 'fallback'],
+                'text-path-01-b': ['no-shift', 'no-kern-path', 'no-kern-line', 'serif'],
+                'text-spacing-01-b': ['criteria-em', 'explicit-px', 'no-kern-spacing'],
+                'pservers-grad-13-b': ['rim'], 'masking-path-04-b': ['no-kern'],
                 'filters-turb-01-f': ['noise0.5', 'noise-0.5']}
+    if name in TEXT_REGIONS:
+        body = body_mask(regions)
     for variant in variants.get(name, []):
         for engine in ('webkit', 'chromium'):
             probe = browser_pixels(output / f'{variant}.{engine}.png')
@@ -139,15 +191,20 @@ def diagnostics(output, name, images, regions):
                 for data in (images[engine], probe):
                     diff = np.abs(data - images[target])
                     values.append([float(diff[y+2:y+h-2, x+2:x+w-2].mean()) for x, y, w, h in regions])
-                comparisons[f'{engine}-{variant}-{target}'] = dict(original=values[0], control=values[1])
+                result = dict(original=values[0], control=values[1])
+                if name in TEXT_REGIONS:
+                    result['changedPixels'] = int(np.any(probe != images[engine], axis=2).sum())
+                    result['white'] = [float(np.abs(white(data) - white(images[target]))[body].mean())
+                                       for data in (images[engine], probe)]
+                comparisons[f'{engine}-{variant}-{target}'] = result
     return comparisons
 
 
-def compare(run, output):
-    sheet = Image.new('RGB', (1920, 390 * len(REGIONS)), 'white')
+def compare(run, output, cases=REGIONS):
+    sheet = Image.new('RGB', (1920, 390 * len(cases)), 'white')
     draw = ImageDraw.Draw(sheet)
     report, probes = {}, {}
-    for index, (name, regions) in enumerate(REGIONS.items()):
+    for index, (name, regions) in enumerate(cases.items()):
         images = {}
         for engine in ('webkit', 'chromium'):
             images[engine] = browser_pixels(output / f'{name}.{engine}.png')
@@ -157,9 +214,7 @@ def compare(run, output):
         for col, (engine, data) in enumerate(images.items()):
             draw.text((480 * col + 5, 390 * index + 7), name + ' / ' + engine, fill='black')
             sheet.paste(Image.fromarray(white(data).astype('uint8')), (480 * col, 390 * index + 30))
-        body = np.zeros((360, 480), dtype=bool)
-        for x, y, w, h in regions:
-            body[y:y+h, x:x+w] = True
+        body = body_mask(regions)
         probes[name] = diagnostics(output, name, images, regions)
         report[name] = {}
         for left, right in itertools.combinations(images, 2):
@@ -181,8 +236,10 @@ def compare(run, output):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('run', type=Path)
+    parser.add_argument('--text', action='store_true', help='Compare the three pending text pages')
     args = parser.parse_args()
-    output = args.run.resolve() / 'four-way'
+    cases = TEXT_REGIONS if args.text else REGIONS
+    output = args.run.resolve() / ('four-way-text' if args.text else 'four-way')
     output.mkdir(exist_ok=True)
-    render(args.run, output)
-    compare(args.run, output)
+    render(args.run, output, text=args.text)
+    compare(args.run, output, cases)

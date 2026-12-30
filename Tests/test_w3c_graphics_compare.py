@@ -46,3 +46,28 @@ class GraphicsComparisonTests(unittest.TestCase):
         data[224, 112, 3] = 255
         report = self.tools['diagnostics'](None, 'filters-light-02-f', {'probe': data}, [])
         self.assertEqual(report['probe']['nonWhite'], 1)
+
+    def test_pink_centroid_ignores_guide_and_neutral_pixels(self):
+        data = np.zeros((360, 480, 4), dtype=np.int32)
+        data[85, 20] = [0, 0, 255, 255]
+        data[86, 21] = [127, 127, 127, 255]
+        measure = self.tools['pink_ink']
+        self.assertIsNone(measure(data)['centroid'])
+        data[97, 24] = [64, 0, 64, 64]
+        data[97, 28] = [192, 0, 192, 192]
+        self.assertEqual(measure(data), dict(pinkMass=256, centroid=[27.5, 97.5]))
+
+    def test_text_controls_are_separate_from_the_three_sources(self):
+        inputs = {
+            'text-intro-03-b': '<text glyph-orientation-vertical="0"/>',
+            'text-path-01-b': '<tspan dy="-12">Te</tspan><tspan dy="12">x</tspan>',
+            'text-spacing-01-b': '<text letter-spacing=".3" word-spacing="3"/>',
+        }
+        originals = inputs.copy()
+        self.assertEqual(set(inputs), set(self.tools['TEXT_REGIONS']))
+        self.tools['text_controls'](inputs)
+        self.assertEqual({key: inputs[key] for key in originals}, originals)
+        self.assertIn('text-orientation:upright', inputs['upright'])
+        self.assertEqual(inputs['no-shift'].count('dy="0"'), 2)
+        self.assertEqual(inputs['criteria-em'], '<text letter-spacing=".3em" word-spacing="3em"/>')
+        self.assertEqual(inputs['explicit-px'], '<text letter-spacing=".3px" word-spacing="3px"/>')
