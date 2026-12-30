@@ -488,6 +488,74 @@ extension PageImageSourceTests {
         }
     }
 
+    @MainActor func testFittedCIDRevisitsAndScanRecovery() async throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let directory = root.appendingPathComponent(".build/pdf-cid-window")
+        let url = directory.appendingPathComponent("subset.otf")
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw XCTSkip("Run python3 Tests/create-pdf-cid-window-fixture.py with fontTools")
+        }
+        let font = try Data(contentsOf: url)
+        let codes = try Data(contentsOf: directory.appendingPathComponent("codes.txt"))
+        guard codes.count == 8192 else { return XCTFail("Unexpected CID fixture size") }
+        let marker = String(repeating: "Z", count: font.count)
+        let face = """
+        << /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [
+        << /Subtype /CIDFontType0 /DW 1000 /FontDescriptor << /FontFile3 11 0 R >> >> ] >>
+        """
+        let file = "<< /Subtype /OpenType /Length \(font.count) >>\nstream\n\(marker)\nendstream"
+        let bodies = (0..<6).map { page in
+            var body = "BT /F 28 Tf 4 Tc\n"
+            for row in 0..<32 {
+                let i = ((page * 7 + row) % 64) * 128
+                let text = String(decoding: codes[i..<(i + 128)], as: UTF8.self)
+                body += "1 0 0 1 0 \(998 - 32 * row) Tm <\(text)> Tj\n"
+            }
+            return body + "ET"
+        }
+        var data = fixture(bodies[0], annotation: "/Resources << /Font << /F 10 0 R >> >>",
+                           extraObjects: [face, file], pageBoxes: "/MediaBox [0 0 1024 1024]",
+                           additionalPages: Array(bodies.dropFirst()))
+        data.replaceSubrange(try XCTUnwrap(data.range(of: Data(marker.utf8))), with: font)
+        let doc = try PDFMetalDocument(data: data)
+        let control = try PDFMetalDocument(data: data)
+        let size = CGSize(width: 1024, height: 1024)
+        let trace = MVGFrameTrace()
+        var expanded = 0
+        for (step, page) in [1, 2, 3, 4, 3, 2, 1, 2, 3, 4, 3, 2, 1, 5, 6].enumerated() {
+            let viewport = try await MVGFrameTrace.$current.withValue(trace) {
+                try await doc.renderViewport(page: page, box: .mediaBox, rotation: 0, pixels: size,
+                                             visible: CGRect(origin: .zero, size: size))
+            }
+            let usage = await doc.usage()
+            if step == 6 { expanded = usage.cpuBytes }
+            if (6...12).contains(step) { XCTAssertEqual(trace.reuseCounters.compiled, 6) }
+            if step >= 13 { XCTAssertLessThan(usage.cpuBytes, expanded) }
+            let tile = try XCTUnwrap(viewport.tiles.first)
+            let region = CGRect(x: 103, y: 319, width: 512, height: 384)
+            let local = try await control.render(page: page, box: .mediaBox, pixels: size, region: region)
+            var actual = [UInt32](repeating: 0, count: 512 * 384)
+            var expected = actual
+            tile.texture.getBytes(&actual, bytesPerRow: 2048, from: MTLRegionMake2D(103, 319, 512, 384), mipmapLevel: 0)
+            local.texture.getBytes(&expected, bytesPerRow: 2048, from: MTLRegionMake2D(0, 0, 512, 384), mipmapLevel: 0)
+            XCTAssertTrue(expected.contains { $0 != UInt32.max })
+            XCTAssertNil(actual.indices.first { actual[$0] != expected[$0] })
+        }
+        XCTAssertEqual(trace.reuseCounters.compiled, 8)
+
+        // A third fitted page must not displace the hard byte limit.
+        let tight = try PDFMetalDocument(viewerData: data, password: nil, windowLimit: 16 << 20)
+        let limited = MVGFrameTrace()
+        for page in [1, 2, 3, 1, 2, 3] {
+            _ = try await MVGFrameTrace.$current.withValue(limited) {
+                try await tight.renderViewport(page: page, box: .mediaBox, rotation: 0, pixels: size,
+                                               visible: CGRect(origin: .zero, size: size))
+            }
+        }
+        XCTAssertEqual(limited.reuseCounters.compiled, 6)
+    }
+
     @MainActor func testChineseCIDWindow() async throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { root.deleteLastPathComponent() }

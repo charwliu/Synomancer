@@ -12,7 +12,7 @@ func fixture(
     openType: Bool = false, type1C: Bool = false, mask: String = "", rgb: Bool = false, cid: Bool = false, second: String? = nil, branches: Bool = false,
     secondAnnotation: String = "",
     catalog: String = "", baseFont: String? = nil, ocr: Bool = false, continuation: String? = nil, extraObjects: [String] = [],
-    pageBoxes: String = "/MediaBox [0 0 96 80] /CropBox [8 10 88 70]"
+    pageBoxes: String = "/MediaBox [0 0 96 80] /CropBox [8 10 88 70]", additionalPages: [String] = []
 ) -> Data {
     func stream(_ body: String, _ attributes: String = "") -> String {
         "<< \(attributes) /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
@@ -66,6 +66,17 @@ func fixture(
         objects.append(stream(continuation))
     }
     objects.append(contentsOf: extraObjects)
+    if !additionalPages.isEmpty {
+        precondition(second == nil)
+        var kids = ["3 0 R"]
+        for body in additionalPages {
+            kids.append("\(objects.count + 1) 0 R")
+            objects.append("<< /Type /Page /Parent 2 0 R \(pageBoxes) /Contents \(objects.count + 2) 0 R \(annotation) >>")
+            objects.append(stream(body))
+        }
+        objects[1] = objects[1].replacingOccurrences(of: "[3 0 R] /Count 1",
+            with: "[\(kids.joined(separator: " "))] /Count \(kids.count)")
+    }
     var pdf = "%PDF-1.7\n"
     var xref = "xref\n0 \(objects.count + 1)\n0000000000 65535 f \n"
     for (i, obj) in objects.enumerated() {

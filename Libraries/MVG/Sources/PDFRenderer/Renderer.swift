@@ -100,6 +100,23 @@ public actor PDFMetalDocument {
     // a page for backtracking, but do not pin obsolete zooms or revisions.
     private var windows = [Window]()
     private var windowLimit = 32 << 20
+    // Only keys survive eviction. A short reversal can justify one or
+    // two extra fitted pages, while a scan of new pages stays at two.
+    private var recentFits = [Key]()
+    @discardableResult
+    private func touchFit(_ key: Key) -> Int {
+        let limit: Int
+        if let index = recentFits.firstIndex(of: key) {
+            limit = min(4, max(2, recentFits.count - index))
+            recentFits.remove(at: index)
+        } else {
+            limit = 2
+            if recentFits.count == 16 { recentFits.removeFirst() }
+        }
+        recentFits.append(key)
+        return limit
+    }
+
     private func remember(_ item: Window) {
         windows.removeAll {
             $0.bytes == nil || ($0.key.page == item.key.page &&
@@ -110,12 +127,18 @@ public actor PDFMetalDocument {
             windows = [item]
             return
         }
-        // Two fitted pages cover a spread. Keep four slots for scrolling
-        // where each page may need both the outgoing and returning strip.
         if item.compactFullPage {
-            while let oldest = windows.firstIndex(where: \.compactFullPage),
-                  oldest != windows.lastIndex(where: \.compactFullPage) {
-                windows.remove(at: oldest)
+            let limit = touchFit(item.key)
+            // Apply the extra prepared-work budget only above one spread.
+            // The full recording estimate below remains authoritative.
+            var count = 1
+            var cost = item.work.pdfWindowBytes
+            for i in windows.indices.reversed() where windows[i].compactFullPage {
+                cost += windows[i].work.pdfWindowBytes
+                count += 1
+                if count > limit || (count > 2 && cost > 10 << 20) {
+                    windows.remove(at: i)
+                }
             }
         }
         while windows.count >= 4 || windows.reduce(bytes, { $0 + ($1.bytes ?? 0) }) > windowLimit {
@@ -254,6 +277,7 @@ public actor PDFMetalDocument {
         guard bounds.contains(window), window.contains(rect) else { throw PDFUnsupported("viewport coverage") }
         if let i = windows.lastIndex(where: { $0.key == key && $0.work.request.region == request.region }) {
             let hit = windows.remove(at: i)
+            if hit.compactFullPage { touchFit(hit.key) }
             windows.append(hit)
             return hit.work
         }
@@ -311,6 +335,7 @@ public actor PDFMetalDocument {
     private func discardWindows() async throws {
         try Task.checkCancellation()
         windows.removeAll()
+        recentFits.removeAll()
         try await driverTask.value.releasePageResources()
     }
 
