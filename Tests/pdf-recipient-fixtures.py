@@ -526,7 +526,8 @@ def pipe_checks(directory, client):
         value, peak = run("async-" + mode, data)
         output, restored = run("async-" + restore, value)
         spill = len(data) - (1 << 20)
-        assert output == data and restored == spill and peak == (0 if mode.startswith("seal") else spill)
+        assert output == data and 0 < restored < spill // 4
+        assert peak == (0 if mode.startswith("seal") else restored)
         if mode in {"sign", "combined"}:
             assert run("async-verify-only" if mode == "sign" else "async-check-only", value) == (b"", 0)
         print("Async pipe", mode, "scratch bytes", peak, restored)
@@ -544,8 +545,27 @@ def pipe_checks(directory, client):
     for count in [1 << 20, (1 << 20) + 1]:
         value, peak = run("async-unknown", data[:count])
         restored, staged = run("async-open", value)
-        assert restored == data[:count] and peak == staged == count - (1 << 20)
+        assert restored == data[:count] and peak == staged == 0
     assert not run("async-cancel", data)[0]
+    for mode, restore in [("seal", "open"), ("unknown", "open"), ("sign", "verify"),
+                          ("combined", "restore"), ("combined-cbc", "restore-cbc")]:
+        value, peak = run("seq-" + mode, data)
+        restored, staged = run("seq-" + restore, value)
+        assert restored == data and 0 < staged < (len(data) - (1 << 20)) // 4
+        assert peak == (0 if mode == "seal" else staged)
+        if mode == "combined":
+            assert run("seq-check", value) == (b"", 0)
+        print("Native sequence", mode, "scratch bytes", peak, staged)
+    random_data = os.urandom(len(data))
+    value, peak = run("seq-unknown", random_data)
+    restored, staged = run("seq-open", value)
+    assert restored == random_data and peak == staged == 2 << 20
+    print("Native sequence uncompressible scratch bytes", peak, staged)
+    assert not run("seq-early", data)[0]
+    assert not run("seq-cancel", data)[0]
+    assert not run("seq-reject", value[:-1] + bytes([value[-1] ^ 1]))[0]
+    run("seq-failure", b"")
+    run("seq-upstream", b"")
     print("Verified nonseekable pipes, short transfers, EOF, output failure and authentication gating")
 
 

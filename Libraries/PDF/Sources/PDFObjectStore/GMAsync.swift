@@ -17,6 +17,25 @@ extension GMEnvelope {
                                    recipients: [SecCertificate]? = nil, cipher: Cipher = .sm4GCM,
                                    signing: Signing?, detached: Bool = false, contentLength: Int? = nil,
                                    isolation: isolated (any Actor)? = #isolation) async throws {
+        let output = try await prepareOutput(input, recipients: recipients, cipher: cipher, signing: signing,
+                                             detached: detached, contentLength: contentLength)
+        while let bytes = try await output.next() {
+            try await destination(bytes)
+            try Task.checkCancellation()
+        }
+    }
+
+    package static func encode(_ input: @escaping Read, recipients: [SecCertificate]? = nil,
+                               cipher: Cipher = .sm4GCM, signing: Signing?, detached: Bool = false,
+                               contentLength: Int? = nil, isolation: isolated (any Actor)? = #isolation)
+        async throws -> AsyncThrowingStream<Data, Error> {
+        try await prepareOutput(input, recipients: recipients, cipher: cipher, signing: signing,
+                                detached: detached, contentLength: contentLength).stream
+    }
+
+    private static func prepareOutput(_ input: @escaping Read, recipients: [SecCertificate]?, cipher: Cipher,
+                                      signing: Signing?, detached: Bool, contentLength: Int?,
+                                      isolation: isolated (any Actor)? = #isolation) async throws -> Output {
         try Task.checkCancellation()
         guard contentLength ?? 0 >= 0, signing == nil || contentLength == nil,
               !detached || (signing != nil && recipients == nil) else { throw PDFObjectError.invalid }
@@ -51,23 +70,9 @@ extension GMEnvelope {
             header = try signedHeader(count, detached: detached, tail: tail)
             transform = nil
         }
-        try await emit(header, to: destination)
-        var remaining = count
-        while remaining > 0 {
-            let size = min(remaining, GMStream.block)
-            let bytes: Data
-            if contentLength != nil && signing == nil {
-                bytes = try await reader.next(size)
-                guard !bytes.isEmpty else { throw PDFObjectError.invalid }
-            } else {
-                guard let part = try await buffer.next() else { throw PDFObjectError.invalid }
-                bytes = part
-            }
-            try await emit(transform?.update(bytes) ?? bytes, to: destination)
-            remaining -= bytes.count
-        }
-        if let transform { try await emit(transform.finish(tag: nil), to: destination) }
-        try await emit(tail, to: destination)
+        let directInput = contentLength != nil && signing == nil
+        return Output(header: header, tail: tail, transform: transform,
+                      read: directInput ? input : nil, replay: directInput || detached ? nil : buffer, count: count)
     }
 
     package static func processAsync(_ input: @escaping Read, with credential: PDFRecipient? = nil,
@@ -128,6 +133,8 @@ extension GMEnvelope {
     package struct AsyncResult {
         let payload: Replay
         package let signers: [SignerInfo]
+
+        package var stream: AsyncThrowingStream<Data, Error> { Output(replay: payload).stream }
 
         package func writeAsync(to destination: Write?, isolation: isolated (any Actor)? = #isolation) async throws {
             try Task.checkCancellation()

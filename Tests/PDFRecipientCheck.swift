@@ -590,6 +590,103 @@ import Security
         let signer = PDFSM2Signer(certificate: cert, privateKeyPKCS8: key)!
         let input = PipeInput(), output = PipeOutput(toMemory: ())
         let cipher: GM.Cipher = mode.hasSuffix("-cbc") ? .sm4CBC : .sm4GCM
+        if mode.hasPrefix("seq-") {
+            let pipe = AsyncPipe()
+            let source = GM.ByteStream(unfolding: {
+                let data = try await pipe.read(256 << 10)
+                return data.isEmpty ? nil : data
+            })
+            func deliver(_ stream: AsyncThrowingStream<Data, Error>) async throws {
+                var offset = 0
+                let initial = scratchBytes()
+                for try await bytes in stream {
+                    if mode == "seq-seal" && offset == 0 {
+                        try await Task.sleep(for: .milliseconds(10))
+                        let received = await pipe.received
+                        precondition(received == 0, "producer read ahead")
+                    }
+                    offset += bytes.count
+                    if mode == "seq-open" && offset == 2 << 20 {
+                        precondition(scratchBytes() < initial, "first segment was retained")
+                    }
+                    try await pipe.write(bytes)
+                }
+                precondition(scratchBytes() == 0)
+            }
+            switch mode {
+            case "seq-seal":
+                try await deliver(GM.seal(source, for: [cert], contentLength: size))
+            case "seq-unknown":
+                try await deliver(GM.seal(source, for: [cert]))
+            case "seq-open":
+                try await deliver(GM.open(source, with: identity))
+            case "seq-sign":
+                try await deliver(GM.sign(source, using: signer))
+            case "seq-verify":
+                try await deliver(GM.verify(source, certificate: cert).content)
+            case "seq-combined", "seq-combined-cbc":
+                try await deliver(GM.signAndSeal(source, using: signer, for: [cert], cipher: cipher))
+            case "seq-restore", "seq-restore-cbc":
+                try await deliver(GM.openAndVerify(source, with: identity, certificate: cert, cipher: cipher).content)
+            case "seq-check":
+                let checked = try await GM.openAndVerify(source, with: identity, certificate: cert, exportContent: false)
+                precondition(checked.signers.count == 1)
+                try await deliver(checked.content)
+            case "seq-early":
+                func stop() async throws {
+                    for try await _ in try await GM.sign(source, using: signer) {
+                        precondition(scratchBytes() > 0)
+                        break
+                    }
+                }
+                try await stop()
+                precondition(scratchBytes() == 0)
+            case "seq-cancel":
+                let operation = Task { @MainActor in
+                    var iterator = try await GM.sign(source, using: signer).makeAsyncIterator()
+                    _ = try await iterator.next()
+                    precondition(scratchBytes() > 0)
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    let extra = try await iterator.next()
+                    precondition(extra == nil)
+                }
+                do { try await operation.value } catch is CancellationError {}
+                precondition(scratchBytes() == 0)
+            case "seq-upstream":
+                let (waiting, feed) = GM.ByteStream.makeStream()
+                let (events, notify) = AsyncStream<Bool>.makeStream()
+                let (ready, signal) = AsyncStream<Void>.makeStream()
+                feed.onTermination = { reason in
+                    if case .cancelled = reason { notify.yield(true) }
+                    notify.finish()
+                }
+                let operation = Task { @MainActor in
+                    let output = try await GM.seal(waiting, for: [cert], contentLength: 1)
+                    for try await _ in output { signal.yield(()) }
+                }
+                var started = ready.makeAsyncIterator()
+                _ = await started.next()
+                signal.finish()
+                operation.cancel()
+                do { try await operation.value; fatalError("cancelled input became EOF") }
+                catch is CancellationError {}
+                var iterator = events.makeAsyncIterator()
+                let cancelled = await iterator.next()
+                precondition(cancelled == true)
+            case "seq-reject":
+                let result = try? await GM.open(source, with: identity)
+                precondition(result == nil && scratchBytes() == 0)
+            case "seq-failure":
+                let failing = GM.ByteStream(unfolding: { throw POSIXError(.EIO) })
+                do {
+                    try await deliver(GM.seal(failing, for: [cert], contentLength: 1))
+                    fatalError("lost sequence failure")
+                } catch let error as POSIXError where error.code == .EIO {}
+            default: fatalError(mode)
+            }
+            FileHandle.standardError.write(Data("scratch=\(await pipe.peak)".utf8))
+            return
+        }
         if mode.hasPrefix("async-") {
             let pipe = AsyncPipe()
             let read: GM.AsyncRead = { try await pipe.read($0) }
@@ -742,8 +839,16 @@ import Security
         }
         let verified = try await GM.openAndVerify(read, with: identity, certificate: cert)
         precondition(verified.count == 1 && scratchBytes() == 0)
+        try incoming.seek(toOffset: 0)
+        let sequence = GM.ByteStream(unfolding: {
+            let next = try await read(256 << 10)
+            return next.isEmpty ? nil : next
+        })
+        let native = try await GM.openAndVerify(sequence, with: identity, certificate: cert, exportContent: false)
+        let omitted = try await collect(native.content)
+        precondition(native.signers.count == 1 && omitted.isEmpty && scratchBytes() == 0)
         try incoming.close()
-        print("Verified large combined container asynchronously without plaintext scratch")
+        print("Verified large combined container with callbacks and AsyncSequence without plaintext scratch")
         var usage = rusage()
         precondition(getrusage(RUSAGE_SELF, &usage) == 0)
         print("Streamed SM2 + SM4-GCM", size, "bytes, peak RSS", usage.ru_maxrss, "bytes")
@@ -766,6 +871,29 @@ import Security
         }
 
         private func append(_ data: Data) { bytes.append(data) }
+    }
+
+    private struct Blocks: AsyncSequence, AsyncIteratorProtocol {
+        var bytes: Data
+        var empty = true
+        func makeAsyncIterator() -> Self { self }
+        mutating func next() async throws -> Data? {
+            if empty { empty = false; return Data() }
+            if bytes.isEmpty { return nil }
+            empty = true
+            let part = bytes.prefix(350001)
+            bytes = bytes.dropFirst(part.count)
+            return part
+        }
+    }
+
+    private static func collect(_ stream: PDFGMEnvelope.ByteStream) async throws -> Data {
+        var result = Data()
+        for try await part in stream {
+            precondition(!part.isEmpty && part.count <= 256 << 10)
+            result.append(part)
+        }
+        return result
     }
 
     @MainActor static func streamFiles(_ dir: URL, data: Data, cert: SecCertificate, signer: PDFSM2Signer,
@@ -803,6 +931,16 @@ import Security
                 anchors: [online.root], revocation: online.service, detachedContent: detached ? Channel(data).read : nil)
             let actual = await resultBytes.bytes
             precondition(infos.count == 2 && actual == data)
+            let native = try await GM.sign(Blocks(bytes: data), options: chain.options, detached: detached)
+            let nativeSigned = try await collect(native)
+            let checked = try await GM.verify(Blocks(bytes: nativeSigned), signers: online.signers,
+                anchors: [online.root], revocation: online.service, detachedContent: detached ? Blocks(bytes: data) : nil)
+            let plain = try await collect(checked.content)
+            precondition(checked.signers.count == 2 && plain == data)
+            let noExport = try await GM.verify(Blocks(bytes: nativeSigned), policy: chain.policy,
+                detachedContent: detached ? Blocks(bytes: data) : nil, exportContent: false)
+            let omitted = try await collect(noExport.content)
+            precondition(noExport.signers.count == 2 && omitted.isEmpty)
         }
         let marker = Data("keep destination".utf8)
         for cipher in [GM.Cipher.sm4GCM, .sm4CBC] {
@@ -831,6 +969,17 @@ import Security
                 signers: online.signers, anchors: [online.root], revocation: online.service, cipher: cipher)
             let actual = await resultBytes.bytes
             precondition(infos.count == 2 && actual == data)
+            let native = try await GM.signAndSeal(Blocks(bytes: data), options: chain.options,
+                                                   for: [recipient], cipher: cipher)
+            let staged = scratchBytes()
+            let checked = try await GM.openAndVerify(native, with: identity, signers: online.signers,
+                anchors: [online.root], revocation: online.service, cipher: cipher)
+            let plain = try await collect(checked.content)
+            precondition(checked.signers.count == 2 && plain == data)
+            let revoked = try? await GM.openAndVerify(Blocks(bytes: bytes(sealed)), with: identity,
+                                                        policy: chain.revoked, cipher: cipher)
+            precondition(revoked == nil && scratchBytes() == 0)
+            print("Native sequence sample bytes", data.count, "snapshot scratch", staged)
             try marker.write(to: output)
             precondition((try? GM.openAndVerify(envelope, to: output, with: identity, policy: chain.revoked,
                                                  cipher: cipher)) == nil)
@@ -864,6 +1013,12 @@ import Security
                 precondition(actual == bytes)
             }
         }
+        let byteSource = AsyncStream<UInt8> { continuation in
+            for byte in data.prefix(65537) { continuation.yield(byte) }
+            continuation.finish()
+        }
+        let converted = try await collect(GM.chunks(of: byteSource))
+        precondition(converted == data.prefix(65537))
         let framed = InputStream(data: Data([1, 2, 3]))
         framed.open()
         defer { framed.close() }

@@ -971,8 +971,24 @@ func transmit(_ read: @escaping PDFGMEnvelope.AsyncRead,
 - `AsyncRead` 是 `@Sendable (Int) async throws -> Data`。每次最多请求 256 KiB，允许短读。上游暂时无数据时应挂起，空块表示 EOF。提供长度的普通加密只消费对应帧。其余操作读至 EOF，每条容器流只允许一个完整值。
 - `AsyncWrite` 是 `@Sendable (Data) async throws -> Void`。下游接收完整块后返回，库再发送下一块。调用方负责传输层的就绪通知、部分写入重试、取消和关闭。等待期间应响应任务取消。抛错后已交付的字节无法撤回。加解密与验证计算沿用调用方的隔离上下文，大负载可从非 UI 隔离上下文调用。
 - [顺序解码](Sources/PDFObjectStore/GMAsyncInput.swift) 检查 DER 边界、长度及尾随数据。已知长度加密、分离签名和省略输出的验签无需暂存正文。签名者信息位于正文之后，因此按指定证书提前建立 SM2 校验上下文并同步计算 SM3 摘要。只有完成全部配置的检查才交付明文。单独的 CBC 解封仍不提供真实性保证。
-- [暂存](Sources/PDFObjectStore/GMReplay.swift) 在独立串行队列中读写匿名文件，保留前 1 MiB 在内存中。未知长度加密、内嵌签名、联合签名和需要输出的解封或验签，临时文件的正文逻辑大小为 `max(0, 原文字节数 - 1 MiB)`。证书、CRL 等元数据另占内存。测试按文件描述符采样逻辑大小，文件系统实际分配量可能不同。
-- 外部 Swift 客户端在 `O_NONBLOCK` 管道上测试短读、短写、取消、背压、空内容、暂存阈值和异常退出。样书对比双签名者和两种 SM4 模式下还原的字节，大文件另做无输出异步验签。
+- [暂存](Sources/PDFObjectStore/GMReplay.swift) 在独立串行队列中读写匿名文件，前 1 MiB 和末尾不足 256 KiB 的部分留在内存。其余每 256 KiB 用 LZ4 单独压缩，压缩后没有变小就直接写入原块。每块在内存保留四字节长度。文件按原文 1、2、4 MiB 等依次分段，消费完一段就关闭该段。单份快照的逻辑磁盘用量至多为超过 1 MiB 部分向下取整到 256 KiB 的大小。证书、CRL 等元数据另占内存。文件系统的实际分配量可能不同。
+
+#### 原生异步序列
+
+[序列重载](Sources/PDFCore/GMSequenceAPI.swift) 接受元素为 `Data` 的 Swift `AsyncSequence`，返回单次消费的 `PDFGMEnvelope.ByteStream`，即 `AsyncThrowingStream<Data, Error>`。元素为 `UInt8` 时先用 `PDFGMEnvelope.chunks(of:)` 聚合为最多 64 KiB 的块。验签结果 `VerifiedStream` 包含 `signers` 和 `content`。传入 `exportContent: false` 时只验签，内容流为空。
+
+```swift
+let sealed = try await PDFGMEnvelope.signAndSeal(source, using: signer, for: [recipient])
+let result = try await PDFGMEnvelope.openAndVerify(sealed, with: identity, certificate: certificate)
+for try await chunk in result.content {
+    try await write(chunk)
+}
+```
+
+- 输入跳过空数据块，只有迭代器返回 `nil` 才表示结束。分离签名的容器和原文使用相同的序列类型。已知长度加密只处理指定长度的前缀，最后取到的输入块若跨越帧边界，多余部分不会交还调用方。需要保留下一帧时用按长度读取的回调。
+- [按需输出](Sources/PDFObjectStore/GMOutput.swift) 使用 `unfolding`，每次 `next()` 最多返回 256 KiB。已知长度加密先交付头部，之后按需读取原文。需要计算长度或签名时先读完输入。解封、验签与在线吊销检查完成后才返回内容流。上游自己的预取和队列容量由上游控制。
+- 读取和写出沿用消费任务，取消时上游应响应任务取消。没有独立生产任务。正常结束、迭代抛错或释放最后一个流及迭代器引用时清理剩余资源。提前 `break` 但保留流引用仍可继续迭代，未读数据会保留到流释放。
+- 外部 Swift 客户端在 `O_NONBLOCK` 管道上验证短读短写、背压、上游取消、提前退出、损坏容器和分段释放。样书覆盖自定义序列、超大块和空块、分离签名、双签名者、在线验证及两种 SM4 模式。大文件同时用回调和原生序列执行无输出验签。
 
 #### 多签名与离线验证
 
