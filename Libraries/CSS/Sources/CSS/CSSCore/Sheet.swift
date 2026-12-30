@@ -420,7 +420,10 @@ public struct CSSSheet: Sendable {
      */
     @_spi(Parsing) public func visitRules(viewport: Size2D?,
         _ emit: ([CSSSyntax.Selector], [CSSSyntax.Declaration], CSSFontFaceRule?) -> Void) {
-        active(.init(viewport: viewport)) { emit($0.selectors, $0.declarations, $0.face) }
+        active(.init(viewport: viewport)) { rule in
+            let elements = rule.selectors.filter { !$0.firstLetter }
+            if !elements.isEmpty || rule.face != nil { emit(elements, rule.declarations, rule.face) }
+        }
     }
 
     /**

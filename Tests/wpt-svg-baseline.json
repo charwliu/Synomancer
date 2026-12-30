@@ -1,7 +1,7 @@
 {
   "revision": "542a238f92a317d1c6bb0e4a172f8d75904b3435",
   "digest": "d855983b654acccd73d4630e5f95bd03148c1ab4885fb95abf0da406c82b5550",
-  "selection": "6b064698251a60b2d98c115c6505475be096d9c5e8f89b0f72131b7a5f28912d",
+  "selection": "5c3e9a164aa0b5e8313770ca1d11df1d522ad18050477147c14e80482870dd45",
   "cases": {
     "coordinate-systems/viewBox-zero-disables-rendering-001.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "coordinate-systems/viewBox-zero-disables-rendering-002.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
@@ -9,6 +9,7 @@
     "coordinate-systems/viewBox-zero-disables-rendering-marker.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "coordinate-systems/viewBox-zero-disables-rendering-pattern.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "coordinate-systems/viewBox-zero-disables-rendering-symbol.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "fonts/font-size-adjust-scale-text.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "geometry/reftests/circle-001.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "geometry/reftests/circle-002.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "geometry/reftests/circle-003.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
@@ -30,6 +31,7 @@
     "geometry/reftests/rect-005.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "geometry/reftests/rect-006.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "geometry/reftests/rect-007.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "linking/reftests/url-reference-local-textpath.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "painting/color-interpolation-001.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "painting/currentColor-override-pserver-fallback.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "painting/currentColor-override-pserver-fill.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
@@ -135,6 +137,7 @@
     "pservers/reftests/linear-gradient-transform-empty-attr.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "pservers/reftests/pattern-nested-different-scales.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "pservers/reftests/pattern-opacity-01.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "pservers/reftests/pattern-text-01.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "pservers/reftests/pattern-transform-01.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "pservers/reftests/pattern-transform-02.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "pservers/reftests/pattern-transform-empty-attr.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
@@ -211,6 +214,24 @@
     "styling/rect-sizing-viewport-units.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "styling/render/transform-box.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "styling/render/transform-origin.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
-    "styling/render/transform.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0}
+    "styling/render/transform.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/dominant-baseline-central-large-font-size.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/dominant-baseline-hanging-small-font-size.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/dominant-baseline-text-after-edge.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/dominant-baseline-text-before-edge.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/first-letter.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/lengthAdjust-large-font-vertical.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/lengthAdjust-large-font.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/lengthAdjust-vertical.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/opacity.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/text-context-fill.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/text-unknown-element-not-rendered.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/textpath-side-001.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/textpath-side-002.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/textpath-side-003.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/textpath-side-004.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/textpath-side-005.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/textpath-side-right-startoffset.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
+    "text/reftests/textpath-side-right-subpaths.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0}
   }
 }

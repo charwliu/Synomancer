@@ -22,6 +22,39 @@ LINK = HTML + "link"
 TEST = "ResvgSuiteTests/testWPTStaticSVG"
 
 
+AHEM = {
+    "Ahem.ttf": "b719ecb31c5b21fc573c03f6421c74ac63c271a5a3ff841e34f9705fb94b8448",
+    "ahem.css": "5d8b9526d7be573871022125d5ec44f4893e4d851c26ab3fb6df44219422111c",
+}
+
+
+def ahem_font(folder):
+    # Fetch only the pinned font and its @font-face declaration, never document URLs.
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, digest in AHEM.items():
+        path = folder / name
+        if not path.exists():
+            url = f"https://raw.githubusercontent.com/web-platform-tests/wpt/{REVISION}/fonts/{name}"
+            data = subprocess.check_output(["curl", "-fsSL", "--max-time", "60", url])
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError("Unexpected WPT download: " + name)
+            with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
+                out.write(data)
+            Path(out.name).replace(path)
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError("Unexpected WPT font asset: " + str(path))
+    return folder / "Ahem.ttf"
+
+
+def ahem_link(node):
+    return (node.get("rel") == "stylesheet" and node.get("href") == "/fonts/ahem.css"
+            and node.get("type", "text/css") == "text/css")
+
+
+def uses_ahem(root):
+    return any(ahem_link(node) for node in root.iter(LINK))
+
+
 def dimension(value, default):
     if value in (None, "100%"):
         return default
@@ -46,20 +79,26 @@ def exclusion(root, raw):
         return "non-svg"
     if b"{{" in raw or b"<?xml-stylesheet" in raw:
         return "server-or-stylesheet"
+    ahem = uses_ahem(root)
     for node in root.iter():
         tag = node.tag.split("}")[-1]
         if tag in ("script", "animate", "animateMotion", "animateTransform", "animateColor", "set",
                    "discard") or any(k.startswith("on") for k in node.attrib):
             return "dynamic"
-        if tag in ("foreignObject", "base") or "reftest-wait" in node.get("class", "").split():
+        # A base URL does not affect local fragments. Links are never activated.
+        local_base = ahem and node.tag == HTML + "base"
+        if (tag == "foreignObject" or (tag == "base" and not local_base) or
+                "reftest-wait" in node.get("class", "").split()):
             return "document-context"
-        if tag in ("text", "tspan", "textPath", "tref", "font", "glyph"):
+        if tag in ("font", "glyph") or (not ahem and tag in ("text", "tspan", "textPath", "tref")):
             return "font"
         if node.tag == LINK:
-            if node.get("rel") == "stylesheet":
+            if node.get("rel") == "stylesheet" and not ahem_link(node):
                 return "stylesheet"
             continue
         for key, value in node.attrib.items():
+            if (local_base or (ahem and node.tag == SVG + "a")) and key.split("}")[-1] == "href":
+                continue
             if key.split("}")[-1] in ("href", "src") and not value.startswith("#"):
                 return "external-resource"
         css = " ".join(node.attrib.values())
@@ -128,11 +167,15 @@ def select(folder):
     return digest.hexdigest(), pairs, excluded, docs
 
 
-def prepare(folder, run):
+def prepare(folder, run, font=None):
     digest, pairs, excluded, docs = select(folder)
     names = sorted(set(pairs) | set(pairs.values()))
     jobs = [dict(source=(folder / name).as_uri(), width=docs[name][1][0], height=docs[name][1][1])
             for name in names]
+    if font is not None:
+        for name, job in zip(names, jobs):
+            if uses_ahem(ET.parse(folder / name).getroot()):
+                job["ahem"] = font.as_uri()
     print(run, len(docs), "SVG files", len(pairs), "pairs", len(jobs), "jobs", digest, flush=True)
     print(Counter(excluded.values()), flush=True)
     unpaired = {name: reason or "no-link" for name, (_, _, reason) in docs.items()
@@ -208,7 +251,60 @@ def verify_geometry(name, image):
             raise ValueError("Unexpected green rectangle coverage: " + name)
 
 
-def compare(pairs, jobs):
+def verify_ahem(name, image):
+    # Native transparent canvas. Ahem capitals occupy [baseline-.8em, baseline+.2em).
+    key = Path(name).stem
+    green, black, blue = (0, 128, 0, 255), (0, 0, 0, 255), (0, 0, 255, 255)
+    expected = np.zeros_like(image)
+    if key == "font-size-adjust-scale-text":
+        expected[:250, :250] = black
+    elif key == "dominant-baseline-central-large-font-size":
+        expected[:90, :100] = green
+    elif key.startswith(("dominant-baseline-", "lengthAdjust-")) or key in (
+            "pattern-text-01", "url-reference-local-textpath"):
+        expected[:100, :100] = green
+    elif key == "first-letter":
+        expected[60:110, 100:150] = green
+        expected[60:110, 150:300] = black
+    elif key == "text-unknown-element-not-rendered":
+        for baseline in (40, 80):
+            expected[baseline-16:baseline+4, 10:90] = green
+    elif key.startswith("textpath-side-right-"):
+        # Reversal starts at x=350. Sample below the stroked guide inside the glyphs.
+        orange = (255, 165, 0, 255)
+        if key.endswith("startoffset"):
+            expected[110, 130:190] = orange
+            expected[110, 190:250] = blue
+        else:
+            expected[110, 130:170] = orange
+            expected[110, 230:270] = orange
+            expected[110, 270:350] = blue
+        expected, image = expected[110], image[110]
+    elif key == "opacity":
+        # Nested half-opacity groups on four 50px X glyphs.
+        expected[260:310, 100:300, 3] = 64
+        expected, image = expected[260:], image[260:]
+    elif key == "text-context-fill":
+        # The marker viewport clips the right side of the three green cells.
+        expected[12, 60:125] = green
+        expected, image = expected[12, 50:], image[12, 50:]
+    else:
+        # First cell interiors, away from curved guides and antialiased edges.
+        probes = {
+            "textpath-side-001": [(55, 72, black), (55, 152, black), (344, 242, black)],
+            "textpath-side-002": [(55, 72, blue), (55, 152, green)],
+            "textpath-side-003": [(344, 102, black)],
+            "textpath-side-004": [(55, 72, blue), (55, 152, green)],
+            "textpath-side-005": [(235, 108, blue), (225, 312, green)],
+        }
+        if any(tuple(image[y, x]) != color for x, y, color in probes[key]):
+            raise ValueError("Unexpected Ahem path placement: " + name)
+        return
+    if not np.array_equal(image, expected):
+        raise ValueError("Unexpected Ahem RGBA: " + name)
+
+
+def compare(pairs, jobs, ahem_cases=()):
     results = {}
     for name, ref in pairs.items():
         images, errors = [], {}
@@ -222,6 +318,9 @@ def compare(pairs, jobs):
         if errors:
             results[name] = dict(status="error", errors=errors)
             continue
+        if name in ahem_cases:
+            for image in images:
+                verify_ahem(name, image)
         ok, metrics = compare_images(*images)
         if ok and images[0].shape != images[1].shape:
             for image in images:
@@ -315,7 +414,8 @@ def main():
         source.rename(folder)
         source.parent.rmdir()
     run = Path(tempfile.mkdtemp(dir=BUILD, prefix="wpt-ipad-" if args.ipad else "wpt-mac-"))
-    digest, pairs, jobs = prepare(folder, run)
+    font = None if args.inventory else ahem_font(BUILD / ("wpt-" + REVISION) / "fonts")
+    digest, pairs, jobs = prepare(folder, run, font)
     if digest != DIGEST:
         raise SystemExit("WPT svg inventory or source bytes differ from " + REVISION)
     selection = selection_digest(pairs, jobs)
@@ -326,7 +426,10 @@ def main():
     if args.inventory:
         return
     render(run, args.ipad, args.skip_build, args.package)
-    results = compare(pairs, jobs)
+    ahem_cases = {name for name in pairs if uses_ahem(ET.parse(folder / name).getroot())}
+    if len(ahem_cases) != 21:
+        raise SystemExit("Pinned Ahem inventory changed")
+    results = compare(pairs, jobs, ahem_cases)
     # Emit a candidate in the run directory only. Never rewrite the checked-in baseline.
     write_report(run / "results.json", header, results)
     check(run, baseline["cases"], results)

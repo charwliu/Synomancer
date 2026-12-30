@@ -373,3 +373,23 @@ extension CascadeTests {
         XCTAssertEqual(shadow["fill"]?.tokens, "lime")
     }
 }
+
+extension CascadeTests {
+    func testSVGFirstLetterPaintIsSeparateFromElementRules() throws {
+        let rules = try cascade("""
+        p { fill: blue }
+        p::first-letter { fill: red }
+        #x::first-letter, .unused::first-letter { fill: var(--ink); stroke-opacity: .5 }
+        p::first-letter { fill: orange }
+        """, profile: .svg)
+        let tree = Tree(inline: "--ink: lime; fill: cyan")
+        let base = try rules.style(for: 3, in: tree)
+        XCTAssertEqual(base["fill"]?.tokens, "cyan")
+        let paint = try XCTUnwrap(rules.firstLetterPaint(for: 3, in: tree, base: base, inShadowTree: false))
+        XCTAssertEqual(paint["fill"]?.tokens, "lime")
+        XCTAssertEqual(paint["stroke-opacity"]?.tokens, ".5")
+        XCTAssertEqual(paint["stroke"]?.tokens, "green")
+        let other = try rules.style(for: 1, in: tree)
+        XCTAssertNil(try rules.firstLetterPaint(for: 1, in: tree, base: other, inShadowTree: false))
+    }
+}

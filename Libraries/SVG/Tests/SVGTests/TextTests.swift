@@ -2184,7 +2184,8 @@ extension TextTests {
         XCTAssertEqual(last.runToUser.tx, 80, accuracy: 0.01)
         XCTAssertTrue(layouts(try scene("<text><textPath>ignored</textPath></text>")).isEmpty)
         XCTAssertThrowsError(try scene("<text><textPath id='p' href='#p'>A</textPath></text>"))
-        XCTAssertThrowsError(try scene("<text><textPath path='M0 0H90' side='unknown'>A</textPath></text>"))
+        let forward = try scene("<text><textPath path='M0 0H90' side='unknown'>A</textPath></text>")
+        XCTAssertEqual(try XCTUnwrap(layouts(forward).first?.text.runs.first).runToUser.a, 1, accuracy: 0.000001)
         XCTAssertThrowsError(try scene("<text><textPath path='M0 0H90' method='invalid'>A</textPath></text>"))
     }
 
@@ -2970,5 +2971,42 @@ extension TextTests {
             run.glyphs.map { run.runToUser.tx + $0.position.x }
         }
         XCTAssertEqual(origins, [32])
+    }
+}
+
+extension TextTests {
+    func testFirstLetterPaintOnNestedGrapheme() throws {
+        let result = try scene("""
+        <style>text::first-letter { fill: red } #a::first-letter { fill: var(--ink) }</style>
+        <text id="a" y="40" style="--ink:lime;fill:blue"><tspan>A&#x301;B</tspan></text>
+        """)
+        var colors: [SIMD4<Double>] = []
+        for command in result.commands {
+            if case .glyphs(_, let paint) = command, case .color(let color) = paint.fill {
+                colors.append(color.channels)
+            }
+        }
+        XCTAssertEqual(colors, [.init(0, 1, 0, 1), .init(0, 0, 1, 1)])
+        XCTAssertEqual(result.accessibility.map(\.label), ["A\u{301}B"])
+    }
+
+    func testUnknownInlineSubtreeDoesNotConsumePositions() throws {
+        let result = try scene("""
+        <text x="10 50" y="30">A<unknown><tspan>XX</tspan></unknown><altGlyph>YY</altGlyph>B</text>
+        """)
+        XCTAssertEqual(result.accessibility.map(\.label), ["AB"])
+        let runs = layouts(result).flatMap(\.text.runs)
+        XCTAssertEqual(runs.flatMap { run in run.glyphs.map { run.runToUser.tx + $0.position.x } }, [10, 50])
+    }
+
+    func testInvalidTextPathSideKeepsForwardDirection() throws {
+        for side in ["", "invalid", "left", "right"] {
+            let result = try scene("""
+            <path id="p" d="M10 80H290"/>
+            <text><textPath href="#p" side="\(side)">A</textPath></text>
+            """)
+            let run = try XCTUnwrap(layouts(result).first?.text.runs.first)
+            XCTAssertEqual(run.runToUser.a, side == "right" ? -1 : 1, accuracy: 0.000001)
+        }
     }
 }

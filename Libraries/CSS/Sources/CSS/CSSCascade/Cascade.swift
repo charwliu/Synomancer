@@ -30,6 +30,7 @@ public struct CSSCascade: Sendable {
     private let profile: CSSProfile
     /// @brief 按选择器末段索引键（`#id`、`.class`、标签名或 `*`）分组的规则桶映射。
     private let indexed: [String: [Rule]]
+    private let firstLetters: [String: [Rule]]
     /// @brief 当前视口媒体条件下生效的 `@font-face` 规则列表。
     private let faces: [CSSFontFaceRule]
     /// @brief 当前视口下处于活动状态的 `@font-face` 规则集合。
@@ -51,6 +52,7 @@ public struct CSSCascade: Sendable {
         guard sheets.count <= 256 else { throw CSSError.limitExceeded }
         let media = CSSSyntax.Media(viewport: viewport)
         var index: [String: [Rule]] = [:]
+        var letters: [String: [Rule]] = [:]
         var fonts: [CSSFontFaceRule] = []
         var order = 0
         for sheet in sheets {
@@ -62,14 +64,20 @@ public struct CSSCascade: Sendable {
                 }
                 for selector in rule.selectors {
                     guard order < 16_384 else { throw CSSError.limitExceeded }
-                    index[selector.key, default: []].append(Rule(selector: selector, order: order,
-                        origin: sheet.origin, source: rule.source, declarations: rule.declarations))
+                    let entry = Rule(selector: selector, order: order, origin: sheet.origin,
+                                     source: rule.source, declarations: rule.declarations)
+                    if selector.firstLetter {
+                        letters[selector.key, default: []].append(entry)
+                    } else {
+                        index[selector.key, default: []].append(entry)
+                    }
                     order += 1
                 }
             }
         }
         self.profile = profile
         indexed = index
+        firstLetters = letters
         faces = fonts
     }
 
@@ -93,6 +101,31 @@ public struct CSSCascade: Sendable {
     // A shadow tree has a parentless element but no document :root.
     @_spi(Parsing) public func style<T: CSSElementTree>(for id: T.ID, in tree: T,
         inheriting parent: CSSComputedStyle?, inShadowTree: Bool) throws -> CSSComputedStyle {
+        try resolveStyle(for: id, in: tree, inheriting: parent, inShadowTree: inShadowTree, firstLetter: false)
+    }
+
+    /// Resolve only SVG paint on the first letter, preserving inline layout and group state.
+    @_spi(Parsing) public func firstLetterPaint<T: CSSElementTree>(for id: T.ID, in tree: T,
+        base: CSSComputedStyle, inShadowTree: Bool) throws -> CSSComputedStyle? {
+        guard profile == .svg, !firstLetters.isEmpty else { return nil }
+        let paint = try resolveStyle(for: id, in: tree, inheriting: base, inShadowTree: inShadowTree, firstLetter: true)
+        var values = base.values
+        var changed = false
+        for key in ["color", "fill", "stroke", "fill-opacity", "stroke-opacity"] {
+            if let value = paint[key], !paint.inheritsProperty(key), base[key]?.tokens != value.tokens {
+                values[key] = value
+                changed = true
+            }
+        }
+        guard changed else { return nil }
+        var result = CSSComputedStyle(values: values)
+        result.inheritedKeys = base.inheritedKeys
+        result.ancestorDecorations = base.ancestorDecorations
+        return result
+    }
+
+    private func resolveStyle<T: CSSElementTree>(for id: T.ID, in tree: T,
+        inheriting parent: CSSComputedStyle?, inShadowTree: Bool, firstLetter: Bool) throws -> CSSComputedStyle {
         try Task.checkCancellation()
         let view = TreeView(tree)
         let context = view.context(foldNames: profile == .xhtml, inShadowTree: inShadowTree)
@@ -125,7 +158,7 @@ public struct CSSCascade: Sendable {
             }
         }
 
-        if profile == .svg {
+        if !firstLetter, profile == .svg {
             let attributes = tree.presentation(id)
             guard attributes.count <= 4096 else { throw CSSError.limitExceeded }
             for key in attributes.keys.sorted() {
@@ -134,13 +167,13 @@ public struct CSSCascade: Sendable {
                           source: "", origin: .author, order: -1)
             }
         }
-        let matching = try context.matching(id, indexed: indexed, selector: \.selector, order: \.order)
+        let matching = try context.matching(id, indexed: firstLetter ? firstLetters : indexed, selector: \.selector, order: \.order)
         guard view.remaining >= 0 else { throw CSSError.limitExceeded }
         for rule in matching {
             try apply(rule.declarations, source: rule.source, origin: rule.origin,
                       order: rule.order, specificity: rule.selector.specificity)
         }
-        if let style = tree.attribute("style", namespace: nil, of: id) {
+        if !firstLetter, let style = tree.attribute("style", namespace: nil, of: id) {
             guard style.utf8.count <= 65_536 else { throw CSSError.limitExceeded }
             try CSSSheet.checkDepth(style)
             try apply(CSSSyntax.declarations(style[...]), source: "", origin: .author, order: Int.max, inline: true)

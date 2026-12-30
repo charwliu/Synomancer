@@ -16,7 +16,7 @@ struct TextPart {
     /// @brief 产生该文本片段的 DOM 元素节点索引。
     let node: Int
     /// @brief 该片段对应的 CSS 计算样式。
-    let style: CSSComputedStyle
+    var style: CSSComputedStyle
     var bidi: SVGTextBidi
     /// @brief 该片段求值后的字体请求。
     let font: FontRequest
@@ -453,8 +453,10 @@ final class TextContent {
                     try builder.gradients.charge()
                     continue
                 }
-                // Use the authored character fallback for unsupported legacy SVG fonts.
-                guard ["tspan", "tref", "textPath", "altGlyph", "a"].contains(name) else { throw SVGError.unsupported(name) }
+                // Ignore unknown subtrees without consuming text positions. Keep
+                // legacy altGlyph fallback when a glyph reference is present.
+                let legacy = name == "altGlyph" && (tree.nodes[0].svg11 || element.href != nil)
+                guard legacy || ["tspan", "tref", "textPath", "a"].contains(name) else { continue }
                 // A nested textPath cannot start a second path or consume
                 // character positions from the valid outer text.
                 if name == "textPath" && pathID != nil { continue }

@@ -4746,6 +4746,7 @@ extension ResvgSuiteTests {
 extension ResvgSuiteTests {
     private struct WPTJob: Decodable {
         let source: URL
+        let ahem: URL?
         let width: Int
         let height: Int
     }
@@ -4758,6 +4759,30 @@ extension ResvgSuiteTests {
         let jobs = try JSONDecoder().decode([WPTJob].self, from: Data(contentsOf: manifest))
         XCTAssertFalse(jobs.isEmpty)
         let renderer = try MVGRenderer()
+        let files = Set(jobs.compactMap(\.ahem))
+        guard files.count <= 1, files.allSatisfy(\.isFileURL) else { throw CocoaError(.fileReadCorruptFile) }
+        let ahem = try files.first.map { try SVGHarfBuzzProvider(fontFiles: [$0]) }
+        if let ahem {
+            // Ahem X fills one em, with 80% above and 20% below the baseline.
+            let probe = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
+              <text x="5" y="24" font-family="Ahem" font-size="20" fill="cyan" fill-opacity=".8">X X</text>
+            </svg>
+            """
+            let scene = try SVGDocument(data: Data(probe.utf8), source: "ahem.svg", limits: SVGLimits()).scene(text: ahem)
+            var stage = "record"
+            let pixels = try await metalPixels(scene, width: 80, height: 40, renderer: renderer, stage: &stage)
+            var expected = [UInt8](repeating: 0, count: 80 * 40 * 4)
+            for y in 8..<28 {
+                for x in 5..<65 where !(25..<45).contains(x) {
+                    let i = (80 * y + x) * 4
+                    expected[i + 1] = 204
+                    expected[i + 2] = 204
+                    expected[i + 3] = 204
+                }
+            }
+            XCTAssertTrue(pixels.elementsEqual(expected), "Ahem advance, baseline and premultiplied RGBA")
+        }
         for (index, job) in jobs.enumerated() {
             try Task.checkCancellation()
             guard job.source.isFileURL, (1...2048).contains(job.width), (1...2048).contains(job.height) else {
@@ -4771,7 +4796,7 @@ extension ResvgSuiteTests {
                 let document = try SVGDocument(data: data, source: job.source.lastPathComponent, limits: SVGLimits())
                 stage = "scene"
                 let scene = try document.scene(viewport: .init(width: Double(job.width), height: Double(job.height)),
-                                               preferredLanguages: ["en"])
+                                               text: job.ahem == nil ? nil : ahem, preferredLanguages: ["en"])
                 bytes = try await metalPixels(scene, width: job.width, height: job.height,
                                               renderer: renderer, stage: &stage)
             } catch {

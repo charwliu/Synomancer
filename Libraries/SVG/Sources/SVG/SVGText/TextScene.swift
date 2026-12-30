@@ -70,8 +70,8 @@ extension SceneBuilder {
         let node = document.nodes[id]
         let side = node.attributes["side"] ?? "left"
         let method = node.attributes["method"] ?? "align"
-        guard method == "align" || method == "stretch",
-              side == "left" || side == "right" else { throw SVGError.unsupported("textPath") }
+        // Only "right" reverses the path. An invalid side uses the default left.
+        guard method == "align" || method == "stretch" else { throw SVGError.unsupported("textPath") }
         var path: [PathElement2D]
         var calibration: Double?
         let transform: Affine2D
@@ -162,6 +162,20 @@ extension SceneBuilder {
         let map = TextIndexMap(content.value)
         try content.alignGraphemes(map)
         guard !content.parts.isEmpty else { return (nil, nil) }
+        if let first = content.parts.first, first.range.lowerBound == 0,
+           let paint = try cascade.firstLetterPaint(for: id, in: tree, base: first.style,
+                                                     inShadowTree: tree.instanceRoot != nil),
+           let character = content.value.first {
+            let end = character.unicodeScalars.count
+            if end < first.range.upperBound {
+                guard content.parts.count < 4096 else { throw SVGError.limitExceeded }
+                var rest = first
+                rest.range = end..<first.range.upperBound
+                content.parts[0].range = 0..<end
+                content.parts.insert(rest, at: 1)
+            }
+            content.parts[0].style = paint
+        }
         try content.splitVerticalRuns()
         var cursor = Point2D.zero
         var line: TextGuide?

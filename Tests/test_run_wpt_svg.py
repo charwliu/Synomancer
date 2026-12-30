@@ -140,11 +140,43 @@ class WPTTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             regressions({"x": row}, {})
 
+    def test_ahem_is_not_a_general_resource_exemption(self):
+        sheet = '<h:link rel="stylesheet" href="/fonts/ahem.css"/>'
+        inspect = self.runner["inspect"]
+        body = LINK + sheet + '<text font-family="Ahem">X</text>'
+        self.assertIsNone(inspect(svg(body))[2])
+        self.assertIsNone(inspect(svg(body + '<h:base href="http://www.example.com/"/>'))[2])
+        for extra in ('<script/>', '<foreignObject/>', '<image href="other.svg"/>',
+                      '<style>@font-face{font-family:Other}</style>', '<use href="other.svg#a"/>',
+                      sheet.replace("ahem.css", "other.css"), sheet.replace("/fonts/", "https://host/")):
+            self.assertIsNotNone(inspect(svg(body + extra))[2])
+
+    def test_ahem_cache_rejects_substituted_font(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Ahem.ttf"
+            path.write_bytes(b"not the pinned font")
+            with self.assertRaises(ValueError):
+                self.runner["ahem_font"](path.parent)
+
+    def test_ahem_independent_color_and_alpha(self):
+        verify = self.runner["verify_ahem"]
+        image = np.zeros((600, 800, 4), np.uint8)
+        image[60:110, 100:300, 3] = 255
+        with self.assertRaises(ValueError):
+            verify("first-letter.svg", image)
+        image[60:110, 100:150, 1] = 128
+        verify("first-letter.svg", image)
+        image[260:310, 100:300, 3] = 64
+        verify("opacity.svg", image)
+        image[260, 100, 3] = 63
+        with self.assertRaises(ValueError):
+            verify("opacity.svg", image)
+
     def test_baseline_consistency(self):
         report = json.loads(self.runner["BASELINE"].read_text())
         self.assertEqual(report["revision"], self.runner["REVISION"])
         self.assertEqual(report["digest"], self.runner["DIGEST"])
-        self.assertEqual(len(report["cases"]), 209)
+        self.assertEqual(len(report["cases"]), 230)
         for name, row in report["cases"].items():
             if row.get("different") != 0:
                 self.assertNotEqual(self.runner["diagnosis"](name), "unclassified", name)

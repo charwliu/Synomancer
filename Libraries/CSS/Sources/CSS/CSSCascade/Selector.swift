@@ -874,6 +874,7 @@ import Foundation
 
         /// @brief 从左到右排列的复合选择器序列（最多 16 项）。
         private let terms: [Compound]
+        private(set) var firstLetter = false
         /// @brief 供规则索引分桶使用的选择器末段键（ID/类名保持原大小写，标签名规范化为小写，其余为 `*`）。
         public var key: String {
             guard let last = terms.last else { return "*" }
@@ -932,7 +933,15 @@ import Foundation
                          forgiving: Bool = false) -> [Self]? {
             var selectors: [Self] = []
             for part in CSSSyntax.components(source, separatedBy: ",", skippingBrackets: true) {
-                if let selector = Self(part, namespaces: namespaces, depth: depth) {
+                // Keep the pseudo-element out of ordinary element matching.
+                var part = part
+                while part.last?.isWhitespace == true { part = part.dropLast() }
+                let suffix = "::first-letter"
+                let first = depth == 0 && part.suffix(suffix.count).lowercased() == suffix
+                let subject = first ? part.dropLast(suffix.count) : part
+                if first && subject.last?.isWhitespace == true { return nil }
+                if var selector = Self(first && subject.isEmpty ? "*" : subject, namespaces: namespaces, depth: depth) {
+                    selector.firstLetter = first
                     selectors.append(selector)
                 } else if !forgiving { return nil }
             }
