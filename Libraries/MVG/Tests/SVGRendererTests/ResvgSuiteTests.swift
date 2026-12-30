@@ -4828,3 +4828,40 @@ extension ResvgSuiteTests {
         }
     }
 }
+
+extension ResvgSuiteTests {
+    func testNestedSVGViewportPixels() async throws {
+        let renderer = try MVGRenderer()
+        let rect = "<rect id='ink' width='100' height='100' fill='lime' fill-opacity='.8'/>"
+        let target = "<defs><svg id='target' width='20' height='16' style='width:5px;height:5px'>\(rect)</svg></defs>"
+        // Expected device-space extents, independent of the SVG viewport mapping.
+        let cases: [(String, Range<Int>, Range<Int>)] = [
+            ("<style>#s { width:50% !important; height:8px }</style><svg id='s'>\(rect)</svg>", 0..<64, 0..<48),
+            ("<svg x='4' y='3' width='50%' height='2em' font-size='8' style='width:min-content;height:stretch'>\(rect)</svg>", 4..<36, 3..<19),
+            ("<svg width='0' height='16' style='width:32px'>\(rect)</svg>", 0..<0, 0..<0),
+            (target + "<use href='#target'/>", 0..<20, 0..<16),
+            (target + "<use href='#target' style='width:50%;height:auto'/>", 0..<32, 0..<16),
+            (target + "<use href='#target' height='50%'/>", 0..<20, 0..<24)
+        ]
+        for (body, xs, ys) in cases {
+            let xml = "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='48'>\(body)</svg>"
+            let scene = try SVGDocument(data: Data(xml.utf8), source: "nested.svg", limits: SVGLimits()).scene()
+            if !xs.isEmpty {
+                XCTAssertEqual(scene.hitTest(.init(x: Double(xs.upperBound) - 0.5,
+                                                   y: Double(ys.upperBound) - 0.5))?.instance.node, "ink", body)
+            }
+            XCTAssertNil(scene.hitTest(.init(x: Double(xs.upperBound) + 0.5, y: 5)), body)
+            var stage = "record"
+            let pixels = try await metalPixels(scene, width: 64, height: 48, renderer: renderer, stage: &stage)
+            var expected = [UInt8](repeating: 0, count: 64 * 48 * 4)
+            for y in ys {
+                for x in xs {
+                    let offset = (64 * y + x) * 4
+                    expected[offset + 1] = 204
+                    expected[offset + 3] = 204
+                }
+            }
+            XCTAssertTrue(pixels.elementsEqual(expected), body)
+        }
+    }
+}

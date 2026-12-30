@@ -4703,3 +4703,9 @@ text-intro-03-b 按三列方向和顺序验收。逐字形将局部横轴经过�
 [WPT Rec.2020 输入](https://github.com/web-platform-tests/wpt/blob/542a238f92a317d1c6bb0e4a172f8d75904b3435/svg/painting/reftests/paint-fill-rec2020.svg) 为 (0.4203502, 0.5829114, 0.5022449)。依据 [CSS Color 4 的 Rec.2020 定义](https://www.w3.org/TR/css-color-4/#predefined-rec2020) 用 BT.1886 零黑位传递函数逐通道取 2.4 次幂。独立对照从 Rec.2020 与 sRGB 的原色色度构造两套矩阵。将各原色 (x,y) 写成列 (x/y,1,(1−x−y)/y)，解出合成 D65 白点的列权重，再通过 XYZ 求目标线性 sRGB。结果约为 (0.0325927710, 0.2930379237, 0.1844439107)，编码到 255 标度为 (50.5791,147.2910,118.9907)，舍入后为参考页的 #339377。
 
 对同一输入改用相机分段曲线的逆变换，高段为 ((v + α − 1) / α)^(1/0.45)，α 约为 1.0992968268。得到 (85.2994,163.0843,138.1383)，与第 421 阶段本地 Chromium 151 的两幅 Canvas 色块 (85,163,138) 相符。旧对照的 34 级峰值可由传递函数差异解释。两端 Alpha 都是 255，不涉及预乘损失。
+
+### 第 423 阶段 · 嵌套 SVG 视口尺寸
+
+按 [SVG WG #1059](https://github.com/w3c/svgwg/pull/1059)，嵌套 `<svg>` 的 width、height 从 XML 属性分别取值。缺省轴取父视口对应的用户空间尺寸。百分比和字体相对单位仍在应用子 viewBox 前求值，零尺寸停止绘制。原先从级联样式读取会让 CSS 覆盖 XML 尺寸，还会把 min-content、max-content、fit-content、stretch 和 calc-size() 送入长度解析，导致场景构建失败。
+
+[use 实例](https://svgwg.org/svg2-draft/struct.html#UseElement) 的宿主非 auto 尺寸仍逐轴优先。另一轴回到目标的 XML 属性或父视口。根视口、symbol、x/y、viewBox 映射和 overflow 逻辑保持原有处理。绘制和命中共用同一视口。

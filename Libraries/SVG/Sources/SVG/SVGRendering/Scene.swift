@@ -930,7 +930,12 @@ final class SceneBuilder {
                 let override = id == root ? parent?[key]?.tokens : nil
                 let host = override != nil && override != "auto" ? parent : nil
                 let specified = host ?? style
-                return try svgLength(specified[key]?.tokens, basis: basis, viewport: viewport.size, fallback: basis,
+                // Nested svg sizes are XML attributes, not CSS geometry properties
+                // (SVG WG #1059). An explicit use dimension still takes precedence.
+                let length = nestedSVG && host == nil
+                    ? node.attributes[key]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    : specified[key]?.tokens
+                return try svgLength(length, basis: basis, viewport: viewport.size, fallback: basis,
                                      verticalInlineAxis: specified.verticalViewportInlineAxis,
                                      fontContext: host == nil ? viewportFontContext : nil)
             }
