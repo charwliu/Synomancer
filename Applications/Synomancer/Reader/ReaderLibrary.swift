@@ -7851,13 +7851,40 @@ actor ReaderLibrary {
         return listing
     }
 
+    struct ShelfCover: Sendable {
+        let image: CGImage
+        fileprivate let stamp: FileStamp?
+
+        init(image: CGImage) {
+            self.init(image: image, stamp: nil)
+        }
+
+        fileprivate init(image: CGImage, stamp: FileStamp?) {
+            self.image = image
+            self.stamp = stamp
+        }
+    }
+
     func shelfImage(for entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing,
                     cachedOnly: Bool = false) async throws -> CGImage? {
+        try await shelfCover(for: entry, in: listing, cachedOnly: cachedOnly)?.image
+    }
+
+    func shelfCover(for entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing,
+                    cachedOnly: Bool, displayed: ShelfCover? = nil) async throws -> ShelfCover? {
         let revision = partitionRevision
-        guard let (source, grant) = try await coverSource(for: entry, in: listing) else { return nil }
-        let image = try await ReaderCoverCache.shared.image(source, format: entry.format, tier: .shelf, cachedOnly: cachedOnly)
-        guard revision == partitionRevision, grant == nil || bookFolders[entry.location]?.grant == grant else { return nil }
-        return image
+        guard let (source, grant) = try await coverSource(for: entry, in: listing),
+              revision == partitionRevision, grant == nil || bookFolders[entry.location]?.grant == grant else { return nil }
+        try Task.checkCancellation()
+        let stamp = try FileStamp(source.url)
+        // A visible card can outlive the shared image cache. Reuse it only after
+        // resolving the current folder grant and checking the full file stamp.
+        if let displayed, displayed.stamp == stamp { return displayed }
+        guard let image = try await ReaderCoverCache.shared.image(source, format: entry.format, tier: .shelf,
+                                                                  cachedOnly: cachedOnly),
+              revision == partitionRevision, grant == nil || bookFolders[entry.location]?.grant == grant,
+              try FileStamp(source.url) == stamp else { return nil }
+        return ShelfCover(image: image, stamp: stamp)
     }
 
     func coverImage(for book: ReaderBook, tier: ReaderCoverTier, cachedOnly: Bool = false) async throws -> CGImage? {

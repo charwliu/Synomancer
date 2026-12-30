@@ -43738,7 +43738,10 @@ struct ReaderLibraryTests {
         let entry = try await library.inspectBookFolderEntry(try expect(listing.entries.first))
         let start = ContinuousClock.now
         let dark = try expect(await library.folderCoverPreview(for: entry, in: listing))
-        let hd = try expect(await library.shelfImage(for: entry, in: listing))
+        let displayed = try expect(await library.shelfCover(for: entry, in: listing, cachedOnly: false))
+        let hd = displayed.image
+        let retained = try await library.shelfCover(for: entry, in: listing, cachedOnly: true, displayed: displayed)
+        precondition(retained?.image === hd)
         precondition(hd.width == 512 && hd.height == 711)
         var unavailable = entry
         unavailable.requiresDownload = true
@@ -43761,11 +43764,12 @@ struct ReaderLibraryTests {
         let light = try expect(await library.folderCoverPreview(for: entry, in: listing))
         let refreshedReads = await library.folderCoverReads
         precondition(light != dark && refreshedReads == 2)
-        let refreshed = try expect(await library.shelfImage(for: entry, in: listing))
+        let refreshed = try expect(await library.shelfCover(for: entry, in: listing, cachedOnly: false,
+                                                          displayed: displayed)).image
         precondition(hd !== refreshed)
 
         try await library.unlinkBookFolder()
-        let revokedHD = try await library.shelfImage(for: entry, in: listing)
+        let revokedHD = try await library.shelfCover(for: entry, in: listing, cachedOnly: true, displayed: displayed)
         precondition(revokedHD == nil)
         let revoked = try await library.folderCoverPreview(for: entry, in: listing)
         precondition(revoked == nil)

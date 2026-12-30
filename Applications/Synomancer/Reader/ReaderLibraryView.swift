@@ -3892,7 +3892,7 @@ struct ReaderShelfCover: View, Equatable {
 
     private let request: Request?
     private let compact: Bool
-    @State private var loaded: (LoadID, CGImage)?
+    @State private var loaded: (Key, ReaderLibrary.ShelfCover)?
 
     // A reading-position update changes the book, but not its artwork.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -3915,7 +3915,7 @@ struct ReaderShelfCover: View, Equatable {
 
     private struct Request {
         let id: LoadID
-        let load: @Sendable (Bool) async throws -> CGImage?
+        let load: @Sendable (Bool, ReaderLibrary.ShelfCover?) async throws -> ReaderLibrary.ShelfCover?
     }
 
     init(book: ReaderBook, library: ReaderLibrary?, tier: ReaderCoverTier = .shelf, compact: Bool = false) {
@@ -3926,8 +3926,9 @@ struct ReaderShelfCover: View, Equatable {
         self.compact = compact
         if let library, !book.requiresPassword, book.pdfEncrypted != true {
             let key = Key(library: ObjectIdentifier(library), generation: book.generation, entry: nil, tier: tier)
-            request = Request(id: LoadID(key: key)) { cached in
+            request = Request(id: LoadID(key: key)) { cached, _ in
                 try await library.coverImage(for: book, tier: cached ? .shelf : tier, cachedOnly: cached)
+                    .map(ReaderLibrary.ShelfCover.init(image:))
             }
         } else { request = nil }
     }
@@ -3943,71 +3944,95 @@ struct ReaderShelfCover: View, Equatable {
             let key = Key(library: ObjectIdentifier(library), generation: book?.generation, entry: entry, tier: .shelf)
             // Unregistered entries may have no file stamp. Recheck the cache on
             // refresh without discarding the displayed image while awaiting it.
-            request = Request(id: LoadID(key: key, revision: entry.identity == nil ? revision : nil)) { cached in
-                try await library.shelfImage(for: entry, in: listing, cachedOnly: cached)
+            request = Request(id: LoadID(key: key, revision: entry.identity == nil ? revision : nil)) { cached, displayed in
+                try await library.shelfCover(for: entry, in: listing, cachedOnly: cached, displayed: displayed)
             }
         } else { request = nil }
     }
 
-    private var image: Image? {
-        if let loaded, loaded.0.key == request?.id.key {
-            return Image(decorative: loaded.1, scale: 1)
-        }
-        return coverPreview.flatMap(Self.coverImage)
-    }
-
     var body: some View {
-        Color.clear.aspectRatio(0.74, contentMode: .fit)
-            .overlay(alignment: compact ? .center : .bottom) {
-                if let image {
-                    image.resizable().interpolation(.high).scaledToFit()
-                        .clipShape(.rect(cornerRadius: compact ? 0 : 5))
-                        .shadow(color: .black.opacity(compact ? 0 : 0.17), radius: 5, y: 3)
-                } else if compact {
-                    Image(systemName: format == .pdf ? "doc.richtext" : "book.closed")
-                        .font(.system(size: 39))
-                        .foregroundStyle(.secondary)
-                } else {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(format.rawValue.uppercased()).font(.caption.monospaced())
-                        Text(title).font(.title3.weight(.semibold)).lineLimit(5)
-                        Spacer(minLength: 0)
-                        if !author.isEmpty { Text(author).font(.caption).lineLimit(2) }
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .background(Color.accentColor.opacity(0.12), in: .rect(cornerRadius: 6))
-                }
-            }
+        let bitmap = loaded?.0 == request?.id.key ? loaded?.1.image : nil
+        return Artwork(title: title, author: author, format: format, coverPreview: coverPreview,
+                       compact: compact, bitmap: bitmap)
+            .equatable()
             .task(id: request?.id, priority: .utility) {
-                guard let request else { loaded = nil; return }
-                if loaded?.0 == request.id { return }
-                if loaded?.0.key != request.id.key { loaded = nil }
-                // A remounted card should not spend the cold-load delay showing
-                // a placeholder when its shelf image is already cached.
-                if let shelf = try? await request.load(true), !Task.isCancelled {
-                    loaded = (request.id, shelf)
-                    if request.id.key.tier == .shelf { return }
+                guard let request else {
+                    if loaded != nil { loaded = nil }
+                    return
                 }
-                if request.id.key.tier != .opening {
+                let key = request.id.key
+                let displayed = loaded?.0 == key ? loaded?.1 : nil
+                if displayed != nil && request.id.revision == nil { return }
+                if let shelf = try? await request.load(true, displayed), !Task.isCancelled {
+                    if shelf.image !== displayed?.image { loaded = (key, shelf) }
+                    if key.tier == .shelf { return }
+                }
+                if key.tier != .opening {
                     // Do not start file coordination for cards scrolled past in a fling.
                     try? await Task.sleep(for: .milliseconds(90))
                 }
                 guard !Task.isCancelled else { return }
-                let image = try? await request.load(false)
+                let image = try? await request.load(false, displayed)
                 guard !Task.isCancelled else { return }
-                if let image { loaded = (request.id, image) }
-                else if request.id.key.tier == .shelf { loaded = nil }
+                if let image { loaded = (key, image) }
+                else if loaded != nil && key.tier == .shelf { loaded = nil }
             }
-
     }
 
-    static func coverImage(_ data: Data) -> Image? {
-        guard ReaderPublicationMetadata.isDisplayableCover(data) else { return nil }
-        #if os(macOS)
-        return NSImage(data: data).map(Image.init(nsImage:))
-        #else
-        return UIImage(data: data).map(Image.init(uiImage:))
-        #endif
+    // A folder notification may require validation, but it is not itself an artwork change.
+    private struct Artwork: View, Equatable {
+        let title: String
+        let author: String
+        let format: ReaderFormat
+        let coverPreview: Data?
+        let compact: Bool
+        let bitmap: CGImage?
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            guard lhs.compact == rhs.compact, lhs.bitmap === rhs.bitmap else { return false }
+            return lhs.bitmap != nil || (lhs.coverPreview == rhs.coverPreview && lhs.format == rhs.format &&
+                lhs.title == rhs.title && lhs.author == rhs.author)
+        }
+
+        private var image: Image? {
+            if let bitmap {
+                return Image(decorative: bitmap, scale: 1)
+            }
+            return coverPreview.flatMap(Self.coverImage)
+        }
+
+        var body: some View {
+            Color.clear.aspectRatio(0.74, contentMode: .fit)
+                .overlay(alignment: compact ? .center : .bottom) {
+                    if let image {
+                        image.resizable().interpolation(.high).scaledToFit()
+                            .clipShape(.rect(cornerRadius: compact ? 0 : 5))
+                            .shadow(color: .black.opacity(compact ? 0 : 0.17), radius: 5, y: 3)
+                    } else if compact {
+                        Image(systemName: format == .pdf ? "doc.richtext" : "book.closed")
+                            .font(.system(size: 39))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(format.rawValue.uppercased()).font(.caption.monospaced())
+                            Text(title).font(.title3.weight(.semibold)).lineLimit(5)
+                            Spacer(minLength: 0)
+                            if !author.isEmpty { Text(author).font(.caption).lineLimit(2) }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .background(Color.accentColor.opacity(0.12), in: .rect(cornerRadius: 6))
+                    }
+                }
+        }
+
+        static func coverImage(_ data: Data) -> Image? {
+            guard ReaderPublicationMetadata.isDisplayableCover(data) else { return nil }
+            #if os(macOS)
+            return NSImage(data: data).map(Image.init(nsImage:))
+            #else
+            return UIImage(data: data).map(Image.init(uiImage:))
+            #endif
+        }
     }
 }
