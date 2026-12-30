@@ -2031,9 +2031,10 @@ struct ReaderPDFView: View {
                     || book.nativePDFShapeGeometryAdopted != true {
                     do {
                         upgraded = try await library.adoptOriginalPDFDrawingAnnotations(for: book.generation, source: file)
-                        if upgraded != nil {
-                            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-                            if !library.opensExternalFile { ReaderCloudController.shared.requestSync() }
+                        if upgraded != nil, !library.opensExternalFile {
+                            let change = ReaderShelfChange(scope: book.generation, field: .pdfAnnotations)
+                            NotificationCenter.default.post(name: .readerLibraryChanged, object: change)
+                            ReaderCloudController.shared.requestSync()
                         }
                     } catch is CancellationError {
                         return
@@ -2240,7 +2241,9 @@ struct ReaderPDFView: View {
         .onReceive(NotificationCenter.default.publisher(for: .readerPDFMarksChanged)) { event in
             if event.object as? String == book.id { Task { await loadMarks() } }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { event in
+            if let change = event.object as? ReaderShelfChange,
+               change.scope != book.generation || change.field != .pdfAnnotations || library.opensExternalFile { return }
             if needsRevisionReload, revisionLoad == nil { revisionRetry = UUID() }
             Task { await loadMarks() }
         }

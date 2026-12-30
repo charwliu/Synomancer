@@ -525,6 +525,7 @@ struct ReaderLibraryTests {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: root) }
+            try await checkShelfRefresh(in: root)
             try await checkFolderCoverReuse(in: root.appending(path: "Folder"))
             try await checkNativeEPUBSVGCover(in: root)
             try await checkNativeEPUBGuideCover(in: root)
@@ -6539,6 +6540,72 @@ struct ReaderLibraryTests {
         try await Task.sleep(for: .milliseconds(550))
         precondition(published == [3, 6, 5] && !writer.hasPendingWrites)
         print("Local saves precede shelf publication, page dwell coalesces scrolling, flush and account cancellation verified")
+    }
+
+    @MainActor
+    private static func checkShelfRefresh(in root: URL) async throws {
+        let owner = ReaderLibrary(root: root.appending(path: "Catalog"))
+        let first = try await owner.currentLibrary()
+        let source = root.appending(path: "Refresh.pdf")
+        try makePDF(source, pages: 3)
+        let book = try await owner.importBook(from: source)
+        let initial = try await first.snapshot()
+        let again = try await owner.currentLibrary()
+        let other = try await ReaderLibrary(root: root.appending(path: "Other")).currentLibrary()
+        precondition(first === again && other !== again)
+        var snapshot = try await again.snapshot()
+        snapshot.reuseIndices(from: initial)
+        precondition(snapshot.bookIndex === initial.bookIndex && snapshot.listRevision == initial.listRevision)
+        precondition(snapshot.availabilityRevision == initial.availabilityRevision)
+        let mark = ReaderBookmark(bookID: book.id, location: .init(pageIndex: 1), title: "Page 2")
+        let change = ReaderShelfChange(scope: book.generation, field: .bookmarks([mark.id]))
+        func refreshed(_ previous: ReaderLibrarySnapshot) async throws -> ReaderLibrarySnapshot {
+            let patch = try expect(await again.shelfPatch(for: [change]))
+            let next = try expect(previous.applying(patch))
+            precondition(next.bookIndex === initial.bookIndex && next.listRevision == initial.listRevision)
+            precondition(next.availabilityRevision == initial.availabilityRevision)
+            return next
+        }
+        try await owner.addBookmark(mark)
+        snapshot = try await refreshed(snapshot)
+        precondition(snapshot.bookmarks == [mark])
+        _ = try await owner.renameBookmark(mark.id, in: book.generation, title: "Changed")
+        snapshot = try await refreshed(snapshot)
+        precondition(snapshot.bookmarks.first?.title == "Changed")
+        try await owner.deleteBookmark(mark.id)
+        snapshot = try await refreshed(snapshot)
+        precondition(snapshot.bookmarks.isEmpty)
+        let adoption = ReaderShelfChange(scope: book.generation, field: .pdfAnnotations)
+        var changed = book
+        changed.title = "Stale title"
+        changed.nativePDFInkGeometryAdopted = !(book.nativePDFInkGeometryAdopted ?? false)
+        var patch = ReaderShelfPatch()
+        patch.metadata[adoption] = changed
+        let applied = try expect(snapshot.applying(patch))
+        precondition(applied.book(id: book.id)?.title == book.title && applied.bookIndex === initial.bookIndex)
+        precondition(applied.book(id: book.id)?.nativePDFInkGeometryAdopted == changed.nativePDFInkGeometryAdopted)
+        changed.libraryGeneration = book.generation.number + 1
+        patch.metadata[adoption] = changed
+        precondition(applied.applying(patch) == nil)
+
+        let queue = ReaderShelfRefreshQueue()
+        var batches = [Set<ReaderShelfChange>?]()
+        for _ in 0..<40 {
+            queue.schedule(change) { batch in
+                batches.append(batch)
+                queue.schedule(adoption) { batches.append($0) }
+                queue.schedule(nil) { batches.append($0) }
+                await Task.yield()
+            }
+        }
+        queue.schedule(adoption) { batches.append($0) }
+        for _ in 0..<100 where batches.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(batches.count == 2 && batches[0] == [change, adoption] && batches[1] == nil)
+        queue.schedule(nil) { batches.append($0) }
+        queue.cancel()
+        try await Task.sleep(for: .milliseconds(150))
+        precondition(batches.count == 2)
+        print("PASS shelf identity, incremental bookmarks, adoption, stale generation, burst and account cancellation")
     }
 
     @MainActor
@@ -35459,6 +35526,10 @@ struct ReaderLibraryTests {
         precondition(image.width == 144 && image.height == 288)
         let shelf = try expect(await library.coverImage(for: book, tier: .shelf))
         let opening = try expect(await library.coverImage(for: book, tier: .opening))
+        let scoped = try await library.currentLibrary()
+        _ = try await scoped.snapshot()
+        let cached = try expect(await scoped.coverImage(for: book, tier: .shelf, cachedOnly: true))
+        precondition(cached === shelf)
         precondition(shelf.width == 384 && shelf.height == 768)
         precondition(opening.width == 768 && opening.height == 1536)
         let directory = root.appending(path: "Cover cache")

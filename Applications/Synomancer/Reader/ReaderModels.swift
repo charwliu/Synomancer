@@ -562,6 +562,53 @@ struct ReaderTextMark: Codable, Identifiable, Equatable, Sendable {
     var style: Style?
 }
 
+struct ReaderShelfChange: Hashable, Sendable {
+    enum Field: Hashable, Sendable { case bookmarks(Set<String>), cover, pdfAnnotations }
+    let scope: ReaderBookGeneration
+    let field: Field
+}
+
+// One bounded batch per window. A catalog invalidation subsumes all pending
+// per-book changes. Events during a read form the next batch.
+@MainActor
+final class ReaderShelfRefreshQueue {
+    private var changes = Set<ReaderShelfChange>()
+    private var full = false
+    private var task: Task<Void, Never>?
+    private var generation = UUID()
+
+    func schedule(_ change: ReaderShelfChange?,
+                  refresh: @escaping @MainActor (Set<ReaderShelfChange>?) async -> Void) {
+        if let change { changes.insert(change) } else { full = true }
+        guard task == nil else { return }
+        let token = generation
+        task = Task {
+            while generation == token && (full || !changes.isEmpty) {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                let batch = full ? nil : changes
+                changes.removeAll()
+                full = false
+                await refresh(batch)
+            }
+            if generation == token { task = nil }
+        }
+    }
+
+    func cancel() {
+        generation = UUID()
+        task?.cancel()
+        task = nil
+        changes.removeAll()
+        full = false
+    }
+}
+
+struct ReaderShelfPatch: Sendable {
+    var bookmarkIDs = Set<String>()
+    var bookmarks = [String: ReaderBookmark]()
+    var metadata = [ReaderShelfChange: ReaderBook]()
+}
+
 struct ReaderLibrarySnapshot: Sendable {
     private(set) var listRevision = UUID()
     private(set) var availabilityRevision = UUID()
@@ -580,6 +627,45 @@ struct ReaderLibrarySnapshot: Sendable {
     var booksWithRemovableFiles: Set<String> = []
     var cloudBooks: Set<String> = []
     var hasRecoveredNotes = false
+
+    // A nil result requires a full read (the book was replaced or removed).
+    @MainActor
+    func applying(_ patch: ReaderShelfPatch) -> Self? {
+        var next = self
+        if !patch.bookmarkIDs.isEmpty {
+            var remaining = patch.bookmarks
+            next.bookmarks = bookmarks.compactMap { item in
+                patch.bookmarkIDs.contains(item.id) ? remaining.removeValue(forKey: item.id) : item
+            }
+            next.bookmarks.append(contentsOf: remaining.values.sorted { $0.id < $1.id })
+        }
+        for (change, source) in patch.metadata {
+            guard let i = books.firstIndex(where: { $0.id == change.scope.bookID }),
+                  books[i].generation == change.scope, source.generation == change.scope,
+                  books[i].removedAt == nil, source.removedAt == nil else { return nil }
+            var book = next.books[i]
+            switch change.field {
+            case .cover: book.coverPreview = source.coverPreview
+            case .pdfAnnotations:
+                book.nativePDFAnnotationVersion = source.nativePDFAnnotationVersion
+                book.nativePDFDrawingAnnotationsAdopted = source.nativePDFDrawingAnnotationsAdopted
+                book.nativePDFInkGeometryAdopted = source.nativePDFInkGeometryAdopted
+                book.nativePDFShapeGeometryAdopted = source.nativePDFShapeGeometryAdopted
+            case .bookmarks: continue
+            }
+            if book != next.books[i] { next.books[i] = book }
+        }
+        next.bookIndex = bookIndex
+        return next
+    }
+
+    mutating func reuseIndices(from old: Self) {
+        if books == old.books {
+            bookIndex = old.bookIndex
+            if entries == old.entries { listRevision = old.listRevision }
+        }
+        if localBooks == old.localBooks { availabilityRevision = old.availabilityRevision }
+    }
 
     // Snapshot copies share offsets until their books diverge. Never retain a
     // second copy of each book or build the index just to render a folder list.

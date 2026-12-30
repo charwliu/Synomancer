@@ -731,8 +731,9 @@ final class EBookSession: ReaderReflowSession {
             defer { withExtendedLifetime(readingLease) {} }
             guard let preview = await EPUBImport.coverPreview(in: publication), !Task.isCancelled,
                   (try? await library.saveMissingEPUBCover(preview, for: scope)) == true else { return }
-            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-            if !library.opensExternalFile { ReaderCloudController.shared.requestSync() }
+            guard !library.opensExternalFile else { return }
+            NotificationCenter.default.post(name: .readerLibraryChanged, object: ReaderShelfChange(scope: scope, field: .cover))
+            ReaderCloudController.shared.requestSync()
         }
     }
 

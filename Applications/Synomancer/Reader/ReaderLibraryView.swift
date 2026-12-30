@@ -482,6 +482,7 @@ struct ReaderLibraryView: View {
     @State private var snapshotLibrary: ReaderLibrary?
     @State private var snapshotRevision: UUID?
     @State private var snapshotRequest = UUID()
+    @State private var shelfRefresh = ReaderShelfRefreshQueue()
     @State private var tabState = ReaderTabs()
     @State private var controls = ReaderControls()
     #if os(macOS)
@@ -1111,11 +1112,12 @@ struct ReaderLibraryView: View {
             snapshot.books[index] = next
         }
         #endif
-        .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
-            perform(sync: false) {}
+        .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { event in
+            if let sender = event.object as? ReaderShelfRefreshQueue, sender === shelfRefresh { return }
+            scheduleShelfRefresh(event.object as? ReaderShelfChange)
         }
         .onReceive(NotificationCenter.default.publisher(for: ReaderHomeIndex.changed).receive(on: RunLoop.main)) { _ in
-            perform(sync: false) {}
+            scheduleShelfRefresh()
         }
         .onChange(of: cloud.libraryRevision) {
             resetLibraryAccount()
@@ -1249,6 +1251,7 @@ struct ReaderLibraryView: View {
     }
 
     private func resetLibraryAccount() {
+        shelfRefresh.cancel()
         importTask?.cancel()
         directOpenTask?.cancel()
         pendingImports.removeAll()
@@ -1519,12 +1522,14 @@ struct ReaderLibraryView: View {
         }
         let book = try await ReaderLibrary.shared.importBook(from: source)
         guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        var refreshed = false
         defer {
-            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+            NotificationCenter.default.post(name: .readerLibraryChanged, object: refreshed ? shelfRefresh : nil)
             cloud.requestSync()
         }
         try Task.checkCancellation()
         try await loadSnapshot()
+        refreshed = true
         guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
         return book
     }
@@ -2456,7 +2461,7 @@ struct ReaderLibraryView: View {
     private func shelfCard(_ book: ReaderBook) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Button { choose(book) } label: {
-                ReaderShelfCover(book: book, library: snapshotLibrary)
+                ReaderShelfCover(book: book, library: snapshotLibrary, available: snapshot.localBooks.contains(book.id))
                     .equatable()
                     .overlay(alignment: .topTrailing) {
                         if selectingBooks { selectionIcon(book).padding(8) }
@@ -2538,7 +2543,7 @@ struct ReaderLibraryView: View {
 
     @ViewBuilder
     private func cover(for book: ReaderBook) -> some View {
-        ReaderShelfCover(book: book, library: snapshotLibrary, compact: true)
+        ReaderShelfCover(book: book, library: snapshotLibrary, compact: true, available: snapshot.localBooks.contains(book.id))
             .equatable()
     }
 
@@ -3204,10 +3209,12 @@ struct ReaderLibraryView: View {
         Task {
             do {
                 try await action()
-                try await loadSnapshot()
                 if sync {
+                    // The sender also receives this notification.
                     NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
                     cloud.requestSync()
+                } else {
+                    scheduleShelfRefresh()
                 }
             } catch { self.error = error.localizedDescription }
         }
@@ -3349,6 +3356,31 @@ struct ReaderLibraryView: View {
         }
     }
 
+    private func scheduleShelfRefresh(_ change: ReaderShelfChange? = nil) {
+        let account = cloud.libraryRevision
+        shelfRefresh.schedule(change) { changes in
+            guard account == cloud.libraryRevision else { return }
+            do {
+                let request = snapshotRequest
+                if let changes, snapshotRevision == account, let library = snapshotLibrary,
+                   changes.allSatisfy({ snapshot.book(id: $0.scope.bookID)?.generation == $0.scope }),
+                   let patch = try await library.shelfPatch(for: changes),
+                   request == snapshotRequest, let next = snapshot.applying(patch) {
+                    guard !Task.isCancelled, account == cloud.libraryRevision else { return }
+                    if next.listRevision != snapshot.listRevision || next.bookmarks != snapshot.bookmarks {
+                        snapshot = next
+                    }
+                    return
+                }
+                guard !Task.isCancelled, account == cloud.libraryRevision else { return }
+                try await loadSnapshot()
+            } catch is CancellationError {
+            } catch {
+                if account == cloud.libraryRevision { self.error = error.localizedDescription }
+            }
+        }
+    }
+
     private func loadSnapshot() async throws {
         let revision = cloud.libraryRevision
         let request = UUID()
@@ -3372,15 +3404,17 @@ struct ReaderLibraryView: View {
         let primary = try? await library.primaryBookFolderConfiguration()
         var latest = try await library.snapshot()
         guard snapshotRequest == request, revision == cloud.libraryRevision, !Task.isCancelled else { return }
-        #if os(macOS)
         let keepMonitor = snapshotRevision == revision && snapshotLibrary === library &&
             locations == bookFolderLocations && primary?.configured == primaryBookFolder.configured &&
             primary?.synced == primaryBookFolder.synced && reuseFileMonitor(for: &latest)
+        if snapshotRevision == revision, snapshotLibrary === library {
+            latest.reuseIndices(from: snapshot)
+        }
         // A repeated notification can produce a new snapshot with identical
         // content but fresh list and availability IDs. Preserve the live index.
-        if keepMonitor && latest.books == snapshot.books && latest.collections == snapshot.collections &&
-            latest.entries == snapshot.entries && latest.bookmarks == snapshot.bookmarks &&
-            latest.localBooks == snapshot.localBooks && latest.localOriginals == snapshot.localOriginals &&
+        if keepMonitor && latest.listRevision == snapshot.listRevision && latest.collections == snapshot.collections &&
+            latest.availabilityRevision == snapshot.availabilityRevision && latest.bookmarks == snapshot.bookmarks &&
+            latest.localOriginals == snapshot.localOriginals &&
             latest.linkedOriginals == snapshot.linkedOriginals &&
             latest.booksWithRemovableFiles == snapshot.booksWithRemovableFiles &&
             latest.cloudBooks == snapshot.cloudBooks && latest.hasRecoveredNotes == snapshot.hasRecoveredNotes {
@@ -3389,9 +3423,6 @@ struct ReaderLibraryView: View {
             catch { if revision == cloud.libraryRevision { self.error = error.localizedDescription } }
             return
         }
-        #else
-        let keepMonitor = false
-        #endif
         snapshot = latest
         snapshotLibrary = library
         if let primary {
@@ -3954,7 +3985,7 @@ struct ReaderShelfCover: View, Equatable {
 
     private let request: Request?
     private let compact: Bool
-    @State private var loaded: (Key, ReaderLibrary.ShelfCover)?
+    @State private var loaded: (LoadID, ReaderLibrary.ShelfCover)?
 
     // A reading-position update changes the book, but not its artwork.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -3973,6 +4004,8 @@ struct ReaderShelfCover: View, Equatable {
     private struct LoadID: Equatable {
         let key: Key
         var revision: UUID?
+        var available: Bool?
+        var preview: Data?
     }
 
     private struct Request {
@@ -3980,7 +4013,7 @@ struct ReaderShelfCover: View, Equatable {
         let load: @Sendable (Bool, ReaderLibrary.ShelfCover?) async throws -> ReaderLibrary.ShelfCover?
     }
 
-    init(book: ReaderBook, library: ReaderLibrary?, tier: ReaderCoverTier = .shelf, compact: Bool = false) {
+    init(book: ReaderBook, library: ReaderLibrary?, tier: ReaderCoverTier = .shelf, compact: Bool = false, available: Bool? = nil) {
         title = book.title
         author = book.author
         format = book.format
@@ -3988,7 +4021,7 @@ struct ReaderShelfCover: View, Equatable {
         self.compact = compact
         if let library, !book.requiresPassword, book.pdfEncrypted != true {
             let key = Key(library: ObjectIdentifier(library), generation: book.generation, entry: nil, tier: tier)
-            request = Request(id: LoadID(key: key)) { cached, _ in
+            request = Request(id: LoadID(key: key, available: available, preview: book.coverPreview)) { cached, _ in
                 try await library.coverImage(for: book, tier: cached ? .shelf : tier, cachedOnly: cached)
                     .map(ReaderLibrary.ShelfCover.init(image:))
             }
@@ -4013,7 +4046,7 @@ struct ReaderShelfCover: View, Equatable {
     }
 
     var body: some View {
-        let bitmap = loaded?.0 == request?.id.key ? loaded?.1.image : nil
+        let bitmap = loaded?.0.key == request?.id.key ? loaded?.1.image : nil
         return Artwork(title: title, author: author, format: format, coverPreview: coverPreview,
                        compact: compact, bitmap: bitmap)
             .equatable()
@@ -4023,10 +4056,10 @@ struct ReaderShelfCover: View, Equatable {
                     return
                 }
                 let key = request.id.key
-                let displayed = loaded?.0 == key ? loaded?.1 : nil
-                if displayed != nil && request.id.revision == nil { return }
+                let displayed = loaded?.0.key == key ? loaded?.1 : nil
+                if loaded?.0 == request.id { return }
                 if let shelf = try? await request.load(true, displayed), !Task.isCancelled {
-                    if shelf.image !== displayed?.image { loaded = (key, shelf) }
+                    loaded = (request.id, shelf)
                     if key.tier == .shelf { return }
                 }
                 if key.tier != .opening {
@@ -4036,7 +4069,7 @@ struct ReaderShelfCover: View, Equatable {
                 guard !Task.isCancelled else { return }
                 let image = try? await request.load(false, displayed)
                 guard !Task.isCancelled else { return }
-                if let image { loaded = (key, image) }
+                if let image { loaded = (request.id, image) }
                 else if loaded != nil && key.tier == .shelf { loaded = nil }
             }
     }

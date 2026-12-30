@@ -181,6 +181,9 @@ struct ReaderBookFolderView: View {
         .onChange(of: formatFilter) { selection.removeAll() }
         .task(id: refreshTrigger) {
             guard work == nil else { return }
+            if listing != nil {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
             if listing == nil, let location {
                 let cached = try? await library.cachedBookFolderListing(location: location, scope: scope)
                 guard !Task.isCancelled, work == nil else { return }
@@ -197,7 +200,8 @@ struct ReaderBookFolderView: View {
         .onReceive(NotificationCenter.default.publisher(for: ReaderBookFolder.changed)) { _ in
             if scenePhase == .active && selection.isEmpty && moveRequest == nil { refreshTrigger = UUID() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { event in
+            guard !(event.object is ReaderShelfChange) else { return }
             if work == nil { refreshTrigger = UUID() }
         }
         .onDisappear { work?.cancel() }

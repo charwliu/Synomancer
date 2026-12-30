@@ -254,7 +254,9 @@ struct ReaderBookView: View {
             self.book = next
         }
         #endif
-        .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { event in
+            if let change = event.object as? ReaderShelfChange,
+               direct != nil || change.scope.bookID != bookID { return }
             if file == nil, error != nil {
                 Task { await load() }
                 return
@@ -423,7 +425,7 @@ struct ReaderBookView: View {
                 if request == loadID, let index = bookmarks.firstIndex(where: { $0.id == id }) {
                     bookmarks[index] = updated
                 }
-                notify()
+                notify(bookmarksFor: book.generation, ids: [id])
             } catch {
                 if request == loadID { self.error = error.localizedDescription }
             }
@@ -432,7 +434,7 @@ struct ReaderBookView: View {
 
     private func deleteBookmarks(_ selection: Set<String>) async throws {
         let ids = selection.intersection(bookmarks.map(\.id))
-        guard !ids.isEmpty else { return }
+        guard !ids.isEmpty, let book else { return }
         let request = loadID
         try await library.deleteBookmarks(ids)
         if request == loadID {
@@ -441,7 +443,7 @@ struct ReaderBookView: View {
             if let bookmarkToRename, ids.contains(bookmarkToRename) { self.bookmarkToRename = nil }
             bookmarkFeedback = .init(change: .removed)
         }
-        notify()
+        notify(bookmarksFor: book.generation, ids: ids)
     }
 
     private func load(keepingEdition: Bool = false) async {
@@ -673,7 +675,7 @@ struct ReaderBookView: View {
                     }
                     bookmarkFeedback = .init(change: .added)
                 }
-                notify()
+                notify(bookmarksFor: book.generation, ids: [bookmark.id])
             } catch {
                 if request == loadID { self.error = error.localizedDescription }
             }
@@ -695,9 +697,10 @@ struct ReaderBookView: View {
         }
     }
 
-    private func notify() {
+    private func notify(bookmarksFor scope: ReaderBookGeneration? = nil, ids: Set<String> = []) {
         guard direct == nil else { return }
-        NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+        let change = scope.map { ReaderShelfChange(scope: $0, field: .bookmarks(ids)) }
+        NotificationCenter.default.post(name: .readerLibraryChanged, object: change)
         cloud.requestSync()
     }
 }

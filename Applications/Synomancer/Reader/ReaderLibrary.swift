@@ -98,8 +98,12 @@ actor ReaderLibrary {
     private var partition: String?
     static let partitionChanged = Notification.Name("Synomancer.ReaderPartitionChanged")
     private var indexingKnowledge = Set<String>()
+    // Windows sharing this partition reuse the same scoped database and file
+    // access caches. An outstanding task may still hold the previous account.
+    private weak var scopedLibrary: ReaderLibrary?
     private var partitionRevision = UUID() {
         didSet {
+            scopedLibrary = nil
             bookFolders.removeAll()
             folderPreviews.removeAll()
             folderCovers.removeAllObjects()
@@ -503,7 +507,12 @@ actor ReaderLibrary {
 
     func activeCloudPartition() -> String? { partition }
 
-    func currentLibrary() throws -> ReaderLibrary { ReaderLibrary(root: try root()) }
+    func currentLibrary() throws -> ReaderLibrary {
+        if let scopedLibrary { return scopedLibrary }
+        let library = ReaderLibrary(root: try root())
+        scopedLibrary = library
+        return library
+    }
 
     func acquireReadingLease(for scope: ReaderBookGeneration) throws -> ReaderReadingLease {
         let libraryRoot = try root().standardizedFileURL
@@ -607,6 +616,26 @@ actor ReaderLibrary {
             }
         }
         try FileManager.default.moveItem(at: scratch, to: target)
+    }
+
+    func shelfPatch(for changes: Set<ReaderShelfChange>) throws -> ReaderShelfPatch? {
+        let database = try store()
+        var patch = ReaderShelfPatch()
+        for change in changes {
+            if case .bookmarks(let ids) = change.field {
+                for id in ids where patch.bookmarkIDs.insert(id).inserted {
+                    guard let item = try database.read(.bookmark, id: id, as: ReaderBookmark.self) else { continue }
+                    guard item.bookID == change.scope.bookID,
+                          (item.libraryGeneration ?? 0) == change.scope.number else { return nil }
+                    patch.bookmarks[id] = item
+                }
+            } else {
+                guard let book = try database.read(.book, id: change.scope.bookID, as: ReaderBook.self),
+                      book.generation == change.scope else { return nil }
+                patch.metadata[change] = book
+            }
+        }
+        return patch
     }
 
     func snapshot() throws -> ReaderLibrarySnapshot {
