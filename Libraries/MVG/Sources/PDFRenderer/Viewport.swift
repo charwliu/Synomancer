@@ -12,6 +12,7 @@ extension PDFMetalDocument {
         fileprivate let rotation: Int32
         fileprivate let pixels: CGSize
         public let coverage: CGRect
+        package var pageSize: CGSize { pixels }
         public let tiles: [PDFReplayTile]
 
         // Use the same intersections for the screen blit and CPU readback tests.

@@ -271,3 +271,20 @@ extension PDFPage {
         #endif
     }
 }
+
+extension PDFPage {
+    /// Only immutable, unencrypted source pages can share the screen renderer.
+    /// Live appearance edits, pressed widgets and custom drawing stay with draw(with:to:).
+    @_spi(PDFRendering) public func screenSource(for box: PDFDisplayBox) -> (Data, CGPDFBox)? {
+        guard type(of: self) == PDFPage.self, displaysAnnotations, !reader.document.isEncrypted,
+              removed.isEmpty, document?.usesAnnotationFactory != true else { return nil }
+        if let marks {
+            guard marks.allSatisfy({ type(of: $0) == PDFAnnotation.self && !$0.isHighlighted && !$0.isNewWidget }) else { return nil }
+            var edits = [PDFEdit]()
+            var added = [PDFSnapshotAnnotation]()
+            do { try collect(edits: &edits, added: &added) } catch { return nil }
+            guard edits.isEmpty, added.isEmpty else { return nil }
+        }
+        return (source, box.box)
+    }
+}

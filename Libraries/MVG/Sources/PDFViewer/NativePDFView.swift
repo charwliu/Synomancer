@@ -1,5 +1,6 @@
 @_spi(PDFRendering) import PDFCore
 import PDFRenderer
+import MetalKit
 #if os(macOS)
 import AppKit
 public typealias PDFPlatformView = NSView
@@ -69,15 +70,17 @@ private final class PageCanvas: PDFPlatformView {
 // Keep the backing store viewport-sized even for long continuous documents.
 private final class PageSurface: PDFPlatformView {
     weak var owner: PDFView?
+    var postOnly = false
 
     #if os(macOS)
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override var isFlipped: Bool { true }
     override func draw(_ dirtyRect: CGRect) {
-        if let context = NSGraphicsContext.current?.cgContext { owner?.paint(dirtyRect, context) }
+        if let context = NSGraphicsContext.current?.cgContext { owner?.paint(dirtyRect, context, postOnly: postOnly) }
     }
     #else
     override func draw(_ rect: CGRect) {
-        if let context = UIGraphicsGetCurrentContext() { owner?.paint(rect, context) }
+        if let context = UIGraphicsGetCurrentContext() { owner?.paint(rect, context, postOnly: postOnly) }
     }
     #endif
 
@@ -117,6 +120,20 @@ private final class PDFScroller: UIScrollView {
 @MainActor open class PDFView: PDFPlatformView {
     private let canvas = PageCanvas(frame: .zero)
     private let surface = PageSurface(frame: .zero)
+    private let postSurface = PageSurface(frame: .zero)
+    private(set) var metalSurface: PDFMetalSurface?
+    /// Subclasses that keep native page drawing can opt in explicitly.
+    open var supportsMetalPages: Bool { type(of: self) == PDFView.self }
+    /// Both modes use MVG. Bitmap preserves the synchronous CGContext bridge.
+    public enum PageDisplayBackend { case automatic, bitmap }
+    public var pageDisplayBackend: PageDisplayBackend = .automatic {
+        didSet {
+            guard oldValue != pageDisplayBackend else { return }
+            metalSurface?.reset()
+            updateMetal()
+            surface.invalidate(viewport)
+        }
+    }
     private var rasterCache = PDFMetalDocument.ViewportCache()
     #if os(macOS)
     private let scroll = NSScrollView(frame: .zero)
@@ -133,17 +150,17 @@ private final class PDFScroller: UIScrollView {
     #endif
     #if os(macOS)
     public var shouldAntiAlias = true {
-        didSet { if shouldAntiAlias != oldValue { surface.invalidate(viewport) } }
+        didSet { if shouldAntiAlias != oldValue { updateMetal(); surface.invalidate(viewport) } }
     }
 
     /// Maximum device-space type size to represent by simplified glyph bounds.
     public var greekingThreshold: CGFloat = 0 {
-        didSet { if greekingThreshold != oldValue { surface.invalidate(viewport) } }
+        didSet { if greekingThreshold != oldValue { updateMetal(); surface.invalidate(viewport) } }
     }
     #endif
 
     public var interpolationQuality: PDFInterpolationQuality = .high {
-        didSet { if interpolationQuality != oldValue { surface.invalidate(viewport) } }
+        didSet { if interpolationQuality != oldValue { updateMetal(); surface.invalidate(viewport) } }
     }
     public var pageShadowsEnabled = true {
         didSet { if pageShadowsEnabled != oldValue { surface.invalidate(viewport) } }
@@ -168,6 +185,7 @@ private final class PDFScroller: UIScrollView {
     public var document: PDFDocument? {
         didSet {
             guard oldValue !== document else { return }
+            metalSurface?.reset()
             rasterCache = PDFMetalDocument.ViewportCache()
             detectedLinks.removeAll()
             let center = NotificationCenter.default
@@ -294,6 +312,16 @@ private final class PDFScroller: UIScrollView {
         PDFMetalDocument.installPageDrawing()
         surface.owner = self
         canvas.addSubview(surface)
+        postSurface.owner = self
+        postSurface.postOnly = true
+        #if os(macOS)
+        postSurface.wantsLayer = true
+        #else
+        postSurface.isOpaque = false
+        postSurface.backgroundColor = .clear
+        postSurface.isUserInteractionEnabled = false
+        #endif
+        canvas.addSubview(postSurface)
         scroll.frame = bounds
         addSubview(scroll)
         #if os(macOS)
@@ -327,6 +355,14 @@ private final class PDFScroller: UIScrollView {
         super.layout()
         resizeViewport()
     }
+    open override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateMetal()
+    }
+    open override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateMetal()
+    }
     private var viewport: CGRect { scroll.contentView.bounds }
     #else
     open override func layoutSubviews() {
@@ -352,8 +388,8 @@ private final class PDFScroller: UIScrollView {
 
     func refreshSearch(on page: PDFPage? = nil) {
         if let page {
-            if visiblePages.contains(where: { $0 === page }) { surface.invalidate(viewport) }
-        } else { surface.invalidate(viewport) }
+            if visiblePages.contains(where: { $0 === page }) { postSurface.invalidate(viewport) }
+        } else { postSurface.invalidate(viewport) }
         findInteraction.updateResultCount()
     }
 
@@ -371,6 +407,7 @@ private final class PDFScroller: UIScrollView {
 
     open override func didMoveToWindow() {
         super.didMoveToWindow()
+        updateMetal()
         paging?.updateParent()
     }
 
@@ -629,13 +666,62 @@ private final class PDFScroller: UIScrollView {
             surface.bounds = viewport
             surface.invalidate(viewport)
         }
+        postSurface.frame = viewport
+        postSurface.bounds = viewport
+        postSurface.invalidate(viewport)
         let old = visiblePages
         visiblePages = frames.keys.filter { frames[$0]!.intersects(viewport) }.sorted().compactMap { document?.page(at: $0) }
+        updateMetal()
         updateOverlays()
         if visiblePages != old {
             detectedLinks = detectedLinks.filter { visiblePages.contains($0.key) }
             post(.PDFViewVisiblePagesChanged)
         }
+    }
+
+    private func updateMetal() {
+        guard let window, let document, let reference = document.documentRef, supportsMetalPages,
+              pageDisplayBackend == .automatic, !viewport.isEmpty, !visiblePages.isEmpty,
+              interpolationQuality == .high else { metalSurface?.reset(); return }
+        #if os(macOS)
+        guard shouldAntiAlias, greekingThreshold == 0 else { metalSurface?.reset(); return }
+        let density = window.backingScaleFactor
+        #else
+        let density = window.screen.scale
+        #endif
+        let size = CGSize(width: (viewport.width * density).rounded(), height: (viewport.height * density).rounded())
+        guard size.width > 0, size.height > 0, size.width * size.height <= 16_000_000,
+              max(size.width, size.height) <= 8192 else { metalSurface?.reset(); return }
+        var pages = [ScreenPage]()
+        var bytes: Data?
+        for page in visiblePages {
+            let index = document.index(for: page)
+            guard let frame = frames[index], let (data, box) = page.screenSource(for: displayBox) else { continue }
+            let rect = CGRect(x: ((frame.minX - viewport.minX) * density).rounded(),
+                              y: ((frame.minY - viewport.minY) * density).rounded(),
+                              width: (frame.width * density).rounded(), height: (frame.height * density).rounded())
+            let clip = rect.intersection(CGRect(origin: .zero, size: size))
+            guard !clip.isEmpty else { continue }
+            bytes = data
+            pages.append(ScreenPage(number: index + 1, box: box, rotation: Int32(page.rotation), frame: rect,
+                                    visible: clip.offsetBy(dx: -rect.minX, dy: -rect.minY)))
+        }
+        guard let bytes else { metalSurface?.reset(); return }
+        if metalSurface == nil, let device = MTLCreateSystemDefaultDevice() {
+            let view = PDFMetalSurface(device: device)
+            view.changed = { [weak self] in
+                guard let self else { return }
+                self.surface.invalidate(self.viewport)
+            }
+            #if os(macOS)
+            canvas.addSubview(view, positioned: .below, relativeTo: postSurface)
+            #else
+            canvas.insertSubview(view, belowSubview: postSurface)
+            #endif
+            metalSurface = view
+        }
+        metalSurface?.frame = viewport
+        metalSurface?.update(document: reference, bytes: bytes, pages: pages, size: size)
     }
 
     private func removeOverlays(using provider: PDFPageOverlayViewProvider?) {
@@ -1060,6 +1146,7 @@ private final class PDFScroller: UIScrollView {
         guard mark.isHighlighted != inside else { return }
         mark.isHighlighted = inside
         if let page = mark.page, page.document === document, let frame = frames[document?.index(for: page) ?? -1] {
+            updateMetal()
             surface.invalidate(frame)
         }
     }
@@ -1126,11 +1213,11 @@ private final class PDFScroller: UIScrollView {
 
     public var currentSelection: PDFSelection? {
         didSet {
-            surface.invalidate(viewport)
+            postSurface.invalidate(viewport)
             post(.PDFViewSelectionChanged)
         }
     }
-    public var highlightedSelections: [PDFSelection]? { didSet { surface.invalidate(viewport) } }
+    public var highlightedSelections: [PDFSelection]? { didSet { postSurface.invalidate(viewport) } }
     open func setCurrentSelection(_ selection: PDFSelection?, animate: Bool) {
         currentSelection = selection?.copy() as? PDFSelection
     }
@@ -1157,6 +1244,7 @@ private final class PDFScroller: UIScrollView {
 
     open func annotationsChanged(on page: PDFPage) {
         guard let document, page.document === document else { return }
+        updateMetal()
         if let frame = frames[document.index(for: page)] { surface.invalidate(frame) }
         NotificationCenter.default.post(name: .thumbnailPageChanged, object: self, userInfo: ["page": page])
     }
@@ -1229,7 +1317,7 @@ private final class PDFScroller: UIScrollView {
         }
     }
 
-    fileprivate func paint(_ dirty: CGRect, _ context: CGContext) {
+    fileprivate func paint(_ dirty: CGRect, _ context: CGContext, postOnly: Bool) {
         guard let document else { return }
         for page in visiblePages {
             guard let frame = frames[document.index(for: page)] else { continue }
@@ -1237,25 +1325,34 @@ private final class PDFScroller: UIScrollView {
             guard footprint.intersects(dirty) else { continue }
             context.saveGState()
             context.clip(to: dirty)
-            context.saveGState()
-            if pageShadowsEnabled {
-                context.setShadow(offset: CGSize(width: 0, height: 1), blur: 3,
-                                  color: CGColor(gray: 0, alpha: 0.35))
-            }
-            context.setFillColor(gray: 1, alpha: 1)
-            context.fill(frame)
-            context.restoreGState()
-            context.clip(to: frame)
-            context.saveGState()
-            context.translateBy(x: frame.minX, y: frame.maxY)
-            context.scaleBy(x: scale, y: -scale)
-            context.interpolationQuality = interpolationQuality.sampling
-            PDFPageDrawing.$imageQuality.withValue(interpolationQuality.sampling) {
-                PDFMetalDocument.$viewportCache.withValue(rasterCache) {
-                    draw(page, to: context)
+            if !postOnly {
+                context.saveGState()
+                if pageShadowsEnabled {
+                    context.setShadow(offset: CGSize(width: 0, height: 1), blur: 3,
+                                      color: CGColor(gray: 0, alpha: 0.35))
                 }
+                context.setFillColor(gray: 1, alpha: 1)
+                context.fill(frame)
+                context.restoreGState()
+                context.clip(to: frame)
+                if metalSurface?.active.contains(document.index(for: page) + 1) == true {
+                    context.restoreGState()
+                    continue
+                }
+                context.saveGState()
+                context.translateBy(x: frame.minX, y: frame.maxY)
+                context.scaleBy(x: scale, y: -scale)
+                context.interpolationQuality = interpolationQuality.sampling
+                PDFPageDrawing.$imageQuality.withValue(interpolationQuality.sampling) {
+                    PDFMetalDocument.$viewportCache.withValue(rasterCache) {
+                        draw(page, to: context)
+                    }
+                }
+                context.restoreGState()
+                context.restoreGState()
+                continue
             }
-            context.restoreGState()
+            context.clip(to: frame)
             let origin = canvas.convert(CGPoint.zero, from: self)
             let x = canvas.convert(CGPoint(x: 1, y: 0), from: self)
             let y = canvas.convert(CGPoint(x: 0, y: 1), from: self)

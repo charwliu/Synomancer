@@ -721,8 +721,7 @@ final class ReaderPDFArtwork: NSObject, PDFPageOverlayViewProvider {
 
 @MainActor
 final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
-    // Inherit PDFView's live page drawing. The app registers PDFMetalDocument
-    // before launch, including for edited pages without a backing file.
+    override var supportsMetalPages: Bool { true }
     let artwork = ReaderPDFArtwork()
 
     func capturePageTurnOrigin() -> () -> Void {

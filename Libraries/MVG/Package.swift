@@ -22,7 +22,8 @@ let package = Package(
             "MVG", "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
             .product(name: "PDFCore", package: "PDF")
         ]),
-        .target(name: "PDFViewer", dependencies: ["PDFRenderer", .product(name: "PDFCore", package: "PDF")]),
+        .target(name: "PDFViewer", dependencies: ["PDFRenderer", .product(name: "PDFCore", package: "PDF")],
+                resources: [.process("Shaders")]),
         .executableTarget(name: "PDFReadingCheck", dependencies: [
             .product(name: "PDFCore", package: "PDF"), .product(name: "PDFCatalogCore", package: "PDF")
         ]),
