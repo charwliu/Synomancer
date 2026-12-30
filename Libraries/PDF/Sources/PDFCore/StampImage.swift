@@ -143,12 +143,12 @@ public struct PDFStampImage: Sendable, Equatable {
         var h = rotation.isMultiple(of: 180) ? box.height : box.width
         if signature {
             let inset = min(3, min(w, h) / 6)
-            let scale = min((w - 2 * inset) / CGFloat(width), (h - 2 * inset) / CGFloat(height))
-            w = CGFloat(width) * scale
-            h = CGFloat(height) * scale
+            let scale = min((w - 2 * inset) / Double(width), (h - 2 * inset) / Double(height))
+            w = Double(width) * scale
+            h = Double(height) * scale
         }
         let t = CGAffineTransform(translationX: box.midX, y: box.midY)
-            .rotated(by: CGFloat(rotation) * .pi / 180)
+            .rotated(by: Double(rotation) * .pi / 180)
             .scaledBy(x: w, y: h).translatedBy(x: -0.5, y: -0.5).concatenating(transform)
         return try [t.a, t.b, t.c, t.d, t.tx, t.ty].map(numberString).joined(separator: " ") + " cm /StampImage Do"
     }

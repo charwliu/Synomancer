@@ -1,3 +1,4 @@
+import PDFCore
 #if os(macOS)
 import CoreGraphics
 import Metal
@@ -68,7 +69,7 @@ extension PDFMetalDocument {
     /// Submit before returning to the UI. A tiled page or unavailable target
     /// still returns the complete viewport for the host's normal compositor.
     @_spi(PDFReplay)
-    public func renderFirstPage(page: Int, box: CGPDFBox, rotation: Int32, pixels: CGSize,
+    public func renderFirstPage(page: Int, box: PDFDisplayBox, rotation: Int32, pixels: CGSize,
                                 presentation: FirstPagePresentation,
                                 presented: @escaping @Sendable (Double, Double) -> Void) async throws
         -> (viewport: Viewport, submitted: Bool) {

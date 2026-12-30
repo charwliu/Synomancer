@@ -8,7 +8,7 @@ extension PDFMetalDocument {
     @_spi(PDFReplay) public struct Viewport: Sendable {
         fileprivate let owner: PDFMetalDocument
         fileprivate let page: Int
-        fileprivate let box: CGPDFBox
+        fileprivate let box: PDFDisplayBox
         fileprivate let rotation: Int32
         fileprivate let pixels: CGSize
         fileprivate var mode: AnnotationMode = .screen
@@ -65,7 +65,7 @@ extension PDFMetalDocument {
 
     // Prepare serially on the document actor, then let the next page start
     // while this single tile is submitted. The caller bounds outstanding work.
-    package func prepareSmallViewport(page: Int, box: CGPDFBox, rotation: Int32, pixels: CGSize,
+    package func prepareSmallViewport(page: Int, box: PDFDisplayBox, rotation: Int32, pixels: CGSize,
                                       visible: CGRect, shrinking: Bool = false) async throws -> @Sendable () async throws -> Viewport {
         let bounds = CGRect(origin: .zero, size: pixels)
         guard bounds.integral == bounds, bounds.contains(visible), !visible.isEmpty,
@@ -88,7 +88,7 @@ extension PDFMetalDocument {
 
     /// Keep only the current window of tiles. A pan borrows matching output
     /// textures from the last complete frame, never from another revision.
-    @_spi(PDFReplay) public func renderViewport(page: Int, box: CGPDFBox, rotation: Int32,
+    @_spi(PDFReplay) public func renderViewport(page: Int, box: PDFDisplayBox, rotation: Int32,
                                                pixels: CGSize, visible: CGRect,
                                                previous: Viewport? = nil) async throws -> Viewport {
         try await screenViewport(page: page, box: box, rotation: rotation, pixels: pixels,
@@ -121,7 +121,7 @@ extension PDFMetalDocument {
         return old.union(clipped).contains(visible) ? clipped : nil
     }
 
-    package func screenViewport(page: Int, box: CGPDFBox, rotation: Int32, pixels: CGSize,
+    package func screenViewport(page: Int, box: PDFDisplayBox, rotation: Int32, pixels: CGSize,
                                 visible: CGRect, previous: Viewport?, mode: AnnotationMode,
                                 tileLimit: Int? = nil, extendTrimmed: Bool = true, finishFitted: Bool = false,
                                 prepared: (@Sendable () -> Void)? = nil) async throws -> Viewport {

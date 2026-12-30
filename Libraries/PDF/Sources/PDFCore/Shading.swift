@@ -22,9 +22,9 @@ extension Interpreter {
         for y in ys {
             try Task.checkCancellation()
             for x in xs {
-                let t = base.translatedBy(x: CGFloat(x * 24), y: CGFloat(y * 24))
+                let t = base.translatedBy(x: Double(x * 24), y: Double(y * 24))
                 for i in 0..<4 {
-                    let offset = 1.85 + CGFloat(i) * 2.6
+                    let offset = 1.85 + Double(i) * 2.6
                     bands.addRect(CGRect(x: offset, y: 0, width: 0.5, height: 12), transform: t)
                     bands.addRect(CGRect(x: 12 + offset, y: 12, width: 0.5, height: 12), transform: t)
                     bands.addRect(CGRect(x: 12, y: offset, width: 12, height: 0.5), transform: t)
@@ -66,8 +66,8 @@ extension Interpreter {
             let visible = bounds.intersection(pageRect)
             guard !visible.isEmpty, !box.isEmpty else { return }
             let area = visible.applying(transform.inverted())
-            func indices(_ key: String, _ low: CGFloat, _ high: CGFloat) throws -> (Range<Int>, CGFloat) {
-                var step: CGFloat = 0
+            func indices(_ key: String, _ low: Double, _ high: Double) throws -> (Range<Int>, Double) {
+                var step: Double = 0
                 guard resourceNumber(fields, key, &step), step.isFinite, step != 0,
                       let first = Int(exactly: floor(low / abs(step)) + 1),
                       let end = Int(exactly: ceil(high / abs(step))),
@@ -86,7 +86,7 @@ extension Interpreter {
                 for x in xs {
                     try Task.checkCancellation()
                     state = initial
-                    var t = transform.translatedBy(x: CGFloat(x) * dx, y: CGFloat(y) * dy)
+                    var t = transform.translatedBy(x: Double(x) * dx, y: Double(y) * dy)
                     state.ctm = t
                     commands.append(.save)
                     commands.append(.clip(try GraphicsCG.path(CGPath(rect: box, transform: &t)), .nonZero))
@@ -360,7 +360,7 @@ extension Interpreter {
             }
             switch type {
             case 2:
-                var n: CGFloat = 0
+                var n: Double = 0
                 guard resourceNumber(fn, "N", &n), n > 0, n.isFinite,
                       input[0] >= 0 || n.rounded() == n else { throw PDFUnsupported("exponential shading function") }
                 let a = try has(fn, "C0") ? numbers(list(fn, "C0"), channels) : [0.0]
@@ -626,7 +626,7 @@ extension Gradient {
     /// clip on the destination pixel grid, without a vector PDF intermediate.
     func clipPrintRamp(to output: CGContext, paper: CGRect, bounds: CGRect,
                        opacity: Double, pixels: inout Int) throws {
-        let sx = CGFloat(output.width) / paper.width, sy = CGFloat(output.height) / paper.height
+        let sx = Double(output.width) / paper.width, sy = Double(output.height) / paper.height
         let scale = CGAffineTransform(scaleX: sx, y: sy)
         let box = bounds.intersection(paper).applying(scale).integral
             .intersection(CGRect(x: 0, y: 0, width: output.width, height: output.height))
@@ -641,14 +641,14 @@ extension Gradient {
             bytesPerRow: 0, space: gray, bitmapInfo: CGImageAlphaInfo.none.rawValue), "print mask bitmap")
         // These are coverage values. CGColor(gray:alpha:) would convert
         // generic gray to device gray and change the mask's opacity.
-        var samples = [CGFloat]()
+        var samples = [Double]()
         samples.reserveCapacity(2 * stops.count)
         for stop in stops {
             let v = stop.color.channels
             samples.append((0.30 * v.x + 0.59 * v.y + 0.11 * v.z) * v.w * opacity)
             samples.append(1)
         }
-        let ramp = try require(CGGradient(colorSpace: gray, colorComponents: samples,
+        let ramp = try require(CGGradient(colorSpace: gray, colorComponents: samples.map { CGFloat($0) },
                                           locations: stops.map { CGFloat($0.offset) }, count: stops.count))
         // The destination already flips page coordinates. The clip image
         // receives that same flip when drawn into the page-space rectangle.

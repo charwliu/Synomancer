@@ -13,7 +13,7 @@ struct ReaderPDFRecognizedLine: Codable, Equatable, Identifiable, Sendable {
     struct Baseline: Codable, Equatable, Sendable {
         let start: CGPoint
         let end: CGPoint
-        let height: CGFloat
+        let height: Double
     }
 
     struct Glyph: Codable, Equatable, Sendable {
@@ -33,7 +33,7 @@ struct ReaderPDFRecognizedLine: Codable, Equatable, Identifiable, Sendable {
     var ocrLine: PDFOCRLine {
         let start = baseline?.start ?? CGPoint(x: bounds.minX, y: bounds.minY + bounds.height * 0.15)
         return PDFOCRLine(text: text, start: start, end: baseline?.end ?? CGPoint(x: bounds.maxX, y: start.y),
-                          height: baseline?.height ?? bounds.height)
+                          height: baseline?.height ?? Double(bounds.height))
     }
 
     func correcting(_ replacement: String, at date: Date = .now) -> Self? {
@@ -91,17 +91,14 @@ struct ReaderPDFRecognitionCacheKey: Sendable {
 }
 
 actor ReaderPDFSessionRecognition {
-    private let document: CGPDFDocument
+    private let document: PDFDocumentRef
 
     init(source: URL, password: String?) throws {
         try Task.checkCancellation()
-        guard let document = CGPDFDocument(source as CFURL), document.isEncrypted else {
+        let snapshot = try PDFReadingSnapshot(data: Data(contentsOf: source, options: .mappedIfSafe), password: password)
+        guard snapshot.isEncrypted, snapshot.allowsCopying, let document = snapshot.documentRef else {
             throw ReaderFailure.unsupportedPDFEdit
         }
-        if !document.isUnlocked, let password, !password.utf8.contains(0) {
-            _ = password.withCString { document.unlockWithPassword($0) }
-        }
-        guard document.isUnlocked, document.allowsCopying else { throw ReaderFailure.unsupportedPDFEdit }
         self.document = document
     }
 
@@ -140,17 +137,18 @@ enum ReaderPDFRecognition {
 
     static func recognize(source: URL, target: ReaderPDFRecognitionTarget, profile: ReaderPDFRecognitionProfile)
         throws -> [ReaderPDFRecognizedLine] {
-        guard let document = CGPDFDocument(source as CFURL), !document.isEncrypted else {
+        guard let snapshot = try? PDFReadingSnapshot(data: Data(contentsOf: source, options: .mappedIfSafe)),
+              !snapshot.isEncrypted, snapshot.allowsCopying, let document = snapshot.documentRef else {
             throw ReaderFailure.unsupportedPDFEdit
         }
         return try recognize(in: document, target: target, profile: profile)
     }
 
-    fileprivate static func recognize(in document: CGPDFDocument, target: ReaderPDFRecognitionTarget,
+    fileprivate static func recognize(in document: PDFDocumentRef, target: ReaderPDFRecognitionTarget,
                                       profile: ReaderPDFRecognitionProfile)
         throws -> [ReaderPDFRecognizedLine] {
         try Task.checkCancellation()
-        guard document.isUnlocked, document.allowsCopying,
+        guard document.allowsCopying,
               (0..<document.numberOfPages).contains(target.index),
               let page = document.page(at: target.index + 1) else {
             throw ReaderFailure.unsupportedPDFEdit
@@ -170,10 +168,10 @@ enum ReaderPDFRecognition {
 
     // Whole-book translation calls this only when it has no usable native lines.
     // Filtering Vision results against another text layer would drop the only copy.
-    static func translationScan(in document: CGPDFDocument, target: ReaderPDFRecognitionTarget,
+    static func translationScan(in document: PDFDocumentRef, target: ReaderPDFRecognitionTarget,
                                 profile: ReaderPDFRecognitionProfile) throws -> [ReaderPDFRecognizedLine] {
         try Task.checkCancellation()
-        guard !document.isEncrypted, document.isUnlocked, document.allowsCopying,
+        guard !document.isEncrypted, document.allowsCopying,
               (0..<document.numberOfPages).contains(target.index),
               let page = document.page(at: target.index + 1) else { throw ReaderFailure.unsupportedPDFEdit }
         return try scan(makeImage(page, region: target.region), target: target, profile: profile)
@@ -197,8 +195,8 @@ enum ReaderPDFRecognition {
             let visible = candidate.string[textStart...last]
             let text = String(visible)
             let box = observation.boundingBox
-            let pixels = CGRect(x: box.minX * CGFloat(image.bitmap.width), y: box.minY * CGFloat(image.bitmap.height),
-                                width: box.width * CGFloat(image.bitmap.width), height: box.height * CGFloat(image.bitmap.height))
+            let pixels = CGRect(x: box.minX * Double(image.bitmap.width), y: box.minY * Double(image.bitmap.height),
+                                width: box.width * Double(image.bitmap.width), height: box.height * Double(image.bitmap.height))
             let coordinates = pixels.applying(image.toPage).intersection(image.target)
             guard !coordinates.isNull, !coordinates.isEmpty else { continue }
             let textPixels = pixels.intersection(image.target.applying(image.toPage.inverted()))
@@ -230,8 +228,8 @@ enum ReaderPDFRecognition {
             guard !visible[index].isWhitespace,
                   let observation = try? candidate.boundingBox(for: index..<next) else { continue }
             let box = observation.boundingBox
-            let pixels = CGRect(x: box.minX * CGFloat(image.bitmap.width), y: box.minY * CGFloat(image.bitmap.height),
-                                width: box.width * CGFloat(image.bitmap.width), height: box.height * CGFloat(image.bitmap.height))
+            let pixels = CGRect(x: box.minX * Double(image.bitmap.width), y: box.minY * Double(image.bitmap.height),
+                                width: box.width * Double(image.bitmap.width), height: box.height * Double(image.bitmap.height))
             let bounds = pixels.applying(image.toPage).intersection(image.target)
             guard !bounds.isNull, !bounds.isEmpty, !bounds.isInfinite else { continue }
             glyphs.append(.init(range: offset..<(offset + length), bounds: bounds))
@@ -244,7 +242,7 @@ enum ReaderPDFRecognition {
         let bounds: CGRect
     }
 
-    private static func nativeTextRuns(on page: CGPDFPage, in region: CGRect) throws -> [NativeTextRun] {
+    private static func nativeTextRuns(on page: PDFPageRef, in region: CGRect) throws -> [NativeTextRun] {
         try nativeTextRuns(PDFReadingPage.nativeWords(on: page), in: region)
     }
 
@@ -275,7 +273,7 @@ enum ReaderPDFRecognition {
         }
         let horizontal = line.baseline.map { abs($0.end.x - $0.start.x) >= abs($0.end.y - $0.start.y) }
             ?? (line.bounds.width >= line.bounds.height)
-        func dimensions(_ rect: CGRect) -> (along: CGFloat, across: CGFloat) {
+        func dimensions(_ rect: CGRect) -> (along: Double, across: Double) {
             horizontal ? (rect.width, rect.height) : (rect.height, rect.width)
         }
 
@@ -335,7 +333,7 @@ enum ReaderPDFRecognition {
     }
 
     #if READER_LIBRARY_TESTS
-    static func scannedFragments(of line: ReaderPDFRecognizedLine, on page: CGPDFPage) throws -> [ReaderPDFRecognizedLine] {
+    static func scannedFragments(of line: ReaderPDFRecognizedLine, on page: PDFPageRef) throws -> [ReaderPDFRecognizedLine] {
         try scannedFragments(of: line, native: nativeTextRuns(on: page, in: line.bounds))
     }
     #endif
@@ -419,7 +417,7 @@ enum ReaderPDFRecognition {
         let pageToBitmap: CGAffineTransform
     }
 
-    static func rasterGeometry(_ page: CGPDFPage, region: CGRect?, maxSide: CGFloat = 2600) throws -> RasterGeometry {
+    static func rasterGeometry(_ page: PDFPageRef, region: CGRect?, maxSide: Double = 2600) throws -> RasterGeometry {
         let crop = page.getBoxRect(.cropBox)
         let target = crop.intersection(region ?? crop)
         guard !target.isEmpty, !target.isNull,
@@ -444,11 +442,11 @@ enum ReaderPDFRecognition {
                               pageToBitmap: pageToFull.concatenating(offset))
     }
 
-    static func figureBitmap(_ page: CGPDFPage, region: CGRect) throws -> CGImage {
+    static func figureBitmap(_ page: PDFPageRef, region: CGRect) throws -> CGImage {
         try makeImage(page, region: region, maxSide: 2048).bitmap
     }
 
-    private static func makeImage(_ page: CGPDFPage, region: CGRect?, maxSide: CGFloat = 2600) throws -> PageImage {
+    private static func makeImage(_ page: PDFPageRef, region: CGRect?, maxSide: Double = 2600) throws -> PageImage {
         let geometry = try rasterGeometry(page, region: region, maxSide: maxSide)
         guard let surface = CGContext(data: nil, width: Int(geometry.pixels.width), height: Int(geometry.pixels.height),
                                       bitsPerComponent: 8, bytesPerRow: 0,

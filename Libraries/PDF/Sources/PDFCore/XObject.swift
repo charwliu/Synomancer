@@ -138,7 +138,7 @@ extension Interpreter {
                 let t = state.ctm
                 let dx = hypot(t.a * scale.width, t.b * scale.height)
                 let dy = hypot(t.c * scale.width, t.d * scale.height)
-                if dx > 0, dy > 0, dx * 1.5 < CGFloat(w), dy * 1.5 < CGFloat(h) {
+                if dx > 0, dy > 0, dx * 1.5 < Double(w), dy * 1.5 < Double(h) {
                     width = Int(ceil(dx * 1.5))
                     height = Int(ceil(dy * 1.5))
                 }
@@ -424,7 +424,7 @@ extension Interpreter {
                 // Older library snapshots retained the weave metadata but
                 // dropped both the uncolored Pattern space and its tile.
                 if name(item, "SynomancerHatch") == "weave" {
-                    var angle: CGFloat = 0
+                    var angle: Double = 0
                     if !has(item, "SynomancerHatchRotation") ||
                         resourceNumber(item, "SynomancerHatchRotation", &angle) && angle.isFinite {
                         state.weaveAngle = angle.truncatingRemainder(dividingBy: 360) * .pi / 180
@@ -479,7 +479,7 @@ func annotationAppearance(_ item: ResourceDict, printing: Bool, defaults: Resour
     // rectangles. A border style dictionary overrides the legacy array.
     if name(item, "Subtype") == "Link", !has(item, "AP") {
         if let style = dict(item, "BS") {
-            var width: CGFloat = 0
+            var width: Double = 0
             if resourceNumber(style, "W", &width), width == 0 { return nil }
         } else if !has(item, "BS"), let border = list(item, "Border"), try number(border, 2) == 0 {
             return nil

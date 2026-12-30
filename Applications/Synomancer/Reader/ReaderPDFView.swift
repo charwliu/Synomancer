@@ -1153,7 +1153,7 @@ struct ReaderPDFView: View {
         let pageIndex: Int
         let sourceBounds: CGRect
         let baseline: CGFloat?
-        let text: CGPDFDocument?
+        let text: PDFDocumentRef?
     }
 
     private var offersBodyTextSelection: Bool {
@@ -8785,7 +8785,7 @@ struct ReaderPDFView: View {
         .accessibilityHidden(true)
     }
 
-    private func bodyTextMoveDocument(_ preview: BodyTextMovePreview, draft: BodyTextDraft, on page: PDFPage) -> CGPDFPage? {
+    private func bodyTextMoveDocument(_ preview: BodyTextMovePreview, draft: BodyTextDraft, on page: PDFPage) -> PDFPageRef? {
         if draft.frame.width == draft.initialFrame.width && !editsBodyText { return preview.text?.page(at: 1) }
         let frame = CGRect(x: draft.initialFrame.minX, y: draft.initialFrame.minY, width: draft.frame.width,
                            height: draft.initialFrame.height)
@@ -8794,7 +8794,7 @@ struct ReaderPDFView: View {
         return ReaderPDFBodyText.movePreview(for: edit, baseline: preview.baseline, crop: page.bounds(for: .cropBox))?.page(at: 1)
     }
 
-    private func bodyTextVectorPreview(_ vector: CGPDFPage, draft: BodyTextDraft, on page: PDFPage) -> some View {
+    private func bodyTextVectorPreview(_ vector: PDFPageRef, draft: BodyTextDraft, on page: PDFPage) -> some View {
         let paper = annotationFrame(page.bounds(for: pdfView.displayBox), on: page)
         let original = vector.getBoxRect(.cropBox)
         let target = annotationFrame(original.offsetBy(dx: draft.frame.minX - draft.initialFrame.minX,

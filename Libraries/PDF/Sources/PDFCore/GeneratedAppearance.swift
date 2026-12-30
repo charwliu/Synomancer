@@ -28,7 +28,7 @@ struct GeneratedAppearance {
     let fillAlpha: Double
     let operations: Data
     private let hatchState: String
-    private(set) var borderInsets: [CGFloat]?
+    private(set) var borderInsets: [Double]?
 
     func write(to store: PDFObjectStore) throws -> PDFObjectReference {
         let form = try store.allocate()
@@ -158,17 +158,6 @@ struct GeneratedAppearance {
         return (size, color, font)
     }
 
-    init(_ item: Dict, replacement: String? = nil, checked: Bool? = nil, defaults: Dict? = nil,
-         choice: PDFChoiceField? = nil, noteIcon: PDFTextAnnotationIconType? = nil,
-         markup: PDFMarkupStyle? = nil, ink: PDFInkColor? = nil,
-         opacity override: Double? = nil, interior: PDFInteriorEdit? = nil,
-         pen: PDFAnnotationStroke? = nil, shapePoints: [CGPoint]? = nil, tapered: Bool? = nil,
-         widgetAppearance: WidgetAppearance? = nil) throws {
-        try self.init(.borrowed(item), replacement: replacement, checked: checked, defaults: defaults.map(ResourceDict.borrowed),
-                      choice: choice, noteIcon: noteIcon, markup: markup, ink: ink, opacity: override, interior: interior,
-                      pen: pen, shapePoints: shapePoints, tapered: tapered, widgetAppearance: widgetAppearance)
-    }
-
     init(_ item: ResourceDict, replacement: String? = nil, checked: Bool? = nil, defaults: ResourceDict? = nil,
          choice: PDFChoiceField? = nil, noteIcon: PDFTextAnnotationIconType? = nil,
          markup: PDFMarkupStyle? = nil, ink: PDFInkColor? = nil,
@@ -196,7 +185,7 @@ struct GeneratedAppearance {
         var paintBox = box
         func scalar(_ d: ResourceDict, _ key: String, _ fallback: Double) throws -> Double {
             guard has(d, key) else { return fallback }
-            var n: CGFloat = 0
+            var n: Double = 0
             guard resourceNumber(d, key, &n), n.isFinite else { throw PDFUnsupported(key) }
             return n
         }
@@ -278,7 +267,7 @@ struct GeneratedAppearance {
         }
         // A larger pen or new caps can extend beyond the old /Rect. Grow
         // the form and annotation together without scaling the path.
-        func include(_ point: CGPoint, radius: CGFloat) {
+        func include(_ point: CGPoint, radius: Double) {
             guard pen != nil else { return }
             // Keep the antialiased form clip away from the stroke fringe.
             let pad = radius + 1
@@ -400,7 +389,7 @@ struct GeneratedAppearance {
                 for row in 0..<count {
                     let index = options.top + row
                     let label = options.isCombo ? (options.labels.first ?? "") : options.options[index].label
-                    let area = CGRect(x: box.minX, y: box.maxY - CGFloat(row + 1) * rowHeight,
+                    let area = CGRect(x: box.minX, y: box.maxY - Double(row + 1) * rowHeight,
                                       width: box.width, height: rowHeight)
                     let highlight = !options.isCombo && selected.contains(index)
                     if highlight {
@@ -427,13 +416,13 @@ struct GeneratedAppearance {
                 let alignment = style.alignment
                 guard (0...2).contains(alignment) else { throw PDFUnsupported("field alignment") }
                 if comb {
-                    let width = box.width / CGFloat(cells)
+                    let width = box.width / Double(cells)
                     let free = cells - text.count
                     let first = alignment == 2 ? free : alignment == 1 ? free / 2 : 0
                     let size = style.size == 0 ? min(144, max(4, min(width, box.height) - 4)) : style.size
                     body += try paint(style.color)
                     for (offset, character) in text.enumerated() {
-                        let x = box.minX + CGFloat(first + offset) * width
+                        let x = box.minX + Double(first + offset) * width
                         let cell = try TextAppearance(text: String(character),
                             box: CGRect(x: 0, y: 0, width: width, height: box.height),
                             pageToUser: CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: x, ty: box.maxY),
@@ -489,7 +478,7 @@ struct GeneratedAppearance {
             let sideways = !angle.isMultiple(of: 180)
             let w = sideways ? inner.height : inner.width, h = sideways ? inner.width : inner.height
             let transform = CGAffineTransform(translationX: inner.midX, y: inner.midY)
-                .rotated(by: CGFloat(angle) * .pi / 180).scaledBy(x: 1, y: -1)
+                .rotated(by: Double(angle) * .pi / 180).scaledBy(x: 1, y: -1)
                 .translatedBy(x: -w / 2, y: -h / 2)
             let appearance = try TextAppearance(text: text, box: CGRect(x: 0, y: 0, width: w, height: h),
                 pageToUser: transform, requested: style.size == 0 ? 12 : style.size, shrink: true,

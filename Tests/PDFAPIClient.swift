@@ -147,12 +147,10 @@ import GraphicsCoreCG
         let reopened = PDFDocument(url: url)!
         precondition(reopened.page(at: 0)?.annotations.first?.contents == "XMP test")
         func packet(_ document: PDFDocument) -> String {
-            let native = document.renderingDocument!
-            defer { withExtendedLifetime(native) {} }
-            var stream: CGPDFStreamRef?
-            precondition(CGPDFDictionaryGetStream(native.catalog!, "Metadata", &stream))
-            var format = CGPDFDataFormat.raw
-            let bytes = CGPDFStreamCopyData(stream!, &format)! as Data
+            let stream = document.documentRef!.catalog["Metadata"]!
+            var format = ImagePayloadFormat.raw
+            let bytes = try! stream.streamData(format: &format)
+            precondition(format == .raw)
             let imageInfo = CGImageMetadataCreateFromXMPData(bytes as CFData)!
             let producer = CGImageMetadataCopyStringValueWithPath(imageInfo, nil, "pdf:Producer" as CFString)
             precondition(producer as String? == document.documentAttributes?["Producer"] as? String)

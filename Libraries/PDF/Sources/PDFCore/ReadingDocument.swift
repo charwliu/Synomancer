@@ -16,24 +16,6 @@ public enum PDFOpenError: Error, Equatable {
 /// database transactions that cannot suspend. Page numbers are one-based.
 public final class PDFReadingSnapshot {
     public let documentRef: PDFDocumentRef?
-    private(set) var rendered: CGPDFDocument?
-    private(set) var preparedSource = false
-    var document: CGPDFDocument? {
-        if let rendered { return rendered }
-        guard let store = documentRef?.catalog.store else { return nil }
-        // Materialize the permission-bound bridge only when a legacy resource
-        // consumer actually needs it. Never retain an opening password.
-        let input: Data
-        if store.authenticatedProtection != nil, !preparedSource {
-            guard let session = try? PDFProtection.session(for: store) else { return nil }
-            input = session.1
-        } else { input = store.source }
-        guard let provider = CGDataProvider(data: input as CFData),
-              let result = CGPDFDocument(provider), result.isUnlocked, result.numberOfPages == count else { return nil }
-        rendered = result
-        return result
-    }
-
     public let count: Int
     let identity: UUID
     fileprivate let cache = PageFontCache()
@@ -65,9 +47,7 @@ public final class PDFReadingSnapshot {
             guard !secret.utf8.contains(0) else { throw PDFOpenError.incorrectPassword }
             do {
                 let ref = try PDFDocumentRef(protected: data, password: secret)
-                let prepared = mode == .standardPassword && secret.isEmpty &&
-                    ref.catalog.store.authenticatedProtection?.readOnly == true
-                self.init(reference: ref, identity: identity, preparedSource: prepared)
+                self.init(reference: ref, identity: identity)
             } catch PDFObjectError.protectedDocument {
                 throw password == nil ? PDFOpenError.passwordRequired : PDFOpenError.incorrectPassword
             }
@@ -80,8 +60,7 @@ public final class PDFReadingSnapshot {
         try require(documentRef?.page(at: number), "page index")
     }
 
-    init(reference: PDFDocumentRef, identity: UUID = UUID(), preparedSource: Bool = false) {
-        self.preparedSource = preparedSource
+    init(reference: PDFDocumentRef, identity: UUID = UUID()) {
         self.identity = identity
         documentRef = reference
         count = reference.numberOfPages
@@ -115,7 +94,7 @@ public final class PDFReadingSnapshot {
 
     public func text(_ number: Int) throws -> PDFReadingPage { try text(number, displayWidth: nil) }
 
-    fileprivate func text(_ number: Int, displayWidth width: CGFloat?) throws -> PDFReadingPage {
+    fileprivate func text(_ number: Int, displayWidth width: Double?) throws -> PDFReadingPage {
         try Task.checkCancellation()
         let displayWidth = usesZoom ? width : nil
         if let displayWidth, !displayWidth.isFinite || displayWidth <= 0 { throw PDFUnsupported("layer display width") }
@@ -175,7 +154,7 @@ public actor PDFReadingDocument {
     public func geometry(_ number: Int) throws -> PageGeometry { try snapshot.geometry(number) }
     public func text(_ number: Int) throws -> PDFReadingPage { try snapshot.text(number) }
 
-    @_spi(PDFRendering) public func text(_ number: Int, displayWidth: CGFloat?) throws -> PDFReadingPage {
+    @_spi(PDFRendering) public func text(_ number: Int, displayWidth: Double?) throws -> PDFReadingPage {
         try snapshot.text(number, displayWidth: displayWidth)
     }
 
@@ -222,7 +201,7 @@ public actor PDFReadingDocument {
 
     @_spi(PDFRendering) public func find(
         _ query: String, caseSensitive: Bool = false, ignoreSpaces: Bool = false,
-        limit: Int = 500, displayWidth: CGFloat?
+        limit: Int = 500, displayWidth: Double?
     ) throws -> [PDFTextMatch] {
         func fold(_ c: Character) -> String {
             if c.isNewline || (ignoreSpaces && c.isWhitespace) { return "" }
@@ -282,7 +261,7 @@ public struct PDFTextMatch: Equatable, Sendable {
 
 #if os(macOS)
 extension PDFPage {
-    @_spi(PDFRendering) public func lookupFont(range: NSRange) -> (face: CGFont, size: CGFloat, baseline: CGFloat)? {
+    @_spi(PDFRendering) public func lookupFont(range: NSRange) -> (face: CGFont, size: Double, baseline: Double)? {
         guard range.location != NSNotFound, range.length > 0, let reading = try? readingPage(),
               let run = reading.styles.first(where: { NSIntersectionRange($0.range, range) == range }),
               let scope = run.style.face.lookupScope, let (face, baseline) = reader.cache.lookupFace(scope) else { return nil }

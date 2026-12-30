@@ -7,12 +7,7 @@ import struct GraphicsCore.Point2D
 /// Swift PDFKit boundary for an omitted XYZ operand. Never write this as a PDF number.
 public let kPDFDestinationUnspecifiedValue = CGFloat(Float.greatestFiniteMagnitude)
 
-func destinationCoordinate(_ array: List, _ index: Int) throws -> Double {
-    if CGPDFArrayGetNull(array, index) { return Double(kPDFDestinationUnspecifiedValue) }
-    return try number(array, index)
-}
-
-func destinationOperand(_ value: CGFloat) throws -> String {
+func destinationOperand(_ value: Double) throws -> String {
     try value == kPDFDestinationUnspecifiedValue ? "null" : numberString(value)
 }
 
@@ -40,7 +35,7 @@ public final class PDFDestination: NSObject, NSCopying {
         if page !== other {
             return document.index(for: page) < document.index(for: other) ? .orderedAscending : .orderedDescending
         }
-        func height(_ y: CGFloat) -> CGFloat {
+        func height(_ y: Double) -> Double {
             y == kPDFDestinationUnspecifiedValue ? page.bounds(for: .mediaBox).maxY : y
         }
         let a = height(point.y), b = height(destination.point.y)
@@ -108,34 +103,6 @@ public final class PDFActionRemoteGoTo: PDFAction, NSCopying {
 public enum PDFLinkAction: Equatable, Sendable {
     case resetForm(fields: [String]?, included: Bool)
     case remote(pageIndex: Int, point: Point2D, fileURL: URL)
-
-    static func read(_ item: Dict, base: URL?) throws -> Self? {
-        guard let a = dict(item, "A") else { return nil }
-        switch name(a, "S") {
-        case "ResetForm":
-            guard let reset = PDFCatalogInspection.resetFields(a) else { return nil }
-            return .resetForm(fields: reset.fields, included: reset.included)
-        case "GoToR":
-            let spec = dict(a, "F") ?? a
-            guard !has(spec, "FS"), !has(spec, "EF"),
-                  let path = string(spec, "UF", limit: 16386) ?? string(spec, "F", limit: 16386),
-                  !path.isEmpty, !path.contains("\0"), !path.contains("://"),
-                  let d = list(a, "D"), CGPDFArrayGetCount(d) == 5 else { return nil }
-            var index = 0
-            var mode: UnsafePointer<CChar>?
-            guard CGPDFArrayGetInteger(d, 0, &index), CGPDFArrayGetName(d, 1, &mode),
-                  let mode, String(cString: mode) == "XYZ" else { return nil }
-            let url: URL
-            if path.hasPrefix("/") {
-                url = URL(fileURLWithPath: path, isDirectory: false)
-            } else {
-                guard let base, base.isFileURL else { return nil }
-                url = base.deletingLastPathComponent().appendingPathComponent(path, isDirectory: false)
-            }
-            return try .remote(pageIndex: index, point: Point2D(x: destinationCoordinate(d, 2), y: destinationCoordinate(d, 3)), fileURL: url)
-        default: return nil
-        }
-    }
 
     static func read(_ item: PDFObjectRef, base: URL?) -> Self? {
         guard let action = item["A"] else { return nil }
@@ -258,7 +225,7 @@ public final class PDFActionURL: PDFAction {
 /// Keep the original PDF action bytes when the caller has not changed the
 /// target. This also preserves named destinations and non-XYZ fit modes.
 enum NavigationValue: Equatable {
-    case link(PDFReadingLink, point: CGPoint?, zoom: CGFloat)
+    case link(PDFReadingLink, point: CGPoint?, zoom: Double)
     case named(PDFActionNamedName)
     case extra(PDFLinkAction)
 }

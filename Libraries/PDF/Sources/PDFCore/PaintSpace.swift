@@ -241,7 +241,7 @@ extension Interpreter {
         }
         let space: CGColorSpace?
         if family == "CalGray" {
-            var gamma: CGFloat = 1
+            var gamma: Double = 1
             if has(fields, "Gamma") {
                 guard resourceNumber(fields, "Gamma", &gamma), gamma > 0, gamma < 1e8 else {
                     throw PDFUnsupported("CalGray gamma")

@@ -77,7 +77,7 @@ public actor PDFMetalDocument {
     private let imageSource: PageImageSource
     private struct Key: Equatable {
         let page: Int
-        let box: Int32
+        let box: Int
         let angle: Int32
         let pixels: CGSize
         let annotations: AnnotationMode
@@ -269,14 +269,14 @@ public actor PDFMetalDocument {
     }
 
     public func render(
-        page number: Int, box: CGPDFBox = .cropBox, rotation: Int32? = nil,
+        page number: Int, box: PDFDisplayBox = .cropBox, rotation: Int32? = nil,
         pixels: CGSize, region: CGRect? = nil, includeAnnotations: Bool = true
     ) async throws -> RenderedTile {
         try await render(page: number, box: box, rotation: rotation, pixels: pixels, region: region,
                          annotations: includeAnnotations ? .screen : .omitted)
     }
 
-    func render(page number: Int, box: CGPDFBox = .cropBox, rotation: Int32? = nil,
+    func render(page number: Int, box: PDFDisplayBox = .cropBox, rotation: Int32? = nil,
                 pixels: CGSize, region: CGRect? = nil, annotations: AnnotationMode,
                 displayZoom: Double? = nil) async throws -> RenderedTile {
         let work = try await preparePage(page: number, box: box, rotation: rotation, pixels: pixels,
@@ -284,7 +284,7 @@ public actor PDFMetalDocument {
         return try await submit(work)
     }
 
-    func preparePage(page number: Int, box: CGPDFBox = .cropBox, rotation: Int32? = nil,
+    func preparePage(page number: Int, box: PDFDisplayBox = .cropBox, rotation: Int32? = nil,
                              pixels: CGSize, region: CGRect? = nil, annotations: AnnotationMode,
                              displayZoom: Double?, excluding: Int? = nil, coverage: CGRect? = nil) async throws -> PreparedScene {
         try Task.checkCancellation()
@@ -292,7 +292,7 @@ public actor PDFMetalDocument {
         guard number > 0, number <= document.numberOfPages, let page = document.page(at: number) else {
             throw PDFUnsupported("page index")
         }
-        let geometry = try PageGeometry(page, box: Self.displayBox(box), rotation: rotation)
+        let geometry = try PageGeometry(page, box: box, rotation: rotation)
         // Identical output pixels can represent different viewport scales.
         // A fixed-size appearance changes even when the page grid is unchanged.
         // Standalone snapshots have a pixel density but no viewer zoom.
@@ -676,7 +676,7 @@ extension PDFMetalDocument {
     private static let bitmapDriver = Result { try MVGRenderer() }
 
     /// Fit the rotated crop box into a bottom-left bitmap destination.
-    public static func bodyTransform(_ page: CGPDFPage, fitting rect: CGRect) throws -> CGAffineTransform {
+    public static func bodyTransform(_ page: PDFPageRef, fitting rect: CGRect) throws -> CGAffineTransform {
         let geometry = try PageGeometry(page)
         let scale = min(rect.width / geometry.size.width, rect.height / geometry.size.height)
         guard scale.isFinite, scale > 0 else { throw PDFUnsupported("page destination") }
@@ -684,25 +684,6 @@ extension PDFMetalDocument {
             a: scale, b: 0, c: 0, d: -scale,
             tx: rect.midX - geometry.size.width * scale / 2,
             ty: rect.midY + geometry.size.height * scale / 2))
-    }
-
-    /// Synchronous cover and OCR clients supply a destination in PDF user space.
-    /// The context receives only the Metal result. It never interprets PDF operators.
-    public static func drawBody(_ page: CGPDFPage, in context: CGContext, opaque: Bool = true) throws {
-        let geometry = try PageGeometry(page)
-        let (transform, frame) = try bitmapViewport(geometry.userBounds, in: context)
-        context.saveGState()
-        defer { context.restoreGState() }
-        context.concatenate(transform.inverted())
-        let target = frame.intersection(context.boundingBoxOfClipPath.integral)
-        guard !target.isEmpty else { return }
-        guard target.width <= 8192, target.height <= 8192, target.width * target.height <= 16_777_216,
-              max(frame.width, frame.height) < 1e7 else { throw PDFUnsupported("bitmap dimensions") }
-        context.interpolationQuality = .none
-        let image = try raster(geometry, transform, frame, target, opaque) {
-            try PageProgram(page: page, geometry: geometry, cache: PageFontCache(), pixels: frame.size, annotations: .omitted)
-        }
-        context.draw(image, in: target)
     }
 
     /// Bind synchronous PDFPage drawing and thumbnails to Metal. Device and
@@ -731,7 +712,7 @@ extension PDFMetalDocument {
 
         fileprivate struct Key: Equatable {
             let page: Int
-            let box: CGPDFBox
+            let box: PDFDisplayBox
             let mode: AnnotationMode
             let local: CGAffineTransform
             let antialias = PDFPageDrawing.shouldAntiAlias
@@ -768,24 +749,14 @@ extension PDFMetalDocument {
         fileprivate let state = OSAllocatedUnfairLock(uncheckedState: State())
     }
 
-    private static func displayBox(_ box: CGPDFBox) -> PDFDisplayBox {
-        switch box {
-        case .mediaBox: .mediaBox
-        case .bleedBox: .bleedBox
-        case .trimBox: .trimBox
-        case .artBox: .artBox
-        default: .cropBox
-        }
-    }
-
     public static func drawBody(_ page: PDFPageRef, in context: CGContext, opaque: Bool = true) throws {
         try drawBitmap(page, box: .cropBox, annotations: .omitted, in: context, opaque: opaque)
     }
 
-    private static func drawBitmap(_ page: PDFPageRef, box: CGPDFBox, annotations: AnnotationMode,
+    private static func drawBitmap(_ page: PDFPageRef, box: PDFDisplayBox, annotations: AnnotationMode,
                                    in context: CGContext, opaque: Bool) throws {
         try Task.checkCancellation()
-        let geometry = try PageGeometry(page, box: displayBox(box))
+        let geometry = try PageGeometry(page, box: box)
         let (transform, frame) = try bitmapViewport(geometry.userBounds, in: context)
         context.saveGState()
         defer { context.restoreGState() }

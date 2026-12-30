@@ -2,119 +2,8 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import PDFCore
 import UniformTypeIdentifiers
-
-// Collect placements, never raw image streams. The exported pixels come from
-// the rendered crop, so masks, rotation and overlaid page content are respected.
-private final class PDFImagePlacements {
-    private let table: CGPDFOperatorTableRef
-    private var transform = CGAffineTransform.identity
-    private var stack = [CGAffineTransform]()
-    private var forms = Set<CGPDFStreamRef>()
-    private var remainingForms = 128
-    private var inherited: CGPDFDictionaryRef?
-    private var valid = true
-    private var rects = [CGRect]()
-    private var partial = false
-
-    private init(_ table: CGPDFOperatorTableRef) { self.table = table }
-
-    private static func state(_ info: UnsafeMutableRawPointer?) -> PDFImagePlacements {
-        Unmanaged<PDFImagePlacements>.fromOpaque(info!).takeUnretainedValue()
-    }
-
-    static func read(_ page: CGPDFPage) -> (rects: [CGRect], partial: Bool) {
-        guard let table = CGPDFOperatorTableCreate() else { return ([], true) }
-        defer { CGPDFOperatorTableRelease(table) }
-        let scan = PDFImagePlacements(table)
-        var node = page.dictionary
-        for _ in 0..<64 {
-            guard let current = node else { break }
-            if CGPDFDictionaryGetDictionary(current, "Resources", &scan.inherited) { break }
-            if !CGPDFDictionaryGetDictionary(current, "Parent", &node) { break }
-        }
-        CGPDFOperatorTableSetCallback(table, "q") { _, info in
-            let s = PDFImagePlacements.state(info)
-            if s.stack.count < 128 { s.stack.append(s.transform) } else { s.valid = false }
-        }
-        CGPDFOperatorTableSetCallback(table, "Q") { _, info in
-            let s = PDFImagePlacements.state(info)
-            guard let prior = s.stack.popLast() else { s.valid = false; return }
-            s.transform = prior
-        }
-        CGPDFOperatorTableSetCallback(table, "cm") { scanner, info in
-            let s = PDFImagePlacements.state(info)
-            var values = [CGFloat](repeating: 0, count: 6)
-            for i in values.indices.reversed() {
-                guard CGPDFScannerPopNumber(scanner, &values[i]), values[i].isFinite else { s.valid = false; return }
-            }
-            s.concatenate(values)
-        }
-        CGPDFOperatorTableSetCallback(table, "Do") { scanner, info in
-            PDFImagePlacements.state(info).draw(scanner)
-        }
-        let stream = CGPDFContentStreamCreateWithPage(page)
-        defer { CGPDFContentStreamRelease(stream) }
-        scan.visit(stream)
-        return scan.valid ? (scan.rects, scan.partial) : ([], true)
-    }
-
-    private func concatenate(_ m: [CGFloat]) {
-        let next = CGAffineTransform(a: m[0], b: m[1], c: m[2], d: m[3], tx: m[4], ty: m[5])
-        transform = next.concatenating(transform)
-    }
-
-    private func visit(_ stream: CGPDFContentStreamRef) {
-        let scanner = CGPDFScannerCreate(stream, table, Unmanaged.passUnretained(self).toOpaque())
-        defer { CGPDFScannerRelease(scanner) }
-        if !CGPDFScannerScan(scanner) || !stack.isEmpty { valid = false }
-    }
-
-    private func draw(_ scanner: CGPDFScannerRef) {
-        guard valid, !Task.isCancelled else { return }
-        let parent = CGPDFScannerGetContentStream(scanner)
-        var key: UnsafePointer<CChar>?
-        var stream: CGPDFStreamRef?
-        var name: UnsafePointer<CChar>?
-        guard CGPDFScannerPopName(scanner, &key), let key,
-              let object = CGPDFContentStreamGetResource(parent, "XObject", key),
-              CGPDFObjectGetValue(object, .stream, &stream), let stream,
-              let dict = CGPDFStreamGetDictionary(stream),
-              CGPDFDictionaryGetName(dict, "Subtype", &name), let name else { partial = true; return }
-        switch String(validatingCString: name) {
-        case "Image":
-            guard rects.count < 256 else { partial = true; return }
-            let r = CGRect(x: 0, y: 0, width: 1, height: 1).applying(transform)
-            guard r.minX.isFinite, r.minY.isFinite, r.maxX.isFinite, r.maxY.isFinite else { partial = true; return }
-            rects.append(r)
-        case "Form":
-            guard remainingForms > 0, forms.count < 12, forms.insert(stream).inserted else { partial = true; return }
-            remainingForms -= 1
-            let previous = transform, saved = stack
-            defer { transform = previous; stack = saved; forms.remove(stream) }
-            stack = []
-            var array: CGPDFArrayRef?
-            if CGPDFDictionaryGetArray(dict, "Matrix", &array), let array {
-                guard CGPDFArrayGetCount(array) == 6 else { partial = true; return }
-                var values = [CGFloat](repeating: 0, count: 6)
-                for i in values.indices {
-                    guard CGPDFArrayGetNumber(array, i, &values[i]), values[i].isFinite else { partial = true; return }
-                }
-                concatenate(values)
-            }
-            var resources: CGPDFDictionaryRef?
-            CGPDFDictionaryGetDictionary(dict, "Resources", &resources)
-            guard let local = resources ?? inherited else { partial = true; return }
-            let previousResources = inherited
-            inherited = local
-            defer { inherited = previousResources }
-            let child = CGPDFContentStreamCreateWithStream(stream, local, parent)
-            defer { CGPDFContentStreamRelease(child) }
-            visit(child)
-        default: break
-        }
-    }
-}
 
 struct PDFTranslationSource {
     typealias Line = ReaderPDFTranslation.Line
@@ -160,7 +49,7 @@ struct PDFTranslationSource {
         return output
     }
 
-    private static func png(_ page: CGPDFPage, region: CGRect) -> Data? {
+    private static func png(_ page: PDFPageRef, region: CGRect) -> Data? {
         guard let image = try? ReaderPDFRecognition.figureBitmap(page, region: region) else { return nil }
         let output = NSMutableData()
         guard let target = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil) else { return nil }
@@ -169,16 +58,16 @@ struct PDFTranslationSource {
         return output as Data
     }
 
-    mutating func append(_ page: CGPDFPage, rotation override: Int? = nil, index: Int, lines: [Line], fingerprint: String) throws {
+    mutating func append(_ page: PDFPageRef, rotation override: Int? = nil, index: Int, lines: [Line], fingerprint: String) throws {
         let paragraphs = Self.paragraphs(lines)
         let crop = page.getBoxRect(.cropBox).intersection(page.getBoxRect(.mediaBox))
         let rotation = override ?? Int(page.rotationAngle)
-        let placements = PDFImagePlacements.read(page)
+        let placements = try? page.imageBounds()
         var warnings = [String]()
         var pageImage = false
-        if placements.partial { warnings.append("部分 PDF 图像对象无法解析。") }
+        if placements == nil { warnings.append("部分 PDF 图像对象无法解析。") }
         var regions = [CGRect]()
-        for rect in placements.rects {
+        for rect in placements ?? [] {
             let region = rect.intersection(crop)
             guard !region.isNull, region.width >= 24, region.height >= 24 else { continue }
             // Do not export an entire scanned page as a second copy of OCR text.

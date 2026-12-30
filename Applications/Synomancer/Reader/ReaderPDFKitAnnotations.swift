@@ -352,8 +352,8 @@ extension ReaderPDFAnnotations {
         for (pageID, entries) in Dictionary(grouping: manifest, by: \.pageID) {
             guard let index = order.indices[pageID], let page = document.page(at: index) else { continue }
             let ids = Dictionary(uniqueKeysWithValues: entries.map { ($0.name, $0.id) })
-            var dictionaries: CGPDFArrayRef?
-            if let entry = page.renderingPage?.dictionary { CGPDFDictionaryGetArray(entry, "Annots", &dictionaries) }
+            var dictionaries: PDFObjectRef?
+            if let entry = page.pageRef?.dictionary { pdfRead(entry["Annots"]?.matching(.array), &dictionaries) }
             for (offset, annotation) in page.annotations.enumerated() {
                 guard let name = annotation.value(forAnnotationKey: .name) as? String,
                       let id = ids[name], let type = annotation.type?.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
@@ -362,8 +362,8 @@ extension ReaderPDFAnnotations {
                 // A provisional revision may be displayed before its library marks arrive.
                 if type == "FreeText", annotation.value(forAnnotationKey: .defaultAppearance) == nil,
                    let dictionaries {
-                    var entry: CGPDFDictionaryRef?
-                    if CGPDFArrayGetDictionary(dictionaries, offset, &entry),
+                    var entry: PDFObjectRef?
+                    if pdfRead(dictionaries[offset]?.matching(.dictionary), &entry),
                        let appearance = legacyFreeTextAppearance(in: entry) {
                         _ = annotation.setValue(appearance, forAnnotationKey: .defaultAppearance)
                     }
@@ -410,15 +410,15 @@ extension ReaderPDFAnnotations {
         let annotations = page.annotations
         let identities = originalIdentities(for: annotations, pageIndex: index)
         let pageID = ReaderPDFAnchor.originalID(at: index)
-        var dictionaries: CGPDFArrayRef?
-        if let page = page.renderingPage?.dictionary {
-            CGPDFDictionaryGetArray(page, "Annots", &dictionaries)
+        var dictionaries: PDFObjectRef?
+        if let page = page.pageRef?.dictionary {
+            pdfRead(page["Annots"]?.matching(.array), &dictionaries)
         }
         let replies = reviewReplies(on: page)
         return annotations.enumerated().compactMap { offset, annotation in
             guard replies.parents[offset] == nil else { return nil }
-            var dictionary: CGPDFDictionaryRef?
-            if let dictionaries { CGPDFArrayGetDictionary(dictionaries, offset, &dictionary) }
+            var dictionary: PDFObjectRef?
+            if let dictionaries { pdfRead(dictionaries[offset]?.matching(.dictionary), &dictionary) }
             guard var mark = originalMark(annotation, pageID: pageID, index: index,
                                           origin: identities[offset], scope: scope, legacyInk: !includesDrawingAnnotations,
                                           dictionary: dictionary, recoversInkOutsideBounds: recoversInkOutsideBounds) else { return nil }
@@ -442,14 +442,11 @@ extension ReaderPDFAnnotations {
     }
 
     static func reviewReplies(on page: PDFPage) -> (parents: [Int: Int], states: [Int: Review]) {
-        guard let dictionary = page.renderingPage?.dictionary else { return ([:], [:]) }
-        return PDFCatalogAnnotation.reviewReplies(in: dictionary)
+        page.pageRef?.reviewReplies() ?? ([:], [:])
     }
 
-    private static func pdfDate(_ key: String, in entry: CGPDFDictionaryRef?) -> Date? {
-        var value: CGPDFStringRef?
-        guard let entry, CGPDFDictionaryGetString(entry, key, &value), let value else { return nil }
-        return CGPDFStringCopyDate(value) as Date?
+    private static func pdfDate(_ key: String, in entry: PDFObjectRef?) -> Date? {
+        entry?.date(key)
     }
 
     struct AuthoredStamp {
@@ -479,15 +476,10 @@ extension ReaderPDFAnnotations {
     static func originalStamps(in document: PDFDocument, scope: ReaderBookGeneration) -> [String: AuthoredStamp] {
         var result: [String: AuthoredStamp] = [:]
         let stampPages = (0..<document.pageCount).filter { index in
-            guard let page = document.page(at: index)?.renderingPage?.dictionary else { return false }
-            var annotations: CGPDFArrayRef?
-            guard CGPDFDictionaryGetArray(page, "Annots", &annotations), let annotations else { return false }
-            return (0..<CGPDFArrayGetCount(annotations)).contains { index in
-                var entry: CGPDFDictionaryRef?
-                var subtype: UnsafePointer<CChar>?
-                return CGPDFArrayGetDictionary(annotations, index, &entry) && entry.map {
-                    CGPDFDictionaryGetName($0, "Subtype", &subtype) && subtype.map { String(cString: $0) == "Stamp" } == true
-                } == true
+            guard let page = document.page(at: index)?.pageRef?.dictionary else { return false }
+            guard let annotations = page["Annots"]?.matching(.array) else { return false }
+            return (0..<(annotations.count ?? 0)).contains { index in
+                annotations[index]?["Subtype"]?.name == "Stamp"
             }
         }
         for index in stampPages {
@@ -565,13 +557,13 @@ extension ReaderPDFAnnotations {
 
     private static func originalMark(_ annotation: PDFAnnotation, pageID: String, index: Int,
                                      origin: String, scope: ReaderBookGeneration, legacyInk: Bool,
-                                     dictionary: CGPDFDictionaryRef?, recoversInkOutsideBounds: Bool) -> ReaderPDFMark? {
+                                     dictionary: PDFObjectRef?, recoversInkOutsideBounds: Bool) -> ReaderPDFMark? {
         // PDF annotation flags ReadOnly, Locked and LockedContents.
         let flags = (annotation.value(forAnnotationKey: .flags) as? NSNumber)?.intValue ?? 0
         guard flags & 0x2C0 == 0, annotation.action == nil else { return nil }
         // Keep action-bearing originals on the page when replacing adopted marks.
-        if let dictionary, CGPDFDictionaryGetObject(dictionary, "AA", nil)
-            || CGPDFDictionaryGetObject(dictionary, "A", nil) { return nil }
+        if let dictionary, dictionary["AA"] != nil
+            || dictionary["A"] != nil { return nil }
         let subtype = pdfName("Subtype", in: dictionary) ?? annotation.type?.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let kind = originalKind(subtype, legacyInk: legacyInk) else { return nil }
         let bounds = annotation.bounds
@@ -1083,7 +1075,7 @@ extension ReaderPDFAnnotations {
     }
 
     private static func nativeInkPaths(_ annotation: PDFAnnotation?, in bounds: CGRect,
-                                       dictionary: CGPDFDictionaryRef?) -> [[CGPoint]]? {
+                                       dictionary: PDFObjectRef?) -> [[CGPoint]]? {
         // PDFKit converts /InkList to annotation-relative Beziers and can omit single-point strokes.
         // Use the raw page-space coordinates when the dictionary matches this annotation.
         return rawInkPaths(in: bounds, dictionary: dictionary) {

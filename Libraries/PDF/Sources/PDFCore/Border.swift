@@ -51,7 +51,7 @@ public final class PDFBorder: NSObject, NSCopying, NSSecureCoding {
         if coder.containsValue(forKey: "PDFBorderLineWidth") {
             let width = coder.decodeDouble(forKey: "PDFBorderLineWidth")
             guard width.isFinite, width >= 0 else { return nil }
-            lineWidth = CGFloat(width)
+            lineWidth = Double(width)
         }
         if coder.containsValue(forKey: "PDFBorderDashPattern") {
             let values = coder.decodeObject(of: [NSArray.self, NSNumber.self], forKey: "PDFBorderDashPattern")
@@ -125,20 +125,16 @@ public final class PDFBorder: NSObject, NSCopying, NSSecureCoding {
     func validated(allowZero: Bool = false) throws -> AnnotationStroke {
         guard (0.01...100).contains(lineWidth) || (allowZero && lineWidth == 0),
               style == .solid || style == .dashed else { throw PDFUnsupported("annotation border style or width") }
-        var lengths = [CGFloat]()
+        var lengths = [Double]()
         if style == .dashed {
             guard let pattern, (1...32).contains(pattern.count) else { throw PDFUnsupported("annotation dash count") }
             for item in pattern {
                 guard let value = item as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
                       (0.01...10000).contains(value.doubleValue) else { throw PDFUnsupported("annotation dash") }
-                lengths.append(CGFloat(value.doubleValue))
+                lengths.append(Double(value.doubleValue))
             }
         }
         return AnnotationStroke(width: lineWidth, dash: lengths)
-    }
-
-    static func read(_ item: Dict) throws -> PDFBorder? {
-        try read(.borrowed(item))
     }
 
     static func read(_ item: ResourceDict) throws -> PDFBorder? {
@@ -146,8 +142,8 @@ public final class PDFBorder: NSObject, NSCopying, NSSecureCoding {
         var dash: ResourceList?
         if has(item, "BS") {
             let fields = try require(dict(item, "BS"))
-            if has(fields, "W"), !resourceNumber(fields, "W", &border.lineWidth) {
-                throw PDFUnsupported("border width")
+            if has(fields, "W") {
+                border.lineWidth = CGFloat(try require(resourceNumber(fields, "W"), "border width"))
             }
             switch name(fields, "S") ?? "S" {
             case "S": break
@@ -177,8 +173,8 @@ public final class PDFBorder: NSObject, NSCopying, NSSecureCoding {
 
 // Keep mutable platform objects out of the Sendable edit transaction.
 struct AnnotationStroke: Sendable {
-    let width: CGFloat
-    let dash: [CGFloat]
+    let width: Double
+    let dash: [Double]
 
     var pattern: String {
         get throws { try "[" + dash.map(numberString).joined(separator: " ") + "]" }
@@ -193,8 +189,8 @@ struct AnnotationStroke: Sendable {
 
 /// A value snapshot suitable for editing across the document actor boundary.
 public struct PDFAnnotationStroke: Equatable, Sendable {
-    public var width: CGFloat
-    public var dash: [CGFloat]
+    public var width: Double
+    public var dash: [Double]
     public var start: PDFLineStyle
     public var end: PDFLineStyle
     public var hatch = PDFAnnotationHatch()
@@ -212,9 +208,9 @@ public struct PDFAnnotationStroke: Equatable, Sendable {
         return boxShape.rawValue
     }
 
-    @_spi(PDFRendering) public var cloudIntensity: CGFloat?
+    @_spi(PDFRendering) public var cloudIntensity: Double?
 
-    public init(width: CGFloat, dash: [CGFloat] = [], start: PDFLineStyle = .none, end: PDFLineStyle = .none) {
+    public init(width: Double, dash: [Double] = [], start: PDFLineStyle = .none, end: PDFLineStyle = .none) {
         self.width = width
         self.dash = dash
         self.start = start
@@ -227,19 +223,11 @@ public struct PDFAnnotationStroke: Equatable, Sendable {
 
     // /BS /W must be zero for a fill-only shape. Retain the tool width
     // separately so recoloring or unhiding it does not change the scallops.
-    static func toolWidth(_ item: Dict, width: CGFloat) -> CGFloat {
-        toolWidth(.borrowed(item), width: width)
-    }
-
-    static func toolWidth(_ item: ResourceDict, width: CGFloat) -> CGFloat {
-        var saved: CGFloat = 0
+    static func toolWidth(_ item: ResourceDict, width: Double) -> Double {
+        var saved: Double = 0
         if width == 0, resourceNumber(item, "SynomancerStrokeWidth", &saved),
            (0.01...100).contains(saved) { return saved }
         return width
-    }
-
-    static func read(_ item: Dict, kind: String) throws -> Self {
-        try read(.borrowed(item), kind: kind)
     }
 
     static func read(_ item: ResourceDict, kind: String) throws -> Self {

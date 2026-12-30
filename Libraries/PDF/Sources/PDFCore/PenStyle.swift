@@ -37,10 +37,6 @@ public struct PDFPenStyle: Sendable, Equatable {
         }
     }
 
-    static func read(_ item: Dict, width: Double) throws -> Self {
-        try read(.borrowed(item), width: width)
-    }
-
     static func read(_ item: ResourceDict, width: Double) throws -> Self {
         let tapered = (try? integer(item, "SynomancerTapered")) == 1
         guard has(item, key) else {
@@ -53,7 +49,7 @@ public struct PDFPenStyle: Sendable, Equatable {
               let raw = try Int(exactly: number(array, 0)), let tip = Tip(rawValue: raw) else {
             throw PDFUnsupported("pen tip")
         }
-        // Restore the writer's six decimal places when CGPDF parses e.g. 0.800000 one ULP low.
+        // Restore the writer's six decimal places when a producer rounds e.g. 0.800000 one ULP low.
         func normalized(_ n: Double) throws -> Double {
             guard (0...1).contains(n) else { throw PDFUnsupported("pen sample range") }
             let value = (n * 1e6).rounded() / 1e6

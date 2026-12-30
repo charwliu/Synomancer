@@ -396,7 +396,7 @@ extension Interpreter {
             return CGPath(rect: CGRect(x: 0, y: 0, width: 1, height: 1), transform: &t)
         }
         let cells = CGMutablePath()
-        let width = CGFloat(image.width), height = CGFloat(image.height)
+        let width = Double(image.width), height = Double(image.height)
         let grid = CGAffineTransform(scaleX: 1 / width, y: 1 / height).concatenating(t)
         for row in 0..<image.height {
             try Task.checkCancellation()

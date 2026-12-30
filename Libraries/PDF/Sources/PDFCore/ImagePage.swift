@@ -60,7 +60,7 @@ enum ImagePage {
             box = try GraphicsCG.rect(rect)
         }
         let x = box.origin.x, y = box.origin.y, width = box.size.width, height = box.size.height
-        let media = try [x, y, x + width, y + height].map { try numberString(CGFloat($0)) }.joined(separator: " ")
+        let media = try [x, y, x + width, y + height].map { try numberString(Double($0)) }.joined(separator: " ")
         let fit = min(width / size.width, height / size.height)
         let scale = upscale ? fit : min(1, fit)
         // Place the unit image in unrotated PDF user space. Keep /Rotate for later page edits.
@@ -68,7 +68,7 @@ enum ImagePage {
         let cos = [1.0, 0, -1, 0][turns], sin = [0.0, 1, 0, -1][turns]
         let a = u * cos, b = u * sin, c = -v * sin, d = v * cos
         let tx = x + (width - a - c) / 2, ty = y + (height - b - d) / 2
-        let matrix = try [a, b, c, d, tx, ty].map { try numberString(CGFloat($0)) }.joined(separator: " ")
+        let matrix = try [a, b, c, d, tx, ty].map { try numberString(Double($0)) }.joined(separator: " ")
         let content = "q \(matrix) cm /Im1 Do Q"
         let store = try PDFObjectStore(PDFPage.blank)
         let (samples, alpha) = try PDFStampImage.samples(raster)

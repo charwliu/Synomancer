@@ -177,21 +177,6 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     public let destinationPoint: CGPoint?
 }
 
-func annotationDate(_ annotation: Dict, _ key: String) -> Date? {
-    var value: CGPDFStringRef?
-    guard CGPDFDictionaryGetString(annotation, key, &value), let value,
-          CGPDFStringGetLength(value) <= 128 else { return nil }
-    return CGPDFStringCopyDate(value) as Date?
-}
-
-func string(_ d: Dict, _ key: String, limit: Int = 1 << 20) -> String? {
-    var item: CGPDFStringRef?
-    guard CGPDFDictionaryGetString(d, key, &item), let item, CGPDFStringGetLength(item) <= limit,
-        let value = CGPDFStringCopyTextString(item)
-    else { return nil }
-    return value as String
-}
-
 struct WidgetInfo {
     let metadataReadOnly: Bool
     let field: PDFReadingField
@@ -203,8 +188,6 @@ struct WidgetInfo {
     func source(_ key: String, defaults: ResourceDict?) -> ResourceDict? {
         hierarchy.first { has($0, key) } ?? defaults
     }
-
-    init(_ item: Dict) throws { try self.init(.borrowed(item)) }
 
     init(_ item: ResourceDict) throws {
         var chain = [ResourceDict]()
@@ -258,7 +241,7 @@ struct WidgetInfo {
 
 // Reading snapshots need a concrete, clipped landing. The Swift destination
 // also needs the original XYZ operands, including individually omitted axes.
-typealias ResolvedTarget = (link: PDFReadingLink, point: CGPoint?, zoom: CGFloat, xyz: Point2D?)
+typealias ResolvedTarget = (link: PDFReadingLink, point: CGPoint?, zoom: Double, xyz: Point2D?)
 
 extension PDFReadingSnapshot {
     static func landing(_ kind: String, geometry: PageGeometry, operand: (Int) -> Double?) -> CGPoint? {
@@ -292,7 +275,7 @@ extension PDFReadingDocument {
         try annotations(number, displayWidth: nil)
     }
 
-    @_spi(PDFRendering) public func annotations(_ number: Int, displayWidth: CGFloat?) throws -> [PDFReadingAnnotation] {
+    @_spi(PDFRendering) public func annotations(_ number: Int, displayWidth: Double?) throws -> [PDFReadingAnnotation] {
         let page = try source(number)
         if let marks = try page.readAnnotations() { return marks }
         let geometry = try geometry(number)
@@ -320,7 +303,7 @@ extension PDFReadingDocument {
             let rect = try numbers(list(annotation, "Rect"), 4)
             let bounds = CGRect(x: rect[0], y: rect[1], width: rect[2] - rect[0], height: rect[3] - rect[1])
                 .standardized.applying(geometry.userToPage)
-            let record = try require(annotation.storedValue)
+            let record = annotation.storedValue
             let field = kind == "Widget" ? try record.field() : nil
             var popupBounds: CGRect?
             var popupOpen = false
@@ -483,8 +466,6 @@ struct StampSamples {
 
 // Keep the stored subtype and /Name intact. PDF Expert and the classic
 // reader also encode handwritten signatures as ordinary rubber stamps.
-func isSignatureAnnotation(_ item: Dict) -> Bool { isSignatureAnnotation(.borrowed(item)) }
-
 func isSignatureAnnotation(_ item: ResourceDict) -> Bool {
     guard let kind = name(item, "Subtype"), kind == "Stamp" || kind == "Ink" else { return false }
     func marked(_ key: String) -> Bool {
@@ -505,8 +486,21 @@ extension PDFPageRef {
             targets[index] = target
             let author = string(entry, "T").flatMap { $0.utf8.count <= 512 ? $0 : nil }
             let state = string(entry, "State", limit: 64).flatMap(PDFCatalogAnnotation.Review.State.init(rawValue:))
-            states[index] = .init(state: state ?? .reset, author: author, date: entry.storedValue?.modified)
+            states[index] = .init(state: state ?? .reset, author: author, date: entry.storedValue.modified)
         }
         return PDFCatalogAnnotation.reviewThreads(targets: targets, states: states)
+    }
+}
+
+extension PDFPageRef {
+    @_spi(PDFRendering) public func reviewReplies() -> (parents: [Int: Int], states: [Int: PDFAnnotationReview]) {
+        guard let records = dictionary["Annots"], let count = records.value.array?.count,
+              count <= 1_000_000 else { return ([:], [:]) }
+        var indices = [ResourceDict: Int]()
+        for i in 0..<count {
+            if let entry = records[i] { indices[.stored(entry)] = i }
+        }
+        let result = Self.reviews(indices)
+        return (result.parents, result.history.compactMapValues { $0.last })
     }
 }

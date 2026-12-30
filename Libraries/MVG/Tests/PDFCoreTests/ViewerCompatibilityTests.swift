@@ -230,7 +230,7 @@ final class ViewerCompatibilityTests: XCTestCase {
                 1 0 0 rg 12 20 9 14 re f 0 0 1 rg 46 24 20 35 re f
                 q 8 0 0 8 32 36 cm BI /W 24 /H 1 /CS /G /BPC 8 /F /AHx ID \(String(repeating: "00FF", count: 12))> EI Q
                 """, rotation: angle)
-            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            let doc = try PDFDocumentRef(data: data)
             let page = try XCTUnwrap(doc.page(at: 1))
             let size = try PageGeometry(page).size
             let bounds = CGRect(x: 0, y: 0, width: size.width * 3, height: size.height * 3)

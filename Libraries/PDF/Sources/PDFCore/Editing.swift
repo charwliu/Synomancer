@@ -10,10 +10,6 @@ public struct PDFReadOnly: Error {}
 public struct PDFInkColor: Sendable, Equatable {
     public let r, g, b: Double
 
-    static func read(_ item: Dict, key: String) throws -> Self? {
-        try read(.borrowed(item), key: key)
-    }
-
     static func read(_ item: ResourceDict, key: String) throws -> Self? {
         guard has(item, key) else { return nil }
         let array = try require(list(item, key))
@@ -86,17 +82,17 @@ public enum PDFMarkupStyle: String, Sendable {
 /// zero-based positions in the source Annots array, including hidden items.
 public enum PDFPageEdit: Sendable {
     case markup(PDFMarkupStyle, quads: [PDFTextQuad], color: PDFInkColor)
-    case ink(paths: [[CGPoint]], width: CGFloat, color: PDFInkColor)
-    case square(CGRect, width: CGFloat, color: PDFInkColor)
-    case ellipse(CGRect, width: CGFloat, color: PDFInkColor)
-    case line(from: CGPoint, to: CGPoint, arrow: Bool, width: CGFloat, color: PDFInkColor)
-    case polyline(points: [CGPoint], closed: Bool, width: CGFloat, color: PDFInkColor)
+    case ink(paths: [[CGPoint]], width: Double, color: PDFInkColor)
+    case square(CGRect, width: Double, color: PDFInkColor)
+    case ellipse(CGRect, width: Double, color: PDFInkColor)
+    case line(from: CGPoint, to: CGPoint, arrow: Bool, width: Double, color: PDFInkColor)
+    case polyline(points: [CGPoint], closed: Bool, width: Double, color: PDFInkColor)
     case note(at: CGPoint, text: String, color: PDFInkColor)
     /// Rotation is counterclockwise in the visible page. Signatures keep their aspect ratio.
     case vectorStamp(in: CGRect, stamp: PDFVectorStamp)
     case imageStamp(in: CGRect, image: PDFStampImage, signature: Bool, rotation: Int)
     case styledText(in: CGRect, text: String, style: PDFTextBoxStyle)
-    case freeText(in: CGRect, text: String, size: CGFloat, color: PDFInkColor)
+    case freeText(in: CGRect, text: String, size: Double, color: PDFInkColor)
     case setText(index: Int, value: String)
     case setChecked(index: Int, value: Bool)
     case setChoice(index: Int, indices: [Int])
@@ -183,14 +179,14 @@ public struct PDFEdit: Sendable {
     var linkPatch = PDFLinkPatch()
     var metadata = AnnotationMetadata()
     var landing: CGPoint?
-    var zoom: CGFloat = 0
+    var zoom: Double = 0
     public init(page: Int, action: PDFPageEdit) {
         self.page = page
         self.action = action
     }
 }
 
-func numberString(_ n: CGFloat) throws -> String {
+func numberString(_ n: Double) throws -> String {
     guard n.isFinite, abs(n) < 1e7 else { throw PDFUnsupported("edit coordinates") }
     return String(format: "%.6f", Double(n))
 }
@@ -204,7 +200,7 @@ func stringToken(_ text: String) throws -> String {
     return "<FEFF" + text.utf16.map { String(format: "%04X", $0) }.joined() + ">"
 }
 
-@_spi(PDFRendering) public func arrowWings(from start: CGPoint, to end: CGPoint, width: CGFloat) -> [CGPoint] {
+@_spi(PDFRendering) public func arrowWings(from start: CGPoint, to end: CGPoint, width: Double) -> [CGPoint] {
     let dx = end.x - start.x, dy = end.y - start.y
     let length = hypot(dx, dy)
     guard length > 0, length.isFinite else { return [] }
@@ -219,7 +215,7 @@ func ellipsePath(_ bounds: CGRect) throws -> String {
     let x = bounds.midX, y = bounds.midY
     let a = bounds.width / 2, b = bounds.height / 2
     let u = a * 0.5522847498307936, v = b * 0.5522847498307936
-    func p(_ dx: CGFloat, _ dy: CGFloat) throws -> String {
+    func p(_ dx: Double, _ dy: Double) throws -> String {
         try pointString(CGPoint(x: x + dx, y: y + dy))
     }
     var body = try "\(p(a, 0)) m \(p(a, v)) \(p(u, b)) \(p(0, b)) c "
@@ -230,7 +226,7 @@ func ellipsePath(_ bounds: CGRect) throws -> String {
 }
 
 extension PDFLineStyle {
-    func appearance(from: CGPoint, tip: CGPoint, width: CGFloat, filled: Bool) throws -> String {
+    func appearance(from: CGPoint, tip: CGPoint, width: Double, filled: Bool) throws -> String {
         let finish = filled ? " B" : " S"
         let radius = 3 * width
         let box = CGRect(x: tip.x - radius, y: tip.y - radius, width: radius * 2, height: radius * 2)
@@ -277,7 +273,7 @@ struct AnnotationWriter {
         let hatch = pen?.hatch ?? PDFAnnotationHatch()
         if let pen {
             let subtype: String
-            let requested: CGFloat
+            let requested: Double
             switch action {
             case .square(_, let w, _): subtype = "Square"; requested = w
             case .ellipse(_, let w, _): subtype = "Circle"; requested = w
@@ -293,7 +289,7 @@ struct AnnotationWriter {
             if case .fill(let ink?, let opacity) = toolStyle?.interior {
                 guard (0...1).contains(opacity) else { throw PDFUnsupported("fill opacity") }
                 let rgb = try ink.checkedComponents().map { try numberString($0) }.joined(separator: " ")
-                interior = (rgb, CGFloat(opacity))
+                interior = (rgb, Double(opacity))
             }
         }
         func hatchTint(_ ink: PDFInkColor) throws -> String {
@@ -316,7 +312,7 @@ struct AnnotationWriter {
         var body = ""
         var resources = ""
         var styled: StyledText?
-        var margin: CGFloat = 1
+        var margin: Double = 1
         switch action {
         case .markup(let style, let quads, let tint):
             guard (1...8192).contains(quads.count) else { throw PDFUnsupported("markup size") }
@@ -601,7 +597,7 @@ struct AnnotationWriter {
         guard [color.r, color.g, color.b].allSatisfy({ (0...1).contains($0) }) else {
             throw PDFUnsupported("edit color")
         }
-        let rgb = try [color.r, color.g, color.b].map { try numberString(CGFloat($0)) }.joined(separator: " ")
+        let rgb = try [color.r, color.g, color.b].map { try numberString(Double($0)) }.joined(separator: " ")
         bounds = bounds.insetBy(dx: -margin, dy: -margin)
         if let stroke, !stroke.dash.isEmpty { body = try stroke.pattern + " 0 d\n" + body }
         if let drawing = snapshot?.drawing {
@@ -825,7 +821,7 @@ struct AnnotationWriter {
         return Data(annotation.token.utf8)
     }
 
-    private func form(box: String, rgb: String, body: String, alpha: Double, fillAlpha: CGFloat? = nil,
+    private func form(box: String, rgb: String, body: String, alpha: Double, fillAlpha: Double? = nil,
                       resources: String, states: String, placement: String = "") throws
         -> PDFObjectReference {
         let paint = "q /GS gs \(rgb) rg \(rgb) RG\n\(body)\nQ\n"

@@ -167,7 +167,7 @@ struct RedactionMask {
             open = current
         }
         for (run, start) in open { try close(run, from: start, to: height) }
-        var matrix = try GraphicsCG.transform(placement).scaledBy(x: 1 / CGFloat(width), y: 1 / CGFloat(height))
+        var matrix = try GraphicsCG.transform(placement).scaledBy(x: 1 / Double(width), y: 1 / Double(height))
         for key in paths.keys.sorted() {
             let path = try require(paths[key]?.copy(using: &matrix))
             try charge(clip)

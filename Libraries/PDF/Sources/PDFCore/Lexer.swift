@@ -17,7 +17,7 @@ enum Operand {
     }
 }
 
-/// Account for every operator, including ones a CGPDFScanner callback table would skip.
+/// Account for every operator, including unknown operators.
 struct Lexer {
     // Only used synchronously inside the content stream’s withUnsafeBytes scope.
     let data: UnsafeRawBufferPointer

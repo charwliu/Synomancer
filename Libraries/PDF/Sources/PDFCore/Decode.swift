@@ -11,50 +11,6 @@ func require<T>(_ value: T?, _ reason: String = "invalid PDF operand") throws ->
     guard let value else { throw PDFUnsupported(reason) }
     return value
 }
-typealias Dict = CGPDFDictionaryRef
-typealias List = CGPDFArrayRef
-typealias Stream = CGPDFStreamRef
-
-func dict(_ d: Dict, _ key: String) -> Dict? {
-    var item: Dict?
-    CGPDFDictionaryGetDictionary(d, key, &item)
-    return item
-}
-func list(_ d: Dict, _ key: String) -> List? {
-    var item: List?
-    CGPDFDictionaryGetArray(d, key, &item)
-    return item
-}
-func stream(_ d: Dict, _ key: String) -> Stream? {
-    var item: Stream?
-    CGPDFDictionaryGetStream(d, key, &item)
-    return item
-}
-func has(_ d: Dict, _ key: String) -> Bool {
-    var item: CGPDFObjectRef?
-    return CGPDFDictionaryGetObject(d, key, &item)
-}
-func name(_ d: Dict, _ key: String) -> String? {
-    var ptr: UnsafePointer<CChar>?
-    guard CGPDFDictionaryGetName(d, key, &ptr) else { return nil }
-    return ptr.map { String(cString: $0) }
-}
-func integer(_ d: Dict, _ key: String) throws -> Int {
-    var n = 0
-    guard CGPDFDictionaryGetInteger(d, key, &n), (0...1_000_000).contains(n) else { throw PDFUnsupported(key) }
-    return n
-}
-func number(_ a: List, _ i: Int) throws -> Double {
-    var n: CGFloat = 0
-    guard i < CGPDFArrayGetCount(a), CGPDFArrayGetNumber(a, i, &n), abs(n) < 1e8 else {
-        throw PDFUnsupported("array number")
-    }
-    return n
-}
-func numbers(_ a: List?, _ count: Int) throws -> [Double] {
-    guard let a, CGPDFArrayGetCount(a) == count else { throw PDFUnsupported("array length") }
-    return try (0..<count).map { try number(a, $0) }
-}
 // The stream reader removes preceding transport filters and leaves the JPEG 2000
 // payload compressed. Detect it before interpreting BitsPerComponent or Decode.
 enum PDFJPX {
@@ -75,11 +31,4 @@ enum PDFJPX {
         else { throw PDFUnsupported("JPEG 2000 dimensions, color or alpha") }
         return bytes
     }
-}
-
-func decoded(_ s: Stream) throws -> Data {
-    var format = CGPDFDataFormat.raw
-    let data = try require(CGPDFStreamCopyData(s, &format), "stream filter") as Data
-    guard format == .raw, data.count <= 32 << 20 else { throw PDFUnsupported("compressed or oversized stream") }
-    return data
 }

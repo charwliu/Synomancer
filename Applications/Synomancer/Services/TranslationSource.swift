@@ -99,13 +99,13 @@ struct TranslationSource: Sendable {
         try await validate()
         let result: ReaderLocation
         if document.format == .pdf {
-            guard let pdf = CGPDFDocument(url as CFURL), (0..<pdf.numberOfPages).contains(block.unit),
+            guard let pdf = try? PDFDocumentRef(data: Data(contentsOf: url, options: .mappedIfSafe)), (0..<pdf.numberOfPages).contains(block.unit),
                   pages == nil || pages?.count == pdf.numberOfPages else { throw ReaderFailure.externalBookChanged }
             var location = ReaderLocation(pageIndex: block.unit, pdfPageID: pages?[block.unit])
             if let region = block.structure?.pdfRegion {
                 guard let page = pdf.page(at: block.unit + 1), !region.isEmpty,
                       page.getBoxRect(.cropBox).intersection(page.getBoxRect(.mediaBox)).contains(region) else { throw ReaderFailure.externalBookChanged }
-                location.pdfPagePoint = .init(x: region.midX, y: region.midY, displayBox: Int(CGPDFBox.cropBox.rawValue))
+                location.pdfPagePoint = .init(x: region.midX, y: region.midY, displayBox: PDFDisplayBox.cropBox.rawValue)
             }
             result = location
         } else {
@@ -133,8 +133,7 @@ struct TranslationSource: Sendable {
             let profile = ReaderPDFRecognition.profile(for: languages.split(separator: ",").map(String.init))
             let cache = try await library.cachedPDFRecognition(document.fingerprint, profile: profile)
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
-            guard let provider = CGDataProvider(data: data as CFData), let pdf = CGPDFDocument(provider),
-                  !pdf.isEncrypted, pdf.isUnlocked, pdf.allowsCopying else { throw ReaderFailure.missingBook }
+            guard let pdf = try? PDFDocumentRef(data: data), !pdf.isEncrypted, pdf.allowsCopying else { throw ReaderFailure.missingBook }
             let reader = try PDFReadingDocument(data: data)
             let ids = pages ?? ReaderPDFAnchor.originalPages(count: reader.count)
             guard ids.count == reader.count else { throw ReaderFailure.externalBookChanged }

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+@_spi(PDFRendering) import GraphicsCoreCG
 import PDFCatalogCore
 import PDFObjectStore
 
@@ -64,13 +65,7 @@ public struct PDFRedactedCopy: Sendable {
     private init(drawing: (Int) -> PDFPageRef?, pages: ClosedRange<Int>, regions: [Int: [CGRect]], style: Style,
                  resolution: Resolution, annotations: AnnotationMode, displayZoom: Double?,
                  renderBody: ((PDFPageRef, CGContext) throws -> Void)? = nil) throws {
-        let buffer = NSMutableData()
-        guard let consumer = CGDataConsumer(data: buffer),
-              let output = CGContext(consumer: consumer, mediaBox: nil, nil) else {
-            throw PDFUnsupported("redaction output")
-        }
-        var closed = false
-        defer { if !closed { output.closePDF() } }
+        guard let canvas = GraphicsPDFCanvas() else { throw PDFUnsupported("redaction output") }
         let cache = PageFontCache()
         var ramps = RedactionRamps()
         var hairlines = [Int: Int]()
@@ -81,7 +76,7 @@ public struct PDFRedactedCopy: Sendable {
             try autoreleasepool {
                 let page = try require(drawing(number))
                 let geometry = try PageGeometry(page)
-                var paper = CGRect(origin: .zero, size: geometry.size)
+                let paper = CGRect(origin: .zero, size: geometry.size)
                 if resolution == .native {
                     let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: paper.height)
                     let masks = try (regions[number] ?? []).map { rect in
@@ -95,11 +90,10 @@ public struct PDFRedactedCopy: Sendable {
                     do {
                         let program = try PageProgram(source: .stored(page), geometry: geometry, cache: cache, annotations: annotations,
                                                       displayZoom: displayZoom, redactionCuts: masks)
-                        let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
-                        output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
-                        defer { output.endPDFPage() }
-                        output.concatenate(flip)
-                        let count = try program.writeRedacted(to: output, masks: masks, style: style, ramps: &ramps)
+                        let count = try canvas.drawPage(in: paper) { output in
+                            output.concatenate(flip)
+                            return try program.writeRedacted(to: output, masks: masks, style: style, ramps: &ramps)
+                        }
                         if count > 0 { hairlines[offset + 1] = count }
                         if program.commands.contains(where: {
                             if case .image(_, _, false) = $0 { return true }
@@ -110,15 +104,15 @@ public struct PDFRedactedCopy: Sendable {
                     }
                     return
                 }
-                let scale = CGFloat(resolution.rawValue) / 72
+                let scale = Double(resolution.rawValue) / 72
                 // Check floating-point dimensions before converting arbitrary DPI values to Int.
                 let columns = ceil(paper.width * scale)
                 let rows = ceil(paper.height * scale)
-                guard columns > 0, rows > 0, columns * rows <= CGFloat(256 << 20) else {
+                guard columns > 0, rows > 0, columns * rows <= Double(256 << 20) else {
                     throw PDFUnsupported("redaction page pixel budget on page \(number)")
                 }
                 let width = Int(columns), height = Int(rows)
-                let sx = CGFloat(width) / paper.width, sy = CGFloat(height) / paper.height
+                let sx = Double(width) / paper.width, sy = Double(height) / paper.height
                 let transform = geometry.userToPage.concatenating(
                     CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: paper.height))
                 var masks = [CGRect]()
@@ -135,49 +129,47 @@ public struct PDFRedactedCopy: Sendable {
                     masks.append(mask)
                 }
                 if !masks.isEmpty { applied[number] = masks }
-                let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
-                output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
-                guard let renderBody else { throw PDFUnsupported("missing raster renderer") }
-                let side = 2048
-                for y in stride(from: 0, to: height, by: side) {
-                    for x in stride(from: 0, to: width, by: side) {
-                        try Task.checkCancellation()
-                        try autoreleasepool {
-                            let w = min(side, width - x), h = min(side, height - y)
-                            guard let bitmap = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
-                                bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
-                                throw PDFUnsupported("redaction bitmap")
+                try canvas.drawPage(in: paper) { output in
+                    guard let renderBody else { throw PDFUnsupported("missing raster renderer") }
+                    let side = 2048
+                    for y in stride(from: 0, to: height, by: side) {
+                        for x in stride(from: 0, to: width, by: side) {
+                            try Task.checkCancellation()
+                            try autoreleasepool {
+                                let w = min(side, width - x), h = min(side, height - y)
+                                guard let bitmap = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                                    bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+                                    throw PDFUnsupported("redaction bitmap")
+                                }
+                                // All tiles share one pixel grid, including the rounded final row and column.
+                                let tile = CGRect(x: x, y: y, width: w, height: h)
+                                    .applying(CGAffineTransform(scaleX: 1 / sx, y: 1 / sy))
+                                bitmap.setFillColor(gray: 1, alpha: 1)
+                                bitmap.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                                bitmap.translateBy(x: -Double(x), y: -Double(y))
+                                bitmap.scaleBy(x: sx, y: sy)
+                                bitmap.saveGState()
+                                bitmap.concatenate(transform)
+                                bitmap.clip(to: geometry.userBounds)
+                                try renderBody(page, bitmap)
+                                bitmap.restoreGState()
+                                bitmap.setShouldAntialias(false)
+                                bitmap.setBlendMode(.copy)
+                                bitmap.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
+                                for mask in masks where mask.intersects(tile) { bitmap.fill(mask) }
+                                output.draw(try require(bitmap.makeImage()), in: tile)
                             }
-                            // All tiles share one pixel grid, including the rounded final row and column.
-                            let tile = CGRect(x: x, y: y, width: w, height: h)
-                                .applying(CGAffineTransform(scaleX: 1 / sx, y: 1 / sy))
-                            bitmap.setFillColor(gray: 1, alpha: 1)
-                            bitmap.fill(CGRect(x: 0, y: 0, width: w, height: h))
-                            bitmap.translateBy(x: -CGFloat(x), y: -CGFloat(y))
-                            bitmap.scaleBy(x: sx, y: sy)
-                            bitmap.saveGState()
-                            bitmap.concatenate(transform)
-                            bitmap.clip(to: geometry.userBounds)
-                            try renderBody(page, bitmap)
-                            bitmap.restoreGState()
-                            bitmap.setShouldAntialias(false)
-                            bitmap.setBlendMode(.copy)
-                            bitmap.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
-                            for mask in masks where mask.intersects(tile) { bitmap.fill(mask) }
-                            output.draw(try require(bitmap.makeImage()), in: tile)
+                            guard canvas.byteCount < 512 << 20 else { throw PDFUnsupported("redaction output size") }
                         }
-                        guard buffer.length < 512 << 20 else { throw PDFUnsupported("redaction output size") }
                     }
                 }
-                output.endPDFPage()
             }
-            guard buffer.length < 512 << 20 else { throw PDFUnsupported("redaction output size") }
+            guard canvas.byteCount < 512 << 20 else { throw PDFUnsupported("redaction output size") }
         }
-        output.closePDF()
-        closed = true
+        let buffer = canvas.finish()
         try Task.checkCancellation()
-        let restored = try Self.restoreDrawingOptions(buffer as Data, counts: hairlines, interpolatedPages: interpolatedPages)
+        let restored = try Self.restoreDrawingOptions(buffer, counts: hairlines, interpolatedPages: interpolatedPages)
         let bytes = try ramps.finalize(restored)
         guard bytes.count <= 512 << 20, try PDFDocumentRef(data: bytes).numberOfPages == pages.count else {
             throw PDFUnsupported("redaction verification")

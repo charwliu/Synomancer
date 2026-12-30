@@ -13,7 +13,7 @@ public enum PDFPrintScalingMode: Int, Sendable {
     private let document: PDFDocumentRef
     private let fonts = PageFontCache()
     public let sizes: [CGSize]
-    private let protectedDPI: CGFloat?
+    private let protectedDPI: Double?
 
     fileprivate init(protected source: PDFDocument) throws {
         guard source.isEncrypted, source.allowsPrinting, !source.isLocked, let pdf = source.documentRef else {
@@ -31,7 +31,7 @@ public enum PDFPrintScalingMode: Int, Sendable {
     }
 
     /// The overlay receives upright, cropped paper coordinates.
-    public static func raster(_ page: PDFPageRef, dpi: CGFloat,
+    public static func raster(_ page: PDFPageRef, dpi: Double,
                               overlay: (CGContext) throws -> Void) throws -> CGImage {
         guard dpi == 150 || dpi == 300 else { throw PDFUnsupported("printing denied") }
         let store = page.document.catalog.store
@@ -49,7 +49,7 @@ public enum PDFPrintScalingMode: Int, Sendable {
         else { throw PDFUnsupported("print bitmap") }
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        context.scaleBy(x: CGFloat(width) / size.width, y: CGFloat(height) / size.height)
+        context.scaleBy(x: Double(width) / size.width, y: Double(height) / size.height)
         context.saveGState()
         context.translateBy(x: 0, y: size.height)
         context.scaleBy(x: 1, y: -1)
@@ -190,7 +190,7 @@ public enum PDFPrintScalingMode: Int, Sendable {
         let width = rotate ? paper.height : paper.width
         let height = rotate ? paper.width : paper.height
         let fit = min(width / size.width, height / size.height)
-        let scale: CGFloat = switch scalingMode {
+        let scale: Double = switch scalingMode {
         case .pageScaleNone: 1
         case .pageScaleToFit: fit
         case .pageScaleDownToFit: min(1, fit)

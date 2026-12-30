@@ -1,3 +1,4 @@
+@_spi(PDFRendering) import PDFCore
 import CoreText
 #if os(macOS)
 import AppKit
@@ -885,10 +886,9 @@ enum ReaderPDFAnnotations {
     }
 
     // Some older editors stored the default appearance as a PDF name.
-    static func legacyFreeTextAppearance(in dictionary: CGPDFDictionaryRef?) -> String? {
-        var name: UnsafePointer<CChar>?
-        guard let dictionary, CGPDFDictionaryGetName(dictionary, "DA", &name), let name,
-              let bytes = appearanceBytes(String(cString: name)) else { return nil }
+    static func legacyFreeTextAppearance(in dictionary: PDFObjectRef?) -> String? {
+        guard let dictionary, let name = dictionary["DA"]?.name,
+              let bytes = appearanceBytes(name) else { return nil }
         return String(bytes: bytes, encoding: .utf8)
     }
 
@@ -919,7 +919,7 @@ enum ReaderPDFAnnotations {
     }
 
     /// Import from the immutable PDF, before any view creates or mutates annotations.
-    static func importedMark(_ record: PDFCatalogAnnotation, in dictionary: CGPDFDictionaryRef,
+    static func importedMark(_ record: PDFCatalogAnnotation, in dictionary: PDFObjectRef,
                              index: Int, scope: ReaderBookGeneration) -> ReaderPDFMark? {
         guard let kind = originalKind(record.subtype, legacyInk: false) else { return nil }
         let pageID = ReaderPDFAnchor.originalID(at: index)
@@ -940,33 +940,29 @@ enum ReaderPDFAnnotations {
         } else if let color = style.color, let alpha = pdfNumber("CA", in: dictionary) {
             style.color = .init(red: color.red, green: color.green, blue: color.blue, alpha: min(1, max(0, alpha)))
         }
-        var border: CGPDFDictionaryRef?
-        if CGPDFDictionaryGetDictionary(dictionary, "BS", &border), let border {
+        if let border = dictionary["BS"]?.matching(.dictionary) {
             style.lineWidth = pdfNumber("W", in: border) ?? 1
             style.borderStyle = ["S", "D", "B", "I", "U"].firstIndex(of: pdfName("S", in: border) ?? "S") ?? 0
             if hasPDFArray("D", in: border) { style.dashPattern = pdfNumbers("D", in: border) }
         } else {
-            var legacy: CGPDFArrayRef?
             var width: CGFloat = 0
-            if CGPDFDictionaryGetArray(dictionary, "Border", &legacy), let legacy, CGPDFArrayGetCount(legacy) >= 3,
-               CGPDFArrayGetNumber(legacy, 2, &width) {
+            if let legacy = dictionary["Border"]?.matching(.array), (legacy.count ?? 0) >= 3,
+               pdfRead(legacy[2]?.number, &width) {
                 style.lineWidth = width
                 style.borderStyle = 0
-                var pattern: CGPDFArrayRef?
-                if CGPDFArrayGetCount(legacy) > 3, CGPDFArrayGetArray(legacy, 3, &pattern), let pattern,
-                   (1...32).contains(CGPDFArrayGetCount(pattern)) {
-                    var dash = [CGFloat](repeating: 0, count: CGPDFArrayGetCount(pattern))
-                    for i in dash.indices where !CGPDFArrayGetNumber(pattern, i, &dash[i]) { return nil }
+                if (legacy.count ?? 0) > 3, let pattern = legacy[3]?.matching(.array),
+                   (1...32).contains((pattern.count ?? 0)) {
+                    var dash = [CGFloat](repeating: 0, count: (pattern.count ?? 0))
+                    for i in dash.indices where !pdfRead(pattern[i]?.number, &dash[i]) { return nil }
                     style.dashPattern = dash
                     style.borderStyle = 1
                 }
             }
         }
         func string(_ key: String) -> String? {
-            var raw: CGPDFStringRef?
-            guard CGPDFDictionaryGetString(dictionary, key, &raw), let raw,
-                  CGPDFStringGetLength(raw) <= 16384 else { return nil }
-            return CGPDFStringCopyTextString(raw) as String?
+            guard let raw = dictionary[key]?.matching(.string),
+                  (try? raw.stringData().count) ?? Int.max <= 16384 else { return nil }
+            return raw.text
         }
         switch kind {
         case .highlight, .underline, .strikeOut, .squiggly:
@@ -984,15 +980,13 @@ enum ReaderPDFAnnotations {
             }
         case .arrow:
             mark.paths = [pdfPoints("L", in: dictionary)]
-            var ends: CGPDFArrayRef?
+            var ends: PDFObjectRef?
             func ending(_ index: Int) -> Int {
-                var value: UnsafePointer<CChar>?
-                guard let ends, CGPDFArrayGetCount(ends) > index, CGPDFArrayGetName(ends, index, &value),
-                      let value else { return 0 }
+                guard let ends, (ends.count ?? 0) > index, let value = ends[index]?.name else { return 0 }
                 let names = ["None", "Square", "Circle", "Diamond", "OpenArrow", "ClosedArrow"]
-                return names.firstIndex(of: String(cString: value)) ?? 0
+                return names.firstIndex(of: value) ?? 0
             }
-            CGPDFDictionaryGetArray(dictionary, "LE", &ends)
+            pdfRead(dictionary["LE"]?.matching(.array), &ends)
             style.startLine = ending(0)
             style.endLine = ending(1)
         case .stamp:
@@ -1070,7 +1064,7 @@ enum ReaderPDFAnnotations {
     }
 
     static func finishGeometry(_ source: ReaderPDFMark, subtype: String?,
-                                       dictionary: CGPDFDictionaryRef?) -> ReaderPDFMark? {
+                                       dictionary: PDFObjectRef?) -> ReaderPDFMark? {
         var mark = source
         let kind = mark.kind
         let bounds = mark.bounds
@@ -1095,8 +1089,8 @@ enum ReaderPDFAnnotations {
                                        foreground: mark.nativeStyle?.fontColor, background: Self.pdfColor("C", in: dictionary))
             }
         } else if subtype == "PolyLine" || subtype == "Polygon" {
-            var freeform = CGPDFBoolean(0)
-            if let dictionary { _ = CGPDFDictionaryGetBoolean(dictionary, "SynomancerFreeformCloud", &freeform) }
+            var freeform = Int(0)
+            if let dictionary { _ = pdfRead(dictionary["SynomancerFreeformCloud"]?.flag.map { $0 ? 1 : 0 }, &freeform) }
             let geometry = ReaderPDFVertexShape(points: Self.pdfPoints("Vertices", in: dictionary), closed: subtype == "Polygon",
                                                 isFreeformCloud: freeform != 0 ? true : nil)
             guard geometry.isValid else { return nil }
@@ -1126,7 +1120,7 @@ enum ReaderPDFAnnotations {
         return mark.hasValidGeometry ? mark : nil
     }
 
-    private static func readHatch(in dictionary: CGPDFDictionaryRef?, into style: inout ReaderPDFShapeStyle) {
+    private static func readHatch(in dictionary: PDFObjectRef?, into style: inout ReaderPDFShapeStyle) {
         let name = pdfName("ReaddleHatchingType", in: dictionary)
         if let pattern = pdfName("SynomancerHatch", in: dictionary).flatMap(ReaderPDFShapeStyle.Pattern.init(rawValue:)) {
             style.pattern = pattern
@@ -1136,12 +1130,11 @@ enum ReaderPDFAnnotations {
         if let angle, [0, 45, 90, 135].contains(angle) { style.patternRotation = Int(angle) }
     }
 
-    private static func hasPDFArray(_ key: String, in dictionary: CGPDFDictionaryRef) -> Bool {
-        var array: CGPDFArrayRef?
-        return CGPDFDictionaryGetArray(dictionary, key, &array)
+    private static func hasPDFArray(_ key: String, in dictionary: PDFObjectRef) -> Bool {
+        dictionary[key]?.kind == .array
     }
 
-    private static func pdfColor(_ key: String, in dictionary: CGPDFDictionaryRef?) -> ReaderPDFAnnotationStyle.Color? {
+    private static func pdfColor(_ key: String, in dictionary: PDFObjectRef?) -> ReaderPDFAnnotationStyle.Color? {
         pdfColor(pdfNumbers(key, in: dictionary))
     }
 
@@ -1157,41 +1150,36 @@ enum ReaderPDFAnnotations {
         }
     }
 
-    static func pdfName(_ key: String, in dictionary: CGPDFDictionaryRef?) -> String? {
-        var name: UnsafePointer<CChar>?
-        guard let dictionary, CGPDFDictionaryGetName(dictionary, key, &name), let name else { return nil }
-        return String(cString: name)
+    static func pdfName(_ key: String, in dictionary: PDFObjectRef?) -> String? {
+        dictionary?[key]?.name
     }
 
-    private static func pdfNumber(_ key: String, in dictionary: CGPDFDictionaryRef?) -> CGFloat? {
-        var number: CGPDFReal = 0
-        guard let dictionary, CGPDFDictionaryGetNumber(dictionary, key, &number), number.isFinite else { return nil }
-        return number
+    private static func pdfNumber(_ key: String, in dictionary: PDFObjectRef?) -> CGFloat? {
+        dictionary?[key]?.number.map { CGFloat($0) }
     }
 
-    private static func pdfCloud(in dictionary: CGPDFDictionaryRef?, bounds: CGRect) -> ReaderPDFCloudBorder? {
-        var effect: CGPDFDictionaryRef?
-        guard let dictionary, CGPDFDictionaryGetDictionary(dictionary, "BE", &effect), pdfName("S", in: effect) == "C" else { return nil }
+    private static func pdfCloud(in dictionary: PDFObjectRef?, bounds: CGRect) -> ReaderPDFCloudBorder? {
+        var effect: PDFObjectRef?
+        guard let dictionary, pdfRead(dictionary["BE"]?.matching(.dictionary), &effect), pdfName("S", in: effect) == "C" else { return nil }
         let insets = pdfNumbers("RD", in: dictionary)
         return .init(intensity: min(2, max(0, pdfNumber("I", in: effect) ?? 0)),
                      insets: insetRectangle(bounds, insets: insets) == nil ? nil : insets)
     }
 
-    private static func pdfNumbers(_ key: String, in dictionary: CGPDFDictionaryRef?) -> [CGFloat] {
-        var array: CGPDFArrayRef?
-        guard let dictionary, CGPDFDictionaryGetArray(dictionary, key, &array), let array else { return [] }
-        let count = CGPDFArrayGetCount(array)
+    private static func pdfNumbers(_ key: String, in dictionary: PDFObjectRef?) -> [CGFloat] {
+        guard let dictionary, let array = dictionary[key]?.matching(.array) else { return [] }
+        let count = (array.count ?? 0)
         guard count <= ReaderPDFMark.maximumPathPoints * 2 else { return [] }
         var result: [CGFloat] = []
         for index in 0..<count {
-            var number: CGPDFReal = 0
-            guard CGPDFArrayGetNumber(array, index, &number), number.isFinite else { return [] }
+            var number: CGFloat = 0
+            guard pdfRead(array[index]?.number, &number), number.isFinite else { return [] }
             result.append(number)
         }
         return result
     }
 
-    private static func pdfPoints(_ key: String, in dictionary: CGPDFDictionaryRef?) -> [CGPoint] {
+    private static func pdfPoints(_ key: String, in dictionary: PDFObjectRef?) -> [CGPoint] {
         let coordinates = pdfNumbers(key, in: dictionary)
         guard coordinates.count.isMultiple(of: 2) else { return [] }
         return stride(from: 0, to: coordinates.count, by: 2).map { CGPoint(x: coordinates[$0], y: coordinates[$0 + 1]) }
@@ -1239,13 +1227,13 @@ enum ReaderPDFAnnotations {
         return result.hasValidGeometry ? result : nil
     }
 
-    static func newFileMark(_ record: PDFCatalogAnnotation, in dictionary: CGPDFDictionaryRef,
+    static func newFileMark(_ record: PDFCatalogAnnotation, in dictionary: PDFObjectRef,
                             pageID: String, index: Int, scope: ReaderBookGeneration) -> ReaderPDFMark? {
-        var generated = CGPDFBoolean(0)
+        var generated = Int(0)
         guard let id = record.name, UUID(uuidString: id)?.uuidString == id,
               record.identity == "name:" + id, record.subtype != "Stamp",
-              CGPDFDictionaryGetBoolean(dictionary, "SynomancerFileMark", &generated), generated != 0,
-              !CGPDFDictionaryGetObject(dictionary, "IRT", nil),
+              pdfRead(dictionary["SynomancerFileMark"]?.flag.map { $0 ? 1 : 0 }, &generated), generated != 0,
+              dictionary["IRT"] == nil,
               let imported = importedMark(record, in: dictionary, index: index, scope: scope),
               let style = imported.nativeStyle else { return nil }
         var mark = ReaderPDFMark(id: id, bookID: scope.bookID, pageIndex: index, pageID: pageID,
@@ -1376,8 +1364,8 @@ enum ReaderPDFAnnotations {
             let box = try PDFTextBoxStyle(font: style.fontName ?? "", size: style.size, rotation: style.rotation,
                 ink: ink(style.foreground ?? .init(red: 0, green: 0, blue: 0, alpha: 1)),
                 paper: style.background.map(ink), points: leader?.points ?? [], ending: ending,
-                border: leader?.borderColor.map(ink), width: leader?.width ?? 0,
-                dash: leader?.borderLine?.dashes ?? [], autoFit: mark.isInlineNote)
+                border: leader?.borderColor.map(ink), width: Double(leader?.width ?? 0),
+                dash: (leader?.borderLine?.dashes ?? []).map { Double($0) }, autoFit: mark.isInlineNote)
             return .init(page: page, name: mark.id, bounds: drawingBounds(for: mark), contents: mark.contents,
                          author: mark.author ?? "Synomancer", modified: mark.displayDate, opacity: 1,
                          action: .styledText(in: mark.bounds, text: mark.contents, style: box))
@@ -1480,8 +1468,8 @@ enum ReaderPDFAnnotations {
             guard shape.stroke != nil || fill != nil || pattern != nil else { return nil }
             drawing = try PDFSnapshotDrawing(action: action, path: path, border: border, heads: heads,
                 stroke: shape.stroke != nil, fill: fill.map { .init(red: $0.red, green: $0.green, blue: $0.blue) },
-                fillOpacity: shape.opacity * (fill?.alpha ?? 1), dashes: dashes,
-                cloud: shape.line == .scalloped ? shape.cloud?.intensity : nil, pattern: pattern,
+                fillOpacity: shape.opacity * (fill?.alpha ?? 1), dashes: dashes.map { Double($0) },
+                cloud: shape.line == .scalloped ? shape.cloud.map { Double($0.intensity) } : nil, pattern: pattern,
                 dots: hatch.filled, patternOpacity: mark.vertexShape == nil ? shape.opacity * CGFloat(PDFAnnotationHatch.opacity) : opacity,
                 hatch: hatch)
         case .textBox:
@@ -1871,36 +1859,31 @@ enum ReaderPDFAnnotations {
         AnnotationColor(red: color.red, green: color.green, blue: color.blue, alpha: color.alpha)
     }
 
-    static func rawInkPaths(in bounds: CGRect, dictionary: CGPDFDictionaryRef?,
+    static func rawInkPaths(in bounds: CGRect, dictionary: PDFObjectRef?,
                             fallback: () -> [[CGPoint]]? = { nil }) -> [[CGPoint]]? {
-        var raw: CGPDFArrayRef?
-        var rect: CGPDFArrayRef?
-        var subtype: UnsafePointer<CChar>?
-        if let dictionary, CGPDFDictionaryGetName(dictionary, "Subtype", &subtype),
-           let subtype, String(cString: subtype) == "Ink",
-           CGPDFDictionaryGetArray(dictionary, "Rect", &rect), let rect, CGPDFArrayGetCount(rect) == 4,
-           CGPDFDictionaryGetArray(dictionary, "InkList", &raw), let raw, (1...64).contains(CGPDFArrayGetCount(raw)) {
+        if let dictionary, let subtype = dictionary["Subtype"]?.name, subtype == "Ink",
+           let rect = dictionary["Rect"]?.matching(.array), (rect.count ?? 0) == 4,
+           let raw = dictionary["InkList"]?.matching(.array), (1...64).contains((raw.count ?? 0)) {
             let edges = [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY]
             guard edges.indices.allSatisfy({ index in
-                var value: CGPDFReal = 0
-                return CGPDFArrayGetNumber(rect, index, &value) && abs(value - edges[index]) <= 0.002
+                var value: CGFloat = 0
+                return pdfRead(rect[index]?.number, &value) && abs(value - edges[index]) <= 0.002
             }) else { return nil }
-            let count = CGPDFArrayGetCount(raw)
+            let count = (raw.count ?? 0)
             var remaining = ReaderPDFMark.maximumPathPoints
             var strokes: [[CGPoint]] = []
             for index in 0..<count {
-                var stroke: CGPDFArrayRef?
-                guard CGPDFArrayGetArray(raw, index, &stroke), let stroke else { return nil }
-                let coordinates = CGPDFArrayGetCount(stroke)
+                guard let stroke = raw[index]?.matching(.array) else { return nil }
+                let coordinates = (stroke.count ?? 0)
                 guard coordinates >= 2, coordinates.isMultiple(of: 2) else { return nil }
                 let total = coordinates / 2
                 let maximum = min(max(2, remaining / (count - index)), max(2, total))
                 var samples: [CGPoint] = []
                 for position in 0..<maximum {
                     let offset = 2 * (position * (total - 1) / (maximum - 1))
-                    var x: CGPDFReal = 0
-                    var y: CGPDFReal = 0
-                    guard CGPDFArrayGetNumber(stroke, offset, &x), CGPDFArrayGetNumber(stroke, offset + 1, &y)
+                    var x: CGFloat = 0
+                    var y: CGFloat = 0
+                    guard pdfRead(stroke[offset]?.number, &x), pdfRead(stroke[offset + 1]?.number, &y)
                     else { return nil }
                     samples.append(CGPoint(x: x, y: y))
                 }

@@ -42,7 +42,7 @@ extension ProgramTests {
             } else {
                 XCTAssertNil(access.calculation)
             }
-            XCTAssertNil(snapshot.rendered)
+            XCTAssertNotNil(snapshot.documentRef)
         }
     }
 

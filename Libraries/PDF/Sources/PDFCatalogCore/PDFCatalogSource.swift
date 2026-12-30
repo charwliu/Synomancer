@@ -6,12 +6,11 @@ import Foundation
 public struct PDFCatalogSource {
     public let url: URL
     let document: CGPDFDocument
+    public let sourceData: Data
 
     public init?(url: URL) {
-        guard url.isFileURL, let document = CGPDFDocument(url as CFURL),
-              !document.isUnlocked || document.numberOfPages > 0 else { return nil }
-        self.url = url
-        self.document = document
+        guard url.isFileURL, let bytes = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+        self.init(url: url, data: bytes)
     }
 
     /// Inspect exactly the bytes verified by the host, even if the source URL
@@ -20,6 +19,7 @@ public struct PDFCatalogSource {
         guard url.isFileURL, let provider = CGDataProvider(data: data as CFData),
               let document = CGPDFDocument(provider), !document.isUnlocked || document.numberOfPages > 0 else { return nil }
         self.url = url
+        sourceData = data
         self.document = document
     }
 

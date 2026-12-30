@@ -10,40 +10,40 @@ public struct PDFTextBoxStyle: Sendable, Equatable {
     public enum Ending: String, Sendable { case none = "None", open = "OpenArrow", closed = "ClosedArrow" }
     public struct Ink: Sendable, Equatable {
         public let color: PDFInkColor
-        public let alpha: CGFloat
-        public init(_ color: PDFInkColor, alpha: CGFloat = 1) {
+        public let alpha: Double
+        public init(_ color: PDFInkColor, alpha: Double = 1) {
             self.color = color
             self.alpha = alpha
         }
-        var components: [CGFloat] { [color.r, color.g, color.b, alpha] }
+        var components: [Double] { [color.r, color.g, color.b, alpha] }
         var rgb: String { get throws { try components.dropLast().map(numberString).joined(separator: " ") } }
     }
     public let font: String
-    public let size: CGFloat
+    public let size: Double
     public let rotation: Int
     public let ink, paper, border: Ink
     public let points: [Point2D]
     public let ending: Ending
-    public let width: CGFloat
-    public let dash: [CGFloat]
+    public let width: Double
+    public let dash: [Double]
     public let autoFit: Bool
     public let alignment: Int
 
     /// Adapter for existing platform editors. The stored points are always double precision.
     @_disfavoredOverload
-    public init(font: String = "", size: CGFloat = 13, rotation: Int = 0,
+    public init(font: String = "", size: Double = 13, rotation: Int = 0,
                 ink: Ink = Ink(.init(red: 0, green: 0, blue: 0)), paper: Ink? = nil,
-                points: [CGPoint], ending: Ending = .open, border: Ink? = nil, width: CGFloat = 1.5,
-                dash: [CGFloat] = [], autoFit: Bool = false, alignment: Int = 0) throws {
+                points: [CGPoint], ending: Ending = .open, border: Ink? = nil, width: Double = 1.5,
+                dash: [Double] = [], autoFit: Bool = false, alignment: Int = 0) throws {
         try self.init(font: font, size: size, rotation: rotation, ink: ink, paper: paper,
                       points: points.map(GraphicsCG.point), ending: ending, border: border, width: width,
                       dash: dash, autoFit: autoFit, alignment: alignment)
     }
 
-    public init(font: String = "", size: CGFloat = 13, rotation: Int = 0,
+    public init(font: String = "", size: Double = 13, rotation: Int = 0,
                 ink: Ink = Ink(.init(red: 0, green: 0, blue: 0)), paper: Ink? = nil,
-                points: [Point2D] = [], ending: Ending = .open, border: Ink? = nil, width: CGFloat = 1.5,
-                dash: [CGFloat] = [], autoFit: Bool = false, alignment: Int = 0) throws {
+                points: [Point2D] = [], ending: Ending = .open, border: Ink? = nil, width: Double = 1.5,
+                dash: [Double] = [], autoFit: Bool = false, alignment: Int = 0) throws {
         guard (0...2).contains(alignment), (4...144).contains(size), font.utf8.count <= 128, [0, 90, 180, 270].contains(rotation),
               [ink, paper, border].compactMap({ $0 }).flatMap(\.components).allSatisfy({ (0...1).contains($0) }),
               points.isEmpty || (!autoFit && (2...3).contains(points.count)),
@@ -131,7 +131,7 @@ struct StyledText {
     }
 
     init(_ text: String, frame: CGRect, style: PDFTextBoxStyle, map: CGAffineTransform,
-         existing: CGRect? = nil, opacity: CGFloat = 1, defaultAppearance: String? = nil,
+         existing: CGRect? = nil, opacity: Double = 1, defaultAppearance: String? = nil,
          defaultStyle: DefaultStyle = .automatic) throws {
         let box = frame.applying(map)
         let points = try style.points.map { try GraphicsCG.point($0).applying(map) }
@@ -139,10 +139,10 @@ struct StyledText {
         let ink = style.ink, paper = style.paper, border = style.border
         let width = style.width
         guard !box.isEmpty, !box.isInfinite, text.utf8.count <= 8192 else { throw PDFUnsupported("text frame") }
-        func array(_ values: [CGFloat]) throws -> String {
+        func array(_ values: [Double]) throws -> String {
             try "[" + values.map(numberString).joined(separator: " ") + "]"
         }
-        func paintAlpha(_ value: CGFloat) throws -> String {
+        func paintAlpha(_ value: Double) throws -> String {
             let token = try numberString(value * opacity)
             return "<< /ca \(token) /CA \(token) >>"
         }
@@ -175,7 +175,7 @@ struct StyledText {
             let rd = [box.minX - bounds.minX, box.minY - bounds.minY, bounds.maxX - box.maxX, bounds.maxY - box.maxY]
             let dash = try array(style.dash)
             let dashed = style.dash.isEmpty ? "" : " /S /D /D \(dash)"
-            fields += try " /IT /FreeTextCallout /CL \(array(points.flatMap { [$0.x, $0.y] })) /RD \(array(rd))"
+            fields += try " /IT /FreeTextCallout /CL \(array(points.flatMap { [Double($0.x), Double($0.y)] })) /RD \(array(rd.map { Double($0) }))"
             fields += try " /LE /\(style.ending.rawValue) /BS << /W \(numberString(width))\(dashed) >>"
             fields += try " /SynomancerBorderColor \(array(border.components))"
             let edge = try border.rgb
@@ -193,7 +193,7 @@ struct StyledText {
         let sideways = !angle.isMultiple(of: 180)
         let w = sideways ? box.height : box.width, h = sideways ? box.width : box.height
         let transform = CGAffineTransform(translationX: box.midX, y: box.midY)
-            .rotated(by: CGFloat(angle) * .pi / 180).scaledBy(x: 1, y: -1)
+            .rotated(by: Double(angle) * .pi / 180).scaledBy(x: 1, y: -1)
             .translatedBy(x: -w / 2, y: -h / 2)
         let inset = points.isEmpty ? min(3, max(0, (w - 6) / 2)) : width / 2
         let area = CGRect(x: inset, y: width / 2, width: w - 2 * inset, height: h - width)
@@ -242,7 +242,7 @@ struct StyledText {
             if !legacy, let color { paper = [color.r, color.g, color.b, 1] }
             let stroke = try has(entry, "SynomancerBorderColor")
                 ? numbers(list(entry, "SynomancerBorderColor"), 4) : ink + [1]
-            var width: CGFloat = has(entry, "CL") ? 1 : 0
+            var width: Double = has(entry, "CL") ? 1 : 0
             if let bs = dict(entry, "BS"), has(bs, "W") {
                 guard resourceNumber(bs, "W", &width) else { throw PDFUnsupported("text border") }
             }
@@ -262,7 +262,7 @@ struct StyledText {
         let outer = CGRect(x: rect[0], y: rect[1], width: rect[2] - rect[0], height: rect[3] - rect[1])
         guard !outer.isEmpty else { throw PDFUnsupported("text bounds") }
         var frame = outer
-        var points = [CGPoint](), dash = [CGFloat]()
+        var points = [CGPoint](), dash = [Double]()
         var ending = PDFTextBoxStyle.Ending.none
         if has(entry, "CL") {
             let cl = try require(list(entry, "CL"))
@@ -282,7 +282,7 @@ struct StyledText {
                            width: outer.width - rd[0] - rd[2], height: outer.height - rd[1] - rd[3])
             if let bs = dict(entry, "BS"), let d = list(bs, "D") {
                 guard resourceCount(d) <= 16 else { throw PDFUnsupported("callout dash") }
-                dash = try numbers(d, resourceCount(d)).map { CGFloat($0) }
+                dash = try numbers(d, resourceCount(d)).map { Double($0) }
             }
         }
         let inverse = pageMap.inverted()

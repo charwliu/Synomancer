@@ -15,6 +15,11 @@ for root in sys.argv[1:]:
     for path in pathlib.Path(root).rglob("*.swift"):
         if re.search(r"\bimport\s+(?:\w+\s+)?PDFKit\b", path.read_text()):
             sys.exit(f"Unexpected PDFKit import in {path}. Keep comparison adapters in Tests/PDFKitAdapters.")
+# Preserve PDFKit write-option mask compatibility.
+for path in pathlib.Path("Libraries/PDF/Sources/PDFCore").rglob("*.swift"):
+    for token in re.findall(r"\bk?CGPDF\w+", path.read_text()):
+        if token != "CGPDFAccessPermissions":
+            sys.exit(f"System PDF parser dependency in {path}: {token}")
 PYTHON
 if grep -En 'drawPDFPage|PDFDrawingBackend|[.]quartz' "$pkg"/Sources/{PDFRenderer,PDFViewer}/*.swift \
     Applications/Synomancer/Reader/{ReaderLibrary,ReaderPDFRecognition,ReaderPDFContentWriter}.swift \
@@ -36,6 +41,11 @@ PDF_PRINT_SAMPLES="$(cd output/pdf && pwd -P)" PDF_PRINT_OUTPUT="$out" \
 swift build --package-path "$pkg" -c release --jobs 5
 build=$PWD/$pkg/.build
 bin=$build/release
+xcrun nm -u "$bin/PDFCore.o" > "$out/pdfcore-imports.txt"
+if grep -E '_(k)?CGPDF' "$out/pdfcore-imports.txt"; then
+    echo "Unexpected direct CGPDF dependency in PDFCore" >&2
+    exit 1
+fi
 # Compile the client independently of the Quartz/PDFKit comparison executable.
 # Link only current targets, even when SwiftPM leaves objects from a renamed module.
 core=("$bin"/{CHarfBuzz,CImageCodec,CTextBoundary,GraphicsCore,GraphicsCoreCG,GraphicsCoreHB,PDFCatalogCore,PDFLabelCore,PDFObjectStore,PDFCore}.o)

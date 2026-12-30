@@ -58,7 +58,7 @@ import Foundation
         case 2:
             let start = try has(fn, "C0") ? numbers(list(fn, "C0"), 1)[0] : 0
             let end = try has(fn, "C1") ? numbers(list(fn, "C1"), 1)[0] : 1
-            var n: CGFloat = 0
+            var n: Double = 0
             guard resourceNumber(fn, "N", &n), n > 0, n <= 1e6,
                   bounds[0] >= 0, pow(bounds[1], n) < 1e100 else { throw PDFUnsupported("mask transfer exponent") }
             body = .exponential(start, end, n)

@@ -320,7 +320,7 @@ extension PDFPage {
               let map = try? reader.geometry(index + 1).userToPage else { return nil }
         let p = point.applying(map)
         var result: NSRange?
-        var best = (1, CGFloat.infinity)
+        var best = (1, Double.infinity)
         text.visitClusters { range, cluster in
             for quad in cluster.quads {
                 let distance = quad.distance(to: p)

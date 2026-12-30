@@ -109,8 +109,7 @@ extension ReaderPDFPageContent {
     static func redactedCopy(of source: Data, pages: [String], regions: [Region], style: Redaction,
                              searchable: Bool = false, resolution: PDFRedactedCopy.Resolution = .dpi300) async throws -> Data {
         guard !regions.isEmpty, regions.count <= 10_000, Set(pages).count == pages.count,
-              let provider = CGDataProvider(data: source as CFData), let pdf = CGPDFDocument(provider),
-              pdf.isUnlocked, !pdf.isEncrypted, pdf.numberOfPages == pages.count else {
+              let pdf = try? PDFDocumentRef(data: source), !pdf.isEncrypted, pdf.numberOfPages == pages.count else {
             throw ReaderFailure.unsupportedPDFEdit
         }
         let indices = Dictionary(uniqueKeysWithValues: pages.enumerated().map { ($1, $0 + 1) })
@@ -149,8 +148,7 @@ extension ReaderPDFPageContent {
         }
         guard !recognized.isEmpty else { return pixels }
         let bytes = try ReaderPDFTextLayer.write(into: pixels, lines: recognized)
-        guard let provider = CGDataProvider(data: bytes as CFData),
-              CGPDFDocument(provider)?.numberOfPages == pages.count else { throw ReaderFailure.unsupportedPDFEdit }
+        guard (try? PDFDocumentRef(data: bytes).numberOfPages) == pages.count else { throw ReaderFailure.unsupportedPDFEdit }
         return bytes
     }
 }

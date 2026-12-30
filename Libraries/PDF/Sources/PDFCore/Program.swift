@@ -26,25 +26,6 @@ public struct PageGeometry: Sendable {
         }
     }
 
-    public init(_ page: CGPDFPage, box: CGPDFBox = .cropBox, rotation: Int32? = nil) throws {
-        let bounds = page.getBoxRect(box).intersection(page.getBoxRect(.mediaBox))
-        let angle = (rotation ?? page.rotationAngle) % 360
-        guard !bounds.isEmpty, angle % 90 == 0, max(bounds.width, bounds.height) < 1e6 else {
-            throw PDFUnsupported("page bounds")
-        }
-        userBounds = bounds
-        self.rotation = Int((angle + 360) % 360)
-        size = angle % 180 == 0 ? bounds.size : CGSize(width: bounds.height, height: bounds.width)
-        let t = page.getDrawingTransform(
-            box, rect: CGRect(origin: .zero, size: size), rotate: angle - page.rotationAngle % 360,
-            preserveAspectRatio: true)
-        let mapped = bounds.applying(t)
-        guard !mapped.isEmpty else { throw PDFUnsupported("page transform") }
-        userToPage = t.concatenating(
-            CGAffineTransform(
-                a: size.width / mapped.width, b: 0, c: 0, d: -size.height / mapped.height,
-                tx: -mapped.minX * size.width / mapped.width, ty: mapped.maxY * size.height / mapped.height))
-    }
 }
 
 @_spi(PDFRendering) public enum AnnotationMode: Sendable, Hashable {
@@ -157,10 +138,6 @@ public struct PageProgram: Sendable {
                       redactionCuts: [])
     }
 
-    public init(page: CGPDFPage, geometry: PageGeometry) throws {
-        try self.init(page: page, geometry: geometry, cache: PageFontCache())
-    }
-
     @_spi(PDFRendering) public init(page: PDFPageRef, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
                  annotations: AnnotationMode = .screen, displayZoom: Double? = nil, appearancesOnly: Bool = false,
                  excludingAnnotation: Int? = nil, onlyAnnotation: Int? = nil, imageSource: PageImageSource? = nil,
@@ -170,26 +147,6 @@ public struct PageProgram: Sendable {
                       displayZoom: displayZoom, redactionCuts: [], appearancesOnly: appearancesOnly,
                       excludingAnnotation: excludingAnnotation, onlyAnnotation: onlyAnnotation,
                       imageSource: reduction, visiblePixels: visiblePixels)
-    }
-
-    @_spi(PDFRendering) public init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
-                 annotations: AnnotationMode = .screen, displayZoom: Double? = nil, appearancesOnly: Bool = false,
-                 excludingAnnotation: Int? = nil, onlyAnnotation: Int? = nil, imageSource: PageImageSource? = nil,
-                 visiblePixels: CGRect? = nil) throws {
-        try self.init(page: page, geometry: geometry, cache: cache, pixels: pixels, annotations: annotations,
-                      displayZoom: displayZoom, redactionCuts: [], appearancesOnly: appearancesOnly,
-                      excludingAnnotation: excludingAnnotation, onlyAnnotation: onlyAnnotation,
-                      imageSource: imageSource, visiblePixels: visiblePixels)
-    }
-
-    init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
-         annotations: AnnotationMode, displayZoom: Double? = nil, redactionCuts: [CGRect], appearancesOnly: Bool = false,
-         excludingAnnotation: Int? = nil, onlyAnnotation: Int? = nil, imageSource: PageImageSource? = nil,
-         visiblePixels: CGRect? = nil) throws {
-        try self.init(source: .borrowed(page), geometry: geometry, cache: cache,
-                      pixels: pixels, annotations: annotations, displayZoom: displayZoom, redactionCuts: redactionCuts,
-                      appearancesOnly: appearancesOnly, excludingAnnotation: excludingAnnotation,
-                      onlyAnnotation: onlyAnnotation, imageSource: imageSource, visiblePixels: visiblePixels)
     }
 
     init(source page: ResourcePage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
@@ -270,17 +227,6 @@ public struct PageProgram: Sendable {
             scope: engine.scope, images: engine.images, fonts: engine.outlines, maxImageBytes: 64 << 20)
     }
 
-    static func interpret(_ page: CGPDFPage, _ geometry: PageGeometry, _ cache: PageFontCache,
-                          _ pixels: CGSize?, reading: Bool = false, corrections: CorrectionIndex? = nil,
-                          movement: MovementIndex? = nil, redactionCuts: [CGRect] = [],
-                          printing: Bool = false, isolateBody: Bool = false, displayZoom: Double? = nil, skipBody: Bool = false,
-                          imageSource: PageImageSource? = nil, visiblePixels: CGRect? = nil) throws -> Interpreter {
-        return try interpret(.borrowed(page), geometry, cache, pixels,
-                             reading: reading, corrections: corrections, movement: movement, redactionCuts: redactionCuts,
-                             printing: printing, isolateBody: isolateBody, displayZoom: displayZoom, skipBody: skipBody,
-                             imageSource: imageSource, visiblePixels: visiblePixels)
-    }
-
     static func interpret(_ page: ResourcePage, _ geometry: PageGeometry, _ cache: PageFontCache,
                           _ pixels: CGSize?, reading: Bool = false, corrections: CorrectionIndex? = nil,
                           movement: MovementIndex? = nil, redactionCuts: [CGRect] = [],
@@ -310,20 +256,7 @@ public struct PageProgram: Sendable {
         engine.pageRect = CGRect(origin: .zero, size: geometry.size)
         engine.state.ctm = geometry.userToPage
         if skipBody { return engine }
-        var content = Data()
-        if let body = try d.storedValue?.pageContent() {
-            content = body
-        } else if let array = list(d, "Contents") {
-            guard resourceCount(array) <= 4096 else { throw PDFUnsupported("stream count") }
-            for i in 0..<resourceCount(array) {
-                var s: ResourceStream?
-                guard resourceStream(array, i, &s) else { throw PDFUnsupported("Contents") }
-                let part = try decoded(require(s))
-                try content.appendPageStream(part)
-            }
-        } else if has(d, "Contents") {
-            content = try decoded(require(stream(d, "Contents")))
-        }
+        let content = try d.storedValue.pageContent()
         corrections?.source = content
         movement?.source = content
         let resources = parent.flatMap { dict($0, "Resources") }
@@ -335,5 +268,20 @@ public struct PageProgram: Sendable {
         try engine.endTransparency(grouped)
         if isolateBody { engine.commands.append(.restore) }
         return engine
+    }
+}
+
+extension PDFPageRef {
+    /// Image placements in unrotated page coordinates, including nested forms.
+    public func imageBounds() throws -> [CGRect] {
+        guard document.allowsCopying else { throw PDFUnsupported("copy denied") }
+        let geometry = try PageGeometry(self)
+        let engine = try PageProgram.interpret(.stored(self), geometry, PageFontCache(), nil)
+        let inverse = geometry.userToPage.inverted()
+        return try engine.commands.compactMap {
+            guard case .image(_, let placement, _) = $0 else { return nil }
+            return try CGRect(x: 0, y: 0, width: 1, height: 1)
+                .applying(GraphicsCG.transform(placement).concatenating(inverse))
+        }
     }
 }

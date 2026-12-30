@@ -15,8 +15,8 @@ public struct PDFOCRInput: Sendable {
         self.image = image
         self.words = words
         toPage = CGAffineTransform(
-            a: geometry.size.width / CGFloat(image.width), b: 0,
-            c: 0, d: -geometry.size.height / CGFloat(image.height), tx: 0, ty: geometry.size.height
+            a: geometry.size.width / Double(image.width), b: 0,
+            c: 0, d: -geometry.size.height / Double(image.height), tx: 0, ty: geometry.size.height
         ).concatenating(geometry.userToPage.inverted())
     }
 }
@@ -25,9 +25,9 @@ public struct PDFOCRInput: Sendable {
 public struct PDFOCRLine: Sendable {
     public let text: String
     public let start, end: CGPoint
-    public let height: CGFloat
+    public let height: Double
 
-    public init(text: String, start: CGPoint, end: CGPoint, height: CGFloat) {
+    public init(text: String, start: CGPoint, end: CGPoint, height: Double) {
         self.text = text
         self.start = start
         self.end = end
@@ -114,7 +114,7 @@ public enum PDFOCRTextLayer {
                   [start.x, start.y, height, length].allSatisfy({ $0.isFinite && abs($0) < 10_000_000 })
             else { throw PDFUnsupported("OCR baseline") }
             let fontSize = max(height * 0.85, 0.01)
-            let scale = length / (CGFloat(encoded.count) * fontSize)
+            let scale = length / (Double(encoded.count) * fontSize)
             let cosine = dx / length
             let sine = dy / length
             let transform = [scale * cosine, scale * sine, -sine, cosine, start.x, start.y]
@@ -125,7 +125,7 @@ public enum PDFOCRTextLayer {
         return "q\nBT\n3 Tr\n" + instructions.joined(separator: "\n") + "\nET\nQ\n"
     }
 
-    private static func number(_ value: CGFloat) -> String {
+    private static func number(_ value: Double) -> String {
         String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), Double(value))
     }
 }

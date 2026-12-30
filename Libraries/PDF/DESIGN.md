@@ -26,7 +26,9 @@
 
 PDFRenderer 从 PDFDocumentRef 读取页面和资源。跨线程的屏幕修订复制已认证索引，每个渲染器独立维护解压缓存和读取预算。打印、涂黑、页面插入、链接和大纲编辑、文字和图像修改、批注和评论链、表单动作检查都通过 PDFObjectStore 访问同一修订。计算表单只允许已核准的动作，其他动作检查 Next 链的深度、总量和类型。独立附件认证预览仍使用受限副本。
 
-旧宿主的内容写入和 OCR 等调用仍显式传入 CGPDFPage，并通过 PDFRendering SPI 的 renderingDocument、renderingPage 取得系统句柄。该路径仍保留借用资源的解析接口。自研文档打开或认证失败时不调用系统解析器重试。
+OCR、内容写入和批注读取使用 PDFObjectStore 的同一修订。PDFRendering SPI 通过 PDFPageRef 的 contentData()、resources(named:) 和 imageBounds() 访问页面内容、资源和未旋转用户空间中的图像范围。PDFObjectRef 的身份包含所属存储，不能跨修订复用。内容提取遵守复制权限。打开或认证失败时不调用系统解析器重试。已移除 renderingDocument 和 renderingPage，显式使用 CGPDF 句柄的调用方需迁移。
+
+PDFCore 原生模型和计算的浮点标量使用 Double。PDFKit 签名兼容和系统绘制适配边界保留必要的 CGFloat 转换。写入选项仍接受系统权限值。涂黑导出的系统绘图上下文由 [GraphicsPDFCanvas](../GraphicsCore/Sources/GraphicsCoreCG/GraphicsPDFCanvas.swift) 管理，只接收清理后的绘制指令。PDFCore 通过 PDFObjectStore 处理输出资源并验证页数。独立回归检查 PDFCore.o 的未定义符号，防止直接引入 CGPDF 调用。独立的 PDFCatalogCore、电子书轮廓适配和测试对照可以使用系统解析器。
 
 [打印](Sources/PDFCore/PrintPages.swift) 从 PDFDocumentRef 和 PDFPageRef 构造页面程序，使用打印事件决定图层和批注可见性。页面程序将矢量路径、字形轮廓和图像写入打印上下文。普通打印文件重建文档根和页树，按裁切框及旋转变换内容流，复用原始文字和共享字体，排除历史修订、交互批注和文档动作。绘制资源反向引用页面等不能直接复制的对象时，改用页面程序重绘并从行框估算搜索文字的基线。受保护页面只在权限允许时绘入位图，核对认证修订和高质量打印权限，限制在 150 或 300 DPI，最长边不超过 4096 像素。打印 SPI 的页面参数使用 PDFPageRef，质量核对使用 PDFDocumentRef。PDFKit 风格的公开打印入口保持不变。
 
@@ -107,7 +109,7 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
 
     // 保留上表中的兼容属性。
     public var rotation: Int
-    public var opacity: CGFloat
+    public var opacity: Double
     public var textBoxStyle: PDFTextBoxStyle?
     public var callout: PDFCallout?
     public var stamp: PDFStamp?
@@ -157,18 +159,18 @@ public enum PDFSignatureAppearance: Sendable {
 public struct PDFShapeStyle: Sendable {
     public enum BorderEffect: Sendable {
         case solid
-        case cloudy(intensity: CGFloat)
+        case cloudy(intensity: Double)
     }
     public var borderEffect: BorderEffect
-    public var cornerRadius: CGFloat
-    public var fillOpacity: CGFloat
+    public var cornerRadius: Double
+    public var fillOpacity: Double
     public var hatch: PDFAnnotationHatch
     public var strokeHidden: Bool
 }
 
 public struct PDFNoteStyle: Sendable {
     public enum Weight: Sendable { case regular, medium, bold, italic }
-    public var size: CGFloat
+    public var size: Double
     public var weight: Weight
 }
 
@@ -537,7 +539,7 @@ Metal 预览先批量绘制第一个自定义批注之前的内容，之后按�
 
 ## 独立 PDF 引擎与 MVG 绘制
 
-**状态**　宿主通过 PDFViewer 打开、搜索、选择、批注和编辑 PDF，PDFRenderer 使用 MVG 绘制，PDFCore 的自研页面入口使用 PDFObjectStore，兼容入口保留 CGPDF 支持。PDF 包的源码和单元测试均可脱离 PDFKit 编译。旧版视图布局、翻页缓冲和结构化选区的 [PDFKit 对照适配器](../../Tests/PDFKitAdapters) 只由独立测试脚本编入对照程序。[独立回归](../../Tests/run-pdf-independent.sh) 检查源码导入，[宿主检查](../../Tests/check-pdf-host.sh) 验证实际编译的文件和应用二进制。下文保留原分阶段设计。
+**状态**　宿主通过 PDFViewer 打开、搜索、选择、批注和编辑 PDF，PDFRenderer 使用 MVG 绘制，PDFCore 通过 PDFObjectStore 读取页面及资源，已移除借用 CGPDF 句柄的入口。PDF 包的源码和单元测试均可脱离 PDFKit 编译。旧版视图布局、翻页缓冲和结构化选区的 [PDFKit 对照适配器](../../Tests/PDFKitAdapters) 只由独立测试脚本编入对照程序。[独立回归](../../Tests/run-pdf-independent.sh) 检查源码导入，[宿主检查](../../Tests/check-pdf-host.sh) 验证实际编译的文件和应用二进制。下文保留原分阶段设计。
 
 ### 产品边界与组装
 

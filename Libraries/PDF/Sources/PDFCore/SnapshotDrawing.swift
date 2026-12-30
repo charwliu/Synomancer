@@ -11,14 +11,14 @@ public struct PDFSnapshotDrawing: Sendable {
     let ink: Bool
 
     public init(action: PDFPageEdit, path: CGPath, border: CGPath? = nil, heads: [CGPath] = [],
-                stroke: Bool, fill: PDFInkColor? = nil, fillOpacity: CGFloat = 1,
-                dashes: [CGFloat] = [], cloud: CGFloat? = nil,
-                pattern: CGPath? = nil, dots: Bool = false, patternOpacity: CGFloat = 0.3,
+                stroke: Bool, fill: PDFInkColor? = nil, fillOpacity: Double = 1,
+                dashes: [Double] = [], cloud: Double? = nil,
+                pattern: CGPath? = nil, dots: Bool = false, patternOpacity: Double = 0.3,
                 hatch: PDFAnnotationHatch = PDFAnnotationHatch()) throws {
         guard !path.isEmpty, heads.count <= 2, dashes.count <= 16,
               dashes.allSatisfy({ $0.isFinite && $0 > 0 }), (0...1).contains(fillOpacity),
               (0...1).contains(patternOpacity) else { throw PDFUnsupported("drawing style") }
-        let width: CGFloat
+        let width: Double
         var fields = ""
         var open = false
         var isLine = false
@@ -65,7 +65,7 @@ public struct PDFSnapshotDrawing: Sendable {
         if let fill {
             let rgb = try [fill.r, fill.g, fill.b].map { component in
                 guard (0...1).contains(component) else { throw PDFUnsupported("fill color") }
-                return try numberString(CGFloat(component))
+                return try numberString(Double(component))
             }.joined(separator: " ")
             fields += " /IC [\(rgb)]"
             states += try " /Interior << /ca \(numberString(fillOpacity)) >>"
@@ -83,7 +83,7 @@ public struct PDFSnapshotDrawing: Sendable {
             } else if !heads.isEmpty {
                 // Apply alpha once, including the joints between the shaft and its heads.
                 let center = border ?? path
-                let shaft = dashes.isEmpty ? center : center.copy(dashingWithPhase: 0, lengths: dashes)
+                let shaft = dashes.isEmpty ? center : center.copy(dashingWithPhase: 0, lengths: dashes.map { CGFloat($0) })
                 func expand(_ line: CGPath) -> CGPath {
                     line.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 1)
                 }

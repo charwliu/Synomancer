@@ -3,122 +3,66 @@ import Foundation
 import PDFObjectStore
 import PDFCatalogCore
 
-// Both sources use the same field inheritance, masking and choice validation.
-enum FieldNode {
-    case native(PDFObjectRef)
-    case borrowed(Dict)
+struct FieldNode {
+    let node: PDFObjectRef
+
+    init(_ node: PDFObjectRef) { self.node = node }
 
     init(_ item: ResourceDict) {
-        switch item {
-        case .stored(let node): self = .native(node)
-        case .borrowed(let raw): self = .borrowed(raw)
-        }
+        node = item.storedValue
     }
 
     func contains(_ key: String) -> Bool {
-        switch self {
-        case .native(let node): node.value.dictionary?[key] != nil
-        case .borrowed(let node): has(node, key)
-        }
+        node.value.dictionary?[key] != nil
     }
 
     func token(_ key: String) -> String? {
-        switch self {
-        case .native(let node): node[key]?.name
-        case .borrowed(let node): name(node, key)
-        }
+        node[key]?.name
     }
 
     func text(_ key: String, limit: Int = 1 << 20) -> String? {
-        switch self {
-        case .native(let node): node[key]?.text(limit: limit)
-        case .borrowed(let node): string(node, key, limit: limit)
-        }
+        node[key]?.text(limit: limit)
     }
 
     func unsigned(_ key: String, limit: Int = 1_000_000) throws -> Int {
         let value: Int
-        switch self {
-        case .native(let node): value = try require(node[key]?.integer, key)
-        case .borrowed(let node):
-            var bits = 0
-            guard CGPDFDictionaryGetInteger(node, key, &bits) else { throw PDFUnsupported(key) }
-            value = bits
-        }
+        value = try require(node[key]?.integer, key)
         guard (0...limit).contains(value) else { throw PDFUnsupported(key) }
         return value
     }
 
     func array(_ key: String) -> FieldList? {
-        switch self {
-        case .native(let node):
-            guard let child = node[key], let count = child.value.array?.count else { return nil }
-            return .native(child, count)
-        case .borrowed(let node): return list(node, key).map(FieldList.borrowed)
-        }
+        guard let child = node[key], let count = child.value.array?.count else { return nil }
+        return .init(items: child, count: count)
     }
 
     var safeButton: Bool {
         let action: PDFLinkAction?
-        switch self {
-        case .native(let node):
-            guard let entry = node["A"], entry.value.dictionary?["Next"] == nil else { return false }
-            action = PDFLinkAction.read(node, base: nil)
-        case .borrowed(let node):
-            guard let entry = dict(node, "A"), !has(entry, "Next") else { return false }
-            action = try? PDFLinkAction.read(node, base: nil)
-        }
+        guard let entry = node["A"], entry.value.dictionary?["Next"] == nil else { return false }
+        action = PDFLinkAction.read(node, base: nil)
         return (try? action?.encodedAction()) != nil
     }
 }
 
-enum FieldList {
-    case native(PDFObjectRef, Int)
-    case borrowed(List)
-
-    var count: Int {
-        switch self {
-        case .native(_, let count): count
-        case .borrowed(let items): CGPDFArrayGetCount(items)
-        }
-    }
+struct FieldList {
+    let items: PDFObjectRef
+    let count: Int
 
     func array(_ index: Int) -> Self? {
-        switch self {
-        case .native(let items, _):
-            guard let child = items[index], let count = child.value.array?.count else { return nil }
-            return .native(child, count)
-        case .borrowed(let items):
-            var pair: List?
-            guard CGPDFArrayGetArray(items, index, &pair), let pair else { return nil }
-            return .borrowed(pair)
-        }
+        guard let child = items[index], let count = child.value.array?.count else { return nil }
+        return .init(items: child, count: count)
     }
 
     func index(_ i: Int) -> Int? {
-        switch self {
-        case .native(let items, _): return items[i]?.integer
-        case .borrowed(let items):
-            var index = 0
-            return CGPDFArrayGetInteger(items, i, &index) ? index : nil
-        }
+        return items[i]?.integer
     }
 
     func text(_ i: Int, budget: inout Int) throws -> String {
         let limit = min(budget, 8192)
-        switch self {
-        case .native(let items, _):
-            let data = try require(items[i]?.stringBytes(limit: limit * 4 + 2))
-            guard data.count <= limit else { throw PDFUnsupported("choice string") }
-            budget -= data.count
-            return try PageSpan.decodePDFString(data)
-        case .borrowed(let items):
-            var value: CGPDFStringRef?
-            guard CGPDFArrayGetString(items, i, &value), let value, CGPDFStringGetLength(value) <= limit,
-                  let decoded = CGPDFStringCopyTextString(value) else { throw PDFUnsupported("choice string") }
-            budget -= CGPDFStringGetLength(value)
-            return decoded as String
-        }
+        let data = try require(items[i]?.stringBytes(limit: limit * 4 + 2))
+        guard data.count <= limit else { throw PDFUnsupported("choice string") }
+        budget -= data.count
+        return try PageSpan.decodePDFString(data)
     }
 }
 
@@ -139,7 +83,7 @@ extension PDFObjectRef {
                   node.reference.map({ visited.insert($0).inserted }) ?? true else {
                 throw PDFUnsupported("field hierarchy")
             }
-            chain.append(.native(node))
+            chain.append(FieldNode(node))
             guard fields["Parent"] != nil else { break }
             node = try require(node["Parent"], "field parent")
         }
@@ -218,7 +162,7 @@ extension PDFDocumentRef {
                 if item["S"]?.name == "ResetForm" {
                     guard field["Subtype"]?.name == "Widget", field["FT"]?.name == "Btn",
                           let flags = field["Ff"]?.integer, flags & 65536 != 0,
-                          FieldNode.native(field).safeButton else { return false }
+                          FieldNode(field).safeButton else { return false }
                 } else if try !action(item) { return false }
             }
             return try additional(field)

@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import PDFObjectStore
-@_spi(PDFStructure) import PDFCatalogCore
 
 public struct PDFTaggedRun: Sendable {
     public let range: Range<Int>
@@ -16,17 +15,6 @@ public struct PDFTaggedRun: Sendable {
 
 struct ReadingStructure {
     typealias Entry = (rank: Int, paragraph: Int, alternative: (group: Int, text: String)?)
-    private var references = [PDFStructureOrder.Key: Entry]()
-
-    init(_ document: CGPDFDocument) {
-        guard let catalog = document.catalog, let root = dict(catalog, "StructTreeRoot") else { return }
-        let tree = PDFStructureOrder.Structure(root: root)
-        guard tree.read() else { return }
-        for (rank, item) in tree.references.enumerated() {
-            references[item.key] = (rank, item.paragraph, item.alternative)
-        }
-    }
-
     private struct StoredKey: Hashable {
         let page: PDFObjectReference
         let stream: PDFObjectReference?
@@ -100,29 +88,15 @@ struct ReadingStructure {
         if !visit(children, page: nil, paragraph: nil, depth: 1) { stored.removeAll() }
     }
 
-    func order(_ page: CGPDFPage, _ engine: Interpreter) -> Order? {
-        order(.borrowed(page), engine)
-    }
-
     func order(_ page: ResourcePage, _ engine: Interpreter) -> Order? {
-        guard !references.isEmpty || !stored.isEmpty else { return nil }
+        guard !stored.isEmpty else { return nil }
         var order = Order()
         var seen = Set<Int>()
         for (i, span) in engine.spans.enumerated() where !span.glyphRange.isEmpty || engine.spanImages[i] != nil {
             guard let mcid = span.mcid else { continue }
-            let entry: Entry
-            switch page {
-            case .borrowed(let page):
-                guard let id = page.dictionary?.rawValue else { return nil }
-                let key = PDFStructureOrder.Key(page: id, stream: engine.spanStreams[i]?.borrowedValue, mcid: mcid)
-                guard let found = references[key] else { continue }
-                entry = found
-            case .stored(let page):
-                guard let id = page.dictionary.reference else { return nil }
-                let key = StoredKey(page: id, stream: engine.spanStreams[i]?.storedValue?.reference, mcid: mcid)
-                guard let found = stored[key] else { continue }
-                entry = found
-            }
+            guard let id = page.page.dictionary.reference else { return nil }
+            let key = StoredKey(page: id, stream: engine.spanStreams[i]?.storedValue.reference, mcid: mcid)
+            guard let entry = stored[key] else { continue }
             // Reused Forms cannot be assigned a unique location in the structure tree.
             guard seen.insert(entry.rank).inserted else { return nil }
             if span.glyphRange.isEmpty {

@@ -92,7 +92,7 @@ final class PageFont {
         // Simple font codes outside FirstChar...LastChar use MissingWidth
         // (zero when omitted). DW and its 1000-unit default are CID-only.
         if simple, subtype != "Type3" {
-            var missing: CGFloat = 0
+            var missing: Double = 0
             if let descriptor = dict(root, "FontDescriptor"), has(descriptor, "MissingWidth") {
                 guard resourceNumber(descriptor, "MissingWidth", &missing), abs(missing) < 1e8 else {
                     throw PDFUnsupported("MissingWidth")
@@ -262,7 +262,7 @@ final class PageFont {
                 guard cidCollection == nil || cidCollection == ordering else { throw PDFUnsupported("CID collection mismatch") }
                 cidCollection = ordering
             }
-            var dw: CGFloat = 1000
+            var dw: Double = 1000
             if resourceNumber(font, "DW", &dw) { defaultWidth = dw }
             if let w = list(font, "W") {
                 var i = 0
@@ -292,8 +292,8 @@ final class PageFont {
         let descriptor = try require(dict(font, "FontDescriptor"), "font descriptor")
         readingFace = ReadingFace(name(root, "BaseFont"), descriptor: descriptor)
         func descriptorMetrics() throws -> FontMetrics {
-            var ascent: CGFloat = 0
-            var descent: CGFloat = 0
+            var ascent: Double = 0
+            var descent: Double = 0
             resourceNumber(descriptor, "Ascent", &ascent)
             resourceNumber(descriptor, "Descent", &descent)
             return try FontMetrics(
@@ -375,7 +375,7 @@ final class PageFont {
                 }
             } else {
                 let file = try require(stream(descriptor, "FontFile2"), "embedded TrueType")
-                bytes = try file.storedValue?.trueTypeBytes() ?? decoded(file)
+                bytes = try file.storedValue.trueTypeBytes()
             }
         }
         if !simple, cff2 || indexedCount != nil || name(font, "Subtype") == "CIDFontType2" {
@@ -762,7 +762,7 @@ final class WindowCID {
 
     #if os(macOS)
     // Keep only an identity on reading runs. Never pin font data in search results.
-    func lookupFace(_ scope: SIMD2<UInt64>) -> (CGFont, CGFloat)? {
+    func lookupFace(_ scope: SIMD2<UInt64>) -> (CGFont, Double)? {
         guard let entry = entries.values.first(where: { $0.0.readingFace.lookupScope == scope })?.0,
               let src = entry.source, let file = src.fonts.fontFile(src.face),
               let provider = CGDataProvider(data: file.data as CFData), let face = CGFont(provider) else { return nil }
@@ -839,17 +839,5 @@ struct PageOutlines: FontResources {
             throw PDFUnsupported("missing PDF bitmap glyph")
         }
         return try strike.source.fonts.bitmap(glyph, in: strike.source.face, pixelsPerEm: pixelsPerEm)
-    }
-}
-
-extension PageFont {
-    convenience init(_ font: Dict, page: CGPDFPage) throws {
-        try self.init(.borrowed(font), page: .borrowed(page))
-    }
-}
-
-extension PageFontCache {
-    func load(_ font: Dict, page: CGPDFPage) throws -> PageFont {
-        try load(.borrowed(font), page: .borrowed(page))
     }
 }

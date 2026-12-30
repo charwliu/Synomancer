@@ -158,9 +158,7 @@ struct ReaderPDFWordSelection {
     }
 
     private static func taggedParagraph(in document: PDFDocument, at index: Int, offset: Int) -> [(PDFPage, Range<Int>)]? {
-        guard let pdf = document.renderingDocument, let catalog = pdf.catalog,
-              CGPDFDictionaryGetDictionary(catalog, "StructTreeRoot", nil) else { return nil }
-        defer { withExtendedLifetime(pdf) {} }
+        guard document.documentRef?.catalog["StructTreeRoot"]?.keys != nil else { return nil }
         var nearby: PDFSelection?
         for number in max(0, index - 1)...min(document.pageCount - 1, index + 1) {
             guard let page = document.page(at: number), let pageText = page.selection(for: page.bounds(for: .cropBox)) else { continue }
@@ -242,10 +240,6 @@ struct ReaderPDFWordSelection {
     }
 
     private static func language(in document: PDFDocument) -> String? {
-        guard let pdf = document.renderingDocument, let catalog = pdf.catalog else { return nil }
-        defer { withExtendedLifetime(pdf) {} }
-        var string: CGPDFStringRef?
-        guard CGPDFDictionaryGetString(catalog, "Lang", &string), let string else { return nil }
-        return CGPDFStringCopyTextString(string).map { $0 as String }
+        document.documentRef?.catalog["Lang"]?.text
     }
 }

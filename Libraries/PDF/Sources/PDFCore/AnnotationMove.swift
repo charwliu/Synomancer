@@ -11,11 +11,11 @@ extension PDFObjectStore {
         let value = try object(ref)
         let form = try require(value.dictionary)
         let bytes = try require(encodedStream(ref, value: value))
-        var m: [CGFloat] = [1, 0, 0, 1, 0, 0]
+        var m: [Double] = [1, 0, 0, 1, 0, 0]
         if let matrix = form["Matrix"] {
             let components = try require(resolve(matrix).array)
             guard components.count == 6 else { throw PDFUnsupported("stamp matrix") }
-            m = try components.map { CGFloat(try require(Double(String(decoding: $0.raw, as: UTF8.self)))) }
+            m = try components.map { Double(try require(Double(String(decoding: $0.raw, as: UTF8.self)))) }
         }
         let rotated = try stampMatrix(m, degrees: degrees)
         var copy = try PDFObjectStore.encode(form, replacing: ["Matrix": Data(stampArray(rotated).utf8)])
@@ -37,19 +37,19 @@ extension PDFObjectStore {
         return try PDFObjectStore.encode(ap, replacing: ["N": normal])
     }
 
-    func stampMatrix(_ m: [CGFloat], degrees: Int) throws -> [CGFloat] {
+    func stampMatrix(_ m: [Double], degrees: Int) throws -> [Double] {
         guard m.count == 6 else { throw PDFUnsupported("stamp matrix") }
         switch degrees {
         case 0: return m
         case 180: return m.map { -$0 }
         case 90, -90:
-            let sign: CGFloat = degrees == 90 ? 1 : -1
+            let sign: Double = degrees == 90 ? 1 : -1
             return [-m[1], m[0], -m[3], m[2], -m[5], m[4]].map { $0 * sign }
         default: throw PDFUnsupported("stamp rotation")
         }
     }
 
-    func stampArray(_ values: [CGFloat]) throws -> String {
+    func stampArray(_ values: [Double]) throws -> String {
         let body = try values.map(numberString).joined(separator: " ")
         return "[\(body)]"
     }

@@ -47,7 +47,7 @@ final class CorrectionIndex {
         let operand: Operand
         let codes: [Int]
         let characters: [Character]
-        let size, spacing, word, horizontal: CGFloat
+        let size, spacing, word, horizontal: Double
     }
     // A large face may be evicted and reloaded under another alias.
     // Skip optional CFF declaration repairs for the whole page if any
@@ -57,7 +57,7 @@ final class CorrectionIndex {
     var source = Data()
 
     func record(_ operand: Operand, resource: FontResource, font: PageFont, bytes: Range<Int>, start: Int,
-                quote: QuotedText?, mirrored: Bool = false, size: CGFloat, spacing: CGFloat, word: CGFloat, horizontal: CGFloat) {
+                quote: QuotedText?, mirrored: Bool = false, size: Double, spacing: Double, word: Double, horizontal: Double) {
         let items: [Operand]
         if case .array(let parts) = operand { items = parts } else { items = [operand] }
         var codes = [Int]()
@@ -269,18 +269,18 @@ extension CorrectionIndex.Run {
     }
 
     /// Distances are in thousandths of an em, before the horizontal scale.
-    private func width(_ code: Int) -> CGFloat {
+    private func width(_ code: Int) -> Double {
         let extra = spacing + (font.isWordSpace(code) ? word : 0)
         return font.displacement(for: code) + extra * 1000 / size
     }
 
     func replacement(_ value: String, alphabet: ([Character: Int], Set<Character>)) throws -> Data {
-        func number(_ n: CGFloat) throws -> String {
+        func number(_ n: Double) throws -> String {
             guard n.isFinite, abs(n) < 1e7 else { throw PDFUnsupported("text advance") }
             return String(format: "%.12f", Double(n))
         }
-        var original = codes.reduce(CGFloat.zero) { $0 + width($1) }
-        var leading: CGFloat = 0
+        var original = codes.reduce(Double.zero) { $0 + width($1) }
+        var leading: Double = 0
         if case .array(let parts) = operand {
             var started = false
             for part in parts {
@@ -299,7 +299,7 @@ extension CorrectionIndex.Run {
         let (reverse, ambiguous) = alphabet
         var encoded = ""
         var replacementCodes = [Int]()
-        var advance: CGFloat = 0
+        var advance: Double = 0
         guard value.count <= 1024, value.unicodeScalars.count == value.count else {
             throw PDFUnsupported("complex or oversized replacement")
         }

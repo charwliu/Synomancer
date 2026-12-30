@@ -74,7 +74,7 @@ extension ReaderPDFEditing {
 
     static func protection(for document: PDFDocument) -> Protection? {
         if document.isLocked || document.isEncrypted { return .encrypted }
-        if let catalog = document.renderingDocument?.catalog {
+        if let catalog = document.documentRef?.catalog {
             if dictionary(catalog, "Perms") != nil { return .signature }
             if let form = dictionary(catalog, "AcroForm"), let protection = formProtection(form, catalog: catalog) {
                 return protection
@@ -86,21 +86,19 @@ extension ReaderPDFEditing {
         return hasSignatureWidget ? .signature : nil
     }
 
-    private static func formProtection(_ form: CGPDFDictionaryRef, catalog: CGPDFDictionaryRef) -> Protection? {
-        var xfa: CGPDFObjectRef?
-        if CGPDFDictionaryGetObject(form, "XFA", &xfa), let xfa, CGPDFObjectGetType(xfa) != .null {
+    private static func formProtection(_ form: PDFObjectRef, catalog: PDFObjectRef) -> Protection? {
+        if let xfa = form["XFA"], xfa.kind != .null {
             return .dynamicForm
         }
-        var calculations: CGPDFArrayRef?
         let calculation = parsedFormCalculation(form)
-        if CGPDFDictionaryGetArray(form, "CO", &calculations), let calculations,
-           CGPDFArrayGetCount(calculations) > 0, calculation == nil { return .scriptedForm }
+        if let calculations = form["CO"]?.matching(.array),
+           (calculations.count ?? 0) > 0, calculation == nil { return .scriptedForm }
         if let names = dictionary(catalog, "Names"), dictionary(names, "JavaScript") != nil { return .scriptedForm }
 
         var actions = additionalActions(in: catalog)
         if let opening = dictionary(catalog, "OpenAction") { actions.append(opening) }
         var fields = dictionaries(in: form, under: "Fields")
-        var visited = Set<CGPDFDictionaryRef>()
+        var visited = Set<PDFObjectRef>()
         while let field = fields.popLast() {
             guard visited.insert(field).inserted else { continue }
             if name(field, "FT") == "Sig" { return .signature }
@@ -122,59 +120,50 @@ extension ReaderPDFEditing {
         return calculation == nil ? nil : .calculatedForm
     }
 
-    private static func additionalActions(in entry: CGPDFDictionaryRef, ignoring supported: [String: String] = [:])
-        -> [CGPDFDictionaryRef] {
+    private static func additionalActions(in entry: PDFObjectRef, ignoring supported: [String: String] = [:])
+        -> [PDFObjectRef] {
         guard let additional = dictionary(entry, "AA") else { return [] }
-        var actions: [CGPDFDictionaryRef] = []
-        CGPDFDictionaryApplyBlock(additional, { key, value, _ in
-            var action: CGPDFDictionaryRef?
-            if CGPDFObjectGetValue(value, .dictionary, &action), let action,
-               !matchesScript(action, supported[String(cString: key)]) {
+        var actions: [PDFObjectRef] = []
+        additional.visitFields { key, value in
+            if let action = value.matching(.dictionary),
+               !matchesScript(action, supported[key]) {
                 actions.append(action)
             }
             return true
-        }, nil)
+        }
         return actions
     }
 
-    private static func dictionary(_ entry: CGPDFDictionaryRef, _ key: String) -> CGPDFDictionaryRef? {
-        var result: CGPDFDictionaryRef?
-        return CGPDFDictionaryGetDictionary(entry, key, &result) ? result : nil
+    private static func dictionary(_ entry: PDFObjectRef, _ key: String) -> PDFObjectRef? {
+        entry[key]?.matching(.dictionary)
     }
 
-    private static func dictionaries(in entry: CGPDFDictionaryRef, under key: String) -> [CGPDFDictionaryRef] {
-        var values: CGPDFArrayRef?
-        guard CGPDFDictionaryGetArray(entry, key, &values), let values else { return [] }
-        return (0..<CGPDFArrayGetCount(values)).compactMap { index in
-            var result: CGPDFDictionaryRef?
-            return CGPDFArrayGetDictionary(values, index, &result) ? result : nil
+    private static func dictionaries(in entry: PDFObjectRef, under key: String) -> [PDFObjectRef] {
+        guard let values = entry[key]?.matching(.array) else { return [] }
+        return (0..<(values.count ?? 0)).compactMap { index in
+            values[index]?.matching(.dictionary)
         }
     }
 
-    private static func name(_ entry: CGPDFDictionaryRef, _ key: String) -> String? {
-        var result: UnsafePointer<CChar>?
-        guard CGPDFDictionaryGetName(entry, key, &result), let result else { return nil }
-        return String(validatingCString: result)
+    private static func name(_ entry: PDFObjectRef, _ key: String) -> String? {
+        entry[key]?.name
     }
 
-    private static func string(_ entry: CGPDFDictionaryRef, _ key: String) -> String? {
-        var value: CGPDFStringRef?
-        guard CGPDFDictionaryGetString(entry, key, &value), let value else { return nil }
-        return CGPDFStringCopyTextString(value) as String?
+    private static func string(_ entry: PDFObjectRef, _ key: String) -> String? {
+        entry[key]?.text
     }
 
-    private static func matchesScript(_ action: CGPDFDictionaryRef, _ script: String?) -> Bool {
+    private static func matchesScript(_ action: PDFObjectRef, _ script: String?) -> Bool {
         guard let script, name(action, "S") == "JavaScript",
-              !CGPDFDictionaryGetObject(action, "Next", nil) else { return false }
+              action["Next"] == nil else { return false }
         return scriptSource(action) == script
     }
 
-    private static func scriptSource(_ action: CGPDFDictionaryRef) -> String? {
+    private static func scriptSource(_ action: PDFObjectRef) -> String? {
         if let text = string(action, "JS") { return text.trimmingCharacters(in: .whitespacesAndNewlines) }
-        var stream: CGPDFStreamRef?
-        guard CGPDFDictionaryGetStream(action, "JS", &stream), let stream else { return nil }
-        var format = CGPDFDataFormat.raw
-        guard let data = CGPDFStreamCopyData(stream, &format) as Data?, format == .raw, data.count <= 4096 else { return nil }
+        guard let stream = action["JS"]?.matching(.stream) else { return nil }
+        var format = ImagePayloadFormat.raw
+        guard let data = try? stream.streamData(format: &format), format == .raw, data.count <= 4096 else { return nil }
         let text = data.starts(with: [0xFE, 0xFF]) || data.starts(with: [0xFF, 0xFE])
             ? String(data: data, encoding: .utf16) : String(data: data, encoding: .utf8)
         return text?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -245,22 +234,21 @@ extension ReaderPDFEditing {
     }
 
     static func formCalculation(in document: PDFDocument) -> FormCalculation? {
-        guard let catalog = document.renderingDocument?.catalog, let form = dictionary(catalog, "AcroForm") else { return nil }
+        guard let catalog = document.documentRef?.catalog, let form = dictionary(catalog, "AcroForm") else { return nil }
         return parsedFormCalculation(form)?.calculation
     }
 
-    private static func parsedFormCalculation(_ form: CGPDFDictionaryRef)
-        -> (calculation: FormCalculation, allowedActions: [CGPDFDictionaryRef: [String: String]])? {
-        var order: CGPDFArrayRef?
-        guard CGPDFDictionaryGetArray(form, "CO", &order), let order, (1...64).contains(CGPDFArrayGetCount(order)),
+    private static func parsedFormCalculation(_ form: PDFObjectRef)
+        -> (calculation: FormCalculation, allowedActions: [PDFObjectRef: [String: String]])? {
+        guard let order = form["CO"]?.matching(.array), (1...64).contains((order.count ?? 0)),
               let evaluator = PDFFormula.evaluator() else { return nil }
         let ordered = dictionaries(in: form, under: "CO")
-        guard ordered.count == CGPDFArrayGetCount(order), Set(ordered).count == ordered.count else { return nil }
+        guard ordered.count == (order.count ?? 0), Set(ordered).count == ordered.count else { return nil }
 
-        var fields: [String: CGPDFDictionaryRef] = [:]
-        var names: [CGPDFDictionaryRef: String] = [:]
-        var visited = Set<CGPDFDictionaryRef>()
-        func visit(_ field: CGPDFDictionaryRef, prefix: String, inheritedType: String?, depth: Int) -> Bool {
+        var fields: [String: PDFObjectRef] = [:]
+        var names: [PDFObjectRef: String] = [:]
+        var visited = Set<PDFObjectRef>()
+        func visit(_ field: PDFObjectRef, prefix: String, inheritedType: String?, depth: Int) -> Bool {
             guard depth < 32, visited.insert(field).inserted else { return false }
             let children = dictionaries(in: field, under: "Kids")
             guard let title = string(field, "T"), !title.isEmpty else { return children.isEmpty }
@@ -277,7 +265,7 @@ extension ReaderPDFEditing {
         guard dictionaries(in: form, under: "Fields").allSatisfy({ visit($0, prefix: "", inheritedType: nil, depth: 0) })
         else { return nil }
 
-        var allowedActions: [CGPDFDictionaryRef: [String: String]] = [:]
+        var allowedActions: [PDFObjectRef: [String: String]] = [:]
         var steps: [FormCalculation.Step] = []
         for field in ordered {
             guard let name = names[field], let additional = dictionary(field, "AA"), let action = dictionary(additional, "C"),

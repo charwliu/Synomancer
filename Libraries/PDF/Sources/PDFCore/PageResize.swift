@@ -76,7 +76,7 @@ extension PDFEditingDocument {
 private struct PaperFit {
     let crop: CGRect
     let size: CGSize
-    let scale, dx, dy: CGFloat
+    let scale, dx, dy: Double
 
     init(crop: CGRect, size: CGSize) {
         self.crop = crop
@@ -129,7 +129,7 @@ private struct PaperFit {
             let parts = try values.enumerated().map { index, coordinate in
                 let v = try require(Double(String(decoding: store.resolve(coordinate).raw, as: UTF8.self)))
                 let shift = key == "RD" ? 0 : (index.isMultiple(of: 2) ? dx : dy)
-                return try numberString(CGFloat(v) * scale + shift)
+                return try numberString(Double(v) * scale + shift)
             }
             return "[" + parts.joined(separator: " ") + "]"
         }
@@ -178,7 +178,7 @@ private final class PaperNavigation {
         }
         guard let items = resolved.array, items.count >= 2, let ref = items[0].reference,
               let fit = fits[ref], let mode = try store.resolve(items[1]).name else { return nil }
-        let shifts: [CGFloat]
+        let shifts: [Double]
         switch mode {
         case "XYZ": shifts = [fit.dx, fit.dy]
         case "FitH", "FitBH": shifts = [fit.dy]
@@ -195,7 +195,7 @@ private final class PaperNavigation {
             let raw = try store.resolve(items[i + 2]).raw
             if raw == Data("null".utf8) && mode != "FitR" { continue }
             let number = try require(Double(String(decoding: raw, as: UTF8.self)))
-            parts[i + 2] = Data(try numberString(CGFloat(number) * fit.scale + shift).utf8)
+            parts[i + 2] = Data(try numberString(Double(number) * fit.scale + shift).utf8)
             changed = true
         }
         return changed ? try array(parts) : nil

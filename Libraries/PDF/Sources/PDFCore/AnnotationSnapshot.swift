@@ -11,11 +11,11 @@ public struct PDFSnapshotAnnotation: Sendable {
     let contents: String
     let author: String
     let modified: Date?
-    let opacity: CGFloat
+    let opacity: Double
     let action: PDFPageEdit
     let drawing: PDFSnapshotDrawing?
     var pen: PDFAnnotationStroke?
-    var cornerRadius: CGFloat = 0
+    var cornerRadius: Double = 0
     var stroke: AnnotationStroke?
     var replaceBorder = false
     var popup: PopupWindow?
@@ -41,24 +41,24 @@ public struct PDFSnapshotAnnotation: Sendable {
     var noteStyle: PDFNoteStyle?
     public var noteIcon: PDFTextAnnotationIconType = .note
     var lineEnds: (PDFLineStyle, PDFLineStyle)?
-    var interior: (rgb: String, alpha: CGFloat)?
+    var interior: (rgb: String, alpha: Double)?
     var replaceInterior = false
     var keepStrokeColor = false
 
     public init(page: Int, name: String, bounds: CGRect, contents: String, author: String,
-                modified: Date?, opacity: CGFloat, action: PDFPageEdit) {
+                modified: Date?, opacity: Double, action: PDFPageEdit) {
         self.init(page: page, name: name, bounds: bounds, contents: contents, author: author,
                   modified: modified, opacity: opacity, action: action, drawing: nil)
     }
 
     public init(page: Int, name: String, bounds: CGRect, contents: String, author: String,
-                modified: Date?, opacity: CGFloat, drawing: PDFSnapshotDrawing) {
+                modified: Date?, opacity: Double, drawing: PDFSnapshotDrawing) {
         self.init(page: page, name: name, bounds: bounds, contents: contents, author: author,
                   modified: modified, opacity: opacity, action: drawing.action, drawing: drawing)
     }
 
     private init(page: Int, name: String, bounds: CGRect, contents: String, author: String,
-                 modified: Date?, opacity: CGFloat, action: PDFPageEdit, drawing: PDFSnapshotDrawing?) {
+                 modified: Date?, opacity: Double, action: PDFPageEdit, drawing: PDFSnapshotDrawing?) {
         self.page = page
         self.name = name
         self.bounds = bounds

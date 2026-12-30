@@ -19,7 +19,7 @@ extension PDFReadingLink {
             && url.baseURL == nil && url.absoluteString.utf8.count <= 8192
     }
 
-    func destination(in store: PDFObjectStore, landing: CGPoint? = nil, zoom: CGFloat = 0) throws -> (String, String) {
+    func destination(in store: PDFObjectStore, landing: CGPoint? = nil, zoom: Double = 0) throws -> (String, String) {
         switch self {
         case .page(let number):
             guard (1...store.pages.count).contains(number) else { throw PDFUnsupported("link target page") }
@@ -75,7 +75,7 @@ extension PDFReadingLink {
 
 extension PDFObjectStore {
     func reshapeLink(_ fields: PDFDictionary, box: CGRect, geometry: PageGeometry,
-                     target: PDFReadingLink?, landing: CGPoint?, zoom: CGFloat = 0, changes: PDFLinkPatch) throws -> Data {
+                     target: PDFReadingLink?, landing: CGPoint?, zoom: Double = 0, changes: PDFLinkPatch) throws -> Data {
         var patch = changes.fields
         var kept = fields
         if changes.removeContents { kept.removeValue(forKey: "Contents") }
@@ -101,13 +101,13 @@ extension PDFObjectStore {
             patch[key] = Data(action.utf8)
         }
         if !changes.preserveBounds, let quads = fields["QuadPoints"] {
-            func coords(_ value: PDFValue, stride: Int) throws -> [CGFloat] {
+            func coords(_ value: PDFValue, stride: Int) throws -> [Double] {
                 let items = try require(resolve(value).array)
                 guard (stride...32768).contains(items.count), items.count.isMultiple(of: stride) else {
                     throw PDFUnsupported("link points")
                 }
                 return try items.map { item in
-                    CGFloat(try require(Double(String(decoding: resolve(item).raw, as: UTF8.self))))
+                    Double(try require(Double(String(decoding: resolve(item).raw, as: UTF8.self))))
                 }
             }
             let old = try coords(require(fields["Rect"]), stride: 4)

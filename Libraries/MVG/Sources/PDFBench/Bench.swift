@@ -34,6 +34,7 @@ import PDFRenderer
         let data = try Data(contentsOf: URL(fileURLWithPath: args[2]))
         let dir = URL(fileURLWithPath: args[5])
         guard let doc = CGPDFDocument(CGDataProvider(data: data as CFData)!) else { throw PDFUnsupported("document") }
+        let native = try PDFDocumentRef(data: data)
         let pages =
             args[4] == "all" ? Array(1...doc.numberOfPages) : args[4].split(separator: ",").compactMap { Int($0) }
         guard !pages.isEmpty, pages.allSatisfy({ $0 > 0 && $0 <= doc.numberOfPages }) else {
@@ -50,8 +51,8 @@ import PDFRenderer
         var failed = 0
         for n in pages {
             do {
-                guard let page = doc.page(at: n) else { throw PDFUnsupported("index") }
-                let geometry = try PageGeometry(page)
+                guard let page = doc.page(at: n), let ref = native.page(at: n) else { throw PDFUnsupported("index") }
+                let geometry = try PageGeometry(ref)
                 let w = Int(ceil(geometry.size.width * scale))
                 let h = Int(ceil(geometry.size.height * scale))
                 guard w * h <= 16_000_000 else { throw PDFUnsupported("pixel limit") }

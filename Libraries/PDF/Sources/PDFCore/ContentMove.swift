@@ -32,14 +32,14 @@ final class MovementIndex {
         let matrix: CGAffineTransform
         let bounds: CGRect
         let kind: PDFPageObject.Kind
-        let advance: CGFloat
-        let rise: CGFloat
+        let advance: Double
+        let rise: Double
         let vertical: VerticalPosition?
         let quote: QuotedText?
 
         // The TJ displacement is scaled by font size. Six decimals can place
         // an integral device coordinate just below a raster phase boundary.
-        private func coordinate(_ number: CGFloat) throws -> String {
+        private func coordinate(_ number: Double) throws -> String {
             guard number.isFinite, abs(number) < 1e7 else { throw PDFUnsupported("object offset") }
             return String(format: "%.12f", Double(number))
         }
@@ -85,7 +85,7 @@ final class MovementIndex {
     }
 
     func add(bytes: Range<Int>, glyphs: Range<Int>, matrix: CGAffineTransform, bounds: CGRect,
-             kind: PDFPageObject.Kind, advance: CGFloat = 0, rise: CGFloat = 0,
+             kind: PDFPageObject.Kind, advance: Double = 0, rise: Double = 0,
              vertical: VerticalPosition? = nil, quote: QuotedText? = nil) {
         items.append(Item(bytes: bytes, glyphs: glyphs, matrix: matrix, bounds: bounds,
                           kind: kind, advance: advance, rise: rise, vertical: vertical, quote: quote))

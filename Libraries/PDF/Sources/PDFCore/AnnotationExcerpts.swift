@@ -6,14 +6,14 @@ import GraphicsCoreCG
 extension PDFReadingDocument {
     /// Look up the text under each markup's QuadPoints, not the whole Rect
     /// (which can include unrelated text on the first and last lines).
-    @_spi(PDFRendering) public func markupExcerpts(_ number: Int, displayWidth: CGFloat?,
+    @_spi(PDFRendering) public func markupExcerpts(_ number: Int, displayWidth: Double?,
                                                    slots: Set<Int>) throws -> [Int: String] {
         try markupCoverage(number, displayWidth: displayWidth, slots: slots).excerpts
     }
 
     /// UTF-16 offsets match PDFReadingLine.range. Preserve disjoint quad hits
     /// so repeated text and partially overlapping annotations remain distinct.
-    @_spi(PDFRendering) public func markupCoverage(_ number: Int, displayWidth: CGFloat?, slots: Set<Int>)
+    @_spi(PDFRendering) public func markupCoverage(_ number: Int, displayWidth: Double?, slots: Set<Int>)
         throws -> (excerpts: [Int: String], ranges: [Int: [NSRange]]) {
         guard allowsCopying, !slots.isEmpty else { return ([:], [:]) }
         let source = try source(number)

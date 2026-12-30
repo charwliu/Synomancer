@@ -120,8 +120,7 @@ enum ReaderPDFEditing {
     static func exportPages(_ request: PageExport, source: Data, pageIDs: [String]) async throws -> ExportedPages {
         try Task.checkCancellation()
         let allPages = Set(pageIDs)
-        guard allPages.count == pageIDs.count, let provider = CGDataProvider(data: source as CFData),
-              let raw = CGPDFDocument(provider), raw.numberOfPages == pageIDs.count else {
+        guard allPages.count == pageIDs.count, let raw = try? PDFDocumentRef(data: source), raw.numberOfPages == pageIDs.count else {
             throw ReaderFailure.unsupportedPDFEdit
         }
         let editor = try PDFEditingDocument(data: source)

@@ -95,10 +95,6 @@ public enum PDFLineStyle: Int, Sendable {
         self.init(rawValue: value)
     }
 
-    static func read(_ item: Dict) throws -> (PDFLineStyle, PDFLineStyle) {
-        try read(.borrowed(item))
-    }
-
     static func read(_ item: ResourceDict) throws -> (PDFLineStyle, PDFLineStyle) {
         guard has(item, "LE") else { return (.none, .none) }
         let ends = try require(list(item, "LE"))
@@ -185,14 +181,14 @@ public enum PDFMarkupType: Int, Sendable {
 }
 
 public struct PDFShapeStyle: Sendable, Equatable {
-    public enum BorderEffect: Sendable, Equatable { case solid, cloudy(intensity: CGFloat) }
+    public enum BorderEffect: Sendable, Equatable { case solid, cloudy(intensity: Double) }
     public var borderEffect: BorderEffect
-    public var cornerRadius: CGFloat
-    public var fillOpacity: CGFloat
+    public var cornerRadius: Double
+    public var fillOpacity: Double
     public var hatch: PDFAnnotationHatch
     public var strokeHidden: Bool
 
-    public init(borderEffect: BorderEffect = .solid, cornerRadius: CGFloat = 0, fillOpacity: CGFloat = 1,
+    public init(borderEffect: BorderEffect = .solid, cornerRadius: Double = 0, fillOpacity: Double = 1,
                 hatch: PDFAnnotationHatch = .init(), strokeHidden: Bool = false) {
         self.borderEffect = borderEffect
         self.cornerRadius = cornerRadius
@@ -204,10 +200,10 @@ public struct PDFShapeStyle: Sendable, Equatable {
 
 public struct PDFNoteStyle: Sendable, Equatable {
     public enum Weight: Int, Sendable { case regular, medium, bold, italic }
-    public var size: CGFloat
+    public var size: Double
     public var weight: Weight
 
-    public init(size: CGFloat, weight: Weight = .regular) {
+    public init(size: Double, weight: Weight = .regular) {
         self.size = size
         self.weight = weight
     }
@@ -569,10 +565,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
             originalKeys = legacyKeys
         }
         userName = item.text("T")
-        switch item {
-        case .native(let record): modificationDate = record.date("M")
-        case .borrowed(let record): modificationDate = annotationDate(record, "M")
-        }
+        modificationDate = item.node.date("M")
         originalAuthor = userName
         originalDate = modificationDate
     }
@@ -669,7 +662,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     private var leader: PDFCallout?
     private var baseTextStyle: PDFTextBoxStyle?
     fileprivate var textDirty = false
-    fileprivate var explicitOpacity: CGFloat?
+    fileprivate var explicitOpacity: Double?
     fileprivate var nativeAppearance: PDFAnnotationAppearance?
     /// Whether the source has a normal appearance for the current state.
     public fileprivate(set) var hasAppearanceStream = false
@@ -683,7 +676,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     public var noteStyle: PDFNoteStyle?
     fileprivate var originalNoteStyle: PDFNoteStyle?
     private var requestedFont: String?
-    public var opacity: CGFloat {
+    public var opacity: Double {
         get { explicitOpacity ?? originalOpacity ?? 1 }
         set { explicitOpacity = newValue == (originalOpacity ?? 1) ? nil : newValue }
     }
@@ -796,7 +789,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         let edge = try border?.validated(allowZero: true)
         let foreground = try ink(fontColor ?? .black)
         guard [.left, .center, .right, .natural].contains(alignment) else { throw PDFUnsupported("text alignment") }
-        return try PDFTextBoxStyle(font: requestedFont ?? "", size: font?.pointSize ?? base?.size ?? 12,
+        return try PDFTextBoxStyle(font: requestedFont ?? "", size: font.map { Double($0.pointSize) } ?? base?.size ?? 12,
             rotation: rotation, ink: foreground, paper: ink(color), points: leader?.points ?? [],
             ending: leader?.styleEnding ?? .none, border: base?.border ?? foreground,
             width: edge?.width ?? 1.5, dash: edge?.dash ?? [], autoFit: base?.autoFit ?? false,
@@ -958,7 +951,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     }
 
     fileprivate var originalPoints: [NSValue]?
-    fileprivate var originalOpacity: CGFloat?
+    fileprivate var originalOpacity: Double?
     public var interiorColor: PDFAnnotationColor?
     fileprivate var originalInterior: PDFAnnotationColor?
     public var vertices: [Point2D]?
@@ -982,7 +975,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
             originalLine = line
         }
         if PDFAnnotationStroke.isClosed(kind) {
-            var radius: CGFloat = 0
+            var radius: Double = 0
             resourceNumber(item, "SynomancerCornerRadius", &radius)
             let opacity = try interiorColor.map { try colorComponents($0)[3] } ?? 1
             shapeStyle = PDFShapeStyle(borderEffect: pen.cloudIntensity.map { .cloudy(intensity: $0) } ?? .solid,
@@ -1140,7 +1133,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
             if let fontColor {
                 let c = try colorComponents(fontColor)
                 guard c[3] == 1 else { throw PDFUnsupported("transparent widget text") }
-                style.color = c.prefix(3).map(Double.init)
+                style.color = Array(c.prefix(3))
             }
         }
         return style
@@ -1478,11 +1471,11 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
             ?? PDFAnnotationColor(red: 0, green: 0, blue: 0, alpha: has(item, "C") ? 0 : opacity)
     }
 
-    func colorComponents(_ input: PDFAnnotationColor? = nil) throws -> [CGFloat] {
+    func colorComponents(_ input: PDFAnnotationColor? = nil) throws -> [Double] {
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let components = (input ?? color).cgColor.converted(to: space, intent: .defaultIntent, options: nil)?.components,
               components.count == 4 else { throw PDFUnsupported("annotation bounds or color") }
-        return components
+        return components.map { Double($0) }
     }
 
     private func validateNote() throws {
@@ -1811,7 +1804,7 @@ extension PDFAnnotation {
             if isNewWidget { return draft.on }
             return resourceWidget { _, item in
                 guard let ap = dict(item, "AP"), let states = dict(ap, "N") else { return "Yes" }
-                return states.storedValue?.keys?.first { $0 != "Off" } ?? "Yes"
+                return states.storedValue.keys?.first { $0 != "Off" } ?? "Yes"
             } ?? "Yes"
         }
         set { if isNewWidget { draft.on = newValue } }
@@ -1922,7 +1915,7 @@ extension PDFPage {
             guard resourceDictionary(entries, i, &item), let item, let kind = name(item, "Subtype") else {
                 throw PDFUnsupported("annotation dictionary")
             }
-            let record = try require(item.storedValue)
+            let record = item.storedValue
             let r = try record.coordinates("Rect", count: 4)
             let box = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1]).standardized
             let field = kind == "Widget" && document?.usesAnnotationFactory == true ? try? record.field().type : nil
@@ -1951,7 +1944,7 @@ extension PDFPage {
             mark.isHandwrittenSignature = isSignatureAnnotation(item)
             if kind == "Text", let size = try? integer(item, "SynomancerNoteSize"), (6...48).contains(size),
                let weight = PDFNoteStyle.Weight(rawValue: (try? integer(item, "SynomancerNoteStyle")) ?? 0) {
-                mark.noteStyle = PDFNoteStyle(size: CGFloat(size), weight: weight)
+                mark.noteStyle = PDFNoteStyle(size: Double(size), weight: weight)
                 mark.originalNoteStyle = mark.noteStyle
             }
             if kind == "Popup" { panels[item] = mark }
@@ -2005,7 +1998,7 @@ extension PDFPage {
             }
             if has(item, "QuadPoints"), mark.originalPoints == nil { mark.supportsRedraw = false }
             if has(item, "CA") {
-                var opacity: CGFloat = 0
+                var opacity: Double = 0
                 if resourceNumber(item, "CA", &opacity), (0...1).contains(opacity) {
                     mark.originalOpacity = opacity
                 } else { mark.supportsRedraw = false }
@@ -2025,7 +2018,7 @@ extension PDFPage {
                     mark.originalPen = mark.storedPen
                 } catch is PDFUnsupported { mark.supportsRedraw = false }
             }
-            let metadata = FieldNode.native(record)
+            let metadata = FieldNode(record)
             mark.contents = metadata.text("Contents")
             try mark.loadMetadata(metadata)
             mark.layerVisible = (try? layers.allows(item)) ?? false
@@ -2043,7 +2036,7 @@ extension PDFPage {
                         ?? PDFAnnotationColor(red: ink.r, green: ink.g, blue: ink.b, alpha: opacity)
                 } catch is PDFUnsupported { mark.supportsRedraw = false }
             } else if let rgb = try? numbers(list(item, "C"), 3) {
-                var alpha: CGFloat = 1
+                var alpha: Double = 1
                 if kind == "Link" { resourceNumber(item, "CA", &alpha) }
                 mark.color = PDFAnnotationColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: alpha)
             }

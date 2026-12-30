@@ -30,12 +30,12 @@ extension PDFEditingDocument {
     }
 
     public func updatePageImage(_ item: PDFPageImage, replacement: PDFStampImage? = nil,
-                                offset: CGSize = .zero, scale: CGFloat = 1, clockwiseTurns: Int = 0) throws {
+                                offset: CGSize = .zero, scale: Double = 1, clockwiseTurns: Int = 0) throws {
         guard scale.isFinite, scale > 0 else { throw PDFUnsupported("image scale") }
         let x = item.bounds.midX, y = item.bounds.midY
         let change = CGAffineTransform(translationX: -x, y: -y)
             .concatenating(.init(scaleX: scale, y: scale))
-            .concatenating(.init(rotationAngle: CGFloat(clockwiseTurns % 4) * .pi / 2))
+            .concatenating(.init(rotationAngle: Double(clockwiseTurns % 4) * .pi / 2))
             .concatenating(.init(translationX: x + offset.width, y: y + offset.height))
         try writeImage(item.page, item.revision, item.id, replacement, change)
     }

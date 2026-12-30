@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import PDFCore
 
 struct ReaderAIPDFOCRPassage: Sendable {
     let text: String
@@ -12,7 +13,8 @@ enum ReaderAIPDFCitation {
                                pageIDs: [String]) throws -> [Int: [ReaderAIPDFOCRPassage]] {
         try Task.checkCancellation()
         guard !cache.isEmpty else { return [:] }
-        guard let document = CGPDFDocument(file as CFURL), document.isUnlocked, !document.isEncrypted,
+        guard let document = try? PDFDocumentRef(data: Data(contentsOf: file, options: .mappedIfSafe)),
+              !document.isEncrypted,
               document.allowsCopying, document.numberOfPages == pageIDs.count,
               Set(pageIDs).count == pageIDs.count else { throw ReaderFailure.missingBook }
         var result: [Int: [ReaderAIPDFOCRPassage]] = [:]

@@ -1165,9 +1165,9 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         func region(_ content: Bool) -> CGRect {
             content ? ReaderPDFAuthoredDestinations.markedBounds(on: page, in: crop) ?? crop : crop
         }
-        func coordinate(_ authored: CGFloat?, current: CGFloat?, limits: ClosedRange<CGFloat>, fallback: CGFloat) -> CGFloat {
+        func coordinate(_ authored: Double?, current: CGFloat?, limits: ClosedRange<CGFloat>, fallback: CGFloat) -> CGFloat {
             let old = current.flatMap { $0.isFinite && $0 != kPDFDestinationUnspecifiedValue ? $0 : nil }
-            return min(limits.upperBound, max(limits.lowerBound, authored ?? old ?? fallback))
+            return min(limits.upperBound, max(limits.lowerBound, authored.map { CGFloat($0) } ?? old ?? fallback))
         }
         let target: FittedDestination
         switch fit {
@@ -1814,14 +1814,16 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         }
         guard let selection, selection.color == nil, let document, !document.isLocked,
               let first = selection.pages.first, first.document === document,
-              let catalog = first.renderingPage?.document?.catalog,
-              CGPDFDictionaryGetDictionary(catalog, "StructTreeRoot", nil) else { return }
+              let source = first.pageRef?.document, source.catalog["StructTreeRoot"]?.keys != nil,
+              !source.isEncrypted, source.allowsCopying,
+              let bytes = first.screenBase?.bytes else { return }
 
+        var contourDocument: CGPDFDocument?
         let selecting = !presentingSearch
         var overlays: [PDFPage: SelectionOverlay] = [:]
         var lines: [PDFPage: [PDFSelection]]?
         for page in selection.pages {
-            guard page.document === document, let ref = page.renderingPage else { return }
+            guard page.document === document else { return }
             let ranges = (0..<selection.numberOfTextRanges(on: page)).map { selection.range(at: $0, on: page) }
             let old = previous[page]
             if let old, old.ranges == ranges, old.selecting == selecting {
@@ -1829,6 +1831,12 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
                 continue
             }
             if contourPage !== page {
+                // EBookSystemRenderer takes a system page only for stretched text contours.
+                if contourDocument == nil, let provider = CGDataProvider(data: bytes as CFData) {
+                    contourDocument = CGPDFDocument(provider)
+                }
+                guard let native = page.pageRef, native.document === source,
+                      let ref = contourDocument?.page(at: native.pageNumber) else { return }
                 contourPage = page
                 pageContours = EBookPDFTextContours(page: ref)
             }
@@ -4996,7 +5004,7 @@ extension ReaderPDFMatchNavigation {
 
 extension ReaderPDFNativeSearch {
     static func selection(for hit: ReaderSearchHit, on page: PDFPage) -> PDFSelection? {
-        guard let source = page.renderingPage, let display = page.string,
+        guard let source = page.pageRef, let display = page.string,
               let native = try? PDFReadingPage.nativeText(on: source) else { return nil }
         let indexed = native.text
         // Align by ordinal, never by the nearest occurrence of a repeated word.

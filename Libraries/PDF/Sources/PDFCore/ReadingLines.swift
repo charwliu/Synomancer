@@ -30,24 +30,6 @@ extension PDFReadingPage {
         try PDFReadingSnapshot(reference: source.document).text(source.pageNumber)
     }
 
-    /// For synchronous OCR clients that already hold a page. Reuse the
-    /// document's unlocked state without persisting a password or text cache.
-    public static func nativeWords(on source: CGPDFPage) throws -> [PDFReadingLine] {
-        try nativeText(on: source).fragments(geometry: PageGeometry(source), words: true)
-    }
-
-    public static func nativeText(on source: CGPDFPage) throws -> PDFReadingPage {
-        try Task.checkCancellation()
-        guard let document = source.document, document.isUnlocked, document.allowsCopying else {
-            throw PDFUnsupported("copy denied")
-        }
-        let geometry = try PageGeometry(source)
-        let engine = try PageProgram.interpret(source, geometry, PageFontCache(), nil, reading: true)
-        return try PDFReadingPage(number: source.pageNumber, size: geometry.size, identity: UUID(),
-                                  records: engine.records, spans: engine.spans,
-                                  order: ReadingStructure(document).order(source, engine))
-    }
-
     public func lines(geometry: PageGeometry) throws -> [PDFReadingLine] {
         try fragments(geometry: geometry, words: false)
     }

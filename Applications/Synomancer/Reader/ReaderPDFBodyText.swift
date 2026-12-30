@@ -310,10 +310,9 @@ extension ReaderPDFBodyText {
     }
 
     #if os(macOS)
-    static func movePreview(for edit: Edit, baseline: CGFloat?, crop: CGRect) -> CGPDFDocument? {
-        guard let data = try? typeset(edit, baseline: baseline, page: crop),
-              let provider = CGDataProvider(data: data as CFData) else { return nil }
-        return CGPDFDocument(provider)
+    static func movePreview(for edit: Edit, baseline: CGFloat?, crop: CGRect) -> PDFDocumentRef? {
+        guard let data = try? typeset(edit, baseline: baseline, page: crop) else { return nil }
+        return try? PDFDocumentRef(data: data)
     }
     #endif
 }

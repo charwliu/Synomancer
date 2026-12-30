@@ -55,7 +55,7 @@ struct Type3Font {
         transform.concatenating(CGAffineTransform(scaleX: 1, y: -1)).concatenating(text)
     }
 
-    func selection(_ text: CGAffineTransform, width: CGFloat, ink: CGRect?, visible: Bool) -> PDFTextQuad? {
+    func selection(_ text: CGAffineTransform, width: Double, ink: CGRect?, visible: Bool) -> PDFTextQuad? {
         if glyphBounds == .zero {
             guard let ink, !ink.isEmpty else { return nil }
             return Self.quad(ink, left: ink.minX, right: ink.maxX, transform: placement(text), visible: visible)
@@ -68,9 +68,9 @@ struct Type3Font {
         return Self.quad(glyphBounds, left: left, right: right, transform: t, visible: visible)
     }
 
-    private static func quad(_ glyphBounds: CGRect, left: CGFloat, right: CGFloat,
+    private static func quad(_ glyphBounds: CGRect, left: Double, right: Double,
                              transform t: CGAffineTransform, visible: Bool) -> PDFTextQuad {
-        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y).applying(t) }
+        func point(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: x, y: y).applying(t) }
         return PDFTextQuad(topLeft: point(left, glyphBounds.maxY), topRight: point(right, glyphBounds.maxY),
                            bottomRight: point(right, glyphBounds.minY), bottomLeft: point(left, glyphBounds.minY),
                            visible: visible)

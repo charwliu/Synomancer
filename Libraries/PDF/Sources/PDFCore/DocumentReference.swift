@@ -146,7 +146,8 @@ public final class PDFDocumentRef {
 
     public private(set) lazy var pageLabels: [String] = (try? readLabels()) ?? []
 
-    var allowsCopying: Bool { accessPermissions.includes(.allowsContentCopying) }
+    public var isEncrypted: Bool { catalog.store.authenticatedProtection != nil }
+    public var allowsCopying: Bool { accessPermissions.includes(.allowsContentCopying) }
 
     func permitsEditing() throws -> Bool {
         try PDFReadingSnapshot(reference: self).editAccess().allowsEditing
@@ -156,7 +157,7 @@ public final class PDFDocumentRef {
         try PDFPageLabels.display(pageCount: records.count, ranges: labelRanges())
     }
 
-    func labelRanges() throws -> [PDFPageLabels.LabelRange] {
+    @_spi(PDFRendering) public func labelRanges() throws -> [PDFPageLabels.LabelRange] {
         guard let root = catalog["PageLabels"] else { return [] }
         var pending = [root], visited = Set<PDFObjectReference>()
         var ranges = [Int: PDFPageLabels.Rule]()
@@ -226,5 +227,71 @@ extension PDFDocumentRef {
             for j in 0..<min(keys.count ?? 0, 32) where keys[j]?.name == "Zoom" { return true }
         }
         return false
+    }
+}
+
+extension PDFObjectRef: Hashable {
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.store === rhs.store && lhs.owner == rhs.owner && lhs.value.range == rhs.value.range
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(store))
+        hasher.combine(owner)
+        hasher.combine(value.range)
+    }
+}
+
+@_spi(PDFRendering) extension PDFObjectRef {
+    public enum Kind { case null, boolean, integer, real, name, string, array, dictionary, stream, invalid }
+
+    public var kind: Kind {
+        if value.isStream { return .stream }
+        if value.dictionary != nil { return .dictionary }
+        if value.array != nil { return .array }
+        if value.name != nil { return .name }
+        if value.integer != nil { return .integer }
+        if value.raw.first == 40 || value.raw.first == 60 { return .string }
+        if value.raw == Data("null".utf8) { return .null }
+        if boolean != nil { return .boolean }
+        return number == nil ? .invalid : .real
+    }
+
+    public var flag: Bool? { boolean }
+
+    private func checkCopyAccess() throws {
+        if let protection = store.authenticatedProtection,
+           !PDFAccessPermissions(protection: protection).includes(.allowsContentCopying) {
+            throw PDFUnsupported("copy denied")
+        }
+    }
+
+    public func stringData() throws -> Data {
+        try checkCopyAccess()
+        return try stringBytes(limit: 32 << 20)
+    }
+
+    public func streamData(format: inout ImagePayloadFormat) throws -> Data {
+        try checkCopyAccess()
+        guard kind == .stream else { throw PDFUnsupported("expected stream") }
+        format = .raw
+        return try imagePayload(format: &format)
+    }
+}
+
+@_spi(PDFRendering) extension PDFPageRef {
+    public func contentData() throws -> Data {
+        guard document.allowsCopying else { throw PDFUnsupported("copy denied") }
+        return try dictionary.pageContent()
+    }
+
+    public func resources(named name: String) -> PDFObjectRef? {
+        var node: PDFObjectRef? = dictionary
+        for _ in 0..<64 {
+            guard let current = node else { return nil }
+            if let resources = current["Resources"] { return resources[name] }
+            node = current["Parent"]
+        }
+        return nil
     }
 }

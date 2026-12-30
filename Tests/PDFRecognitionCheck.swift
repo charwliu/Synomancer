@@ -111,7 +111,7 @@ enum ReaderFailure: Error { case unsupportedPDFEdit }
             throw PDFUnsupported("OCR cache migration")
         }
         for path in CommandLine.arguments.dropFirst() {
-            guard let pdf = CGPDFDocument(URL(fileURLWithPath: path) as CFURL),
+            guard let pdf = try? PDFDocumentRef(data: Data(contentsOf: URL(fileURLWithPath: path))),
                   pdf.numberOfPages > 0 else { throw PDFUnsupported("OCR fixture") }
             var count = 0
             for n in 1...pdf.numberOfPages {

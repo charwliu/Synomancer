@@ -6,7 +6,7 @@ import MetalKit
 /// Integral top-left device pixels relative to the current viewport.
 struct ScreenPage: Equatable, Sendable {
     let number: Int
-    let box: CGPDFBox
+    let box: PDFDisplayBox
     let rotation: Int32
     let frame: CGRect
     let visible: CGRect
@@ -27,7 +27,7 @@ extension ScreenPage {
         let clip = rect.intersection(CGRect(x: 0, y: 0, width: (viewport.width * density).rounded(),
                                              height: (viewport.height * density).rounded()))
         guard !clip.isEmpty, let snapshot = try? page.screenRevision() else { return nil }
-        self.init(number: number, box: page.screenBox(box), rotation: Int32(page.rotation), frame: rect,
+        self.init(number: number, box: box, rotation: Int32(page.rotation), frame: rect,
                   visible: clip.offsetBy(dx: -rect.minX, dy: -rect.minY),
                   revision: snapshot.document === page.screenBase?.document ? nil : snapshot, mode: snapshot.mode)
     }

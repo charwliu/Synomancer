@@ -46,7 +46,8 @@ import PDFLabelCore
 extension PDFPageLabels {
     public static func read(in document: PDFDocument) throws(LabelError) -> [LabelRange] {
         #if READER_LIBRARY_TESTS
-        try read(pageCount: document.pageCount) { document.page(at: $0)?.renderingPage }
+        do { return try document.documentRef?.labelRanges() ?? [] }
+        catch { throw LabelError.unsupportedPDFEdit }
         #else
         try read(pageCount: document.pageCount) { document.page(at: $0)?.pageRef }
         #endif

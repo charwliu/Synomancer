@@ -15,7 +15,7 @@ public typealias PDFThumbnailImage = UIImage
     // Scope sampling to this view draw. Concurrent readers and offscreen
     // exports retain the interpolation specified in the source PDF.
     @TaskLocal public static var shouldAntiAlias = true
-    @TaskLocal public static var greekingThreshold: CGFloat = 0
+    @TaskLocal public static var greekingThreshold: Double = 0
     @TaskLocal public static var imageQuality: CGInterpolationQuality = .default
 
     #if os(macOS)
@@ -30,7 +30,7 @@ public typealias PDFThumbnailImage = UIImage
     }
     #endif
 
-    public typealias Driver = @Sendable (PDFPageRef, CGPDFBox, AnnotationMode, CGContext) throws -> Void
+    public typealias Driver = @Sendable (PDFPageRef, PDFDisplayBox, AnnotationMode, CGContext) throws -> Void
     private static let driver = OSAllocatedUnfairLock<Driver?>(initialState: nil)
 
     public static func install(_ draw: @escaping Driver) {
@@ -84,7 +84,7 @@ extension PDFAnnotation {
         let pdf = try page.drawingRevision(only: self).1
         let revision = try require(pdf.page(at: page.index + 1))
         let mode: AnnotationMode = isHighlighted ? .pressed([slot], only: slot) : .single(slot)
-        try draw(revision, box.box, mode, context)
+        try draw(revision, box, mode, context)
     }
 }
 
@@ -147,7 +147,7 @@ extension PDFPage {
                               using draw: PDFPageDrawing.Driver, before limit: Int?) throws {
         let revision = try screenRevision(before: limit)
         guard let page = revision.document.page(at: index + 1) else { throw PDFUnsupported("page index") }
-        try draw(page, box.box, revision.mode, context)
+        try draw(page, box, revision.mode, context)
     }
 
     // Share only immutable page data with the renderer. An already unlocked
@@ -270,11 +270,11 @@ extension PDFPage {
         overlay(context)
     }
 
-    public func thumbnail(of target: CGSize, scale: CGFloat = 2) -> PDFThumbnailImage {
+    public func thumbnail(of target: CGSize, scale: Double = 2) -> PDFThumbnailImage {
         Self.raster(target, rect: CGRect(origin: .zero, size: size), backingScale: scale, draw: draw(in:))
     }
 
-    fileprivate static func raster(_ size: CGSize, rect: CGRect, backingScale: CGFloat = 2,
+    fileprivate static func raster(_ size: CGSize, rect: CGRect, backingScale: Double = 2,
                                    draw: (CGContext) -> Void) -> PDFThumbnailImage {
         guard size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1,
               !rect.isEmpty, !rect.isInfinite else { return PDFThumbnailImage() }
@@ -290,7 +290,7 @@ extension PDFPage {
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return PDFThumbnailImage() }
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: w, height: h))
-        context.scaleBy(x: CGFloat(w) / rect.width, y: CGFloat(h) / rect.height)
+        context.scaleBy(x: Double(w) / rect.width, y: Double(h) / rect.height)
         draw(context)
         guard let image = context.makeImage() else { return PDFThumbnailImage() }
         #if os(macOS)
@@ -306,11 +306,9 @@ extension PDFPage {
         reader.documentRef.map { ScreenRevision(document: $0, bytes: source, mode: .screen) }
     }
 
-    @_spi(PDFRendering) public func screenBox(_ box: PDFDisplayBox) -> CGPDFBox { box.box }
-
     /// Only immutable, unencrypted source pages can share the screen renderer.
     /// Live appearance edits, pressed widgets and custom drawing stay with draw(with:to:).
-    @_spi(PDFRendering) public func screenSource(for box: PDFDisplayBox) -> (Data, CGPDFBox)? {
+    @_spi(PDFRendering) public func screenSource(for box: PDFDisplayBox) -> (Data, PDFDisplayBox)? {
         guard type(of: self) == PDFPage.self, displaysAnnotations, !reader.isEncrypted,
               removed.isEmpty, document?.usesAnnotationFactory != true else { return nil }
         if let marks {
@@ -320,6 +318,6 @@ extension PDFPage {
             do { try collect(edits: &edits, added: &added) } catch { return nil }
             guard edits.isEmpty, added.isEmpty else { return nil }
         }
-        return (source, box.box)
+        return (source, box)
     }
 }

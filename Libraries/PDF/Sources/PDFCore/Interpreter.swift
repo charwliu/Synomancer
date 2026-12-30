@@ -21,7 +21,7 @@ enum PatternFill {
 }
 
 struct State {
-    var weaveAngle: CGFloat?
+    var weaveAngle: Double?
     var fillPattern: PatternFill?
     var ctm = CGAffineTransform.identity
     var readingClip = CGRect.infinite
@@ -102,7 +102,7 @@ struct State {
         keys += try transparency(d)
         keys += try deviceDefaults(d, stencil: stencil)
         for key in ["LW", "LC", "LJ", "ML", "FL", "SM"] where has(d, key) {
-            var n: CGFloat = 0
+            var n: Double = 0
             guard resourceNumber(d, key, &n), abs(n) < 1e8 else { throw PDFUnsupported(key) }
             try lineParameter(key, n)
             keys += 1
@@ -138,7 +138,7 @@ struct State {
             keys += 1
         }
         for key in ["CA", "ca"] where has(d, key) {
-            var alpha: CGFloat = 0
+            var alpha: Double = 0
             guard resourceNumber(d, key, &alpha), case .solid(let color) = key == "CA" ? stroke : fill else {
                 throw PDFUnsupported("alpha")
             }
@@ -264,7 +264,7 @@ final class Interpreter {
     let cache: PageFontCache
     let page: ResourcePage
     let scale: CGSize?
-    private let greekingThreshold: CGFloat
+    private let greekingThreshold: Double
     let imageQuality: CGInterpolationQuality
     init(cache: PageFontCache, page: ResourcePage, scale: CGSize?, printing: Bool = false, displayZoom: Double? = nil) {
         greekingThreshold = printing || scale == nil ? 0 : PDFPageDrawing.greekingThreshold
@@ -527,7 +527,7 @@ final class Interpreter {
                                 box = try GraphicsCG.path(outline).boundingBox
                                 inkBounds[face, default: [:]][id] = box
                             }
-                            func corner(_ x: CGFloat, _ y: CGFloat) -> Point2D {
+                            func corner(_ x: Double, _ y: Double) -> Point2D {
                                 Point2D(x: x * t.a + y * t.c + t.tx, y: x * t.b + y * t.d + t.ty)
                             }
                             blocks.append(.move(corner(box.minX, box.minY)))

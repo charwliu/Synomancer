@@ -2154,7 +2154,7 @@ struct ReaderLibraryTests {
             page.setBounds(crop, for: .cropBox)
             page.rotation = rotation
             guard let data = fixture.dataRepresentation(),
-                  let native = PDFDocument(data: data)?.page(at: 0)?.renderingPage else {
+                  let native = PDFDocument(data: data)?.page(at: 0)?.pageRef else {
                 throw ReaderFailure.unsupportedPDFEdit
             }
             precondition(native.rotationAngle == rotation)
@@ -7313,7 +7313,7 @@ struct ReaderLibraryTests {
         precondition(sanitized.range(of: jpeg) == nil)
         func extracted(_ data: Data) -> Data {
             let pdf = PDFDocument(data: data)!
-            let content = CGPDFContentStreamCreateWithPage(pdf.page(at: 0)!.renderingPage!)
+            let content = CGPDFContentStreamCreateWithPage(pdf.page(at: 0)!.comparisonPage!)
             defer { CGPDFContentStreamRelease(content) }
             let images = Content.placedImages(on: pdf.page(at: 0)!)
             precondition(images.count == 1)
@@ -8359,7 +8359,7 @@ struct ReaderLibraryTests {
         precondition(marks.contains { $0.vertexShape == cloud.vertexShape && $0.shapeStyle?.pattern == .weave && $0.shapeStyle?.patternRotation == 45 })
         precondition(marks.contains { $0.vertexShape == nil && $0.shapeStyle?.cloud != nil && $0.shapeStyle?.pattern == .diagonal })
 
-        let cgPage = try expect(reopenedPage.renderingPage?.dictionary)
+        let cgPage = try expect(reopenedPage.comparisonPage?.dictionary)
         var annotations: CGPDFArrayRef?
         precondition(CGPDFDictionaryGetArray(cgPage, "Annots", &annotations))
         let array = try expect(annotations)
@@ -8839,7 +8839,7 @@ struct ReaderLibraryTests {
 
         let document = try expect(PDFDocument(data: data as Data))
         let page = try expect(document.page(at: 0))
-        let native = try PDFReadingPage.nativeText(on: expect(page.renderingPage))
+        let native = try PDFReadingPage.nativeText(on: expect(page.pageRef))
         precondition(native.text == "Signal Signal\nVery very close")
         for (location, x) in [(0, 45.0), (7, 220.0)] {
             let hit = ReaderSearchHit(unit: 0, passage: 0, range: NSRange(location: location, length: 6),
@@ -8860,7 +8860,7 @@ struct ReaderLibraryTests {
         if let sample {
             let diagramDocument = try expect(PDFDocument(url: sample))
             let diagram = try expect(diagramDocument.page(at: 18))
-            let indexed = try PDFReadingPage.nativeText(on: expect(diagram.renderingPage))
+            let indexed = try PDFReadingPage.nativeText(on: expect(diagram.pageRef))
             precondition(indexed.text.components(separatedBy: "缠论的完整递归分析链").count == 2)
             precondition(indexed.text.components(separatedBy: "包含处理").count == 3)
             let title = "缠论的完整递归分析链"
@@ -9244,7 +9244,7 @@ struct ReaderLibraryTests {
         else { preconditionFailure("Could not flatten PDF copy") }
         let flattened = ReaderPDFExportData.normalized(flatRepresentation)
         guard let flat = PDFDocument(data: flattened), let flatPage = flat.page(at: 0),
-              let graphicsPage = flatPage.renderingPage else { preconditionFailure("Could not reopen flattened PDF copy") }
+              let graphicsPage = flatPage.comparisonPage else { preconditionFailure("Could not reopen flattened PDF copy") }
         precondition(flatPage.annotations.isEmpty)
         precondition(hasRedStroke(near: CGPoint(x: 75, y: 100), on: graphicsPage), "Flattened freehand stroke was missing")
         let unchanged = try Data(contentsOf: original) == originalBytes
@@ -14746,7 +14746,7 @@ struct ReaderLibraryTests {
 
         let job = try ReaderPDFPrintJob(title: book.title)
         try await job.prepare(document)
-        guard let output = PDFDocument(url: job.url), let printed = output.page(at: 0)?.renderingPage else {
+        guard let output = PDFDocument(url: job.url), let printed = output.page(at: 0)?.comparisonPage else {
             preconditionFailure("Could not open print output")
         }
         precondition(output.pageCount == document.pageCount)
@@ -14795,7 +14795,7 @@ struct ReaderLibraryTests {
                 preconditionFailure("The limited printing fixture did not produce two printable pages")
             }
             for index in 0..<rasterized.pageCount {
-                let output = rasterized.page(at: index)!.renderingPage!
+                let output = rasterized.page(at: index)!.comparisonPage!
                 let y = CGFloat(90 + 30 * index)
                 precondition(output.getBoxRect(.mediaBox).size == CGSize(width: 200, height: 260))
                 precondition(hasRedStroke(near: CGPoint(x: 55, y: y), on: output))
@@ -14861,7 +14861,7 @@ struct ReaderLibraryTests {
             let cropped = PDFDocument(url: job.url)!
             precondition(cropped.pageCount == rotations.count)
             for (index, angle) in rotations.enumerated() {
-                let page = cropped.page(at: index)!.renderingPage!
+                let page = cropped.page(at: index)!.comparisonPage!
                 let size = angle % 180 == 0 ? crop.size : CGSize(width: crop.height, height: crop.width)
                 precondition(page.getBoxRect(.mediaBox).size == size && page.rotationAngle == 0)
                 func projected(_ point: CGPoint) -> CGPoint {
@@ -40195,7 +40195,7 @@ struct ReaderLibraryTests {
 
         func verify(_ document: PDFDocument?, first: Int, target: Int) throws {
             guard let document, let source = document.page(at: first), let target = document.page(at: target),
-                  let raw = source.renderingPage, let dictionary = raw.dictionary else {
+                  let raw = source.comparisonPage, let dictionary = raw.dictionary else {
                 throw ReaderFailure.storage("Could not reopen the PDF copy with fitted destinations.")
             }
             try withExtendedLifetime(raw) {
@@ -40351,7 +40351,7 @@ struct ReaderLibraryTests {
                                     space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
             context.setFillColor(gray: 1, alpha: 1)
             context.fill(CGRect(origin: .zero, size: target))
-            context.drawPDFPage(changed.page(at: 0)!.renderingPage!)
+            context.drawPDFPage(changed.page(at: 0)!.comparisonPage!)
             let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
             // 200 × 100 becomes 720 × 360, with 90 points of white above and below.
             for y in [10, 89, 90, 270, 449, 450, 530] {
@@ -40390,18 +40390,17 @@ struct ReaderLibraryTests {
             ])
         }
 
-        func dictionary(_ parent: CGPDFDictionaryRef, _ key: String) -> CGPDFDictionaryRef {
-            var value: CGPDFDictionaryRef?
-            precondition(CGPDFDictionaryGetDictionary(parent, key, &value))
-            return value!
+        func dictionary(_ parent: PDFObjectRef, _ key: String) -> PDFObjectRef {
+            guard let value = parent[key], value.kind == .dictionary else { preconditionFailure("missing " + key) }
+            return value
         }
 
-        func verifyFit(_ document: PDFDocument, _ item: CGPDFDictionaryRef, _ page: Int,
+        func verifyFit(_ document: PDFDocument, _ item: PDFObjectRef, _ page: Int,
                        _ mode: String, _ coordinate: CGFloat) throws {
             // A reorder may preserve a name tree or legacy /Dests dictionary.
             // Check the resolved destination just as strictly as a direct array.
             guard let view = ReaderPDFAuthoredDestinations(document).view(of: item),
-                  view.target == document.page(at: page)?.renderingPage?.dictionary else {
+                  view.target == document.page(at: page)?.pageRef?.dictionary else {
                 throw ReaderFailure.storage("A named destination no longer resolves to page \(page + 1).")
             }
             switch (mode, view.fit) {
@@ -40414,16 +40413,14 @@ struct ReaderLibraryTests {
 
         func verifyLinks(_ document: PDFDocument, source: Int, north: Int?, south: Int, top: CGFloat) throws {
             let page = document.page(at: source)!
-            let original = page.renderingPage!
+            let original = page.pageRef!
             try withExtendedLifetime(original) {
                 let values = page.annotations
-                var items: CGPDFArrayRef?
-                precondition(CGPDFDictionaryGetArray(original.dictionary!, "Annots", &items))
+                let items = original.dictionary["Annots"]!
                 let links: [(Int, String, CGFloat)] = (north.map { [($0, "FitH", top)] } ?? []) + [(south, "FitV", 80)]
                 precondition(values.count == links.count + 1)
                 for (index, link) in links.enumerated() {
-                    var item: CGPDFDictionaryRef?
-                    precondition(CGPDFArrayGetDictionary(items!, index, &item))
+                    let item = items[index]
                     precondition(values[index].destination?.page === document.page(at: link.0))
                     try verifyFit(document, item!, link.0, link.1, link.2)
                 }
@@ -40432,9 +40429,9 @@ struct ReaderLibraryTests {
         }
 
         func verifyOutline(_ document: PDFDocument, group: Int? = nil, north: Int?, south: Int, top: CGFloat) throws {
-            let original = document.renderingDocument!
+            let original = document.documentRef!
             try withExtendedLifetime(original) {
-                var raw = dictionary(dictionary(original.catalog!, "Outlines"), "First")
+                var raw = dictionary(dictionary(original.catalog, "Outlines"), "First")
                 var outline = document.outlineRoot!.child(at: 0)!
                 if let group {
                     if group == 1 { raw = dictionary(raw, "Next") }
@@ -40516,7 +40513,7 @@ struct ReaderLibraryTests {
 
         func verify(_ document: PDFDocument, from index: Int, toMiddle middle: Int?, toLast last: Int?) throws {
             let page = document.page(at: index)!
-            let reference = page.renderingPage!
+            let reference = page.comparisonPage!
             try withExtendedLifetime(reference) {
                 var annotations: CGPDFArrayRef?
                 precondition(CGPDFDictionaryGetArray(reference.dictionary!, "Annots", &annotations))
@@ -41446,7 +41443,7 @@ struct ReaderLibraryTests {
             .flatMap { range, bounds in range.map { .init(range: $0..<($0 + 1), bounds: bounds) } }
         let expanded = ReaderPDFRecognizedLine(pageID: pageID, text: "NOTICE RAVEN NOTICE",
                                                bounds: wideNotice.union(scannedNotice), glyphs: wordGlyphs)
-        let scanned = try ReaderPDFRecognition.scannedFragments(of: expanded, on: authoredPage.renderingPage!)
+        let scanned = try ReaderPDFRecognition.scannedFragments(of: expanded, on: authoredPage.pageRef!)
         precondition(scanned.map(\.text) == ["RAVEN NOTICE"] && scanned[0].bounds == scannedRaven.union(scannedNotice))
         precondition(scanned[0].glyphs?.first?.range == 0..<1 && scanned[0].glyphs?.last?.range == 11..<12)
 
@@ -41544,7 +41541,7 @@ struct ReaderLibraryTests {
         let reopened = PDFDocument(data: result)!.page(at: 0)!
         precondition(reopened.string?.contains(text.text) == true)
         precondition(reopened.annotations.compactMap(\.contents).sorted() == ["Edited note text", "New note"])
-        let raw = reopened.renderingPage!.dictionary!
+        let raw = reopened.comparisonPage!.dictionary!
         var items: CGPDFArrayRef?
         precondition(CGPDFDictionaryGetArray(raw, "Annots", &items) && CGPDFArrayGetCount(items!) == 2)
         for index in 0..<CGPDFArrayGetCount(items!) {
@@ -44619,7 +44616,7 @@ extension ReaderLibraryTests {
         ])
         let document = PDFDocument(data: bytes)!
         var extraction = PDFTranslationSource()
-        try extraction.append(document.page(at: 0)!.renderingPage!, index: 0, lines: [], fingerprint: "nested")
+        try extraction.append(document.page(at: 0)!.pageRef!, index: 0, lines: [], fingerprint: "nested")
         let images = extraction.rows.filter { $0.structure?.kind == .figure }
         precondition(images.compactMap { $0.structure?.pdfRegion } == [
             CGRect(x: 48, y: 70, width: 80, height: 60), CGRect(x: 200, y: 100, width: 30, height: 40)
@@ -44629,7 +44626,7 @@ extension ReaderLibraryTests {
         var adjacent = PDFTranslationSource()
         let label = ReaderPDFTranslation.Line(text: "Figure 1. Left", page: 0,
             bounds: CGRect(x: 50, y: -65, width: 155, height: 12))
-        try adjacent.append(document.page(at: 0)!.renderingPage!, index: 0, lines: [label], fingerprint: "nested")
+        try adjacent.append(document.page(at: 0)!.pageRef!, index: 0, lines: [label], fingerprint: "nested")
         precondition(adjacent.rows.last?.structure?.references?.first?.target == 0)
         precondition(adjacent.rows[0].issue == nil && adjacent.rows[1].issue != nil)
         print("PASS nested Form, inherited resources, restored transform and adjacent image caption")
@@ -44816,7 +44813,7 @@ extension ReaderLibraryTests {
             original.rotation = angle
             var rotated = PDFTranslationSource()
             let plotted = ReaderPDFTranslation.displayed(bounds, rotation: angle)!
-            try rotated.append(original.renderingPage!, rotation: angle, index: 0, lines: [.init(text: "图 1 示意图", page: 0, bounds: plotted)],
+            try rotated.append(original.pageRef!, rotation: angle, index: 0, lines: [.init(text: "图 1 示意图", page: 0, bounds: plotted)],
                                fingerprint: "test")
             let actual = rotated.rows.first { $0.structure?.kind == .caption }!.structure!.pdfRegion!
             precondition(abs(actual.midX - bounds.midX) < 0.01 && abs(actual.midY - bounds.midY) < 0.01)
@@ -44827,7 +44824,7 @@ extension ReaderLibraryTests {
             .init(text: "图2 下方", page: 0, bounds: CGRect(x: 80, y: -192, width: 110, height: 12))
         ]
         var unsure = PDFTranslationSource()
-        try unsure.append(original.renderingPage!, index: 0, lines: ambiguous, fingerprint: "test")
+        try unsure.append(original.pageRef!, index: 0, lines: ambiguous, fingerprint: "test")
         precondition(unsure.rows.count == 3 && unsure.rows.allSatisfy { $0.structure?.references == nil && $0.issue != nil })
         print("PASS four PDF rotations and ambiguous bilingual captions remain reviewable")
         let page = try await pdfSource.location(for: pdfBlocks[0])
@@ -45961,5 +45958,22 @@ enum VirtualCoverProbe {
             return
         }
         throw ReaderFailure.storage("missing copyright anchor")
+    }
+}
+
+// Independent checks of the serialized bytes retain the system document
+// while assertions inspect its borrowed dictionaries.
+private nonisolated(unsafe) var comparisonKey: UInt8 = 0
+private extension PDFCore.PDFPage {
+    var comparisonPage: CGPDFPage? {
+        guard let document, let ref = document.documentRef else { return nil }
+        let index = document.index(for: self) + 1
+        if let cached = objc_getAssociatedObject(ref, &comparisonKey) {
+            return (cached as! CGPDFDocument).page(at: index)
+        }
+        guard let bytes = document.dataRepresentation(), let provider = CGDataProvider(data: bytes as CFData),
+              let pdf = CGPDFDocument(provider) else { return nil }
+        objc_setAssociatedObject(ref, &comparisonKey, pdf, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return pdf.page(at: index)
     }
 }

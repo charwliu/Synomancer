@@ -95,7 +95,7 @@
                     renderer = document
                 }
                 guard let renderer else { return }
-                let box: CGPDFBox
+                let box: PDFDisplayBox
                 switch request.box {
                 case .cropBox: box = .cropBox
                 case .mediaBox: box = .mediaBox

@@ -1,9 +1,10 @@
-import CoreGraphics
+@_spi(PDFRendering) import PDFCore
 import PDF
 
 extension PDFPageLabels {
-    static func ranges(pageCount: Int, pageAt: (Int) -> CGPDFPage?) throws -> [LabelRange] {
-        do { return try read(pageCount: pageCount, pageAt: pageAt) }
+    static func ranges(in document: PDFDocumentRef?) throws -> [LabelRange] {
+        guard let document else { throw ReaderFailure.unsupportedPDFEdit }
+        do { return try document.labelRanges() }
         catch { throw ReaderFailure.unsupportedPDFEdit }
     }
 }

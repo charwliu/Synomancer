@@ -33,9 +33,9 @@ struct HairlineRedaction {
         func cutLine(_ a: CGPoint, _ b: CGPoint) throws {
             let dx = b.x - a.x, dy = b.y - a.y
             guard dx.isFinite, dy.isFinite else { throw PDFUnsupported("hairline delta") }
-            func interval(_ rect: CGRect) -> ClosedRange<CGFloat>? {
-                var lo: CGFloat = 0, hi: CGFloat = 1
-                func intersect(_ origin: CGFloat, _ delta: CGFloat, _ low: CGFloat, _ high: CGFloat) -> Bool {
+            func interval(_ rect: CGRect) -> ClosedRange<Double>? {
+                var lo: Double = 0, hi: Double = 1
+                func intersect(_ origin: Double, _ delta: Double, _ low: Double, _ high: Double) -> Bool {
                     if delta == 0 { return low <= origin && origin <= high }
                     let p = (low - origin) / delta, q = (high - origin) / delta
                     lo = max(lo, min(p, q))
@@ -46,7 +46,7 @@ struct HairlineRedaction {
                       intersect(a.y, dy, rect.minY, rect.maxY) else { return nil }
                 return lo...hi
             }
-            func point(_ t: CGFloat) -> CGPoint {
+            func point(_ t: Double) -> CGPoint {
                 if t == 0 { return a }
                 if t == 1 { return b }
                 return CGPoint(x: a.x + t * dx, y: a.y + t * dy)
@@ -58,7 +58,7 @@ struct HairlineRedaction {
             }
             var cursor = visible.lowerBound
             let end = visible.upperBound
-            func emit(to limit: CGFloat) {
+            func emit(to limit: Double) {
                 guard cursor < limit else { return }
                 if !connected || cursor > 0 { result.move(to: point(cursor)) }
                 result.addLine(to: point(limit))

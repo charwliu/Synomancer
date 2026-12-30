@@ -89,12 +89,31 @@ func fixture(
 }
 
 func program(_ data: Data) throws -> PageProgram {
-    let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+    let doc = try PDFDocumentRef(data: data)
     let page = try XCTUnwrap(doc.page(at: 1))
     return try PageProgram(page: page, geometry: PageGeometry(page))
 }
 
 final class ProgramTests: XCTestCase {
+    func testNativeWriterResourcesAndRotatedOCR() throws {
+        let body = "q 12 0 0 8 20 30 cm /Im Do Q"
+        let data = fixture(body, rotation: 90, annotation: "/Flag true /Text (abc) /Alias 8 0 R")
+        let page = try XCTUnwrap(PDFDocumentRef(data: data).page(at: 1))
+        XCTAssertEqual(try page.contentData(), Data(body.utf8))
+        XCTAssertEqual(page.dictionary["Flag"]?.flag, true)
+        XCTAssertEqual(try page.dictionary["Text"]?.stringData(), Data("abc".utf8))
+        let image = try XCTUnwrap(page.resources(named: "XObject")?["Im"])
+        XCTAssertEqual(image.kind, .stream)
+        XCTAssertEqual(image, page.dictionary["Alias"])
+        let other = try PDFDocumentRef(data: data)
+        XCTAssertNotEqual(image, other.page(at: 1)?.dictionary["Alias"])
+        var format = ImagePayloadFormat.jpegEncoded
+        XCTAssertEqual(try image.streamData(format: &format), Data([0, 255]))
+        XCTAssertEqual(format, .raw)
+        XCTAssertThrowsError(try page.dictionary.streamData(format: &format))
+        XCTAssertEqual(try page.imageBounds(), [CGRect(x: 20, y: 30, width: 12, height: 8)])
+    }
+
     @MainActor func testStoreBackedPageAndScreenRevision() throws {
         let bytes = fixture("0 g 12 15 34 29 re f", rotation: 90, annotation: "/Annots [10 0 R 11 0 R]",
             catalog: "/OpenAction << /S /GoTo /D [3 0 R /Fit] >>",
@@ -113,11 +132,11 @@ final class ProgramTests: XCTestCase {
         let first = try XCTUnwrap(copy.page(at: 1))
         XCTAssertEqual(try PageGeometry(first).size, CGSize(width: 60, height: 80))
         _ = try PageProgram(page: first, geometry: PageGeometry(first))
-        XCTAssertNil(page.reader.rendered)
+        XCTAssertNotNil(page.reader.documentRef)
         let unsafe = fixture("", catalog: "/OpenAction << /S /GoTo /Next [<< /S /JavaScript /JS (ignored) >>] >>")
         let snapshot = try PDFReadingSnapshot(data: unsafe)
         XCTAssertFalse(try snapshot.editAccess().allowsEditing)
-        XCTAssertNil(snapshot.rendered)
+        XCTAssertNotNil(snapshot.documentRef)
     }
 
     func testStoredImageDifferencesAndGeneratedAppearances() throws {
@@ -134,10 +153,10 @@ final class ProgramTests: XCTestCase {
         let snapshot = try PDFReadingSnapshot(data: source)
         let page = try XCTUnwrap(snapshot.documentRef?.page(at: 1))
         XCTAssertEqual(try snapshot.text(1).text, "Z")
-        XCTAssertNil(snapshot.rendered)
+        XCTAssertNotNil(snapshot.documentRef)
         let program = try PageProgram(page: page, geometry: PageGeometry(page))
         XCTAssertTrue(program.commands.contains { if case .image = $0 { return true }; return false })
-        let baseline = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: source as CFData)!)?.page(at: 1))
+        let baseline = try XCTUnwrap(PDFDocumentRef(data: source).page(at: 1))
         let reference = try PageProgram(page: baseline, geometry: PageGeometry(baseline))
         XCTAssertEqual(program.commands.count, reference.commands.count)
         XCTAssertEqual(program.glyphs.count, reference.glyphs.count)
@@ -167,7 +186,7 @@ final class ProgramTests: XCTestCase {
         let page = try XCTUnwrap(snapshot.documentRef?.page(at: 1))
         let text = try snapshot.text(1).text
         XCTAssertEqual(text.filter { !$0.isWhitespace }.sorted(), ["A", "Z"])
-        XCTAssertNil(snapshot.rendered)
+        XCTAssertNotNil(snapshot.documentRef)
         let program = try PageProgram(page: page, geometry: PageGeometry(page))
         XCTAssertEqual(program.commands.filter { if case .path = $0 { return true }; return false }.count, 1)
     }
@@ -765,7 +784,7 @@ final class ProgramTests: XCTestCase {
             let codes = (1...300).map { String(format: "%04X", $0) }.joined()
             let data = fixture("BT /F 10 Tf 10 40 Td <\(codes)\(codes)> Tj 3 Tr <0024> Tj ET",
                                font: try Data(contentsOf: url), cid: true)
-            let pdf = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            let pdf = try PDFDocumentRef(data: data)
             let page = try XCTUnwrap(pdf.page(at: 1))
             let geometry = try PageGeometry(page)
             let reference = try PageProgram(page: page, geometry: geometry)
@@ -793,12 +812,12 @@ final class ProgramTests: XCTestCase {
                 + "/FontDescriptor << /FontFile2 7 0 R >> >>"
             let faces = (0...8).map { "/Subset\($0) \(subset)" }.joined(separator: " ")
             let data = fixture("", annotation: faces, font: try Data(contentsOf: url))
-            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            let doc = try PDFDocumentRef(data: data)
             let page = try XCTUnwrap(doc.page(at: 1))
-            let dictionary = try XCTUnwrap(page.dictionary)
+            let dictionary = ResourceDict.stored(page.dictionary)
             let cache = PageFontCache()
             func load(_ index: Int) throws -> PageFont {
-                try cache.load(XCTUnwrap(dict(dictionary, "Subset\(index)")), page: page)
+                try cache.load(XCTUnwrap(dict(dictionary, "Subset\(index)")), page: .stored(page))
             }
             let first = try load(0)
             let second = try load(1)
@@ -826,7 +845,7 @@ final class ProgramTests: XCTestCase {
             let data = fixture(
                 "BT /F 10 Tf 12.43 30.22 Td [(A) 100 (B)] TJ /G 10 Tf (A) Tj 0 1 -1 0 30.22 30.33 Tm (A) Tj ET",
                 font: try Data(contentsOf: url))
-            let pdf = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            let pdf = try PDFDocumentRef(data: data)
             let page = try XCTUnwrap(pdf.page(at: 1))
             let geometry = try PageGeometry(page)
             let cache = PageFontCache()
@@ -1066,7 +1085,7 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "CAB")
         let hidden = try await reader.find("XYZ")
         XCTAssertTrue(hidden.isEmpty)
-        let raw = try XCTUnwrap(page.renderingPage)
+        let raw = try XCTUnwrap(page.pageRef)
         let printProgram = try PageProgram(page: raw, geometry: PageGeometry(raw), cache: PageFontCache(), annotations: .print)
         XCTAssertEqual(printProgram.glyphs.map(\.code), [88, 89, 90])
         XCTAssertEqual(printProgram.glyphs.first?.transform.tx ?? 0, 24, accuracy: 1e-8)
@@ -1098,7 +1117,7 @@ final class ProgramTests: XCTestCase {
             let snapshot = try PDFReadingSnapshot(data: data, password: "user")
             let doc = try XCTUnwrap(snapshot.documentRef)
             let page = try XCTUnwrap(doc.page(at: 1))
-            defer { XCTAssertNil(snapshot.rendered) }
+            defer { XCTAssertNotNil(snapshot.documentRef) }
             XCTAssertTrue(snapshot.isEncrypted)
             XCTAssertFalse(snapshot.allowsCopying)
             XCTAssertThrowsError(try PDFPrintPages.raster(page, dpi: 300) { _ in })
@@ -2443,7 +2462,7 @@ final class ProgramTests: XCTestCase {
                 if CGPDFObjectGetValue(raw, .dictionary, &font), let font,
                    let array = list(font, "DescendantFonts"), CGPDFArrayGetDictionary(array, 0, &cid), let cid,
                    let descriptor = dict(cid, "FontDescriptor"), let file = stream(descriptor, "FontFile3"),
-                   let fields = CGPDFStreamGetDictionary(file), PDFCore.name(fields, "Subtype") == "CIDFontType0C" {
+                   let fields = CGPDFStreamGetDictionary(file), PDFCoreTests.name(fields, "Subtype") == "CIDFontType0C" {
                     subsets.append(file)
                 }
                 return true
@@ -2609,11 +2628,11 @@ final class ProgramTests: XCTestCase {
             XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "AB")
             XCTAssertEqual(try program(saved).glyphs.map { $0.id.value }, reversed ? [2, 1] : [1, 2])
             if kind == "Type1" {
-                let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+                let doc = try PDFDocumentRef(data: data)
                 let page = try XCTUnwrap(doc.page(at: 1))
-                let resources = try XCTUnwrap(dict(XCTUnwrap(page.dictionary), "Resources"))
+                let resources = try XCTUnwrap(dict(ResourceDict.stored(page.dictionary), "Resources"))
                 let fonts = try XCTUnwrap(dict(resources, "Font"))
-                let original = try PageFont(XCTUnwrap(dict(fonts, "T")), page: page)
+                let original = try PageFont(XCTUnwrap(dict(fonts, "T")), page: .stored(page))
                 let named = try XCTUnwrap(original.namedCFF2()).bytes
                 XCTAssertEqual(try CIDFont.openTypeTable(named), table)
                 XCTAssertNotEqual(named, bytes)
@@ -2816,9 +2835,9 @@ final class ProgramTests: XCTestCase {
             if let descendants = list(font, "DescendantFonts") {
                 var child: CGPDFDictionaryRef?
                 XCTAssertTrue(CGPDFArrayGetDictionary(descendants, 0, &child))
-                return try XCTUnwrap(PDFCore.name(XCTUnwrap(child), "Subtype"))
+                return try XCTUnwrap(PDFCoreTests.name(XCTUnwrap(child), "Subtype"))
             }
-            return try XCTUnwrap(PDFCore.name(font, "Subtype"))
+            return try XCTUnwrap(PDFCoreTests.name(font, "Subtype"))
         }
         let reference = try await pixels(sample("reference", bytes))
         let quartzReference = try quartz(sample("reference", bytes, reversed: true))
@@ -3868,9 +3887,9 @@ final class ProgramTests: XCTestCase {
         pdf.endPDFPage()
         pdf.closePDF()
         let data = output as Data
-        let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+        let doc = try PDFDocumentRef(data: data)
         let page = try XCTUnwrap(doc.page(at: 1))
-        let engine = try PageProgram.interpret(page, PageGeometry(page), PageFontCache(), nil)
+        let engine = try PageProgram.interpret(.stored(page), PageGeometry(page), PageFontCache(), nil)
         XCTAssertEqual(engine.images.count, 1)
         XCTAssertFalse(engine.profiles.isEmpty)
         let tile = try await PDFMetalDocument(data: data).render(page: 1, pixels: bounds.size)
@@ -4706,11 +4725,11 @@ final class ProgramTests: XCTestCase {
     func testType3FontRetainsProceduresAfterCacheRelease() throws {
         let font = try autoreleasepool { () throws -> PageFont in
             let data = type3Sample("(AB) Tj")
-            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            let doc = try PDFDocumentRef(data: data)
             let page = try XCTUnwrap(doc.page(at: 1))
-            let resources = try XCTUnwrap(dict(XCTUnwrap(page.dictionary), "Resources"))
+            let resources = try XCTUnwrap(dict(ResourceDict.stored(page.dictionary), "Resources"))
             let fonts = try XCTUnwrap(dict(resources, "Font"))
-            return try PageFontCache().load(XCTUnwrap(dict(fonts, "T")), page: page)
+            return try PageFontCache().load(XCTUnwrap(dict(fonts, "T")), page: .stored(page))
         }
         XCTAssertTrue(font.canReplace(66))
         let glyph = try Type3Font.Body(font.procedure(66))
@@ -5269,7 +5288,7 @@ final class ProgramTests: XCTestCase {
                 -44 -18 Td 3 Tr /Span << /ActualText (Two words) >> BDC (DD) Tj EMC
                 0 -40 Td (OUT) Tj ET
                 """, rotation: angle, baseFont: "Helvetica")
-            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            let doc = try PDFDocumentRef(data: data)
             let words = try PDFReadingPage.nativeWords(on: XCTUnwrap(doc.page(at: 1)))
             XCTAssertEqual(words.map(\.text), ["A", "B", "C", "Two", "words"])
             guard words.count == 5 else { continue }
@@ -5497,7 +5516,7 @@ final class ProgramTests: XCTestCase {
                 let normal = try XCTUnwrap(stream(try XCTUnwrap(dict(widget, "AP")), "N"))
                 appearances.append(try decoded(normal))
                 XCTAssertTrue(CGPDFArrayGetDictionary(items, 1, &entry))
-                XCTAssertEqual(PDFCore.name(try XCTUnwrap(entry), "AS"), "Yes")
+                XCTAssertEqual(PDFCoreTests.name(try XCTUnwrap(entry), "AS"), "Yes")
             }
             let image = try await PDFMetalDocument(data: saved).pageImage(page: n, width: 240)
             let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
@@ -5617,8 +5636,8 @@ final class ProgramTests: XCTestCase {
                 let resources = try XCTUnwrap(dict(form, "DR"))
                 XCTAssertNotNil(list(resources, "ProcSet"))
                 let fonts = try XCTUnwrap(dict(resources, "Font"))
-                XCTAssertEqual(PDFCore.name(try XCTUnwrap(dict(fonts, "SynomancerHelv")), "BaseFont"), "Courier")
-                XCTAssertEqual(PDFCore.name(try XCTUnwrap(dict(fonts, "SynomancerHelv1")), "BaseFont"), "Helvetica")
+                XCTAssertEqual(PDFCoreTests.name(try XCTUnwrap(dict(fonts, "SynomancerHelv")), "BaseFont"), "Courier")
+                XCTAssertEqual(PDFCoreTests.name(try XCTUnwrap(dict(fonts, "SynomancerHelv1")), "BaseFont"), "Helvetica")
             }
         }
         let style = "/DA (/SynomancerHelv 11 Tf 0 g)"
@@ -5795,7 +5814,7 @@ final class ProgramTests: XCTestCase {
             var root: Dict?
             XCTAssertTrue(CGPDFArrayGetDictionary(roots, 0, &root))
             let field = try XCTUnwrap(root)
-            for key in ["V", "DV"] { XCTAssertEqual(PDFCore.name(field, key), "Off") }
+            for key in ["V", "DV"] { XCTAssertEqual(PDFCoreTests.name(field, key), "Off") }
             for key in ["Kids", "Opt"] { XCTAssertEqual(CGPDFArrayGetCount(try XCTUnwrap(list(field, key))), 1) }
         }
         try await editor.apply([first], expected: editor.revision)
@@ -5832,8 +5851,8 @@ final class ProgramTests: XCTestCase {
                 var root: Dict?
                 XCTAssertTrue(CGPDFArrayGetDictionary(fields, 0, &root))
                 let field = try XCTUnwrap(root)
-                XCTAssertEqual(PDFCore.name(field, "V"), number == 1 ? "Off" : "B")
-                XCTAssertEqual(PDFCore.name(field, "DV"), number == 1 ? "A" : "Off")
+                XCTAssertEqual(PDFCoreTests.name(field, "V"), number == 1 ? "Off" : "B")
+                XCTAssertEqual(PDFCoreTests.name(field, "DV"), number == 1 ? "A" : "Off")
                 XCTAssertEqual(CGPDFArrayGetCount(try XCTUnwrap(list(field, "Opt"))), 1)
                 let kids = try XCTUnwrap(list(field, "Kids"))
                 XCTAssertEqual(CGPDFArrayGetCount(kids), 1)
@@ -5841,7 +5860,7 @@ final class ProgramTests: XCTestCase {
                 XCTAssertTrue(CGPDFArrayGetDictionary(kids, 0, &widget))
                 let kept = try XCTUnwrap(widget)
                 XCTAssertEqual(dict(kept, "P"), doc.page(at: 1)?.dictionary)
-                XCTAssertEqual(PDFCore.name(kept, "AS"), number == 1 ? "Off" : "B")
+                XCTAssertEqual(PDFCoreTests.name(kept, "AS"), number == 1 ? "Off" : "B")
                 XCTAssertEqual(bytes.range(of: Data("only-on-first".utf8)) != nil, number == 1)
             }
             if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
@@ -6650,7 +6669,7 @@ final class ProgramTests: XCTestCase {
         marks[1].shouldPrint = true
         let saved = try XCTUnwrap(PDFDocument(data: doc.serialized()))
         let page = try XCTUnwrap(saved.page(at: 0))
-        let entries = try XCTUnwrap(PDFCore.list(XCTUnwrap(page.renderingPage?.dictionary), "Annots"))
+        let entries = try XCTUnwrap(PDFCoreTests.list(XCTUnwrap(page.oraclePage?.dictionary), "Annots"))
         for (index, expected) in [56, 4, 128].enumerated() {
             var raw: CGPDFDictionaryRef?
             XCTAssertTrue(CGPDFArrayGetDictionary(entries, index, &raw))
@@ -6782,12 +6801,12 @@ final class ProgramTests: XCTestCase {
         let reopened = try XCTUnwrap(PDFDocument(data: saved))
         let first = try XCTUnwrap(reopened.page(at: 0))
         XCTAssertEqual(first.annotations.first?.userName, "Reviewer")
-        let list = try XCTUnwrap(PDFCore.list(XCTUnwrap(first.renderingPage?.dictionary), "Annots"))
+        let list = try XCTUnwrap(PDFCoreTests.list(XCTUnwrap(first.oraclePage?.dictionary), "Annots"))
         var raw: CGPDFDictionaryRef?
         XCTAssertTrue(CGPDFArrayGetDictionary(list, 0, &raw))
         let fields = try XCTUnwrap(raw)
-        XCTAssertEqual(PDFCore.string(fields, "NM"), "root")
-        let stream = try XCTUnwrap(PDFCore.stream(XCTUnwrap(dict(fields, "AP")), "N"))
+        XCTAssertEqual(PDFCoreTests.string(fields, "NM"), "root")
+        let stream = try XCTUnwrap(PDFCoreTests.stream(XCTUnwrap(dict(fields, "AP")), "N"))
         XCTAssertEqual(try decoded(stream), Data("0 0 10 10 re f".utf8))
     }
 
@@ -6830,16 +6849,16 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(page.annotations.map(\.userName), ["李明", "Bob"])
         let annotations = try await PDFReadingDocument(data: data).annotations(1)
         XCTAssertEqual(annotations.last?.replyTo, 0)
-        let entries = try XCTUnwrap(PDFCore.list(XCTUnwrap(page.renderingPage?.dictionary), "Annots"))
+        let entries = try XCTUnwrap(PDFCoreTests.list(XCTUnwrap(page.oraclePage?.dictionary), "Annots"))
         var raw: CGPDFDictionaryRef?
         XCTAssertTrue(CGPDFArrayGetDictionary(entries, 0, &raw))
         let fields = try XCTUnwrap(raw)
         XCTAssertFalse(has(fields, "M"))
         XCTAssertFalse(has(fields, "Contents"))
-        XCTAssertEqual(PDFCore.string(fields, "RC"), "rich")
-        XCTAssertEqual(PDFCore.string(fields, "CreationDate"), "D:20200101")
-        XCTAssertEqual(PDFCore.string(fields, "NM"), "first")
-        let stream = try XCTUnwrap(PDFCore.stream(XCTUnwrap(dict(fields, "AP")), "N"))
+        XCTAssertEqual(PDFCoreTests.string(fields, "RC"), "rich")
+        XCTAssertEqual(PDFCoreTests.string(fields, "CreationDate"), "D:20200101")
+        XCTAssertEqual(PDFCoreTests.string(fields, "NM"), "first")
+        let stream = try XCTUnwrap(PDFCoreTests.stream(XCTUnwrap(dict(fields, "AP")), "N"))
         XCTAssertEqual(try decoded(stream), Data("0 0 10 10 re f".utf8))
     }
 
@@ -6968,11 +6987,11 @@ final class ProgramTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(final.page(at: 0)?.annotations.first).hasComb)
         func appearance(_ doc: PDFDocument) throws -> Data {
             let page = try XCTUnwrap(doc.page(at: 0))
-            let list = try XCTUnwrap(PDFCore.list(XCTUnwrap(page.renderingPage?.dictionary), "Annots"))
+            let list = try XCTUnwrap(PDFCoreTests.list(XCTUnwrap(page.oraclePage?.dictionary), "Annots"))
             var raw: CGPDFDictionaryRef?
             XCTAssertTrue(CGPDFArrayGetDictionary(list, 0, &raw))
             let form = try XCTUnwrap(dict(XCTUnwrap(raw), "AP"))
-            return try decoded(XCTUnwrap(PDFCore.stream(form, "N")))
+            return try decoded(XCTUnwrap(PDFCoreTests.stream(form, "N")))
         }
         XCTAssertNotEqual(try appearance(regular), try appearance(final))
     }
@@ -7087,13 +7106,13 @@ final class ProgramTests: XCTestCase {
             XCTAssertEqual(line.endLineStyle, .openArrow)
             XCTAssertEqual(line.border?.lineWidth, 2)
             XCTAssertEqual(line.contents, "方向")
-            let entries = try XCTUnwrap(PDFCore.list(XCTUnwrap(page.renderingPage?.dictionary), "Annots"))
+            let entries = try XCTUnwrap(PDFCoreTests.list(XCTUnwrap(page.oraclePage?.dictionary), "Annots"))
             var raw: CGPDFDictionaryRef?
             XCTAssertTrue(CGPDFArrayGetDictionary(entries, 0, &raw))
             let fields = try XCTUnwrap(raw)
             XCTAssertEqual(try numbers(list(fields, "L"), 4), [28, 48, 64, 26])
-            XCTAssertEqual(PDFCore.string(fields, "T"), "Ada")
-            XCTAssertEqual(PDFCore.string(fields, "NM"), "line")
+            XCTAssertEqual(PDFCoreTests.string(fields, "T"), "Ada")
+            XCTAssertEqual(PDFCoreTests.string(fields, "NM"), "line")
             let marks = try await PDFReadingDocument(data: saved).annotations(1)
             XCTAssertEqual(marks.last?.replyTo, 0)
             line.endLineStyle = .closedArrow
@@ -7170,13 +7189,13 @@ final class ProgramTests: XCTestCase {
         let items = try await reader.annotations(1)
         XCTAssertEqual(items.last?.replyTo, 0)
         let page = try XCTUnwrap(PDFDocument(data: saved)?.page(at: 0))
-        let entries = try XCTUnwrap(PDFCore.list(XCTUnwrap(page.renderingPage?.dictionary), "Annots"))
+        let entries = try XCTUnwrap(PDFCoreTests.list(XCTUnwrap(page.oraclePage?.dictionary), "Annots"))
         var item: CGPDFDictionaryRef?
         XCTAssertTrue(CGPDFArrayGetDictionary(entries, 0, &item))
         let fields = try XCTUnwrap(item)
         XCTAssertEqual(try numbers(list(fields, "IC"), 1), [0.5])
-        XCTAssertEqual(PDFCore.string(fields, "NM"), "shape")
-        XCTAssertEqual(PDFCore.string(fields, "T"), "Ada")
+        XCTAssertEqual(PDFCoreTests.string(fields, "NM"), "shape")
+        XCTAssertEqual(PDFCoreTests.string(fields, "T"), "Ada")
         shape.interiorColor = nil
         let cleared = try doc.serialized()
         let empty = try await pixels(cleared)
@@ -7640,8 +7659,8 @@ final class ProgramTests: XCTestCase {
             var entry: Dict?
             XCTAssertTrue(CGPDFArrayGetDictionary(items, 0, &entry))
             let item = try XCTUnwrap(entry)
-            XCTAssertEqual(PDFCore.name(item, "IT"), "FreeTextCallout")
-            XCTAssertEqual(PDFCore.name(item, "LE"), "ClosedArrow")
+            XCTAssertEqual(PDFCoreTests.name(item, "IT"), "FreeTextCallout")
+            XCTAssertEqual(PDFCoreTests.name(item, "LE"), "ClosedArrow")
             XCTAssertEqual(string(item, "SynomancerFont"), "Helvetica")
             XCTAssertEqual(try numbers(list(XCTUnwrap(dict(item, "BS")), "D"), 2), [4, 3])
             return try (numbers(list(item, "CL"), 6), numbers(list(item, "RD"), 4),
@@ -9131,7 +9150,7 @@ final class ProgramTests: XCTestCase {
             XCTAssertTrue(CGPDFArrayGetDictionary(nums,position*2+1,&item))
             let fields = try XCTUnwrap(item)
             XCTAssertEqual(try integer(fields,"St"),value)
-            XCTAssertEqual(PDFCore.name(fields,"S"),position == 2 ? "D" : "r")
+            XCTAssertEqual(PDFCoreTests.name(fields,"S"),position == 2 ? "D" : "r")
             XCTAssertEqual(string(fields,"P"),position == 2 ? nil : "test")
         }
         withExtendedLifetime(doc) {}
@@ -9170,7 +9189,7 @@ final class ProgramTests: XCTestCase {
             let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
             let page = try XCTUnwrap(doc.page(at: 1))
             let annotations = try XCTUnwrap(list(try XCTUnwrap(page.dictionary), "Annots"))
-            let geometry = try PageGeometry(page)
+            let geometry = try PageGeometry(XCTUnwrap(PDFDocumentRef(data: data).page(at: 1)))
             for (i, expected) in [(1, [start, end]), (2, triangle), (3, triangle.map { CGPoint(x: $0.x, y: $0.y + 3) })] {
                 var fields: Dict?
                 XCTAssertTrue(CGPDFArrayGetDictionary(annotations, i, &fields))
@@ -9254,7 +9273,7 @@ final class ProgramTests: XCTestCase {
             let paths = try XCTUnwrap(list(try XCTUnwrap(inkFields), "InkList"))
             XCTAssertTrue(CGPDFArrayGetArray(paths, 0, &stroke))
             let points = try numbers(stroke, 4)
-            let map = try PageGeometry(page).userToPage
+            let map = try PageGeometry(XCTUnwrap(PDFDocumentRef(data: moved).page(at: 1))).userToPage
             XCTAssertEqual(CGPoint(x: points[0], y: points[1]).applying(map), CGPoint(x: 17, y: 21))
             XCTAssertEqual(CGPoint(x: points[2], y: points[3]).applying(map), CGPoint(x: 39, y: 44))
             _ = try await PDFMetalDocument(data: moved).render(page: 1, pixels: CGSize(width: 80, height: 60))
@@ -9341,7 +9360,7 @@ final class ProgramTests: XCTestCase {
         let split = try PDFReadingSnapshot(data: fixture("BT /G 1", continuation: "2 Tf ET"))
         let page = try XCTUnwrap(split.documentRef?.page(at: 1))
         XCTAssertEqual(try page.dictionary.pageContent(), Data("BT /G 12 Tf ET".utf8))
-        XCTAssertNil(split.rendered)
+        XCTAssertNotNil(split.documentRef)
         let native = try XCTUnwrap(PDFDocumentRef(data: fixture("BT /G 10 Tf 20 30 Td (Hi) Tj ET",
                                                                 baseFont: "Helvetica")).page(at: 1))
         XCTAssertEqual(try PDFReadingPage.nativeText(on: native).text, "Hi")
@@ -9377,7 +9396,7 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(marks[2].identifier, "note")
         XCTAssertTrue(marks[2].popupIsOpen)
         XCTAssertTrue(doc.allowsFormFieldEntry)
-        XCTAssertNil(page.reader.rendered)
+        XCTAssertNotNil(page.reader.documentRef)
         let cyclic = fixture("", annotation: "/Annots [10 0 R]",
             extraObjects: ["<< /Subtype /Widget /FT /Tx /Parent 10 0 R /Rect [10 20 30 30] >>"])
         let malformed = try XCTUnwrap(PDFDocument(data: cyclic))
@@ -9411,7 +9430,7 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(document.documentAttributes?["Title"] as? String, "A(B)")
         XCTAssertEqual(document.documentAttributes?["CreationDate"] as? Date, Date(timeIntervalSince1970: 0))
         XCTAssertEqual(try PageGeometry(first).size, CGSize(width: 60, height: 80))
-        XCTAssertNil(page.reader.rendered)
+        XCTAssertNotNil(page.reader.documentRef)
         page.rotation = 180
         XCTAssertEqual(first.rotationAngle, 90)
         XCTAssertEqual(page.pageRef?.rotationAngle, 180)
@@ -9495,7 +9514,7 @@ final class ProgramTests: XCTestCase {
             ])
         let snapshot = try PDFReadingSnapshot(data: source)
         let page = try snapshot.text(1)
-        XCTAssertNil(snapshot.rendered)
+        XCTAssertNotNil(snapshot.documentRef)
         let runs = try XCTUnwrap(page.taggedRuns)
         XCTAssertEqual(runs.map { (page.text as NSString).substring(with: NSRange($0.range)) }, ["Form", "Page"])
         XCTAssertEqual(Set(runs.map(\.paragraph)).count, 1)
@@ -9883,12 +9902,12 @@ final class ProgramTests: XCTestCase {
             let saved = try XCTUnwrap(PDFDocument(data: bytes))
             let page = try XCTUnwrap(saved.page(at: 0))
             XCTAssertEqual(page.annotations.first?.bounds, mark.bounds)
-            let entries = try XCTUnwrap(PDFCore.list(XCTUnwrap(page.renderingPage?.dictionary), "Annots"))
+            let entries = try XCTUnwrap(PDFCoreTests.list(XCTUnwrap(page.oraclePage?.dictionary), "Annots"))
             var raw: CGPDFDictionaryRef?
             XCTAssertTrue(CGPDFArrayGetDictionary(entries, 0, &raw))
             let fields = try XCTUnwrap(raw)
-            XCTAssertEqual(PDFCore.string(fields, "T"), "Ada")
-            XCTAssertEqual(PDFCore.string(fields, "NM"), "a1")
+            XCTAssertEqual(PDFCoreTests.string(fields, "T"), "Ada")
+            XCTAssertEqual(PDFCoreTests.string(fields, "NM"), "a1")
             var alpha: CGFloat = 0
             XCTAssertTrue(CGPDFDictionaryGetNumber(fields, "CA", &alpha))
             XCTAssertEqual(alpha, 0.6, accuracy: 0.00001)
@@ -9945,9 +9964,9 @@ final class ProgramTests: XCTestCase {
             XCTAssertEqual(client.pageCount, 1)
             let page = try XCTUnwrap(client.page(at: 0))
             XCTAssertNotNil(page.pageRef)
-            XCTAssertNil(page.reader.rendered)
+            XCTAssertNotNil(page.reader.documentRef)
             XCTAssertThrowsError(try page.reader.text(1))
-            XCTAssertNil(page.reader.rendered)
+            XCTAssertNotNil(page.reader.documentRef)
             let model = ViewerModel()
             await model.open(url, initial: 1)
             if !password.isEmpty {
@@ -9963,8 +9982,10 @@ final class ProgramTests: XCTestCase {
             XCTAssertFalse(revision.reader.allowsCopying)
             let locked = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
             if !locked.isUnlocked { XCTAssertTrue(password.withCString { locked.unlockWithPassword($0) }) }
-            let restricted = try XCTUnwrap(locked.page(at: 1))
+            let restricted = try XCTUnwrap(PDFReadingSnapshot(data: data, password: password).documentRef?.page(at: 1))
             XCTAssertThrowsError(try PDFReadingPage.nativeWords(on: restricted))
+            XCTAssertThrowsError(try restricted.contentData())
+            XCTAssertThrowsError(try restricted.imageBounds())
             do { _ = try await revision.reader.text(1); XCTFail("copy permission") } catch {}
             XCTAssertThrowsError(try PDFEditingDocument(data: data))
             model.organize(.insertBlank)
@@ -13463,7 +13484,7 @@ extension ProgramTests {
                         bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
                     context.scaleBy(x: 4, y: 4)
-                    context.drawPDFPage(try XCTUnwrap(page.renderingPage))
+                    context.drawPDFPage(try XCTUnwrap(page.oraclePage))
                     let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
                     let quads = fragments[number - 1].quads
                     XCTAssertFalse(quads.isEmpty)
@@ -13912,7 +13933,7 @@ extension ProgramTests {
             let snapshot = try PDFReadingSnapshot(data: source)
             let page = try XCTUnwrap(snapshot.documentRef?.page(at: 1))
             let program = try PageProgram(page: page, geometry: PageGeometry(page))
-            XCTAssertNil(snapshot.rendered)
+            XCTAssertNotNil(snapshot.documentRef)
             return try XCTUnwrap(program.resources.images.values.first).bytes
         }
         let black: [UInt8] = (0..<32).map { $0 % 4 == 3 ? 255 : 0 }

@@ -6,16 +6,10 @@ import Security
 
 @main struct PDFRecipientCheck {
     static func attachment(_ doc: PDFDocument) -> Data? {
-        var names: CGPDFDictionaryRef?, files: CGPDFDictionaryRef?, spec: CGPDFDictionaryRef?
-        var entries: CGPDFArrayRef?, ef: CGPDFDictionaryRef?, stream: CGPDFStreamRef?
-        guard let root = doc.renderingDocument?.catalog, CGPDFDictionaryGetDictionary(root, "Names", &names),
-              CGPDFDictionaryGetDictionary(names!, "EmbeddedFiles", &files),
-              CGPDFDictionaryGetArray(files!, "Names", &entries),
-              CGPDFArrayGetDictionary(entries!, 1, &spec),
-              CGPDFDictionaryGetDictionary(spec!, "EF", &ef),
-              CGPDFDictionaryGetStream(ef!, "F", &stream) else { return nil }
-        var format = CGPDFDataFormat.raw
-        return CGPDFStreamCopyData(stream!, &format) as Data?
+        let entries = doc.documentRef?.catalog["Names"]?["EmbeddedFiles"]?["Names"]
+        guard let stream = entries?[1]?["EF"]?["F"] else { return nil }
+        var format = ImagePayloadFormat.raw
+        return try? stream.streamData(format: &format)
     }
 
     static func checkContainers(_ bytes: Data, directory: URL, signer: PDFSM2Signer, certificate: SecCertificate,

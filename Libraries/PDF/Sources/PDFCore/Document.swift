@@ -309,8 +309,7 @@ public final class PDFDocument: NSObject, NSCopying {
         result.boxes = boxes
         result.pageOrderVersion = pageOrderVersion
         if let reader, let ref = reader.documentRef {
-            result.reader = PDFReadingSnapshot(reference: PDFDocumentRef(renderingCopy: ref),
-                                               preparedSource: reader.preparedSource)
+            result.reader = PDFReadingSnapshot(reference: PDFDocumentRef(renderingCopy: ref))
         }
         for (index, page) in pages {
             guard let target = result.page(at: index) else { continue }
@@ -349,7 +348,7 @@ public final class PDFDocument: NSObject, NSCopying {
             if mode == .packedPassword || mode == .standardPassword {
                 if let ref = try? PDFDocumentRef(protected: bytes, password: ""),
                    ref.catalog.store.authenticatedProtection?.readOnly == true {
-                    reader = PDFReadingSnapshot(reference: ref, preparedSource: mode == .standardPassword)
+                    reader = PDFReadingSnapshot(reference: ref)
                 }
             } else if mode == .embeddedCertificate || mode == .embeddedPassword {
                 guard let preview = try? PDFProtection.preview(bytes),
@@ -362,7 +361,6 @@ public final class PDFDocument: NSObject, NSCopying {
     }
 
     public var documentRef: PDFDocumentRef? { reader?.documentRef }
-    @_spi(PDFRendering) public var renderingDocument: CGPDFDocument? { reader?.document }
     private var version: (Int, Int) {
         // The locked document has no native reference and the restricted
         // reading copy has its own header. Report the original file version.
@@ -907,15 +905,6 @@ public enum PDFDisplayBox: Int, Sendable {
         case .artBox: "ArtBox"
         }
     }
-    var box: CGPDFBox {
-        switch self {
-        case .mediaBox: .mediaBox
-        case .cropBox: .cropBox
-        case .bleedBox: .bleedBox
-        case .trimBox: .trimBox
-        case .artBox: .artBox
-        }
-    }
 }
 
 open class PDFPage: NSObject, NSCopying {
@@ -1048,9 +1037,6 @@ open class PDFPage: NSObject, NSCopying {
     }
 
     public var pageRef: PDFPageRef? { ref ?? reader.documentRef?.page(at: index + 1) }
-    @_spi(PDFRendering) public var renderingPage: CGPDFPage? {
-        reader.document?.page(at: index + 1)
-    }
     public var rotation: Int {
         get { (Int(pageRef?.rotationAngle ?? 0) % 360 + 360) % 360 }
         set { try? setRotation(newValue) }

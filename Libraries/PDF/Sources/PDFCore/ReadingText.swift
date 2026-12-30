@@ -9,10 +9,10 @@ public struct PDFTextQuad: Sendable, Equatable {
 
     public var points: [CGPoint] { [topLeft, topRight, bottomRight, bottomLeft] }
 
-    func distance(to p: CGPoint) -> CGFloat {
+    func distance(to p: CGPoint) -> Double {
         var positive = false
         var negative = false
-        var best = CGFloat.infinity
+        var best = Double.infinity
         let v = points
         for i in 0..<4 {
             let a = v[i]
@@ -39,7 +39,7 @@ struct ReadingGlyph {
     let matrix: CGAffineTransform
 
     init(
-        text: String?, face: ReadingFace, transform t: CGAffineTransform, width: CGFloat, ascent: CGFloat, descent: CGFloat, visible: Bool,
+        text: String?, face: ReadingFace, transform t: CGAffineTransform, width: Double, ascent: Double, descent: Double, visible: Bool,
         vertical: VerticalMetrics.Entry? = nil, glyphQuad: PDFTextQuad? = nil
     ) throws {
         self.text = text
@@ -53,7 +53,7 @@ struct ReadingGlyph {
         let bl = CGPoint(x: 0, y: bottom).applying(t)
         if let vertical {
             // The glyph itself stays upright. Reading order and selection edges follow the column.
-            let direction: CGFloat = vertical.advance > 0 ? -1 : 1
+            let direction: Double = vertical.advance > 0 ? -1 : 1
             matrix = CGAffineTransform(a: 0, b: direction, c: -direction, d: 0,
                                        tx: vertical.x / 1000, ty: -vertical.y / 1000).concatenating(t)
             start = CGPoint.zero.applying(matrix)
@@ -194,7 +194,7 @@ public struct PDFReadingPage: Sendable {
     public let clusters: [PDFTextCluster]
     public let unmapped: Int
     let identity: UUID
-    let displayWidth: CGFloat?
+    let displayWidth: Double?
     private let overprints: [Range<Int>]
     let styles: [ReadingStyleRun]
     /// Authored order, expressed in UTF-16 offsets into the unchanged page string.
@@ -212,7 +212,7 @@ public struct PDFReadingPage: Sendable {
     }
 
     init(number: Int, size: CGSize, identity: UUID, records: [ReadingGlyph], spans: [PageSpan], order: ReadingStructure.Order?,
-         displayWidth: CGFloat? = nil, imageAreas: [ReadingImageArea] = []) throws {
+         displayWidth: Double? = nil, imageAreas: [ReadingImageArea] = []) throws {
         self.imageAreas = imageAreas
         self.displayWidth = displayWidth
         self.number = number
@@ -301,7 +301,7 @@ public struct PDFReadingPage: Sendable {
         unmapped = missing
     }
 
-    public func position(at point: CGPoint, tolerance: CGFloat = 8) -> PDFTextPosition? {
+    public func position(at point: CGPoint, tolerance: Double = 8) -> PDFTextPosition? {
         var best = tolerance
         var match: PDFTextPosition?
         for cluster in clusters {
@@ -351,7 +351,7 @@ public struct PDFReadingPage: Sendable {
 public struct PDFTextPosition: Sendable, Equatable {
     let identity: UUID
     public let page, offset: Int
-    var displayWidth: CGFloat?
+    var displayWidth: Double?
 }
 
 public struct PDFTextFragment: Sendable {

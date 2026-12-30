@@ -35,10 +35,10 @@ public struct PDFVectorStamp: Sendable, Equatable {
         let width = w * 100 / h
         let bounds = CGRect(x: 0, y: 0, width: width, height: 100)
         let t = CGAffineTransform(translationX: box.midX, y: box.midY)
-            .rotated(by: CGFloat(angle) * .pi / 180).scaledBy(x: h / 100, y: h / 100)
+            .rotated(by: Double(angle) * .pi / 180).scaledBy(x: h / 100, y: h / 100)
             .translatedBy(x: -width / 2, y: -50)
         var output = try [t.a, t.b, t.c, t.d, t.tx, t.ty].map(numberString).joined(separator: " ") + " cm 1 j\n"
-        func text(_ string: String, in frame: CGRect, size: CGFloat, trailing: Bool = false) throws {
+        func text(_ string: String, in frame: CGRect, size: Double, trailing: Bool = false) throws {
             let signature = name == "Signature"
             let fonts = signature ? [signatureFont, "Snell Roundhand", "SnellRoundhand", "Helvetica"].compactMap { $0 }
                                   : ["Helvetica-Bold", "Helvetica"]
@@ -47,13 +47,13 @@ public struct PDFVectorStamp: Sendable, Equatable {
                 measure: true, families: fonts + ["PingFang SC", "SF Arabic"])
             let ink = line.inkBounds
             guard !ink.isEmpty, !frame.isEmpty else { throw PDFUnsupported("empty stamp text") }
-            let scale = min(signature ? CGFloat.infinity : 1, frame.width / ink.width, frame.height / ink.height)
+            let scale = min(signature ? Double.infinity : 1, frame.width / ink.width, frame.height / ink.height)
             let x = trailing ? frame.maxX - scale * ink.maxX : frame.midX - scale * ink.midX
             let y = frame.midY - scale * ink.midY
             let factor = try numberString(scale)
             output += try "q \(factor) 0 0 \(factor) \(numberString(x)) \(numberString(y)) cm\n\(line.paths)Q\n"
         }
-        func border(_ path: CGPath, fill: String, stroke: CGFloat) throws {
+        func border(_ path: CGPath, fill: String, stroke: Double) throws {
             output += try "q \(fill) rg \(numberString(stroke)) w \(PDFSnapshotDrawing.encode(path))B Q\n"
         }
         switch name {

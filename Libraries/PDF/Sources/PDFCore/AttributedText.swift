@@ -21,7 +21,7 @@ struct ReadingFace: Hashable, Sendable {
         let subset = prefix.count == 6 && prefix.allSatisfy { (65...90).contains($0) } && raw.dropFirst(6).first == "+"
         postScriptName = raw.utf8.count > 255 ? "" : String(raw.dropFirst(subset ? 7 : 0))
         let tag = postScriptName.lowercased()
-        var weight: CGFloat = 0, angle: CGFloat = 0
+        var weight: Double = 0, angle: Double = 0
         var flags = 0
         if let descriptor {
             resourceNumber(descriptor, "FontWeight", &weight)
@@ -35,7 +35,7 @@ struct ReadingFace: Hashable, Sendable {
 
 struct ReadingStyle: Hashable, Sendable {
     let face: ReadingFace
-    let size: CGFloat
+    let size: Double
 
     fileprivate var font: TextFont {
         let font = TextFont(name: face.postScriptName, size: size) ?? TextFont.systemFont(ofSize: size)

@@ -10,7 +10,7 @@ extension PDFObjectRef {
         }
     }
 
-    func date(_ key: String) -> Date? {
+    @_spi(PDFRendering) public func date(_ key: String) -> Date? {
         guard let data = try? self[key]?.stringBytes(limit: 514), data.count <= 128 else { return nil }
         return PDFInfo.date(String(decoding: data, as: UTF8.self))
     }
@@ -48,7 +48,7 @@ extension PDFPageRef {
         for (i, item) in entries.enumerated() {
             try Task.checkCancellation()
             let kind = try require(item["Subtype"]?.name)
-            let node = FieldNode.native(item)
+            let node = FieldNode(item)
             let flags = try node.contains("F") ? node.unsigned("F") : 0
             if kind == "Popup" || flags & 0x22 != 0 { continue }
             let field = kind == "Widget" ? try item.field() : nil

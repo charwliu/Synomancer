@@ -11,7 +11,7 @@ struct TextAppearance {
     let paths: String
     let inkBounds: CGRect
 
-    init(text: String, box: CGRect, pageToUser: CGAffineTransform, requested: CGFloat, shrink: Bool,
+    init(text: String, box: CGRect, pageToUser: CGAffineTransform, requested: Double, shrink: Bool,
          alignment: Int = 0, multiline: Bool = false, measure: Bool = false,
          flexibleVerticalPadding: Bool = false,
          families: [String] = ["Helvetica", "PingFang SC", "SF Arabic"]) throws {
@@ -28,7 +28,7 @@ struct TextAppearance {
         let input = try TextIndexMap(text).range(0..<text.utf8.count, in: .utf8)
         var pointSize = requested
         var lines: [HBLine]
-        var verticalInset: CGFloat = 2
+        var verticalInset: Double = 2
         while true {
             try Task.checkCancellation()
             let request = try FontRequest(
@@ -128,8 +128,8 @@ extension PDFObjectStore {
             guard style.count == 5, let rgb = widget["C"]?.array, rgb.count == 3 else {
                 throw PDFUnsupported("free text style")
             }
-            func scalar(_ v: PDFValue) throws -> CGFloat {
-                CGFloat(try require(Double(String(decoding: v.raw, as: UTF8.self))))
+            func scalar(_ v: PDFValue) throws -> Double {
+                Double(try require(Double(String(decoding: v.raw, as: UTF8.self))))
             }
             let m = try style.map(scalar)
             guard m.prefix(4).allSatisfy({ [-1, 0, 1].contains($0) }),

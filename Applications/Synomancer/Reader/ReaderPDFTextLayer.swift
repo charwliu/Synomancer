@@ -88,7 +88,7 @@ struct ReaderPDFInsertedPages {
             let targetIndex = document.index(for: target)
             guard (0..<document.pageCount).contains(targetIndex),
                   let view = ReaderPDFAuthoredDestinations.view(for: link, index: index, among: destinations),
-                  (includingFit || view.isUnspecifiedXYZ), view.target == target.renderingPage?.dictionary else { return nil }
+                  (includingFit || view.isUnspecifiedXYZ), view.target == target.pageRef?.dictionary else { return nil }
             return Link(index: index, bounds: link.bounds, target: start + targetIndex, view: view.parameters)
         }
     }
@@ -97,13 +97,13 @@ struct ReaderPDFInsertedPages {
 struct ReaderPDFAuthoredDestinations {
     enum Fit {
         case page(contentBounds: Bool)
-        case width(top: CGFloat?, contentBounds: Bool)
-        case height(left: CGFloat?, contentBounds: Bool)
+        case width(top: Double?, contentBounds: Bool)
+        case height(left: Double?, contentBounds: Bool)
         case rectangle(CGRect)
     }
 
     struct View {
-        let target: CGPDFDictionaryRef
+        let target: PDFObjectRef
         let parameters: String
         let isUnspecifiedXYZ: Bool
         let fit: Fit?
@@ -115,31 +115,29 @@ struct ReaderPDFAuthoredDestinations {
         let view: View?
     }
 
-    private let source: CGPDFDocument?
-    private let legacy: CGPDFDictionaryRef?
-    private let names: [Data: CGPDFArrayRef]
+    private let source: PDFDocumentRef?
+    private let legacy: PDFObjectRef?
+    private let names: [Data: PDFObjectRef]
 
     init(_ document: PDFDocument) {
-        let source = document.renderingDocument
+        let source = document.documentRef
         self.source = source
         legacy = Self.dictionary(in: source?.catalog, key: "Dests")
         let catalogNames = Self.dictionary(in: source?.catalog, key: "Names")
         names = Self.readNameTree(Self.dictionary(in: catalogNames, key: "Dests"))
     }
 
-    var outlineRoot: CGPDFDictionaryRef? { Self.dictionary(in: source?.catalog, key: "Outlines") }
+    var outlineRoot: PDFObjectRef? { Self.dictionary(in: source?.catalog, key: "Outlines") }
 
     fileprivate func links(on page: PDFPage) -> [Link] {
-        guard let source = page.renderingPage, let dictionary = source.dictionary else { return [] }
+        guard let source = page.pageRef else { return [] }
+        let dictionary = source.dictionary
         return withExtendedLifetime(source) {
-            var annotations: CGPDFArrayRef?
-            guard CGPDFDictionaryGetArray(dictionary, "Annots", &annotations), let annotations else { return [] }
-            return (0..<CGPDFArrayGetCount(annotations)).compactMap { index in
-                var item: CGPDFDictionaryRef?
-                var subtype: UnsafePointer<CChar>?
-                guard CGPDFArrayGetDictionary(annotations, index, &item), let item,
-                      CGPDFDictionaryGetName(item, "Subtype", &subtype), let subtype,
-                      String(cString: subtype) == "Link", let bounds = pdfAnnotationBounds(item) else { return nil }
+            guard let annotations = dictionary["Annots"]?.matching(.array) else { return [] }
+            return (0..<(annotations.count ?? 0)).compactMap { index in
+                guard let item = annotations[index]?.matching(.dictionary),
+                      let subtype = item["Subtype"]?.name,
+                      subtype == "Link", let bounds = pdfAnnotationBounds(item) else { return nil }
                 return Link(index: index, bounds: bounds, view: view(of: item))
             }
         }
@@ -155,7 +153,7 @@ struct ReaderPDFAuthoredDestinations {
               let match = sourcePage.annotations.enumerated().first(where: {
                   $0.element.type == "Link" && $0.element.destination === destination
               }), let view = Self.view(for: match.element, index: match.offset, among: links(on: sourcePage)),
-              view.target == target.renderingPage?.dictionary else { return nil }
+              view.target == target.pageRef?.dictionary else { return nil }
         return view.fit
     }
 
@@ -174,7 +172,7 @@ struct ReaderPDFAuthoredDestinations {
             current = parent
         }
         return withExtendedLifetime(source) {
-            var visited = Set<CGPDFDictionaryRef>()
+            var visited = Set<PDFObjectRef>()
             for entry in path.reversed() {
                 guard let first = Self.dictionary(in: raw, key: "First"), visited.insert(first).inserted else { return nil }
                 raw = first
@@ -182,28 +180,24 @@ struct ReaderPDFAuthoredDestinations {
                     guard let next = Self.dictionary(in: raw, key: "Next"), visited.insert(next).inserted else { return nil }
                     raw = next
                 }
-                var title: CGPDFStringRef?
-                guard CGPDFDictionaryGetString(raw, "Title", &title), let title,
-                      let label = CGPDFStringCopyTextString(title), label as String == entry.label else { return nil }
+                guard let title = raw["Title"]?.matching(.string),
+                      let label = title.text, label as String == entry.label else { return nil }
             }
-            guard let view = view(of: raw), view.target == target.renderingPage?.dictionary else { return nil }
+            guard let view = view(of: raw), view.target == target.pageRef?.dictionary else { return nil }
             return view
         }
     }
 
-    private static func dictionary(in parent: CGPDFDictionaryRef?, key: String) -> CGPDFDictionaryRef? {
-        var value: CGPDFDictionaryRef?
-        guard let parent, CGPDFDictionaryGetDictionary(parent, key, &value) else { return nil }
-        return value
+    private static func dictionary(in parent: PDFObjectRef?, key: String) -> PDFObjectRef? {
+        parent?[key]?.matching(.dictionary)
     }
 
-    func view(of item: CGPDFDictionaryRef) -> View? {
-        var entry: CGPDFObjectRef?
-        if !CGPDFDictionaryGetObject(item, "Dest", &entry) {
-            var type: UnsafePointer<CChar>?
+    func view(of item: PDFObjectRef) -> View? {
+        var entry: PDFObjectRef?
+        if !pdfRead(item["Dest"], &entry) {
             guard let action = Self.dictionary(in: item, key: "A"),
-                  CGPDFDictionaryGetName(action, "S", &type), let type, String(cString: type) == "GoTo",
-                  CGPDFDictionaryGetObject(action, "D", &entry) else { return nil }
+                  let type = action["S"]?.name, type == "GoTo",
+                  pdfRead(action["D"], &entry) else { return nil }
         }
         guard let entry else { return nil }
         return withExtendedLifetime(source) {
@@ -212,58 +206,49 @@ struct ReaderPDFAuthoredDestinations {
         }
     }
 
-    private func resolve(_ entry: CGPDFObjectRef) -> CGPDFArrayRef? {
-        switch CGPDFObjectGetType(entry) {
+    private func resolve(_ entry: PDFObjectRef) -> PDFObjectRef? {
+        switch entry.kind {
         case .name:
-            var name: UnsafePointer<CChar>?
-            var value: CGPDFObjectRef?
-            guard let legacy, CGPDFObjectGetValue(entry, .name, &name), let name,
-                  CGPDFDictionaryGetObject(legacy, name, &value), let value else { return nil }
+            guard let legacy, let name = entry.name,
+                  let value = legacy[name] else { return nil }
             return Self.array(from: value)
         case .string:
-            var name: CGPDFStringRef?
-            guard CGPDFObjectGetValue(entry, .string, &name), let name, let key = Self.key(name) else { return nil }
+            guard let name = entry.matching(.string), let key = Self.key(name) else { return nil }
             return names[key]
         default: return Self.array(from: entry)
         }
     }
 
-    private static func array(from entry: CGPDFObjectRef) -> CGPDFArrayRef? {
-        var array: CGPDFArrayRef?
-        if CGPDFObjectGetValue(entry, .array, &array) { return array }
-        var wrapper: CGPDFDictionaryRef?
-        guard CGPDFObjectGetValue(entry, .dictionary, &wrapper), let wrapper,
-              CGPDFDictionaryGetArray(wrapper, "D", &array) else { return nil }
+    private static func array(from entry: PDFObjectRef) -> PDFObjectRef? {
+        var array: PDFObjectRef?
+        if pdfRead(entry.matching(.array), &array) { return array }
+        guard let wrapper = entry.matching(.dictionary),
+              pdfRead(wrapper["D"]?.matching(.array), &array) else { return nil }
         return array
     }
 
-    private static func key(_ name: CGPDFStringRef) -> Data? {
-        CGPDFStringGetBytePtr(name).map { Data(bytes: $0, count: CGPDFStringGetLength(name)) }
+    private static func key(_ name: PDFObjectRef) -> Data? {
+        try? name.stringData()
     }
 
-    private static func readNameTree(_ root: CGPDFDictionaryRef?) -> [Data: CGPDFArrayRef] {
+    private static func readNameTree(_ root: PDFObjectRef?) -> [Data: PDFObjectRef] {
         guard let root else { return [:] }
-        var result: [Data: CGPDFArrayRef] = [:]
-        var visited: Set<CGPDFDictionaryRef> = [root]
+        var result: [Data: PDFObjectRef] = [:]
+        var visited: Set<PDFObjectRef> = [root]
         var ambiguous = Set<Data>()
         var work = [root]
         while let node = work.popLast(), !Task.isCancelled {
-            var children: CGPDFArrayRef?
-            if CGPDFDictionaryGetArray(node, "Kids", &children), let children {
-                for index in 0..<CGPDFArrayGetCount(children) {
-                    var child: CGPDFDictionaryRef?
-                    if CGPDFArrayGetDictionary(children, index, &child), let child, visited.insert(child).inserted {
+            if let children = node["Kids"]?.matching(.array) {
+                for index in 0..<(children.count ?? 0) {
+                    if let child = children[index]?.matching(.dictionary), visited.insert(child).inserted {
                         work.append(child)
                     }
                 }
             }
-            var entries: CGPDFArrayRef?
-            guard CGPDFDictionaryGetArray(node, "Names", &entries), let entries else { continue }
-            for index in stride(from: 0, to: CGPDFArrayGetCount(entries) - 1, by: 2) {
-                var name: CGPDFStringRef?
-                var value: CGPDFObjectRef?
-                guard CGPDFArrayGetString(entries, index, &name), let name, let key = key(name),
-                      CGPDFArrayGetObject(entries, index + 1, &value), let value, let destination = array(from: value),
+            guard let entries = node["Names"]?.matching(.array) else { continue }
+            for index in stride(from: 0, to: (entries.count ?? 0) - 1, by: 2) {
+                guard let name = entries[index]?.matching(.string), let key = key(name),
+                      let value = entries[index + 1], let destination = array(from: value),
                       !ambiguous.contains(key) else { continue }
                 if result.updateValue(destination, forKey: key) != nil {
                     result.removeValue(forKey: key)
@@ -274,12 +259,10 @@ struct ReaderPDFAuthoredDestinations {
         return result
     }
 
-    private static func preservedView(_ destination: CGPDFArrayRef) -> View? {
-        var target: CGPDFDictionaryRef?
-        var name: UnsafePointer<CChar>?
-        guard CGPDFArrayGetDictionary(destination, 0, &target), let target,
-              CGPDFArrayGetName(destination, 1, &name), let name else { return nil }
-        let mode = String(cString: name)
+    private static func preservedView(_ destination: PDFObjectRef) -> View? {
+        guard let target = destination[0]?.matching(.dictionary),
+              let name = destination[1]?.name else { return nil }
+        let mode = name
         let count: Int
         switch mode {
         case "Fit", "FitB": count = 0
@@ -288,20 +271,18 @@ struct ReaderPDFAuthoredDestinations {
         case "XYZ": count = 3
         default: return nil
         }
-        guard CGPDFArrayGetCount(destination) == count + 2 else { return nil }
+        guard (destination.count ?? 0) == count + 2 else { return nil }
         var result = "/" + mode
         var unspecified = false
-        var coordinates: [CGFloat] = []
+        var coordinates: [Double] = []
         for index in 2..<(2 + count) {
-            var value: CGFloat = 0
-            if CGPDFArrayGetNumber(destination, index, &value), value.isFinite {
+            if let value = destination[index]?.number {
                 if mode != "XYZ" { coordinates.append(value) }
                 if mode == "XYZ", index == 4, value == 0 { unspecified = true }
                 result += " " + String(format: "%.16f", locale: Locale(identifier: "en_US_POSIX"), Double(value))
             } else {
-                var value: CGPDFObjectRef?
-                guard count == 1 || mode == "XYZ", CGPDFArrayGetObject(destination, index, &value), let value,
-                      CGPDFObjectGetType(value) == .null else { return nil }
+                guard count == 1 || mode == "XYZ", let value = destination[index],
+                      value.kind == .null else { return nil }
                 unspecified = true
                 result += " null"
             }
@@ -320,7 +301,7 @@ struct ReaderPDFAuthoredDestinations {
     }
 
     static func markedBounds(on page: PDFPage, in box: CGRect) -> CGRect? {
-        guard let pageRef = page.renderingPage, !box.isEmpty, !box.isInfinite,
+        guard let pageRef = page.pageRef, !box.isEmpty, !box.isInfinite,
               box.width.isFinite, box.height.isFinite else { return nil }
         // Draw onto transparency so white marks count and the sheet's unpainted background does not.
         let scale = 1024 / max(box.width, box.height)
@@ -355,8 +336,8 @@ struct ReaderPDFAuthoredDestinations {
         }
         guard minX <= maxX else { return nil }
         // Bitmap rows run downwards, while unrotated PDF page coordinates run upwards.
-        return CGRect(x: box.minX + CGFloat(minX) / scale, y: box.minY + CGFloat(height - 1 - maxRow) / scale,
-                      width: CGFloat(maxX + 1 - minX) / scale, height: CGFloat(maxRow + 1 - minRow) / scale)
+        return CGRect(x: box.minX + Double(minX) / scale, y: box.minY + Double(height - 1 - maxRow) / scale,
+                      width: Double(maxX + 1 - minX) / scale, height: Double(maxRow + 1 - minRow) / scale)
             .intersection(box)
     }
 }
@@ -399,7 +380,7 @@ enum ReaderPDFExportData {
     static func writeSnapshot(of document: PDFDocument, to url: URL, formSource: URL? = nil,
                               insertedPages: ReaderPDFInsertedPages? = nil) throws {
         let forms = try captureButtons(in: document, source: formSource)
-        let labels = try PDFPageLabels.ranges(pageCount: document.pageCount) { document.page(at: $0)?.renderingPage }
+        let labels = try PDFPageLabels.ranges(in: document.documentRef)
         var navigation = insertedPages ?? ReaderPDFInsertedPages()
         try navigation.captureUnspecifiedLinks(in: document)
         if !forms.hasWidgets && labels.isEmpty && !navigation.hasDestinationsToRestore
@@ -416,14 +397,14 @@ enum ReaderPDFExportData {
                                formSource: URL? = nil, insertedPages: ReaderPDFInsertedPages? = nil,
                                originalNotes: ReaderPDFOriginalNotes? = nil,
                                reviews: [Int: [String: ReaderPDFAnnotations.Review]] = [:]) throws -> Data {
-        let labels = try PDFPageLabels.ranges(pageCount: document.pageCount) { document.page(at: $0)?.renderingPage }
+        let labels = try PDFPageLabels.ranges(in: document.documentRef)
         if options[.burnInAnnotationsOption] as? Bool == true {
             guard let bytes = document.dataRepresentation(options: options) else {
                 throw ReaderFailure.unsupportedPDFEdit
             }
-            let pdf = CGDataProvider(data: bytes as CFData).flatMap { CGPDFDocument($0) }
+            let pdf = try? PDFDocumentRef(data: bytes)
             let hasForm = withExtendedLifetime(pdf) {
-                pdf?.catalog.map { CGPDFDictionaryGetDictionary($0, "AcroForm", nil) } ?? false
+                pdf?.catalog["AcroForm"]?.kind == .dictionary
             }
             guard hasForm || !labels.isEmpty else { return bytes }
             var output = try IncrementalPDF(source: bytes)
@@ -488,7 +469,7 @@ enum ReaderPDFExportData {
         // PDFCore can preserve the original label tree and destination parameters,
         // even in documents with xref streams that the classic repair writer cannot edit.
         if !forms.hasWidgets, let saved = PDFDocument(data: bytes), saved.pageCount == document.pageCount,
-           let written = try? PDFPageLabels.ranges(pageCount: saved.pageCount, pageAt: { saved.page(at: $0)?.renderingPage }),
+           let written = try? PDFPageLabels.ranges(in: saved.documentRef),
            written.elementsEqual(labels, by: { $0.index == $1.index && $0.rule == $1.rule }),
            insertedPages.destinationsPreserved(in: saved) {
             return bytes
@@ -551,15 +532,12 @@ enum ReaderPDFExportData {
                 changes[index, default: [:]][match] = properties
             }
             // Merge the saved style with CL/RD in one rewrite, preserving edits.
-            guard let page = written.page(at: index)?.renderingPage?.dictionary else { continue }
-            var array: CGPDFArrayRef?
-            guard CGPDFDictionaryGetArray(page, "Annots", &array), let array else { continue }
-            for position in 0..<CGPDFArrayGetCount(array) {
-                var entry: CGPDFDictionaryRef?
-                var subtype: UnsafePointer<CChar>?
-                guard CGPDFArrayGetDictionary(array, position, &entry), let entry,
-                      CGPDFDictionaryGetName(entry, "Subtype", &subtype), let subtype,
-                      String(cString: subtype) == "FreeText",
+            guard let page = written.page(at: index)?.pageRef?.dictionary else { continue }
+            guard let array = page["Annots"]?.matching(.array) else { continue }
+            for position in 0..<(array.count ?? 0) {
+                guard let entry = array[position]?.matching(.dictionary),
+                      let subtype = entry["Subtype"]?.name,
+                      subtype == "FreeText",
                       let appearance = ReaderPDFAnnotations.legacyFreeTextAppearance(in: entry) else { continue }
                 let hex = appearance.utf8.map { String(format: "%02X", $0) }.joined()
                 changes[index, default: [:]][position, default: [:]]["DA"] = "<\(hex)>"
@@ -669,9 +647,8 @@ enum ReaderPDFExportData {
                   let originalIndex = ReaderPDFAnchor.originalIndex(of: pageID),
                   let sourcePage = original.page(at: originalIndex) else { continue }
             let live = page.annotations.enumerated().filter { $0.element.type == "Text" }
-            guard !live.isEmpty, let dictionary = sourcePage.renderingPage?.dictionary else { continue }
-            var annotations: CGPDFArrayRef?
-            guard CGPDFDictionaryGetArray(dictionary, "Annots", &annotations), let annotations else { continue }
+            guard !live.isEmpty, let dictionary = sourcePage.pageRef?.dictionary else { continue }
+            guard let annotations = dictionary["Annots"]?.matching(.array) else { continue }
             let sourceAnnotations = sourcePage.annotations
             for (annotation, mark) in ReaderPDFAnnotations.originals(on: sourcePage, index: originalIndex, scope: source.scope)
                 where mark.kind == .note {
@@ -679,16 +656,14 @@ enum ReaderPDFExportData {
                 let matches = live.filter { $0.element.value(forAnnotationKey: .name) as? String == mark.id }
                 guard matches.count == 1, let destination = matches.first,
                       let position = sourceAnnotations.firstIndex(where: { $0 === annotation }),
-                      position < CGPDFArrayGetCount(annotations) else { continue }
-                var record: CGPDFDictionaryRef?
-                var subtype: UnsafePointer<CChar>?
-                var contents: CGPDFStringRef?
-                guard CGPDFArrayGetDictionary(annotations, position, &record), let record,
-                      CGPDFDictionaryGetName(record, "Subtype", &subtype), let subtype, String(cString: subtype) == "Text",
+                      position < (annotations.count ?? 0) else { continue }
+                var contents: PDFObjectRef?
+                guard let record = annotations[position]?.matching(.dictionary),
+                      let subtype = record["Subtype"]?.name, subtype == "Text",
                       let bounds = pdfAnnotationBounds(record),
                       abs(bounds.minX - mark.bounds.minX) < 0.002, abs(bounds.maxY - mark.bounds.maxY) < 0.002 else { continue }
-                CGPDFDictionaryGetString(record, "Contents", &contents)
-                let text = contents.flatMap(CGPDFStringCopyTextString).map { $0 as String } ?? ""
+                pdfRead(record["Contents"]?.matching(.string), &contents)
+                let text = contents?.text ?? ""
                 guard text == mark.contents else { continue }
                 var appearance = try capture.fields(record, keeping: noteAppearanceKeys)
                 if let moved = source.editedBounds[mark.id], moved != mark.bounds {
@@ -712,19 +687,17 @@ enum ReaderPDFExportData {
         var capture = PDFAppearanceCapture()
         // The live reader can export repeatedly. Read the authored appearances from the
         // current revision on disk because PDFKit mutates the live ones when it writes.
-        let formSource = source.flatMap { CGPDFDocument($0 as CFURL) }
+        let formSource = source.flatMap { try? PDFDocumentRef(data: Data(contentsOf: $0, options: .mappedIfSafe)) }
         var hasWidgets = false
         let buttons = try (0..<document.pageCount).flatMap { index -> [PDFButtonAppearance] in
             guard let page = document.page(at: index) else { return [] }
             let annotations = page.annotations
             if annotations.contains(where: { $0.type == "Widget" }) { hasWidgets = true }
-            guard let source = formSource?.page(at: index + 1) ?? page.renderingPage,
-                  let pageDictionary = source.dictionary else { return [] }
-            var originals: CGPDFArrayRef?
-            guard CGPDFDictionaryGetArray(pageDictionary, "Annots", &originals), let originals else { return [] }
-            let candidates = (0..<CGPDFArrayGetCount(originals)).compactMap { position -> PDFButtonAppearance.Source? in
-                var annotation: CGPDFDictionaryRef?
-                guard CGPDFArrayGetDictionary(originals, position, &annotation), let annotation else { return nil }
+            guard let source = formSource?.page(at: index + 1) ?? page.pageRef else { return [] }
+            let pageDictionary = source.dictionary
+            guard let originals = pageDictionary["Annots"]?.matching(.array) else { return [] }
+            let candidates = (0..<(originals.count ?? 0)).compactMap { position -> PDFButtonAppearance.Source? in
+                guard let annotation = originals[position]?.matching(.dictionary) else { return nil }
                 return PDFButtonAppearance.Source(annotation: annotation, position: position)
             }
             var used = Set<Int>()
@@ -769,23 +742,20 @@ private struct PDFButtonAppearance {
         let position: Int
         let bounds: CGRect
         let name: String
-        let appearance: CGPDFDictionaryRef
+        let appearance: PDFObjectRef
 
-        init?(annotation: CGPDFDictionaryRef, position: Int) {
-            var subtype: UnsafePointer<CChar>?
-            var appearance: CGPDFDictionaryRef?
-            var normal: CGPDFDictionaryRef?
-            guard CGPDFDictionaryGetName(annotation, "Subtype", &subtype), let subtype, String(cString: subtype) == "Widget",
-                  CGPDFDictionaryGetDictionary(annotation, "AP", &appearance), let appearance,
-                  CGPDFDictionaryGetDictionary(appearance, "N", &normal), let normal,
+        init?(annotation: PDFObjectRef, position: Int) {
+            guard let subtype = annotation["Subtype"]?.name, subtype == "Widget",
+                  let appearance = annotation["AP"]?.matching(.dictionary),
+                  let normal = appearance["N"]?.matching(.dictionary),
                   let bounds = pdfAnnotationBounds(annotation) else { return nil }
             var names: [String] = []
-            CGPDFDictionaryApplyBlock(normal, { name, value, _ in
-                var stream: CGPDFStreamRef?
+            normal.visitFields { name, value in
+                var stream: PDFObjectRef?
                 let name = pdfName(name)
-                if name != "Off", CGPDFObjectGetValue(value, .stream, &stream) { names.append(name) }
+                if name != "Off", pdfRead(value.matching(.stream), &stream) { names.append(name) }
                 return true
-            }, nil)
+            }
             guard names.count == 1, let name = names.first else { return nil }
             self.name = name
             self.position = position
@@ -817,12 +787,11 @@ private extension CGRect {
     }
 }
 
-private func pdfAnnotationBounds(_ annotation: CGPDFDictionaryRef) -> CGRect? {
-    var rect: CGPDFArrayRef?
-    guard CGPDFDictionaryGetArray(annotation, "Rect", &rect), let rect, CGPDFArrayGetCount(rect) == 4 else { return nil }
-    var coordinates = [CGFloat](repeating: 0, count: 4)
+private func pdfAnnotationBounds(_ annotation: PDFObjectRef) -> CGRect? {
+    guard let rect = annotation["Rect"]?.matching(.array), (rect.count ?? 0) == 4 else { return nil }
+    var coordinates = [Double](repeating: 0, count: 4)
     for index in coordinates.indices {
-        guard CGPDFArrayGetNumber(rect, index, &coordinates[index]), coordinates[index].isFinite else { return nil }
+        guard pdfRead(rect[index]?.number, &coordinates[index]), coordinates[index].isFinite else { return nil }
     }
     return CGRect(x: coordinates[0], y: coordinates[1],
                   width: coordinates[2] - coordinates[0], height: coordinates[3] - coordinates[1]).standardized
@@ -844,29 +813,22 @@ enum ReaderPDFTextLayer {
 extension ReaderPDFBodyText {
     #if os(macOS)
     static func originalForeground(for selection: PDFSelection, on page: PDFPage) -> ReaderPDFAnnotationStyle.Color? {
-        guard let pageRef = page.renderingPage, let bytes = try? pageContent(pageRef) else { return nil }
+        guard let pageRef = page.pageRef, let bytes = try? pageContent(pageRef) else { return nil }
         return try? PDFBodyTextShows(bytes, page: pageRef).line(near: selection.bounds(for: page)).first?.foreground
     }
 
     static func installedFont(for selection: PDFSelection, on page: PDFPage, size: CGFloat) -> NSFont? {
-        guard let pageRef = page.renderingPage, let bytes = try? pageContent(pageRef),
+        guard let pageRef = page.pageRef, let bytes = try? pageContent(pageRef),
               let shows = try? PDFBodyTextShows(bytes).line(near: selection.bounds(for: page)),
               let resource = shows.first?.font else { return nil }
-        let stream = CGPDFContentStreamCreateWithPage(pageRef)
-        defer { CGPDFContentStreamRelease(stream) }
-        guard let object = CGPDFContentStreamGetResource(stream, "Font", resource) else { return nil }
-        var font: CGPDFDictionaryRef?
-        var base: UnsafePointer<CChar>?
-        guard CGPDFObjectGetValue(object, .dictionary, &font), let font,
-              CGPDFDictionaryGetName(font, "BaseFont", &base), let base else { return nil }
-        let name = String(cString: base).components(separatedBy: "+").last ?? ""
+        guard let base = pageRef.resources(named: "Font")?[resource]?["BaseFont"]?.name else { return nil }
+        let name = base.components(separatedBy: "+").last ?? ""
         let postScriptName = name.hasSuffix("-Identity-H") ? String(name.dropLast("-Identity-H".count)) : name
         return NSFont(name: postScriptName, size: size)
     }
 
     static func dragSource(for edit: Edit, at index: Int, in source: Data) throws -> (PDFDocument, CGRect, CGFloat?) {
-        guard let original = edit.original, let provider = CGDataProvider(data: source as CFData),
-              let document = CGPDFDocument(provider), (0..<document.numberOfPages).contains(index),
+        guard let original = edit.original, let document = try? PDFDocumentRef(data: source), (0..<document.numberOfPages).contains(index),
               let page = document.page(at: index + 1) else { throw ReaderFailure.unsupportedPDFBodyText }
         defer { withExtendedLifetime(document) {} }
         var content = try pageContent(page)
@@ -880,17 +842,17 @@ extension ReaderPDFBodyText {
 
 extension ReaderPDFPageContent {
     static func placedImages(on page: PDFPage) -> [PlacedImage] {
-        guard let raw = page.renderingPage else { return [] }
+        guard let raw = page.pageRef else { return [] }
         return placedImages(on: raw)
     }
 
     static func imagePixels(for id: ImageID, on page: PDFPage, maximumSide: Int = 4096) throws -> CGImage {
-        guard let raw = page.renderingPage else { throw ReaderFailure.unsupportedPDFEdit }
+        guard let raw = page.pageRef else { throw ReaderFailure.unsupportedPDFEdit }
         return try imagePixels(for: id, on: raw, maximumSide: maximumSide)
     }
 
     static func documentWithoutImage(_ id: ImageID, at index: Int, in source: Data) throws -> PDFDocument {
-        guard let original = PDFDocument(data: source), let page = original.page(at: index)?.renderingPage,
+        guard let original = PDFDocument(data: source), let page = original.page(at: index)?.pageRef,
               let document = PDFDocument(data: try removingImage(id, on: index, page: page, source: source)),
               document.pageCount == original.pageCount else {
             throw ReaderFailure.unsupportedPDFEdit
@@ -899,7 +861,7 @@ extension ReaderPDFPageContent {
     }
 
     static func objects(on page: PDFPage) -> [Object] {
-        guard let ref = page.renderingPage else { return [] }
+        guard let ref = page.pageRef else { return [] }
         return (try? objects(on: ref)) ?? []
     }
 }
@@ -969,15 +931,14 @@ private extension IncrementalPDF {
     mutating func renameFormRoots(avoiding occupied: Set<String>) throws {
         guard let root = trailer["Root"], let form = try dictionary(root)["AcroForm"],
               let fields = try dictionary(form)["Fields"], case .array(let children) = try resolved(fields).kind,
-              let provider = CGDataProvider(data: source as CFData), let document = CGPDFDocument(provider)
+              let document = try? PDFDocumentRef(data: source)
         else { throw ReaderFailure.unsupportedPDFEdit }
         let names = try withExtendedLifetime(document) {
-            guard let catalog = document.catalog, let form = formDictionary(catalog),
-                  let roots = formRoots(form), CGPDFArrayGetCount(roots) == children.count, !children.isEmpty
+            guard let form = formDictionary(document.catalog),
+                  let roots = formRoots(form), (roots.count ?? 0) == children.count, !children.isEmpty
             else { throw ReaderFailure.unsupportedPDFEdit }
             return (0..<children.count).map { index -> String? in
-                var field: CGPDFDictionaryRef?
-                guard CGPDFArrayGetDictionary(roots, index, &field), let field else { return nil }
+                guard let field = roots[index]?.matching(.dictionary) else { return nil }
                 return formFieldName(field)
             }
         }
@@ -997,22 +958,17 @@ private extension IncrementalPDF {
         }
     }
 
-    private func formDictionary(_ catalog: CGPDFDictionaryRef) -> CGPDFDictionaryRef? {
-        var value: CGPDFDictionaryRef?
-        guard CGPDFDictionaryGetDictionary(catalog, "AcroForm", &value) else { return nil }
-        return value
+    private func formDictionary(_ catalog: PDFObjectRef) -> PDFObjectRef? {
+        catalog["AcroForm"]?.matching(.dictionary)
     }
 
-    private func formRoots(_ form: CGPDFDictionaryRef) -> CGPDFArrayRef? {
-        var value: CGPDFArrayRef?
-        guard CGPDFDictionaryGetArray(form, "Fields", &value) else { return nil }
-        return value
+    private func formRoots(_ form: PDFObjectRef) -> PDFObjectRef? {
+        form["Fields"]?.matching(.array)
     }
 
-    private func formFieldName(_ field: CGPDFDictionaryRef) -> String? {
-        var value: CGPDFStringRef?
-        guard CGPDFDictionaryGetString(field, "T", &value), let value else { return nil }
-        return CGPDFStringCopyTextString(value) as String?
+    private func formFieldName(_ field: PDFObjectRef) -> String? {
+        guard let value = field["T"]?.matching(.string) else { return nil }
+        return value.text
     }
 
     private func pdfTextString(_ name: String) -> Data {
@@ -1134,15 +1090,13 @@ private extension IncrementalPDF {
 
     private mutating func registerFormWidgets(_ widgets: [FormWidget], insertedPages: ReaderPDFInsertedPages?) throws
         -> [PDFObjectReference] {
-        guard let provider = CGDataProvider(data: source as CFData), let document = CGPDFDocument(provider)
+        guard let document = try? PDFDocumentRef(data: source)
         else { throw ReaderFailure.unsupportedPDFEdit }
         let entries: [(widget: FormWidget, path: [String])] = try withExtendedLifetime(document) {
             try widgets.map { widget in
-                var list: CGPDFArrayRef?
-                var annotation: CGPDFDictionaryRef?
                 guard let page = document.page(at: widget.page + 1)?.dictionary,
-                      CGPDFDictionaryGetArray(page, "Annots", &list), let list,
-                      CGPDFArrayGetDictionary(list, widget.ordinal, &annotation), let annotation
+                      let list = page["Annots"]?.matching(.array),
+                      let annotation = list[widget.ordinal]?.matching(.dictionary)
                 else { throw ReaderFailure.unsupportedPDFEdit }
                 let inserted = bounds(in: widget.entries).flatMap {
                     insertedPages?.name(on: widget.page, at: widget.ordinal, bounds: $0)
@@ -1156,11 +1110,10 @@ private extension IncrementalPDF {
         }
         var existing = Set<String>()
         withExtendedLifetime(document) {
-            guard let catalog = document.catalog, let form = formDictionary(catalog),
+            guard let form = formDictionary(document.catalog),
                   let fields = formRoots(form) else { return }
-            for index in 0..<CGPDFArrayGetCount(fields) {
-                var field: CGPDFDictionaryRef?
-                if CGPDFArrayGetDictionary(fields, index, &field), let field, let key = formFieldName(field) {
+            for index in 0..<(fields.count ?? 0) {
+                if let field = fields[index]?.matching(.dictionary), let key = formFieldName(field) {
                     existing.insert(key)
                 }
             }
@@ -1623,12 +1576,12 @@ extension ReaderPDFPageContent {
         var pixelBudget = 64_000_000
         for (index, id) in pages.enumerated() {
             try Task.checkCancellation()
-            guard let page = doc.page(at: index), let ref = page.renderingPage else { throw failure }
+            guard let page = doc.page(at: index), let ref = page.pageRef else { throw failure }
             let crop = page.bounds(for: .cropBox)
             let sideways = !page.rotation.isMultiple(of: 180)
             var paper = CGRect(origin: .zero, size: sideways ? CGSize(width: crop.height, height: crop.width) : crop.size)
             guard !paper.isEmpty, paper.width <= 14400, paper.height <= 14400 else { throw failure }
-            let transform = ref.getDrawingTransform(.cropBox, rect: paper, rotate: 0, preserveAspectRatio: true)
+            let transform = try PDFMetalDocument.bodyTransform(ref, fitting: paper)
             transforms.append(transform)
             let masks = try (grouped[id] ?? []).map { try $0.clipped(to: page) }
             out.beginPDFPage([kCGPDFContextMediaBox: Data(bytes: &paper, count: MemoryLayout<CGRect>.size)] as CFDictionary)
@@ -1757,34 +1710,33 @@ extension ReaderPDFPageContent {
 
     // Re-encode only decoded samples. An output mask or a clipping path alone
     // would leave the original pixels available to an image extractor.
-    private static func replayImage(_ stream: CGPDFStreamRef, into out: CGContext,
+    private static func replayImage(_ stream: PDFObjectRef, into out: CGContext,
                                     placement: CGAffineTransform, crop: CGRect, masks: [CGRect],
                                     style: Redaction, pixelBudget: inout Int, failure: Error) throws {
-        guard let dict = CGPDFStreamGetDictionary(stream),
+        guard let dict = stream.matching(.stream),
               abs(placement.a * placement.d - placement.b * placement.c) > 1e-6 else { throw failure }
         let unit = PlacedImage.unitSquare
         let frame = unit.applying(placement)
         guard crop.contains(frame) else { throw failure }
         if masks.contains(where: { $0.contains(frame) }) { return }
         var w = 0, h = 0, bits = 0
-        var space: UnsafePointer<CChar>?
         for key in ["ImageMask", "Decode", "Alternates", "OC", "SMaskInData"] {
-            var value: CGPDFObjectRef?
-            guard !CGPDFDictionaryGetObject(dict, key, &value) else { throw failure }
+            var value: PDFObjectRef?
+            guard !pdfRead(dict[key], &value) else { throw failure }
         }
-        guard CGPDFDictionaryGetInteger(dict, "Width", &w), CGPDFDictionaryGetInteger(dict, "Height", &h),
+        guard pdfRead(dict["Width"]?.integer, &w), pdfRead(dict["Height"]?.integer, &h),
               (1...16384).contains(w), (1...16384).contains(h), w * h <= min(16_000_000, pixelBudget),
-              CGPDFDictionaryGetInteger(dict, "BitsPerComponent", &bits), bits == 8,
-              CGPDFDictionaryGetName(dict, "ColorSpace", &space), let space else { throw failure }
+              pdfRead(dict["BitsPerComponent"]?.integer, &bits), bits == 8,
+              let space = dict["ColorSpace"]?.name else { throw failure }
         pixelBudget -= w * h
         var channels: Int
-        switch String(cString: space) {
+        switch space {
         case "DeviceRGB": channels = 3
         case "DeviceGray": channels = 1
         default: throw failure
         }
-        var format = CGPDFDataFormat.raw
-        guard var samples = CGPDFStreamCopyData(stream, &format) as Data? else { throw failure }
+        var format = ImagePayloadFormat.raw
+        guard var samples = try? stream.streamData(format: &format) else { throw failure }
         if format == .jpegEncoded {
             // Decode before editing. Never pass the source JPEG or its metadata to the PDF writer.
             guard let provider = CGDataProvider(data: samples as CFData),
@@ -1806,21 +1758,20 @@ extension ReaderPDFPageContent {
                         placement: placement, masks: masks, style: style, failure: failure)
     }
 
-    private static func opacity(_ dict: CGPDFDictionaryRef, width w: inout Int, height h: inout Int,
+    private static func opacity(_ dict: PDFObjectRef, width w: inout Int, height h: inout Int,
                                 channels: Int, samples: inout Data, pixelBudget: inout Int, failure: Error) throws -> Data? {
-        var soft: CGPDFObjectRef?
-        var hard: CGPDFObjectRef?
-        CGPDFDictionaryGetObject(dict, "SMask", &soft)
-        CGPDFDictionaryGetObject(dict, "Mask", &hard)
+        var soft: PDFObjectRef?
+        var hard: PDFObjectRef?
+        pdfRead(dict["SMask"], &soft)
+        pdfRead(dict["Mask"], &hard)
         guard let mask = soft ?? hard else { return nil }
         guard soft == nil || hard == nil else { throw failure }
-        var ranges: CGPDFArrayRef?
-        if hard != nil, CGPDFObjectGetValue(mask, .array, &ranges), let ranges {
-            guard channels <= 3, CGPDFArrayGetCount(ranges) == channels * 2 else { throw failure }
+        if hard != nil, let ranges = mask.matching(.array) {
+            guard channels <= 3, (ranges.count ?? 0) == channels * 2 else { throw failure }
             var keys = [ClosedRange<Int>]()
             for i in 0..<channels {
                 var low = 0, high = 0
-                guard CGPDFArrayGetInteger(ranges, i * 2, &low), CGPDFArrayGetInteger(ranges, i * 2 + 1, &high),
+                guard pdfRead(ranges[i * 2]?.integer, &low), pdfRead(ranges[i * 2 + 1]?.integer, &high),
                       low >= 0, low <= high, high <= 255 else { throw failure }
                 keys.append(low...high)
             }
@@ -1830,13 +1781,11 @@ extension ReaderPDFPageContent {
             }
             return result
         }
-        var source: CGPDFStreamRef?
         var width = 0, height = 0, bits = 0
-        var subtype: UnsafePointer<CChar>?
-        guard CGPDFObjectGetValue(mask, .stream, &source), let source, let keys = CGPDFStreamGetDictionary(source),
-              CGPDFDictionaryGetName(keys, "Subtype", &subtype), let subtype, String(cString: subtype) == "Image",
-              CGPDFDictionaryGetInteger(keys, "Width", &width), (1...16384).contains(width),
-              CGPDFDictionaryGetInteger(keys, "Height", &height), (1...16384).contains(height) else { throw failure }
+        guard let source = mask.matching(.stream), let keys = source.matching(.stream),
+              let subtype = keys["Subtype"]?.name, subtype == "Image",
+              pdfRead(keys["Width"]?.integer, &width), (1...16384).contains(width),
+              pdfRead(keys["Height"]?.integer, &height), (1...16384).contains(height) else { throw failure }
         // Use an exact common grid. Downsampling a high-resolution mask could reveal
         // samples that were originally hidden, even away from the redaction.
         func common(_ a: Int, _ b: Int) -> Int {
@@ -1847,10 +1796,10 @@ extension ReaderPDFPageContent {
         let columns = common(w, width), rows = common(h, height)
         guard columns <= 16384, rows <= 16384, columns * rows <= 16_000_000,
               columns * rows - w * h <= pixelBudget else { throw failure }
-        var interpolated: CGPDFBoolean = 0
+        var interpolated: Int = 0
         if columns != w || rows != h || columns != width || rows != height {
             for dictionary in [dict, keys] {
-                guard !CGPDFDictionaryGetBoolean(dictionary, "Interpolate", &interpolated) || interpolated == 0 else { throw failure }
+                guard !pdfRead(dictionary["Interpolate"]?.flag.map { $0 ? 1 : 0 }, &interpolated) || interpolated == 0 else { throw failure }
             }
         }
         pixelBudget -= columns * rows - w * h
@@ -1872,24 +1821,23 @@ extension ReaderPDFPageContent {
             return output
         }
         for key in ["Matte", "SMask", "Mask", "Decode", "SMaskInData", "OC"] {
-            var value: CGPDFObjectRef?
-            guard !CGPDFDictionaryGetObject(keys, key, &value) else { throw failure }
+            var value: PDFObjectRef?
+            guard !pdfRead(keys[key], &value) else { throw failure }
         }
-        var format = CGPDFDataFormat.raw
-        guard let data = CGPDFStreamCopyData(source, &format) as Data?, format == .raw else { throw failure }
-        var stencil: CGPDFBoolean = 0
-        CGPDFDictionaryGetBoolean(keys, "ImageMask", &stencil)
+        var format = ImagePayloadFormat.raw
+        guard let data = try? source.streamData(format: &format), format == .raw else { throw failure }
+        var stencil: Int = 0
+        pdfRead(keys["ImageMask"]?.flag.map { $0 ? 1 : 0 }, &stencil)
         let opacity: Data
         if soft != nil {
-            var space: UnsafePointer<CChar>?
-            guard stencil == 0, CGPDFDictionaryGetName(keys, "ColorSpace", &space), let space,
-                  String(cString: space) == "DeviceGray", CGPDFDictionaryGetInteger(keys, "BitsPerComponent", &bits),
+            guard stencil == 0, let space = keys["ColorSpace"]?.name,
+                  space == "DeviceGray", pdfRead(keys["BitsPerComponent"]?.integer, &bits),
                   bits == 8, data.count == width * height else { throw failure }
             opacity = data
         } else {
             let stride = (width + 7) / 8
             guard stencil != 0, data.count == stride * height,
-                  !CGPDFDictionaryGetInteger(keys, "BitsPerComponent", &bits) || bits == 1 else { throw failure }
+                  !pdfRead(keys["BitsPerComponent"]?.integer, &bits) || bits == 1 else { throw failure }
             var result = Data(repeating: 0, count: width * height)
             for y in 0..<height {
                 for x in 0..<width where data[y * stride + x / 8] & (128 >> (x % 8)) == 0 { result[y * width + x] = 255 }
@@ -1936,10 +1884,10 @@ extension ReaderPDFPageContent {
             }
             let box = mask.applying(inverse).intersection(unit)
             guard !box.isEmpty else { continue }
-            let left = Int(floor(box.minX * CGFloat(w)))
-            let right = min(w, Int(ceil(box.maxX * CGFloat(w))))
-            let top = max(0, h - Int(ceil(box.maxY * CGFloat(h))))
-            let bottom = h - Int(floor(box.minY * CGFloat(h)))
+            let left = Int(floor(box.minX * Double(w)))
+            let right = min(w, Int(ceil(box.maxX * Double(w))))
+            let top = max(0, h - Int(ceil(box.maxY * Double(h))))
+            let bottom = h - Int(floor(box.minY * Double(h)))
             remaining -= (bottom - top) * (right - left)
             guard remaining >= 0 else { throw failure }
             // Round outward to whole pixels and match the overlay color at subpixel edges.
@@ -1972,13 +1920,13 @@ extension ReaderPDFPageContent {
 
     // A clip in a PDF output stream would leave the complete source object extractable.
     // Composite only the non-text layer of affected pages and scrub the final pixels.
-    private static func rebuildArtwork(_ content: Data, page: CGPDFPage, into out: CGContext, crop: CGRect,
+    private static func rebuildArtwork(_ content: Data, page: PDFPageRef, into out: CGContext, crop: CGRect,
                                        masks: [CGRect], style: Redaction, expansion: inout ArtworkExpansion,
                                        pixelBudget: inout Int, failure: Error) throws {
         let resources = imageResources(on: page)
         var remaining = 32 * 1024 * 1024
         var forms = 512
-        func needsBitmap(_ data: Data, _ objects: CGPDFDictionaryRef?, _ level: Int) throws -> Bool {
+        func needsBitmap(_ data: Data, _ objects: PDFObjectRef?, _ level: Int) throws -> Bool {
             guard level <= 12, data.count <= remaining else { throw failure }
             remaining -= data.count
             var scanner = PDFScanner(bytes: data, cursor: 0)
@@ -2001,24 +1949,21 @@ extension ReaderPDFPageContent {
                 }
                 if op == "BI" { _ = try scanner.inlineImage() }
                 if op == "Do", let objects, case .name(let name) = args.last?.kind {
-                    var stream: CGPDFStreamRef?
-                    var type: UnsafePointer<CChar>?
-                    guard CGPDFDictionaryGetStream(objects, name, &stream), let stream,
-                          let dict = CGPDFStreamGetDictionary(stream),
-                          CGPDFDictionaryGetName(dict, "Subtype", &type), let type else { throw failure }
-                    if String(cString: type) == "Form" {
+                    guard let stream = objects[name]?.matching(.stream),
+                          let dict = stream.matching(.stream),
+                          let type = dict["Subtype"]?.name else { throw failure }
+                    if type == "Form" {
                         guard forms > 0 else { throw failure }
                         forms -= 1
-                        var entry: CGPDFObjectRef?
-                        if CGPDFDictionaryGetObject(dict, "Group", &entry) { return true }
-                        var local: CGPDFDictionaryRef?
-                        var children: CGPDFDictionaryRef? = objects
-                        if CGPDFDictionaryGetDictionary(dict, "Resources", &local), let local {
+                        var entry: PDFObjectRef?
+                        if pdfRead(dict["Group"], &entry) { return true }
+                        var children: PDFObjectRef? = objects
+                        if let local = dict["Resources"]?.matching(.dictionary) {
                             children = nil
-                            CGPDFDictionaryGetDictionary(local, "XObject", &children)
+                            pdfRead(local["XObject"]?.matching(.dictionary), &children)
                         }
-                        var format = CGPDFDataFormat.raw
-                        guard let body = CGPDFStreamCopyData(stream, &format) as Data?, format == .raw else { throw failure }
+                        var format = ImagePayloadFormat.raw
+                        guard let body = try? stream.streamData(format: &format), format == .raw else { throw failure }
                         if try needsBitmap(body, children, level + 1) { return true }
                     }
                 }
@@ -2034,7 +1979,7 @@ extension ReaderPDFPageContent {
                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
             else { throw failure }
             pixelBudget -= w * h
-            bitmap.scaleBy(x: CGFloat(w) / crop.width, y: CGFloat(h) / crop.height)
+            bitmap.scaleBy(x: Double(w) / crop.width, y: Double(h) / crop.height)
             bitmap.translateBy(x: -crop.minX, y: -crop.minY)
             bitmap.interpolationQuality = .none
             target = bitmap
@@ -2053,7 +1998,7 @@ extension ReaderPDFPageContent {
         }
     }
 
-    private static func replayArtwork(_ content: Data, resources: CGPDFDictionaryRef?, states: CGPDFDictionaryRef?,
+    private static func replayArtwork(_ content: Data, resources: PDFObjectRef?, states: PDFObjectRef?,
                                       composite: Bool, restricted: Bool, into out: CGContext,
                                       initial: CGAffineTransform, crop: CGRect, masks: [CGRect], style: Redaction,
                                       level: Int, expansion: inout ArtworkExpansion,
@@ -2083,11 +2028,11 @@ extension ReaderPDFPageContent {
                 expansion.textClips[expansion.text.count + last.range.lowerBound - copied] = crop
             }
             defer { operands.removeAll(keepingCapacity: true) }
-            func args(_ n: Int) throws -> [CGFloat] {
+            func args(_ n: Int) throws -> [Double] {
                 guard operands.count == n else { throw failure }
                 return try operands.map {
                     guard let x = Double(String(decoding: content[$0.range], as: UTF8.self)), abs(x) < 1e7 else { throw failure }
-                    return CGFloat(x)
+                    return x
                 }
             }
             switch op {
@@ -2102,21 +2047,19 @@ extension ReaderPDFPageContent {
                 depth -= 1
                 out.restoreGState()
             case "gs":
-                var state: CGPDFDictionaryRef?
                 guard composite, !inText, operands.count == 1, case .name(let name) = operands[0].kind, let states,
-                      CGPDFDictionaryGetDictionary(states, name, &state), let state else { throw failure }
+                      let state = states[name]?.matching(.dictionary) else { throw failure }
                 var supported = true
-                CGPDFDictionaryApplyBlock(state, { key, _, _ in
-                    supported = supported && ["Type", "ca", "CA", "BM"].contains(String(cString: key))
+                state.visitFields { key, _ in
+                    supported = supported && ["Type", "ca", "CA", "BM"].contains(key)
                     return supported
-                }, nil)
-                var alpha: CGPDFReal = 1, stroke: CGPDFReal = 1
-                var blend: UnsafePointer<CChar>?
-                var value: CGPDFObjectRef?
-                guard supported, CGPDFDictionaryGetNumber(state, "ca", &alpha), (0...1).contains(alpha),
-                      CGPDFDictionaryGetNumber(state, "CA", &stroke), stroke == alpha else { throw failure }
-                if CGPDFDictionaryGetObject(state, "BM", &value) {
-                    guard CGPDFDictionaryGetName(state, "BM", &blend), let blend, String(cString: blend) == "Normal" else { throw failure }
+                }
+                var alpha = 1.0, stroke = 1.0
+                var value: PDFObjectRef?
+                guard supported, pdfRead(state["ca"]?.number, &alpha), (0...1).contains(alpha),
+                      pdfRead(state["CA"]?.number, &stroke), stroke == alpha else { throw failure }
+                if pdfRead(state["BM"], &value) {
+                    guard let blend = state["BM"]?.name, blend == "Normal" else { throw failure }
                 }
                 out.setAlpha(alpha)
                 restrictedAt = restrictedAt ?? depth
@@ -2140,14 +2083,11 @@ extension ReaderPDFPageContent {
                                     masks: masks, style: style, failure: failure)
                 }
             case "Do":
-                var stream: CGPDFStreamRef?
-                var subtype: UnsafePointer<CChar>?
                 guard !inText, operands.count == 1, case .name(let name) = operands[0].kind,
-                      !name.contains("#"), let resources, CGPDFDictionaryGetStream(resources, name, &stream),
-                      let stream, let dict = CGPDFStreamGetDictionary(stream),
-                      CGPDFDictionaryGetName(dict, "Subtype", &subtype), let subtype else { throw failure }
+                      !name.contains("#"), let resources, let stream = resources[name]?.matching(.stream), let dict = stream.matching(.stream),
+                      let subtype = dict["Subtype"]?.name else { throw failure }
                 let placement = out.ctm.concatenating(initial.inverted())
-                switch String(cString: subtype) {
+                switch subtype {
                 case "Image":
                     try replayImage(stream, into: out, placement: placement, crop: crop, masks: masks,
                                     style: style, pixelBudget: &pixelBudget, failure: failure)
@@ -2160,41 +2100,37 @@ extension ReaderPDFPageContent {
                           (transform.b == 0 && transform.c == 0) || (transform.a == 0 && transform.d == 0) else { throw failure }
                     let clip = crop.intersection(bbox.applying(transform))
                     guard !clip.isEmpty else { throw failure }
-                    var local: CGPDFDictionaryRef? = resources
+                    var local: PDFObjectRef? = resources
                     var localStates = states
-                    var entry: CGPDFObjectRef?
+                    var entry: PDFObjectRef?
                     var isolated = false
-                    if CGPDFDictionaryGetObject(dict, "Group", &entry) {
-                        var group: CGPDFDictionaryRef?
-                        var type: UnsafePointer<CChar>?
-                        guard composite, CGPDFDictionaryGetDictionary(dict, "Group", &group), let group,
-                              CGPDFDictionaryGetName(group, "S", &type), let type, String(cString: type) == "Transparency"
+                    if pdfRead(dict["Group"], &entry) {
+                        guard composite, let group = dict["Group"]?.matching(.dictionary),
+                              let type = group["S"]?.name, type == "Transparency"
                         else { throw failure }
-                        var flag: CGPDFBoolean = 0
-                        if CGPDFDictionaryGetObject(group, "K", &entry) {
-                            guard CGPDFDictionaryGetBoolean(group, "K", &flag), flag == 0 else { throw failure }
+                        var flag: Int = 0
+                        if pdfRead(group["K"], &entry) {
+                            guard pdfRead(group["K"]?.flag.map { $0 ? 1 : 0 }, &flag), flag == 0 else { throw failure }
                         }
-                        if CGPDFDictionaryGetObject(group, "I", &entry) {
-                            guard CGPDFDictionaryGetBoolean(group, "I", &flag) else { throw failure }
+                        if pdfRead(group["I"], &entry) {
+                            guard pdfRead(group["I"]?.flag.map { $0 ? 1 : 0 }, &flag) else { throw failure }
                             isolated = flag != 0
                         }
-                        if CGPDFDictionaryGetObject(group, "CS", &entry) {
-                            var color: UnsafePointer<CChar>?
-                            guard CGPDFDictionaryGetName(group, "CS", &color), let color, String(cString: color) == "DeviceRGB"
+                        if pdfRead(group["CS"], &entry) {
+                            guard let color = group["CS"]?.name, color == "DeviceRGB"
                             else { throw failure }
                         }
                         guard isolated || restrictedAt == nil else { throw failure }
                     }
-                    if CGPDFDictionaryGetObject(dict, "Resources", &entry) {
-                        var dictionary: CGPDFDictionaryRef?
-                        guard CGPDFDictionaryGetDictionary(dict, "Resources", &dictionary), let dictionary else { throw failure }
+                    if pdfRead(dict["Resources"], &entry) {
+                        guard let dictionary = dict["Resources"]?.matching(.dictionary) else { throw failure }
                         local = nil
                         localStates = nil
-                        CGPDFDictionaryGetDictionary(dictionary, "XObject", &local)
-                        CGPDFDictionaryGetDictionary(dictionary, "ExtGState", &localStates)
+                        pdfRead(dictionary["XObject"]?.matching(.dictionary), &local)
+                        pdfRead(dictionary["ExtGState"]?.matching(.dictionary), &localStates)
                     }
-                    var format = CGPDFDataFormat.raw
-                    guard let body = CGPDFStreamCopyData(stream, &format) as Data?, format == .raw else { throw failure }
+                    var format = ImagePayloadFormat.raw
+                    guard let body = try? stream.streamData(format: &format), format == .raw else { throw failure }
                     // Flatten only the positioning program for text matching. The source
                     // Form and its resources never enter the new document.
                     expansion.text.append(content[copied..<operands[0].range.lowerBound])
@@ -2292,7 +2228,7 @@ extension ReaderPDFPageContent {
                         for piece in pieces {
                             let hole = piece.intersection(cut)
                             if hole.isEmpty { next.append(piece); continue }
-                            func add(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) {
+                            func add(_ x: Double, _ y: Double, _ width: Double, _ height: Double) {
                                 if width > 0, height > 0 { next.append(CGRect(x: x, y: y, width: width, height: height)) }
                             }
                             add(piece.minX, piece.minY, piece.width, hole.minY - piece.minY)

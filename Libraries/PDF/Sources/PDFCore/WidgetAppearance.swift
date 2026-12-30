@@ -83,7 +83,7 @@ struct WidgetAppearance: Sendable, Equatable {
             guard components.last == 1, components.allSatisfy({ (0...1).contains($0) }) else {
                 throw PDFUnsupported("widget appearance color")
             }
-            return components.prefix(3).map(Double.init)
+            return Array(components.prefix(3))
         }
         removed = value == nil
         rotation = value?.rotation ?? 0
@@ -101,7 +101,7 @@ struct WidgetAppearance: Sendable, Equatable {
         let kept = original.filter { !["R", "BG", "BC", "CA", "RC", "AC"].contains($0.key) }
         var fields = ["R": Data(String(rotation).utf8)]
         for (key, components) in [("BG", background), ("BC", border)] where !components.isEmpty {
-            fields[key] = try Data(("[" + components.map { try numberString(CGFloat($0)) }.joined(separator: " ") + "]").utf8)
+            fields[key] = try Data(("[" + components.map { try numberString(Double($0)) }.joined(separator: " ") + "]").utf8)
         }
         for (key, text) in [("CA", caption), ("RC", rollover), ("AC", down)] {
             if let text { fields[key] = try Data(stringToken(text).utf8) }
@@ -185,10 +185,6 @@ struct WidgetTextStyle: Equatable, Sendable {
     var size: Double
     var color: [Double]
     var alignment: Int
-
-    static func read(_ info: WidgetInfo, defaults: Dict?) throws -> Self {
-        try read(info, defaults: defaults.map(ResourceDict.borrowed))
-    }
 
     static func read(_ info: WidgetInfo, defaults: ResourceDict?) throws -> Self {
         let owner = info.source("DA", defaults: defaults)

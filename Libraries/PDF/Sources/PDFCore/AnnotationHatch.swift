@@ -16,19 +16,15 @@ public struct PDFAnnotationHatch: Equatable, Sendable {
 
     public mutating func rotate() { angle = (angle + 45) % 180 }
     public var filled: Bool { pattern == .dots || pattern == .stipple }
-    public var width: CGFloat { pattern == .weave ? 0.5 : 0.65 }
-
-    static func read(_ item: Dict) -> Self {
-        read(.borrowed(item))
-    }
+    public var width: Double { pattern == .weave ? 0.5 : 0.65 }
 
     static func read(_ item: ResourceDict) -> Self {
         let legacy = name(item, "ReaddleHatchingType") ?? ""
         var hatch = Self(name(item, "SynomancerHatch").flatMap(Pattern.init(rawValue:))
                          ?? (legacy.hasPrefix("Earth-") ? .weave : .none))
-        var degrees: CGFloat = 0
+        var degrees: Double = 0
         if !resourceNumber(item, "SynomancerHatchRotation", &degrees), legacy.hasPrefix("Earth-") {
-            degrees = CGFloat(Int(legacy.dropFirst(6)) ?? 0)
+            degrees = Double(Int(legacy.dropFirst(6)) ?? 0)
         }
         if [0, 45, 90, 135].contains(degrees) { hatch.angle = Int(degrees) }
         return hatch
@@ -44,13 +40,13 @@ public struct PDFAnnotationHatch: Equatable, Sendable {
         guard pattern != .none, !box.isEmpty, box.width.isFinite, box.height.isFinite,
               box.midX.isFinite, box.midY.isFinite else { return path }
         let transform = CGAffineTransform(translationX: box.midX, y: box.midY)
-            .rotated(by: CGFloat(angle) * .pi / 180)
+            .rotated(by: Double(angle) * .pi / 180)
         let area = box.offsetBy(dx: -box.midX, dy: -box.midY)
-            .applying(CGAffineTransform(rotationAngle: -CGFloat(angle) * .pi / 180))
+            .applying(CGAffineTransform(rotationAngle: -Double(angle) * .pi / 180))
         // Keep both the number of PDF operators and preview work bounded on large pages.
         let gap = max(8, max(area.width, area.height) / 70)
         guard gap.isFinite else { return path }
-        func line(_ x: CGFloat, _ y: CGFloat, _ u: CGFloat, _ v: CGFloat) {
+        func line(_ x: Double, _ y: Double, _ u: Double, _ v: Double) {
             path.move(to: CGPoint(x: x, y: y), transform: transform)
             path.addLine(to: CGPoint(x: u, y: v), transform: transform)
         }
@@ -77,7 +73,7 @@ public struct PDFAnnotationHatch: Equatable, Sendable {
             for x in stride(from: left, through: right, by: 2 * half) {
                 for y in stride(from: bottom, through: top, by: 2 * half) {
                     for i in 0..<4 {
-                        let offset = (2.1 + CGFloat(i) * 2.6) * gap / 8
+                        let offset = (2.1 + Double(i) * 2.6) * gap / 8
                         let u = x + offset, v = y + offset
                         line(u, y, u, y + half)
                         line(u + half, y + half, u + half, y + 2 * half)

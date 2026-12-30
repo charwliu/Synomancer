@@ -4,7 +4,7 @@ import PDFObjectStore
 
 /// Bind the requested quality to this authenticated revision. An unrelated
 /// host file cannot upgrade a low-resolution print grant.
-@_spi(PDFRendering) public func protectedPrintDPI(_ data: Data, matching source: PDFDocumentRef? = nil) -> CGFloat {
+@_spi(PDFRendering) public func protectedPrintDPI(_ data: Data, matching source: PDFDocumentRef? = nil) -> Double {
     if let source {
         let store = source.catalog.store
         guard store.source == data, let security = store.authenticatedProtection,
