@@ -9620,21 +9620,28 @@ struct ReaderLibraryTests {
             _ = authored.setValue(NSNumber(value: 1), forAnnotationKey: PDFAnnotationKey(rawValue: "/ReaddleSignType"))
             _ = authored.setValue(signature.text, forAnnotationKey: PDFAnnotationKey(rawValue: "/ReaddleStampText"))
             page.addAnnotation(authored)
-            let ink = PDFAnnotation(bounds: CGRect(x: 21, y: 70, width: 100, height: 33), forType: .ink, withProperties: nil)
-            let line = NSBezierPath()
-            line.move(to: CGPoint(x: 3, y: -37))
-            line.line(to: CGPoint(x: 52, y: -10))
-            line.line(to: CGPoint(x: 96, y: -34))
-            ink.add(line)
-            let dot = NSBezierPath()
-            dot.move(to: CGPoint(x: 64, y: 12))
-            dot.line(to: CGPoint(x: 64, y: 12))
-            ink.add(dot)
-            ink.color = .red
-            ink.border = PDFBorder()
-            ink.border?.lineWidth = 3
-            page.addAnnotation(ink)
-            try ReaderPDFExportData.representation(of: document).write(to: url)
+            // A legacy file can have a stroke outside /Rect. Inject it as
+            // input data since the native writer rejects invalid new geometry.
+            var fixture = try IncrementalPDF(source: ReaderPDFExportData.representation(of: document))
+            let sheet = try expect(fixture.pages().first)
+            let annotations = try expect(sheet.entries["Annots"])
+            guard case .array(let stamps) = try fixture.resolved(annotations).kind, stamps.count == 2 else {
+                throw ReaderFailure.storage("Missing stamp fixtures")
+            }
+            let ink = fixture.append(Data("""
+                << /Type /Annot /Subtype /Ink /Rect [21 70 121 103] /C [1 0 0] /BS << /W 3 >>
+                   /InkList [[24 33 73 60 117 36] [85 82 85 82]] >>
+                """.utf8))
+            var fields = sheet.entries.mapValues(fixture.raw)
+            var array = Data("[".utf8)
+            for stamp in stamps {
+                array.append(fixture.raw(stamp))
+                array.append(32)
+            }
+            array.append(Data("\(ink.token)]".utf8))
+            fields["Annots"] = array
+            fixture.appended[sheet.reference] = fixture.serialize(fields)
+            try fixture.finish().write(to: url)
         }
         let source = PDFDocument(url: url)!
         let root = directory.appending(path: "Drawing Library")
@@ -40040,17 +40047,18 @@ struct ReaderLibraryTests {
             return value!
         }
 
-        func verifyFit(_ item: CGPDFDictionaryRef, _ mode: String, _ coordinate: CGFloat) throws {
-            var action: CGPDFDictionaryRef?
-            var shape: CGPDFArrayRef?
-            var name: UnsafePointer<CChar>?
-            var position: CGFloat = 0
-            if !CGPDFDictionaryGetArray(item, "Dest", &shape), CGPDFDictionaryGetDictionary(item, "A", &action),
-               let action {
-                CGPDFDictionaryGetArray(action, "D", &shape)
+        func verifyFit(_ document: PDFDocument, _ item: CGPDFDictionaryRef, _ page: Int,
+                       _ mode: String, _ coordinate: CGFloat) throws {
+            // A reorder may preserve a name tree or legacy /Dests dictionary.
+            // Check the resolved destination just as strictly as a direct array.
+            guard let view = ReaderPDFAuthoredDestinations(document).view(of: item),
+                  view.target == document.page(at: page)?.pageRef?.dictionary else {
+                throw ReaderFailure.storage("A named destination no longer resolves to page \(page + 1).")
             }
-            guard let shape, CGPDFArrayGetName(shape, 1, &name), let name, String(cString: name) == mode,
-                  CGPDFArrayGetNumber(shape, 2, &position), position == coordinate else {
+            switch (mode, view.fit) {
+            case ("FitH", .width(let top, false)) where top == coordinate: return
+            case ("FitV", .height(let left, false)) where left == coordinate: return
+            default:
                 throw ReaderFailure.storage("A copied named PDF destination lost /\(mode) \(coordinate).")
             }
         }
@@ -40068,7 +40076,7 @@ struct ReaderLibraryTests {
                     var item: CGPDFDictionaryRef?
                     precondition(CGPDFArrayGetDictionary(items!, index, &item))
                     precondition(values[index].destination?.page === document.page(at: link.0))
-                    try verifyFit(item!, link.1, link.2)
+                    try verifyFit(document, item!, link.0, link.1, link.2)
                 }
                 precondition((values.last?.action as? PDFActionURL)?.url?.absoluteString == "https://example.com/")
             }
@@ -40086,13 +40094,13 @@ struct ReaderLibraryTests {
                 }
                 if let north {
                     precondition(outline.destination?.page === document.page(at: north))
-                    try verifyFit(raw, "FitH", top)
+                    try verifyFit(document, raw, north, "FitH", top)
                 } else {
                     precondition(outline.destination == nil)
                 }
                 precondition(outline.label == "Harbour" && outline.child(at: 0)?.label == "Harbour")
                 precondition(outline.child(at: 0)?.destination?.page === document.page(at: south))
-                try verifyFit(dictionary(raw, "First"), "FitV", 80)
+                try verifyFit(document, dictionary(raw, "First"), south, "FitV", 80)
             }
         }
 
@@ -40823,8 +40831,8 @@ struct ReaderLibraryTests {
         textDocument.page(at: 0)!.annotations[0].widgetStringValue = "After"
         let textCopy = try ReaderPDFExportData.representation(of: textDocument)
         checkFormTree(textCopy, expectedWidgets: 1)
-        precondition(PDFDocument(data: textCopy)?.page(at: 0)?.annotations.first?.widgetStringValue == "After")
         let joinedText = PDFDocument(data: textCopy)!
+        precondition(joinedText.page(at: 0)?.annotations.first?.widgetStringValue == "After")
         let incomingText = try ReaderPDFExportData.isolatingForms(in: PDFDocument(data: textOnly)!, from: joinedText)
         let textFields = ReaderPDFInsertedPages(document: incomingText, startingAt: 1)
         _ = try ReaderPDFEditing.apply(.insert(incomingText, after: "text"), document: joinedText, pageIDs: ["text"])
@@ -40961,7 +40969,10 @@ struct ReaderLibraryTests {
         insertedRadio[1].buttonWidgetState = .onState
         let editedCopy = try ReaderPDFExportData.representation(of: mergedForm, formSource: mergedURL)
         checkFormTree(editedCopy, expectedWidgets: 6)
-        let independent = buttons(in: PDFDocument(data: editedCopy)!)
+        // Widget state is resolved through the owning document's field tree.
+        let editedDocument = try expect(PDFDocument(data: editedCopy))
+        defer { withExtendedLifetime(editedDocument) {} }
+        let independent = buttons(in: editedDocument)
         precondition(independent.filter { $0.fieldName == "Route" }.map(\.buttonWidgetState) == [.onState, .offState])
         precondition(independent.filter { $0.fieldName == "Imported Form Route" }.map(\.buttonWidgetState) == [.offState, .onState])
         precondition(independent.filter { $0.widgetControlType == .checkBoxControl }.map(\.buttonWidgetState) == [.onState, .offState])
@@ -40976,7 +40987,9 @@ struct ReaderLibraryTests {
             try ReaderPDFExportData.representation(of: blank, insertedPages: insertedPages)
         }
         checkFormTree(firstForm, expectedWidgets: 3)
-        let addedFields = buttons(in: PDFDocument(data: firstForm)!)
+        let addedDocument = try expect(PDFDocument(data: firstForm))
+        defer { withExtendedLifetime(addedDocument) {} }
+        let addedFields = buttons(in: addedDocument)
         precondition(addedFields.map(\.fieldName) == ["Consent", "Route", "Route"])
         precondition(addedFields.map(\.buttonWidgetState) == [.offState, .onState, .offState])
         print("Inserted PDF forms kept independent checkbox and radio groups across reopen and export")

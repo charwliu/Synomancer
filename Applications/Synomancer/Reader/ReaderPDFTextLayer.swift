@@ -16,7 +16,7 @@ struct ReaderPDFInsertedPages {
         let bounds: CGRect
     }
 
-    fileprivate struct Link {
+    fileprivate struct Link: Equatable {
         let index: Int
         let bounds: CGRect
         let target: Int
@@ -27,6 +27,18 @@ struct ReaderPDFInsertedPages {
     fileprivate private(set) var links: [Int: [Link]] = [:]
 
     fileprivate var hasDestinationsToRestore: Bool { !links.isEmpty }
+
+    fileprivate func destinationsPreserved(in document: PDFDocument) -> Bool {
+        guard !links.isEmpty else { return true }
+        let authored = ReaderPDFAuthoredDestinations(document)
+        for (index, expected) in links {
+            guard let page = document.page(at: index) else { return false }
+            let actual = Self.authoredLinks(on: page, in: document, authored: authored, start: 0, includingFit: true)
+            let byIndex = Dictionary(uniqueKeysWithValues: actual.map { ($0.index, $0) })
+            guard expected.allSatisfy({ byIndex[$0.index] == $0 }) else { return false }
+        }
+        return true
+    }
 
     init() {}
 
@@ -473,6 +485,14 @@ enum ReaderPDFExportData {
         }
         bytes = try restoringAnnotationProperties(in: bytes, from: document)
         guard forms.hasWidgets || !labels.isEmpty || insertedPages.hasDestinationsToRestore else { return bytes }
+        // PDFCore can preserve the original label tree and destination parameters,
+        // even in documents with xref streams that the classic repair writer cannot edit.
+        if !forms.hasWidgets, let saved = PDFDocument(data: bytes), saved.pageCount == document.pageCount,
+           let written = try? PDFPageLabels.ranges(pageCount: saved.pageCount, pageAt: { saved.page(at: $0)?.pageRef }),
+           written.elementsEqual(labels, by: { $0.index == $1.index && $0.rule == $1.rule }),
+           insertedPages.destinationsPreserved(in: saved) {
+            return bytes
+        }
         var output = try IncrementalPDF(source: bytes)
         if forms.hasWidgets {
             var links = try output.connectFormWidgets(insertedPages: insertedPages)
