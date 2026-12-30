@@ -1,7 +1,5 @@
 import CoreGraphics
 import Foundation
-@_spi(PDFRendering) import GraphicsCoreCG
-import PDFObjectStore
 
 /// A new document with no source objects or text layer. Page numbers start at one. Both input rectangles
 /// and output masks are in their respective PDF files' bottom-left user spaces.
@@ -64,13 +62,10 @@ public struct PDFRedactedCopy: Sendable {
     private init(drawing: (Int) -> PDFPageRef?, pages: ClosedRange<Int>, regions: [Int: [CGRect]], style: Style,
                  resolution: Resolution, annotations: AnnotationMode, displayZoom: Double?,
                  renderBody: ((PDFPageRef, CGContext) throws -> Void)? = nil) throws {
-        guard let canvas = GraphicsPDFCanvas() else { throw PDFUnsupported("redaction output") }
+        let canvas = try PDFOutput()
         let cache = PageFontCache()
-        var ramps = RedactionRamps()
-        var hairlines = [Int: Int]()
-        var interpolatedPages = [Int]()
         var applied = [Int: [CGRect]]()
-        for (offset, number) in pages.enumerated() {
+        for number in pages {
             try Task.checkCancellation()
             try autoreleasepool {
                 let page = try require(drawing(number))
@@ -89,15 +84,10 @@ public struct PDFRedactedCopy: Sendable {
                     do {
                         let program = try PageProgram(source: .stored(page), geometry: geometry, cache: cache, annotations: annotations,
                                                       displayZoom: displayZoom, redactionCuts: masks)
-                        let count = try canvas.drawPage(in: paper) { output in
+                        try canvas.drawPage(in: paper) { output in
                             output.concatenate(flip)
-                            return try program.writeRedacted(to: output, masks: masks, style: style, ramps: &ramps)
+                            try program.writeRedacted(to: output, masks: masks, style: style)
                         }
-                        if count > 0 { hairlines[offset + 1] = count }
-                        if program.commands.contains(where: {
-                            if case .image(_, _, false) = $0 { return true }
-                            return false
-                        }) { interpolatedPages.append(offset + 1) }
                     } catch let error as PDFUnsupported {
                         throw PDFUnsupported("Native redaction failed on page \(number). \(error)")
                     }
@@ -157,7 +147,7 @@ public struct PDFRedactedCopy: Sendable {
                                 bitmap.setBlendMode(.copy)
                                 bitmap.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
                                 for mask in masks where mask.intersects(tile) { bitmap.fill(mask) }
-                                output.draw(try require(bitmap.makeImage()), in: tile)
+                                try output.paintImage(try require(bitmap.makeImage()), in: tile)
                             }
                             guard canvas.byteCount < 512 << 20 else { throw PDFUnsupported("redaction output size") }
                         }
@@ -166,89 +156,12 @@ public struct PDFRedactedCopy: Sendable {
             }
             guard canvas.byteCount < 512 << 20 else { throw PDFUnsupported("redaction output size") }
         }
-        let buffer = canvas.finish()
         try Task.checkCancellation()
-        let restored = try Self.restoreDrawingOptions(buffer, counts: hairlines, interpolatedPages: interpolatedPages)
-        let bytes = try ramps.finalize(restored)
+        let bytes = try canvas.finish()
         guard bytes.count <= 512 << 20, try PDFDocumentRef(data: bytes).numberOfPages == pages.count else {
             throw PDFUnsupported("redaction verification")
         }
         data = bytes
         masks = applied
-    }
-
-    /// Only inspect streams produced by writeRedacted. The original PDF
-    /// and its resources never enter the replacement or compaction step.
-    private static func restoreDrawingOptions(_ sanitized: Data, counts: [Int: Int],
-                                              interpolatedPages: [Int]) throws -> Data {
-        guard !counts.isEmpty || !interpolatedPages.isEmpty else { return sanitized }
-        let store = try PDFObjectStore(sanitized)
-        // The PDF writer splits RGBA into an image and a gray SMask,
-        // but can omit Interpolate on the latter. Both streams came from
-        // the same sanitized grid and need the same sampling at the edge.
-        var visited = Set<PDFObjectReference>()
-        var storeHasMaskChanges = false
-        let yes = Data("true".utf8)
-        func restoreMasks(_ ref: PDFObjectReference) throws {
-            guard visited.insert(ref).inserted,
-                  let resources = try store.object(ref).dictionary?["Resources"],
-                  let objects = try store.dictionary(resources)["XObject"] else { return }
-            for item in try store.dictionary(objects).values {
-                let fields = try store.dictionary(item)
-                if fields["Subtype"]?.name == "Form", let child = item.reference {
-                    try restoreMasks(child)
-                    continue
-                }
-                guard fields["Subtype"]?.name == "Image", fields["Interpolate"]?.raw == yes,
-                      let id = fields["SMask"]?.reference, visited.insert(id).inserted else { continue }
-                let mask = try store.object(id)
-                guard let info = mask.dictionary, info["Subtype"]?.name == "Image",
-                      info["Interpolate"]?.raw != yes,
-                      let samples = try store.encodedStream(id, value: mask) else { continue }
-                var body = try PDFObjectStore.encode(info, replacing: ["Interpolate": yes])
-                body.append(Data("\nstream\n".utf8))
-                body.append(samples)
-                body.append(Data("\nendstream".utf8))
-                try store.replace(id, with: body)
-                storeHasMaskChanges = true
-            }
-        }
-        for number in interpolatedPages {
-            guard store.pages.indices.contains(number - 1) else { throw PDFUnsupported("interpolated image page") }
-            try restoreMasks(store.pages[number - 1])
-        }
-        if counts.isEmpty && !storeHasMaskChanges { return sanitized }
-        for number in counts.keys.sorted() {
-            try Task.checkCancellation()
-            guard store.pages.indices.contains(number - 1),
-                  let ref = try store.object(store.pages[number - 1]).dictionary?["Contents"]?.reference else {
-                throw PDFUnsupported("hairline page stream")
-            }
-            let input = try PDFObjectRef(store, ref.value).decodedResource()
-            var result = Data("0 w\n".utf8)
-            var start = 0, strokes = 0
-            try input.withUnsafeBytes { raw in
-                var lexer = Lexer(data: raw)
-                while let token = try lexer.next() {
-                    guard case .op(let op) = token else { continue }
-                    switch op {
-                    case "S", "s": strokes += 1
-                    case "w":
-                        result.append(input[start..<lexer.i])
-                        result.append(Data(" 0 w ".utf8))
-                        start = lexer.i
-                    case "BI", "B", "B*", "b", "b*": throw PDFUnsupported("unexpected hairline output")
-                    default: break
-                    }
-                }
-            }
-            guard strokes == counts[number] else { throw PDFUnsupported("hairline stroke count") }
-            result.append(input[start...])
-            var body = Data("<< /Length \(result.count) >>\nstream\n".utf8)
-            body.append(result)
-            body.append(Data("\nendstream".utf8))
-            try store.replace(ref, with: body)
-        }
-        return try PDFObjectStore(store.export()).mergedCopy()
     }
 }

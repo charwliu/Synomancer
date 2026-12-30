@@ -24,13 +24,20 @@ func strokePath(_ path: CGPath, _ pen: StrokeStyle, _ space: PDFStrokeSpace?) th
 extension PageProgram {
     /// Rebuild from resolved paint operations. Never copy source streams, fonts,
     /// text strings, form resources or an image's original compressed bytes.
-    func writeRedacted(to output: CGContext, masks: [CGRect], style: PDFRedactedCopy.Style,
-                       ramps: inout RedactionRamps, bitmap: Bool = false) throws -> Int {
-        var hairlines = 0
+    func writeRedacted(to output: any PDFPaintTarget, masks: [CGRect], style: PDFRedactedCopy.Style) throws {
         let paper = CGRect(origin: .zero, size: geometry.size)
         var clips = [RedactionClip(paper)]
         var budget = 20_000_000
         var maskPixels = 256 << 20
+        func beginGroup(_ opacity: Double, blend: PDFPaintBlend? = nil) {
+            if let page = output as? PDFOutputPage {
+                page.beginGroup(opacity: opacity, blend: blend)
+            } else {
+                output.setAlpha(opacity)
+                if let blend { output.bitmapTarget?.setBlendMode(blend.cgMode) }
+                output.beginTransparencyLayer(auxiliaryInfo: nil)
+            }
+        }
         func hits(_ bounds: CGRect) throws -> [CGRect] {
             budget -= masks.count
             guard budget >= 0 else { throw PDFUnsupported("native redaction complexity") }
@@ -53,7 +60,8 @@ extension PageProgram {
                 defer { output.restoreGState() }
                 output.clip(using: fillRule)
                 let clean = try gradient.retainingColors(in: retained, rule: fillRule, budget: &budget)
-                try clean.writeShading(to: output)
+                if let bitmap = output.bitmapTarget { try clean.writeShading(to: bitmap) }
+                else { try require(output as? PDFOutputPage).shade(clean) }
             } else {
                 output.fillPath(using: fillRule)
             }
@@ -138,11 +146,7 @@ extension PageProgram {
             defer { output.restoreGState() }
             output.concatenate(forward)
             output.setStrokeColor(try GraphicsCG.color(color))
-            // CGContext omits zero-width strokes from PDF output. All
-            // other strokes in this writer are fills, so the sanitized
-            // stream can restore hairline widths before publication.
-            output.setLineWidth(bitmap ? 0 : 1)
-            hairlines += 1
+            output.setLineWidth(0)
             output.setLineCap(pen.startCap == .round ? .round : pen.startCap == .square ? .square : .butt)
             output.setLineJoin(pen.join == .round ? .round : pen.join == .miter ? .miter : .bevel)
             output.setMiterLimit(pen.miterLimit)
@@ -281,21 +285,31 @@ extension PageProgram {
                 budget -= remainingStart - remaining
                 guard budget >= 0 else { throw PDFUnsupported("redaction image clip budget") }
                 if shape?.isEmpty == true { return }
-                let provider = try require(CGDataProvider(data: Data(bytes) as CFData))
-                let clean = try require(CGImage(width: image.width, height: image.height, bitsPerComponent: 8,
-                    bitsPerPixel: 32, bytesPerRow: image.rowBytes, space: try require(CGColorSpace(name: CGColorSpace.sRGB)),
-                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                    provider: provider, decode: nil, shouldInterpolate: !nearest, intent: .defaultIntent))
                 output.saveGState()
                 if !clip.contains(bounds) { output.clip(to: clip) }
                 if let shape {
                     output.addPath(shape)
-                    output.clip()
+                    output.clip(using: .winding)
                 }
                 output.concatenate(t)
-                output.translateBy(x: 0, y: 1)
-                output.scaleBy(x: 1, y: -1)
-                output.draw(clean, in: unit)
+                output.concatenate(CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1))
+                if let page = output as? PDFOutputPage {
+                    // Keep the sanitized alpha plane independent of group opacity,
+                    // including when every retained sample is opaque.
+                    let (rgb, alpha) = try bytes.withUnsafeBytes {
+                        try PDFStampImage.split(width: image.width, height: image.height, rgba: $0,
+                                                stride: image.rowBytes, preserveAlpha: true)
+                    }
+                    try page.paintSamples(rgb, alpha: alpha, width: image.width, height: image.height,
+                                          interpolate: !nearest, in: unit)
+                } else {
+                    let provider = try require(CGDataProvider(data: Data(bytes) as CFData))
+                    let clean = try require(CGImage(width: image.width, height: image.height, bitsPerComponent: 8,
+                        bitsPerPixel: 32, bytesPerRow: image.rowBytes, space: try require(CGColorSpace(name: CGColorSpace.sRGB)),
+                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                        provider: provider, decode: nil, shouldInterpolate: !nearest, intent: .defaultIntent))
+                    try output.paintImage(clean, in: unit)
+                }
                 output.restoreGState()
             }
         }
@@ -385,11 +399,11 @@ extension PageProgram {
                             let clean = try ramp.retainingColors(in: visible, rule: .winding, budget: &budget)
                             output.saveGState()
                             defer { output.restoreGState() }
-                            if bitmap {
+                            if let output = output.bitmapTarget {
                                 try clean.clipPrintRamp(to: output, paper: paper, bounds: visible.boundingBoxOfPath,
                                                         opacity: region.opacity, pixels: &maskPixels)
                             } else {
-                                try ramps.install(clean, opacity: region.opacity, on: output, paper: paper)
+                                try require(output as? PDFOutputPage).shade(clean, maskOpacity: region.opacity)
                             }
                             // A clip otherwise attenuates every child independently.
                             // Composite a masked form first, then apply coverage once.
@@ -404,8 +418,7 @@ extension PageProgram {
                         clips.append(next)
                         if region.opacity < 1 {
                             output.saveGState()
-                            output.setAlpha(region.opacity)
-                            output.beginTransparencyLayer(auxiliaryInfo: nil)
+                            beginGroup(region.opacity)
                             openLayers += 1
                         }
                         try replay(index..<end, depth: depth + 1)
@@ -421,9 +434,7 @@ extension PageProgram {
                 case .beginTransparency(let opacity, let blend):
                     clips.append(current)
                     output.saveGState()
-                    output.setAlpha(opacity)
-                    output.setBlendMode(blend.cgMode)
-                    output.beginTransparencyLayer(auxiliaryInfo: nil)
+                    beginGroup(opacity, blend: blend)
                     openLayers += 1
                 case .endTransparency:
                     guard clips.count > 1, openLayers > 0 else { throw PDFUnsupported("redaction transparency stack") }
@@ -462,6 +473,5 @@ extension PageProgram {
         guard clips.count == 1 else { throw PDFUnsupported("unbalanced redaction stack") }
         output.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
         if !masks.isEmpty { output.fill(masks) }
-        return hairlines
     }
 }

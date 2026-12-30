@@ -1,4 +1,4 @@
-import PDFCore
+@_spi(PDFRendering) import PDFCore
 import CoreGraphics
 @testable import PDF
 import XCTest
@@ -62,5 +62,53 @@ final class PDFTests: XCTestCase {
         XCTAssertEqual(expression.dependencies, ["A"])
         XCTAssertEqual(expression.value(fields: ["A": "3"], current: "", evaluator: evaluator), "6")
         XCTAssertNil(PDFFormula("app.alert('unexpected')", evaluator: evaluator))
+    }
+}
+
+extension PDFTests {
+    func testNativeOutputStreamsIdenticalPagesAndRefusesPartialPublication() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let rect = CGRect(x: -8, y: 5, width: 300, height: 400)
+        let memory = try PDFOutput()
+        let file = try PDFOutput(url: url)
+        for output in [memory, file] {
+            for i in 0..<2 {
+                try output.drawPage(in: rect) { page in
+                    page.setLineWidth(0)
+                    page.move(to: CGPoint(x: i, y: 20))
+                    page.addLine(to: CGPoint(x: 50, y: 20))
+                    page.strokePath()
+                }
+            }
+        }
+        let data = try memory.finish()
+        XCTAssertTrue(try file.finish().isEmpty)
+        XCTAssertThrowsError(try PDFOutput(url: url))
+        XCTAssertEqual(try Data(contentsOf: url), data)
+        XCTAssertEqual(try PDFDocumentRef(data: data).numberOfPages, 2)
+        XCTAssertNil(data.range(of: Data("/Prev".utf8)))
+        XCTAssertNotNil(data.range(of: Data("0 w".utf8)))
+        XCTAssertThrowsError(try memory.finish())
+        let broken = try PDFOutput()
+        try broken.drawPage(in: rect) { _ in }
+        XCTAssertThrowsError(try broken.drawPage(in: rect) { $0.saveGState() })
+        XCTAssertThrowsError(try broken.finish())
+    }
+
+    func testNativeGlyphSubsetsKeepUnicodeAcrossCodeBoundary() throws {
+        let output = try PDFOutput()
+        let values = (0..<260).map { String(UnicodeScalar(0x4e00 + $0)!) } + ["fi", "𠀀"]
+        try output.drawPage(in: CGRect(x: 0, y: 0, width: 3000, height: 60)) { page in
+            for (i, value) in values.enumerated() {
+                // Identical outlines still need distinct character mappings.
+                try page.glyph(1, text: value, font: "Fixture", size: 10,
+                               matrix: CGAffineTransform(translationX: Double(i * 10 + 5), y: 20), advance: 1000) {
+                    CGPath(rect: CGRect(x: 0, y: -100, width: 900, height: 900), transform: nil)
+                }
+            }
+        }
+        let data = try output.finish()
+        XCTAssertEqual(try PDFReadingSnapshot(data: data).text(1).text, values.joined())
     }
 }

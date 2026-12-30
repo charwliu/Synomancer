@@ -44,8 +44,7 @@ public typealias PDFThumbnailImage = UIImage
         context.saveGState()
         defer { context.restoreGState() }
         context.concatenate(geometry.userToPage.inverted())
-        var ramps = RedactionRamps()
-        _ = try program.writeRedacted(to: context, masks: [], style: .erase, ramps: &ramps, bitmap: true)
+        try program.writeRedacted(to: context, masks: [], style: .erase)
     }
 
     static var current: Driver? { driver.withLock { $0 } }

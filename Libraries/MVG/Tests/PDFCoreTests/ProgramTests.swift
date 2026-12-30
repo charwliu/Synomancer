@@ -11292,6 +11292,7 @@ final class ProgramTests: XCTestCase {
         for mode in ["Alpha", "Luminosity"] {
             for angle in [0, 90, 180, 270] {
                 var outputs = [Data]()
+                var documents = [Data]()
                 for secret in ["40", "c0"] {
                     let data = sample(mode, angle: angle, secret: secret)
                     let copy = try PDFRedactedCopy(source: data, pageCount: 1, regions: [1: [mark]], style: .erase)
@@ -11300,6 +11301,7 @@ final class ProgramTests: XCTestCase {
                     XCTAssertTrue(scene.resources.images.isEmpty)
                     let before = try await pixels(data), after = try await pixels(copy.data)
                     outputs.append(after)
+                    documents.append(copy.data)
                     let geometry = try program(data).geometry
                     let scale = 240 / geometry.size.width
                     let cut = column.applying(geometry.userToPage).applying(CGAffineTransform(scaleX: scale, y: scale))
@@ -11322,6 +11324,7 @@ final class ProgramTests: XCTestCase {
                     }
                 }
                 XCTAssertEqual(outputs[0], outputs[1])
+                XCTAssertEqual(documents[0], documents[1], "Covered mask samples must not survive in PDF resources")
             }
         }
         XCTAssertThrowsError(try PDFRedactedCopy(source: sample("Luminosity", angle: 0, secret: "40", smooth: true),

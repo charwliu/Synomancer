@@ -1,8 +1,7 @@
-@_spi(PDFRendering) import GraphicsCoreCG
 import CoreGraphics
 import CoreText
 import Foundation
-import PDFCore
+@_spi(PDFRendering) import PDFCore
 
 protocol ReaderBodySelection {
     var string: String? { get }
@@ -294,14 +293,56 @@ extension ReaderPDFBodyText {
         let bottom = origins[lines.count - 1].y + offset - CTFontGetDescent(font)
         guard top <= page.maxY + 0.5, bottom >= page.minY - 0.5 else { throw ReaderFailure.pdfTextBoxOverflow }
 
-        guard let canvas = GraphicsPDFCanvas() else { throw ReaderFailure.unsupportedPDFBodyText }
+        let canvas = try PDFOutput()
         try canvas.drawPage(in: page) { context in
+            if let ink = edit.style.foreground {
+                context.setFillColor(red: ink.red, green: ink.green, blue: ink.blue, alpha: ink.alpha)
+            }
             for (line, origin) in zip(lines, origins) {
-                context.textPosition = CGPoint(x: edit.frame.minX + origin.x, y: origin.y + offset)
-                CTLineDraw(line, context)
+                try write(line, text: text.string as NSString, to: context,
+                          at: CGAffineTransform(translationX: edit.frame.minX + origin.x, y: origin.y + offset))
             }
         }
-        return canvas.finish()
+        return try canvas.finish()
+    }
+
+    // Use the shaped positions and fallback fonts without drawing into a system PDF context.
+    static func write(_ line: CTLine, text: NSString, to page: PDFOutputPage, at transform: CGAffineTransform) throws {
+        guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { throw ReaderFailure.unsupportedPDFBodyText }
+        for run in runs {
+            try Task.checkCancellation()
+            let attributes = CTRunGetAttributes(run) as NSDictionary
+            guard let value = attributes[kCTFontAttributeName] else { throw ReaderFailure.unsupportedPDFBodyText }
+            let font = value as! CTFont
+            let name = CTFontCopyPostScriptName(font) as String
+            let size = CTFontGetSize(font)
+            let count = CTRunGetGlyphCount(run)
+            guard count > 0 else { continue }
+            var glyphs = [CGGlyph](repeating: 0, count: count)
+            var positions = [CGPoint](repeating: .zero, count: count)
+            var indices = [CFIndex](repeating: 0, count: count)
+            CTRunGetGlyphs(run, CFRange(), &glyphs)
+            CTRunGetPositions(run, CFRange(), &positions)
+            CTRunGetStringIndices(run, CFRange(), &indices)
+            let range = CTRunGetStringRange(run)
+            let starts = Set(indices).sorted()
+            let ends = starts.dropFirst() + [range.location + range.length]
+            let boundaries = Dictionary(uniqueKeysWithValues: zip(starts, ends))
+            for i in glyphs.indices {
+                let start = indices[i]
+                guard start >= 0, let end = boundaries[start], start < end, end <= text.length,
+                      i == 0 || start != indices[i - 1] else { throw ReaderFailure.unsupportedPDFBodyText }
+                let cluster = text.substring(with: NSRange(location: start, length: end - start))
+                var glyph = glyphs[i]
+                let scale = 1000 / size
+                let advance = CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, nil, 1) * scale
+                let matrix = CGAffineTransform(translationX: positions[i].x, y: positions[i].y).concatenating(transform)
+                try page.glyph(glyph, text: cluster, font: name, size: size, matrix: matrix, advance: advance) {
+                    var t = CGAffineTransform(scaleX: scale, y: scale)
+                    return CTFontCreatePathForGlyph(font, glyph, &t)
+                }
+            }
+        }
     }
 
     #if os(macOS)

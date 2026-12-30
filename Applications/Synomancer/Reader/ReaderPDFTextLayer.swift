@@ -1,4 +1,3 @@
-@_spi(PDFRendering) import GraphicsCoreCG
 import CoreGraphics
 import CoreText
 import Foundation
@@ -1567,7 +1566,7 @@ extension ReaderPDFPageContent {
         guard let doc = PDFDocument(data: source), !ReaderPDFEditing.isProtected(doc), doc.allowsDocumentChanges,
               doc.pageCount == pages.count, Set(pages).count == pages.count, !regions.isEmpty,
               regions.count <= 10000, regions.allSatisfy({ pages.contains($0.pageID) }) else { throw failure }
-        guard let canvas = GraphicsPDFCanvas() else { throw failure }
+        let canvas = try PDFOutput()
         let grouped = Dictionary(grouping: regions, by: \.pageID)
         var expected = [String]()
         var links = [(Int, CGRect, Int, CGPoint)]()
@@ -1628,10 +1627,9 @@ extension ReaderPDFPageContent {
                             ]))
                             let width = CTLineGetTypographicBounds(run, nil, nil, nil)
                             guard width > 0 else { throw failure }
-                            out.textMatrix = CGAffineTransform(scaleX: box.width / width,
-                                y: box.height / (CTFontGetAscent(font) + CTFontGetDescent(font)))
-                            out.textPosition = CGPoint(x: box.minX, y: base.origin.y)
-                            CTLineDraw(run, out)
+                            let t = CGAffineTransform(translationX: box.minX, y: base.origin.y)
+                                .scaledBy(x: box.width / width, y: box.height / (CTFontGetAscent(font) + CTFontGetDescent(font)))
+                            try ReaderPDFBodyText.write(run, text: value as NSString, to: out, at: t)
                             retained += value
                         }
                     }
@@ -1648,7 +1646,7 @@ extension ReaderPDFPageContent {
                 out.restoreGState()
             }
         }
-        guard let native = PDFDocument(data: canvas.finish()) else { throw failure }
+        guard let native = PDFDocument(data: try canvas.finish()) else { throw failure }
         // PDFKit needs a new owning document to serialize cross-page destinations.
         let clean = PDFDocument()
         for n in pages.indices {
@@ -1687,9 +1685,7 @@ extension ReaderPDFPageContent {
             try copy(root, safe, depth: 0)
             clean.outlineRoot = safe
         }
-        guard let generated = clean.dataRepresentation() else { throw failure }
-        let data = generated.range(of: Data("/Interpolate".utf8)) == nil
-            ? generated : try IncrementalPDF(source: generated).withoutImageInterpolation()
+        guard let data = clean.dataRepresentation() else { throw failure }
         guard let check = PDFDocument(data: data), check.pageCount == pages.count else { throw failure }
         guard check.outlineRoot?.numberOfChildren == clean.outlineRoot?.numberOfChildren else { throw failure }
         for (index, rect, target, _) in links {
@@ -1708,7 +1704,7 @@ extension ReaderPDFPageContent {
 
     // Re-encode only decoded samples. An output mask or a clipping path alone
     // would leave the original pixels available to an image extractor.
-    private static func replayImage(_ stream: PDFObjectRef, into out: CGContext,
+    private static func replayImage(_ stream: PDFObjectRef, into out: any PDFPaintTarget,
                                     placement: CGAffineTransform, crop: CGRect, masks: [CGRect],
                                     style: Redaction, pixelBudget: inout Int, failure: Error) throws {
         guard let dict = stream.matching(.stream),
@@ -1849,7 +1845,7 @@ extension ReaderPDFPageContent {
     }
 
     private static func drawSamples(_ input: Data, alpha: Data?, width w: Int, height h: Int, channels count: Int,
-                                    into out: CGContext, placement: CGAffineTransform, masks: [CGRect],
+                                    into out: any PDFPaintTarget, placement: CGAffineTransform, masks: [CGRect],
                                     style: Redaction, failure: Error) throws {
         var samples = input
         var channels = count
@@ -1906,7 +1902,7 @@ extension ReaderPDFPageContent {
                                   bitmapInfo: CGBitmapInfo(rawValue: info.rawValue),
                                   provider: provider, decode: nil,
                                   shouldInterpolate: false, intent: .defaultIntent) else { throw failure }
-        out.draw(image, in: unit)
+        try out.paintImage(image, in: unit)
     }
 
     private struct ArtworkExpansion {
@@ -1918,7 +1914,7 @@ extension ReaderPDFPageContent {
 
     // A clip in a PDF output stream would leave the complete source object extractable.
     // Composite only the non-text layer of affected pages and scrub the final pixels.
-    private static func rebuildArtwork(_ content: Data, page: PDFPageRef, into out: CGContext, crop: CGRect,
+    private static func rebuildArtwork(_ content: Data, page: PDFPageRef, into out: any PDFPaintTarget, crop: CGRect,
                                        masks: [CGRect], style: Redaction, expansion: inout ArtworkExpansion,
                                        pixelBudget: inout Int, failure: Error) throws {
         let resources = imageResources(on: page)
@@ -1969,7 +1965,7 @@ extension ReaderPDFPageContent {
             return false
         }
         let composite = try needsBitmap(content, resources, 0)
-        let target: CGContext
+        let target: any PDFPaintTarget
         if composite {
             let w = Int(ceil(crop.width * 2)), h = Int(ceil(crop.height * 2))
             guard w > 0, h > 0, w * h <= min(16_000_000, pixelBudget),
@@ -1986,18 +1982,18 @@ extension ReaderPDFPageContent {
                           composite: composite, restricted: false, into: target, initial: target.ctm,
                           crop: crop, masks: masks, style: style, level: 0, expansion: &expansion,
                           pixelBudget: &pixelBudget, failure: failure)
-        if composite {
+        if let target = target.bitmapTarget {
             let matrix = target.ctm
             target.concatenate(matrix.inverted())
             target.setShouldAntialias(false)
             for region in masks { target.clear(region.applying(matrix).integral) }
             guard let image = target.makeImage() else { throw failure }
-            out.draw(image, in: crop)
+            try out.paintImage(image, in: crop)
         }
     }
 
     private static func replayArtwork(_ content: Data, resources: PDFObjectRef?, states: PDFObjectRef?,
-                                      composite: Bool, restricted: Bool, into out: CGContext,
+                                      composite: Bool, restricted: Bool, into out: any PDFPaintTarget,
                                       initial: CGAffineTransform, crop: CGRect, masks: [CGRect], style: Redaction,
                                       level: Int, expansion: inout ArtworkExpansion,
                                       pixelBudget: inout Int, failure: Error) throws {

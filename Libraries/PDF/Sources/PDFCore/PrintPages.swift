@@ -168,8 +168,7 @@ public enum PDFPrintScalingMode: Int, Sendable {
     private static func replay(_ page: PDFPageRef, geometry: PageGeometry, cache: PageFontCache,
                                in context: CGContext) throws {
         let program = try PageProgram(source: .stored(page), geometry: geometry, cache: cache, annotations: .print, redactionCuts: [])
-        var ramps = RedactionRamps()
-        _ = try program.writeRedacted(to: context, masks: [], style: .erase, ramps: &ramps, bitmap: true)
+        try program.writeRedacted(to: context, masks: [], style: .erase)
     }
 
     public func draw(_ index: Int, in paper: CGRect, context: CGContext,

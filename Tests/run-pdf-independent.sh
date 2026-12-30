@@ -16,11 +16,11 @@ for root in sys.argv[1:]:
         if re.search(r"\bimport\s+(?:\w+\s+)?PDFKit\b", path.read_text()):
             sys.exit(f"Unexpected PDFKit import in {path}. Keep comparison adapters in Tests/PDFKitAdapters.")
 # Preserve PDFKit write-option mask compatibility.
-for base in ["Libraries/PDF/Sources", "Applications/Synomancer", "Libraries/EBook/Sources/EBookSystemRenderer/EBookPDFTextContours.swift"]:
+for base in ["Libraries/PDF/Sources", "Libraries/GraphicsCore/Sources/GraphicsCoreCG", "Applications/Synomancer", "Libraries/EBook/Sources/EBookSystemRenderer/EBookPDFTextContours.swift"]:
     root = pathlib.Path(base)
     for path in ([root] if root.is_file() else root.rglob("*.swift")):
         code = re.sub(r"//.*", "", path.read_text())
-        for token in re.findall(r"\b(?:k?CGPDF\w+|drawPDFPage|beginPDFPage|endPDFPage|closePDF)\b", code):
+        for token in re.findall(r"\b(?:k?CGPDF\w+|GraphicsPDFCanvas|CGDataConsumer|drawPDFPage|beginPDFPage|endPDFPage|closePDF)\b", code):
             if token != "CGPDFAccessPermissions" or path.name != "WriteOptions.swift":
                 sys.exit(f"System PDF dependency in {path}: {token}")
 PYTHON
@@ -44,8 +44,8 @@ PDF_PRINT_SAMPLES="$(cd output/pdf && pwd -P)" PDF_PRINT_OUTPUT="$out" \
 swift build --package-path "$pkg" -c release --jobs 5
 build=$PWD/$pkg/.build
 bin=$build/release
-xcrun nm -u "$bin"/{PDFCore,PDFCatalogCore,PDFLabelCore}.o > "$out/pdfcore-imports.txt"
-if grep -E '_(k)?CGPDF' "$out/pdfcore-imports.txt"; then
+xcrun nm -u "$bin"/{PDFObjectStore,PDFCore,PDFCatalogCore,PDFLabelCore,GraphicsCoreCG}.o > "$out/pdfcore-imports.txt"
+if grep -E '_(k)?CGPDF|_CGDataConsumer|_CGContextDrawPDF|GraphicsPDFCanvas' "$out/pdfcore-imports.txt"; then
     echo "Unexpected direct CGPDF dependency in PDF libraries" >&2
     exit 1
 fi
@@ -1589,8 +1589,10 @@ for label in ("rgb", "square", "inverse", "inverse-gray", "sample8", "sample16",
 print("Verified removal of mask transfer functions and backdrop resources after native redaction")
 
 for mode in ("Alpha", "Luminosity"):
-    # The PDF writer serializes /ca to four decimal places.
-    expected = [round(128 / 255, 4)] if mode == "Alpha" else [0.11, round(0.59 * 128 / 255, 4), 0.30]
+    # Native output retains nine decimal places. A covered cell must not
+    # survive as an unused graphics state, even inside an empty group.
+    expected = [round(128 / 255, 9)] if mode == "Alpha" else [0.11, round(0.59 * 128 / 255, 9), 0.30]
+    sanitized = []
     for secret in ("40", "c0"):
         path = Path(sys.argv[1]) / f"cells-{mode}-{secret}.pdf"
         raw = subprocess.check_output(["qpdf", "--json", str(path)])
@@ -1599,6 +1601,8 @@ for mode in ("Alpha", "Luminosity"):
         levels = sorted({o["value"]["/ca"] for o in objects.values()
                          if isinstance(o.get("value"), dict) and "/ca" in o["value"]} - {1})
         assert levels == expected, (path, levels)
+        sanitized.append(path.read_bytes())
+    assert sanitized[0] == sanitized[1], mode
 print("Verified image soft mask opacity levels and removal of original images")
 
 # A covered sample must disappear from the color function itself. Removing
@@ -1610,13 +1614,24 @@ for kind in ("linear", "radial"):
         doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))
         page, = doc["pages"]
         assert not page["images"]
-        functions = [(key[4:], obj["stream"]["dict"]) for key, obj in doc["qpdf"][1].items()
-                     if obj.get("stream", {}).get("dict", {}).get("/FunctionType") == 0]
-        (ref, fields), = functions
-        samples = decoded(path, ref)
-        assert fields["/BitsPerSample"] == 8 and len(samples) == fields["/Size"][0] * 3
-        assert max(samples[1::3]) == 0 and max(samples[::3]) > 100 and max(samples[2::3]) > 100
-        tables.append(samples)
+        # Inspect every endpoint of the native piecewise-linear function.
+        # There must be no hidden color in a child or an unused resource.
+        objects = doc["qpdf"][1]
+        shading, = [obj["value"] for obj in objects.values()
+                    if isinstance(obj.get("value"), dict) and "/ShadingType" in obj["value"]]
+        assert shading["/ShadingType"] == (2 if kind == "linear" else 3)
+        def endpoints(fn):
+            if fn["/FunctionType"] == 3:
+                for child in fn["/Functions"]:
+                    yield from endpoints(child)
+            else:
+                assert fn["/FunctionType"] == 2 and fn["/N"] == 1
+                yield fn["/C0"]
+                yield fn["/C1"]
+        colors = list(endpoints(shading["/Function"]))
+        assert all(g == 0 for r, g, b in colors)
+        assert max(c[0] for c in colors) > 100 / 255 and max(c[2] for c in colors) > 100 / 255
+        tables.append(path.read_bytes())
     assert tables[0] == tables[1], kind
 print("Verified hidden linear and radial samples cannot affect exported color tables")
 
@@ -1670,6 +1685,13 @@ for suffix in ("4", "5", "6", "7", "image", *(f"knockout-{i}" for i in range(4, 
     assert path.read_bytes().count(b"%%EOF") == 1
     page, = json.loads(doc)["pages"]
     tokens = b" ".join(decoded(path, ref) for ref in page["contents"]).split()
+    # Knockout layers retain their isolated vector Form XObjects.
+    forms = [key[4:] for key, obj in json.loads(doc)["qpdf"][1].items()
+             if obj.get("stream", {}).get("dict", {}).get("/Subtype") == "/Form"]
+    if forms:
+        assert b"Do" in tokens
+        for ref in forms:
+            tokens.extend(decoded(path, ref).split())
     assert b"BT" not in tokens and b"l" in tokens
     if suffix == "image":
         image, = page["images"]

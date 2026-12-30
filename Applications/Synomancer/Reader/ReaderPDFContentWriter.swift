@@ -1,4 +1,3 @@
-@_spi(PDFRendering) import GraphicsCoreCG
 import BookCompression
 import CoreGraphics
 import CoreText
@@ -866,7 +865,7 @@ extension ReaderPDFPageContent {
         let pixelWidth = max(1, Int((Double(width) * scale).rounded()))
         let pixelHeight = max(1, Int((Double(height) * scale).rounded()))
         let box = CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight)
-        guard let blank = GraphicsPDFCanvas() else { throw ReaderFailure.unsupportedPDFEdit }
+        let blank = try PDFOutput()
         try blank.drawPage(in: box) { _ in }
 
         // Render the isolated image without paper so its transparency mask survives editing.
@@ -961,14 +960,14 @@ extension ReaderPDFPageContent {
         let scale = min((sideways ? region.height : region.width) / width,
                         (sideways ? region.width : region.height) / height)
         let imageSize = CGSize(width: width * scale, height: height * scale)
-        guard let canvas = GraphicsPDFCanvas() else { throw ReaderFailure.unsupportedPDFEdit }
+        let canvas = try PDFOutput()
         try canvas.drawPage(in: geometry?.userBounds ?? region) { context in
-            context.translateBy(x: region.midX, y: region.midY)
-            context.rotate(by: Double(rotation) * .pi / 180)
-            context.draw(image, in: CGRect(x: -imageSize.width / 2, y: -imageSize.height / 2,
+            context.concatenate(CGAffineTransform(translationX: region.midX, y: region.midY)
+                .rotated(by: Double(rotation) * .pi / 180))
+            try context.paintImage(image, in: CGRect(x: -imageSize.width / 2, y: -imageSize.height / 2,
                                            width: imageSize.width, height: imageSize.height))
         }
-        return canvas.finish()
+        return try canvas.finish()
     }
 }
 
@@ -1048,30 +1047,6 @@ struct IncrementalPDF {
         nextObject = max(size, (knownNumbers.max() ?? 0) + 1)
         objects = locations
         unwrittenObjects = unwritten
-    }
-
-    // Quartz can emit /Interpolate true even for a CGImage created with
-    // shouldInterpolate=false. This blurs binary masks into neighboring pixels.
-    // Remove only that dictionary entry from newly generated image objects.
-    // Padding preserves xref offsets and avoids adding a recoverable revision.
-    func withoutImageInterpolation() throws -> Data {
-        guard trailer["Prev"] == nil else { throw ReaderFailure.unsupportedPDFEdit }
-        var result = source
-        let key = Data("/Interpolate".utf8)
-        for reference in objects.keys {
-            try Task.checkCancellation()
-            let value = try object(reference)
-            guard case .dictionary(let fields) = value.kind,
-                  case .name("Image") = fields["Subtype"]?.kind,
-                  let flag = fields["Interpolate"], raw(flag) == Data("true".utf8) else { continue }
-            guard let name = source.range(of: key, options: .backwards,
-                                          in: value.range.lowerBound..<flag.range.lowerBound),
-                  source[name.upperBound..<flag.range.lowerBound].allSatisfy({ [9, 10, 12, 13, 32].contains($0) })
-            else { throw ReaderFailure.unsupportedPDFEdit }
-            let range = name.lowerBound..<flag.range.upperBound
-            result.replaceSubrange(range, with: repeatElement(UInt8(32), count: range.count))
-        }
-        return result
     }
 
     func pages() throws -> [Page] {
