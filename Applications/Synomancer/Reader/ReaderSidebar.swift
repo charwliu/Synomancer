@@ -190,7 +190,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     private var width: CGFloat { size.width }
     #if os(iOS)
-    @State private var readerViewport: CGSize?
+    @State private var portraitViewport: Bool?
     @State private var lastTopInset: CGFloat = 0
     @State private var currentTopInset: CGFloat = 0
     @State private var curlRegion = ReaderCurlRegion()
@@ -198,8 +198,8 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     private var docksAIBelowReader: Bool {
         #if os(iOS)
-        let viewport = readerViewport ?? size
-        return section == .ai && UIDevice.current.userInterfaceIdiom == .pad && viewport.height > viewport.width
+        section == .ai && UIDevice.current.userInterfaceIdiom == .pad
+            && (portraitViewport ?? (size.height > size.width))
         #else
         false
         #endif
@@ -234,12 +234,10 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     private var baseWidth: CGFloat {
         if let preferredWidth { return clamped(preferredWidth) }
-        #if os(iOS)
-        if usesLandscapeAIWidth && isEPUB, let viewport = readerViewport {
-            // The window's short edge is the full reading width after rotating to portrait.
-            return clamped(width - viewport.height - resizeHandleOutset)
+        // Divide the space remaining after the handle 3:2 between the page and chat.
+        if usesLandscapeAIWidth && (isEPUB || usesGroupedDocumentToolbar) {
+            return clamped((width - resizeHandleOutset) * 0.4)
         }
-        #endif
         return clamped(usesLandscapeAIWidth ? width / 2 : min(350, width * 0.32))
     }
     private var sidebarWidth: CGFloat { clamped(baseWidth + adjustment) }
@@ -391,12 +389,11 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             currentTopInset = top
             if top > 0 { lastTopInset = top }
         }
-        // Include the status and home indicator areas so toggling chrome or the keyboard
-        // does not change the landscape text width. Portrait chat still uses available height.
+        // Measure orientation without the keyboard, but divide the space above it.
         .background {
             Color.clear
-                .onGeometryChange(for: CGSize.self) { $0.size } action: { readerViewport = $0 }
-                .ignoresSafeArea(isEPUB ? .all : .keyboard, edges: .vertical)
+                .onGeometryChange(for: Bool.self) { $0.size.height > $0.size.width } action: { portraitViewport = $0 }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         #endif
         #if os(macOS)
