@@ -153,10 +153,10 @@
   },
   "paths-data-19-f.svg": {
     "category": "edge",
-    "review": "红黑路径几何相同，抗锯齿叠绘保留红色分量，不能宣称无红色。",
-    "verdict": "pending",
+    "review": "16 对显式与省略命令的路径逐项相等，六组直线覆盖率和其余十组的 700 个中心线采样通过。整页红通道为零，符合官方无红色判据。固定 PNG 仍有红边，保留整图差异。",
+    "verdict": "pass",
     "reviewedRGBA": [
-      "a3e34d9895f018b09e8309595c32b17a2a64f6869adddf1dc8bd5642ad24d7a1"
+      "a02abde14dfc162a30a386fbab0f787f08894cc5b211136bc8a35ab1ded925dd"
     ]
   },
   "pservers-grad-08-b.svg": {

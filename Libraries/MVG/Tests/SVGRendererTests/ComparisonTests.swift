@@ -9359,6 +9359,37 @@ extension ComparisonTests {
         }
     }
 
+    func testCoincidentOpaqueStrokes() async throws {
+        func render(_ body: String, _ label: String) async throws -> [UInt8] {
+            let drawing = try scene("""
+            <svg width="96" height="64" fill="none" stroke-width="3">
+              \(body)
+            </svg>
+            """)
+            return try await compare(drawing, label: label,
+                                     replayRegions: [try PixelRegion(x: 7, y: 5, width: 83, height: 54)])
+        }
+        let red = #"<path stroke="red" d="M8 16H48H88 M8 48Q28 24 48 48 Q68 24 88 48"/>"#
+        let black = #"<path stroke="black" d="M8 16H48 88 M8 48Q28 24 48 48 68 24 88 48"/>"#
+        let pair = try await render(red + black, "coincident-pair")
+        let single = try await render(black, "coincident-single")
+        XCTAssertTrue(pair == single)
+        func pixel(_ bytes: [UInt8], _ y: Int) -> [UInt8] {
+            let i = 4 * (96 * y + 24)
+            return Array(bytes[i..<(i + 4)])
+        }
+        XCTAssertEqual(pixel(pair, 14), [0, 0, 0, 128])
+        let twice = try await render(black + black, "coincident-same-ink")
+        XCTAssertGreaterThan(pixel(twice, 14)[3], pixel(single, 14)[3])
+        for (attribute, row) in [("stroke-opacity='.5'", 15), ("transform='translate(0 3)'", 15),
+                                 ("stroke-width='1'", 14), ("stroke-dasharray='10 20'", 15),
+                                 ("opacity='.5'", 15)] {
+            let top = black.replacingOccurrences(of: "<path ", with: "<path \(attribute) ")
+            let result = try await render(red + top, "distinct-\(attribute.prefix(8))")
+            XCTAssertGreaterThan(pixel(result, row)[0], 0, attribute)
+        }
+    }
+
     func testLinearBlendInputPrecision() async throws {
         for (source, flood) in [(1.0, 0.999), (0.999, 1.0), (0.5, 0.5)] {
             let drawing = try scene("""

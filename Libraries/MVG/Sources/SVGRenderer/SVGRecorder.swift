@@ -1,5 +1,5 @@
 import Foundation
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 @_spi(MVG) import SVG
 import MVG
 private typealias RasterBlend = MVG.Blend
@@ -61,6 +61,27 @@ private final class Builder {
         try record(commands, index: &index, into: r, depth: depth, parent: parent, grouped: false)
     }
 
+    // Apply coverage once for coincident opaque strokes. Comparing complete
+    // sibling leaves keeps changes of transform, clips and groups as barriers.
+    private func coveredStroke(_ commands: [SVGCommand], at i: Int, transform: Affine2D) -> Bool {
+        guard i + 5 < commands.count,
+              case .path(let first, let a, let fixed) = commands[i + 1],
+              case .pop = commands[i + 2],
+              case .push(_, let next) = commands[i + 3], transform == next,
+              case .path(let second, let b, let nextFixed) = commands[i + 4],
+              case .pop = commands[i + 5], fixed == nextFixed,
+              a.fill == nil, b.fill == nil,
+              case .color(let under) = a.stroke, under.channels.w == 1,
+              case .color(let over) = b.stroke, over.channels.w == 1,
+              // Repeated passes of the same ink can reinforce fine lines.
+              under != over,
+              let u = a.style, let v = b.style,
+              u.outlineJoin == nil, v.outlineJoin == nil else { return false }
+        return u.width == v.width && u.join == v.join && u.miterLimit == v.miterLimit &&
+            u.startCap == v.startCap && u.endCap == v.endCap &&
+            u.phase == v.phase && u.dash == v.dash && first == second
+    }
+
     private func record(_ commands: [SVGCommand], index: inout Int, into r: MVGRecorder,
                         depth: Int, parent: Affine2D, grouped: Bool) throws {
         guard depth <= 32 else { throw MVGError.capacityExceeded }
@@ -70,6 +91,10 @@ private final class Builder {
             try Task.checkCancellation()
             switch command {
             case .push(_, let t):
+                if coveredStroke(commands, at: index - 1, transform: t) {
+                    index += 2 // path and pop
+                    continue
+                }
                 try r.save()
                 try r.concat(t)
             case .pop: try r.restore()

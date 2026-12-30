@@ -2008,6 +2008,10 @@ extension ResvgSuiteTests {
             guard case let .path(path, paint, _) = command, paint.style?.width == 3 else { return nil }
             return path
         }
+        XCTAssertEqual(strokes.count, 32)
+        for i in stride(from: 1, to: strokes.count, by: 2) {
+            XCTAssertEqual(strokes[i - 1], strokes[i], "repeated path command pair \(i / 2)")
+        }
         for (x, y, vertical) in [(20, 20, false), (20, 40, false), (120, 20, true),
                                   (140, 20, true), (220, 20, false), (220, 40, false)] {
             func point(_ t: Int) -> Point2D {
@@ -2058,8 +2062,42 @@ extension ResvgSuiteTests {
     // the overlay and labels, and uses the same acceptance thresholds.
     private func checkW3CStrokeWidths(_ pixels: [UInt8]) {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C stroke size") }
-        // Two coincident 3-unit strokes, black over red. Each outer row
-        // covers half a pixel twice, leaving 1/4 red and 3/4 opacity.
+        // Black covers the same half-pixel as red. The uncovered half stays
+        // transparent. W3C also requires no red anywhere on the page.
+        XCTAssertFalse(stride(from: 0, to: pixels.count, by: 4).contains { pixels[$0] != 0 })
+        // A blank page would also have no red. Sample the other ten pairs
+        // directly on their analytic centerlines, independent of path expansion.
+        func ink(_ x: Double, _ y: Double) {
+            let i = 4 * (Int(y) * 480 + Int(x))
+            XCTAssertEqual(pixels[i + 3], 255, "missing stroke at \(x),\(y)")
+        }
+        for i in 1..<32 {
+            let t = Double(i) / 32, u = 1 - t
+            for x in [50.0, 200.0] {
+                for y in [150.0, 200.0] {
+                    ink(x + 150*t*t*(3 - 2*t), y - 300*t*u)
+                }
+                for y in [250.0, 275.0] {
+                    let reflected = x == 200 ? 3*u*u*t : 0
+                    ink(x + 75*reflected + 225*u*t*t + 150*t*t*t, y + 50*reflected - 150*u*t*t)
+                }
+                for y in [300.0, 325.0] {
+                    ink(x + 150*t, y + (x == 50 ? -50 : 50)*t*u)
+                }
+            }
+        }
+        for y in 25..<125 {
+            ink(425, Double(y))
+            ink(450, Double(y))
+        }
+        // The endpoints are farther apart than the specified diameter.
+        let radius = hypot(12.5, 25.0)
+        for i in 0..<64 {
+            let angle = Double(i) * Double.pi / 32
+            for y in [175.0, 275.0] {
+                ink(412.5 + radius*cos(angle), y + radius*sin(angle))
+            }
+        }
         var peak = [0, 0, 0, 0]
         for (x, y, vertical) in [(20, 20, false), (20, 40, false), (120, 20, true),
                                   (140, 20, true), (220, 20, false), (220, 40, false)] {
@@ -2068,7 +2106,7 @@ extension ResvgSuiteTests {
                     let px = x + (vertical ? d : t), py = y + (vertical ? t : d)
                     let expected: [Int]
                     switch d {
-                    case -2, 1: expected = [64, 0, 0, 191]
+                    case -2, 1: expected = [0, 0, 0, 128]
                     case -1, 0: expected = [0, 0, 0, 255]
                     default: expected = [0, 0, 0, 0]
                     }
