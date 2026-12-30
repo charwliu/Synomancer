@@ -566,6 +566,9 @@ final class OutlineBatch {
 
     func resolve(into paths: inout [GlyphID: [PathElement2D]], bitmaps: inout Set<GlyphID>,
                  segments: inout Int) throws {
+        // Avoid repeated growth of the page dictionary on the first pass.
+        // Bound speculative capacity for runs containing aliases or strikes.
+        paths.reserveCapacity(paths.count + min(entries.count, 2048))
         try visit { entry, outline, _ in
             guard let outline else {
                 bitmaps.insert(entry.glyph)
@@ -606,7 +609,9 @@ final class OutlineBatch {
         for start in stride(from: 0, to: jobs.count, by: 256) {
             try Task.checkCancellation()
             let count = min(256, jobs.count - start)
-            let lanes = min(8, max(1, count / 12))
+            // Complex CID outlines vary in cost. Give workers smaller
+            // contiguous ranges while keeping the same 256-sample bound.
+            let lanes = min(boundsFirst ? 8 : 16, max(1, count / 12))
             let chunks = OSAllocatedUnfairLock(initialState: [Int: Chunk]())
             DispatchQueue.concurrentPerform(iterations: lanes) { lane in
                 let lo = start + lane * count / lanes

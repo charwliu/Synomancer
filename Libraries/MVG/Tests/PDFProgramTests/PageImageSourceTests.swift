@@ -505,6 +505,35 @@ extension PageImageSourceTests {
         let geometry = try PageGeometry(page)
         let fonts = try XCTUnwrap(dict(try XCTUnwrap(dict(try XCTUnwrap(page.dictionary), "Resources")), "Font"))
         let face = try XCTUnwrap(dict(fonts, "F"))
+        // Use the same embedded face for a serial reference, with no
+        // outline cache. Cross a 256-glyph boundary and repeat a CID
+        // from the first chunk to check deduplication and segment cost.
+        for darken in [false, true] {
+            let loaded = try PageFontCache().load(face, page: page)
+            let batch = OutlineBatch(loaded, darken: darken)
+            var expected = [GraphicsCore.GlyphID: [GraphicsCore.PathElement2D]]()
+            var cost = 0
+            for i in 0...513 {
+                let offset = (i % 513) * 4
+                let code = try XCTUnwrap(Int(String(decoding: codes[offset..<(offset + 4)], as: UTF8.self), radix: 16))
+                let (glyph, path) = try loaded.glyph(code, darken: darken, batch: nil, cache: false)
+                let outline = try XCTUnwrap(path)
+                expected[glyph] = outline
+                cost += outline.count
+                let deferred = try loaded.glyph(code, darken: darken, batch: batch)
+                XCTAssertEqual(deferred.0, glyph)
+                XCTAssertNil(deferred.1)
+            }
+            XCTAssertEqual(batch.entries.count, 513)
+            var paths = [GraphicsCore.GlyphID: [GraphicsCore.PathElement2D]]()
+            var strikes = Set<GraphicsCore.GlyphID>()
+            var segments = 0
+            try batch.resolve(into: &paths, bitmaps: &strikes, segments: &segments)
+            XCTAssertTrue(strikes.isEmpty)
+            XCTAssertEqual(segments, cost)
+            XCTAssertEqual(paths.count, expected.count)
+            for (glyph, outline) in expected { XCTAssertEqual(paths[glyph], outline) }
+        }
         #if !DEBUG
         var times = Array(repeating: [Double](), count: 8)
         for _ in 0..<5 {
