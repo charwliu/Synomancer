@@ -178,9 +178,18 @@ static void decode_gif(GCRaster *r, const uint8_t *p, size_t n, int maximum, int
 
 void gc_release_raster(uint8_t *pixels) { free(pixels); }
 
+static double linear_to_srgb(double v) {
+    if (v == 1.0) return 1.0;
+    return v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1.0 / 2.4) - 0.055;
+}
+
 // Keep both straight color and opacity at source precision through the
 // transfer curve and box reduction. stbi_load would discard the low byte.
-static void finish_linear16(GCRaster *r, const uint16_t *samples, int maximum) {
+static void finish_linear(GCRaster *r, const uint16_t *samples, const uint8_t *bytes, int maximum) {
+    double encoded[256];
+    if (bytes) {
+        for (int i = 0; i < 256; ++i) encoded[i] = linear_to_srgb(i / 255.0);
+    }
     int w = r->width, h = r->height, edge = w > h ? w : h;
     if (maximum > edge) maximum = edge;
     int pw = r->pixelWidth = (w * maximum + edge - 1) / edge;
@@ -193,15 +202,16 @@ static void finish_linear16(GCRaster *r, const uint16_t *samples, int maximum) {
             int left = x * w / pw, right = (x + 1) * w / pw;
             double sum[4] = {0};
             for (int j = top; j < bottom; ++j) for (int i = left; i < right; ++i) {
-                const uint16_t *s = samples + 4 * (j * w + i);
-                double alpha = s[3] / 65535.0;
+                size_t k = 4 * ((size_t)j * w + i);
+                // Keep byte alpha exact at half-integer box averages.
+                double alpha = bytes ? bytes[k + 3] : samples[k + 3] / 65535.0;
                 for (int c = 0; c < 3; ++c) {
-                    double v = s[c] / 65535.0;
-                    sum[c] += alpha * (v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1.0 / 2.4) - 0.055);
+                    double color = bytes ? encoded[bytes[k + c]] : linear_to_srgb(samples[k + c] / 65535.0);
+                    sum[c] += alpha * color;
                 }
                 sum[3] += alpha;
             }
-            double scale = 255.0 / ((right - left) * (bottom - top));
+            double scale = (bytes ? 1.0 : 255.0) / ((right - left) * (bottom - top));
             for (int c = 0; c < 4; ++c)
                 r->pixels[4 * (y * pw + x) + c] = (uint8_t)lround(sum[c] * scale);
         }
@@ -242,16 +252,21 @@ static GCRaster decode(const uint8_t *p, size_t n, int maximum, int index, GCAPN
         return r;
     }
     int x, y;
-    if (p[0] == 137 && gc_linear_png16(p, n)) {
+    bool linear = p[0] == 137 && gc_precise_linear_png(p, n);
+    if (linear && p[24] == 16) {
         uint16_t *samples = stbi_load_16_from_memory(p, (int)n, &x, &y, &channels, 4);
-        if (samples && x == w && y == h) finish_linear16(&r, samples, maximum);
+        if (samples && x == w && y == h) finish_linear(&r, samples, NULL, maximum);
         stbi_image_free(samples);
         return r;
     }
     uint8_t *raw = stbi_load_from_memory(p, (int)n, &x, &y, &channels, 4);
     if (!raw || x != w || y != h) { stbi_image_free(raw); return r; }
-    if (p[0] == 137) gc_png_profile(raw, w * h, p, n);
-    gc_finish(&r, raw, maximum);
+    if (linear) {
+        finish_linear(&r, NULL, raw, maximum);
+    } else {
+        if (p[0] == 137) gc_png_profile(raw, w * h, p, n);
+        gc_finish(&r, raw, maximum);
+    }
     stbi_image_free(raw);
     return r;
 }

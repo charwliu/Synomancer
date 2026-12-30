@@ -415,6 +415,27 @@ extension ImageDecoderTests {
         XCTAssertEqual(try pixels(XCTUnwrap(Data(base64Encoded: srgb))), fallback)
     }
 
+    func testLinearPNGByteAlphaRoundsOnlyAfterReduction() throws {
+        // gAMA=1. Gray (180,74) and RGB (224,255,6,106) beside transparent white.
+        let gray = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAQAAABeK7cBAAAABGdBTUEAAYagMeiWXwAAAA1JREFUeJxj2OL1nwEABbEB/o/u/XYAAAAASUVORK5CYII="
+        let rgba = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAABGdBTUEAAYagMeiWXwAAABFJREFUeJxjePCfLev///8MABkvBU0DqP2bAAAAAElFTkSuQmCC"
+        let indexed = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAMAAADD/I+4AAAABGdBTUEAAYagMeiWXwAAAAZQTFRF4P8G////XJIcDwAAAAJ0Uk5TagDpgU4VAAAAC0lEQVR4nGNgYAQAAAQAAr96P0oAAAAASUVORK5CYII="
+        func pixels(_ encoded: String, _ size: Int) throws -> [UInt8] {
+            let data = try XCTUnwrap(Data(base64Encoded: encoded))
+            return Array(try XCTUnwrap(ImageDecoder.decode(data, maxSize: size)?.pixels).bytes)
+        }
+        // 74 × sRGB(180/255) = 63.4537. Premultiplying rounded sRGB gives 64.
+        XCTAssertEqual(try pixels(gray, 2), [63,63,63,74, 0,0,0,0])
+        XCTAssertEqual(try pixels(gray, 1), [32,32,32,37])
+        // The exact average of white at alpha 1 and 32 rounds from 16.5 to 17.
+        let tie = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAQAAABeK7cBAAAABGdBTUEAAYagMeiWXwAAAA1JREFUeJxj+M/4XwEABiICIEOzFF8AAAAASUVORK5CYII="
+        XCTAssertEqual(try pixels(tie, 1), [17,17,17,17])
+        for image in [rgba, indexed] {
+            XCTAssertEqual(try pixels(image, 2), [100,106,18,106, 0,0,0,0])
+            XCTAssertEqual(try pixels(image, 1), [50,53,9,53])
+        }
+    }
+
     func testPNGGrayGammaBeforePremultiplication() throws {
         // Four gray/alpha pairs: (128,255), (64,128), (1,255), (255,0).
         let linear = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAQAAABTNcdGAAAABGdBTUEAAYagMeiWXwAAABFJREFUeJxjaPjv0MD4/z8DABQBBD/QOpPTAAAAAElFTkSuQmCC"

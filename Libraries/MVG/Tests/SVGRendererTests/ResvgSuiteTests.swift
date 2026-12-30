@@ -2504,8 +2504,8 @@ extension ResvgSuiteTests {
         }
     }
 
-    private func checkPNG16Icons(_ name: String, _ rgba: [UInt8]) {
-        // Raw 16-bit PngSuite samples at columns 2 and 3, rows j-1 and j.
+    private func checkPNGIcons(_ name: String, _ rgba: [UInt8]) {
+        // Raw PngSuite samples in the 2×2 footprint ending at (column, row).
         // The matching Adam7 files contain the same samples. Probe the gap
         // between the green stripes so the page also exposes actual alpha.
         let width = name == "struct-image-13-f.svg" ? 480 : name == "struct-image-14-f.svg" ? 481 : 482
@@ -2514,9 +2514,9 @@ extension ResvgSuiteTests {
         let scale = min(Double(width) / 480, Double(height) / 360)
         let tx = (Double(width) - 480 * scale) / 2
         let ty = (Double(height) - 360 * scale) / 2
-        func check(_ x: Int, _ y: Int, _ samples: [SIMD4<Double>], row: Int = 14) {
-            let px = x + 3 + Int(tx), py = y + row
-            let fx = (Double(px) + 0.5 - tx) / scale - Double(x) - 2.5
+        func check(_ x: Int, _ y: Int, _ samples: [SIMD4<Double>], row: Int = 14, column: Int = 3) {
+            let px = x + column + Int(tx), py = y + row
+            let fx = (Double(px) + 0.5 - tx) / scale - Double(x + column) + 0.5
             let fy = (Double(py) + 0.5 - ty) / scale - Double(y + row) + 0.5
             let offset = 4 * (py * width + px)
             for c in 0..<4 {
@@ -2532,6 +2532,17 @@ extension ResvgSuiteTests {
             }
         }
         func gray(_ v: Double, _ a: Double = 65535) -> SIMD4<Double> { SIMD4(v, v, v, a) }
+        // Expand straight bytes exactly. Rounding sRGB before premultiplication
+        // changes gray 180 at alpha 74 and blue 6 at alpha 106.
+        let gray8 = [gray(189,65), gray(189,74), gray(180,65), gray(180,74)].map { $0 * 257 }
+        let color8: [SIMD4<Double>] = [SIMD4<Double>(255,255,6,98), SIMD4(255,255,6,106),
+                                         SIMD4(224,255,6,98), SIMD4(224,255,6,106)].map { $0 * 257 }
+        for x in width == 482 ? [16, 208] : [256] {
+            check(x, 32, gray8, row: 9, column: 9)
+        }
+        for x in width == 482 ? [112, 304] : [304] {
+            check(x, width == 482 ? 32 : 132, color8, row: 9, column: 13)
+        }
         let grayAlpha = [gray(53398, 8457), gray(52427, 12685), gray(58253, 8457), gray(57670, 12685)]
         let colorAlpha: [SIMD4<Double>] = [SIMD4(65535,38835,0,8457), SIMD4(65535,39320,0,12685),
                                           SIMD4(65535,36408,0,8457), SIMD4(65535,36699,0,12685)]
@@ -2831,7 +2842,7 @@ extension ResvgSuiteTests {
             guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
             XCTAssertTrue(same(56, 156, 374, 48, dx: 0, dy: 50))
         case "struct-image-13-f.svg", "struct-image-14-f.svg", "struct-image-15-f.svg":
-            checkPNG16Icons(name, rgba)
+            checkPNGIcons(name, rgba)
         case "pservers-grad-13-b.svg": checkW3CFocalGradients(rgba)
         case "pservers-grad-08-b.svg":
             guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
@@ -4085,6 +4096,9 @@ extension ResvgSuiteTests {
             var regions = name == "pservers-grad-08-b.svg" ? [(13, 23, 441), (13, 165, 441)] : [replay].compactMap { $0 }
             if name == "filters-displace-01-f.svg" {
                 for top in [15, 200] { regions += [(301, top, 128), (301, top + 38, 128)] }
+            }
+            if ["struct-image-13-f.svg", "struct-image-14-f.svg", "struct-image-15-f.svg"].contains(name) {
+                regions += [(11, 23, w - 11), (11, 119, w - 11)]
             }
             if name == "painting-render-01-b.svg" { regions += [(35, 61, 312), (35, 141, 312)] }
             if name == "pservers-grad-11-b.svg" { regions += [(5, 167, 469), (5, 211, 469)] }

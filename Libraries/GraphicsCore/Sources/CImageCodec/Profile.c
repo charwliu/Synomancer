@@ -171,9 +171,11 @@ void gc_png_profile(uint8_t *rgba, size_t count, const uint8_t *data, size_t n) 
 
 // Reuse the validated metadata scan without widening the byte-oriented
 // displacement map API. Only static, unprofiled linear images qualify.
-bool gc_linear_png16(const uint8_t *p, size_t n) {
-    return n >= 33 && p[24] == 16 && (p[25] == 0 || p[25] == 2 || p[25] == 4 || p[25] == 6) &&
-        png_profile(NULL, 0, p, n);
+bool gc_precise_linear_png(const uint8_t *p, size_t n) {
+    if (n < 33) return false;
+    bool wide = p[24] == 16 && (p[25] == 0 || p[25] == 2 || p[25] == 4 || p[25] == 6);
+    bool alpha = p[24] == 8 && (p[25] == 3 || p[25] == 4 || p[25] == 6);
+    return (wide || alpha) && png_profile(NULL, 0, p, n);
 }
 
 int gc_is_linear_png(const uint8_t *p, size_t n) {
