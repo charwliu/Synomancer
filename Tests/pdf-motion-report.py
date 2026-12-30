@@ -196,6 +196,28 @@ def report(path, prefix, expected_hits=None, expected_refills=None):
                 raise ValueError("Reference checks require readback")
             check_blank_frames(rows, blank, prefix)
         ordered = sorted((t, i) for i, t in shown.items() if start <= t <= stop)
+        if name == "scroll" and len(ordered) >= 2:
+            # Join by submission ID, not by callback order. The next request can
+            # arrive before the first presentation, so preserve the signed gap.
+            (first, i), (second, j) = ordered[:2]
+            request, ready, draw, submitted, begin, finish, completed = map(float, gpu[i][2:])
+            stages = {
+                "input_to_request": request - start,
+                "request_to_ready": ready - request if ready else math.nan,
+                "ready_to_draw": draw - ready if ready else math.nan,
+                "encode": submitted - draw,
+                "queue": begin - submitted,
+                "execution": finish - begin,
+                "completion": completed - finish,
+                "gpu_end_to_show": first - finish,
+                "show_to_main": float(displays[i][4]) - first,
+                "commit_gap": float(gpu[j][5]) - submitted,
+                "show_to_next_commit": float(gpu[j][5]) - first,
+                "first_show": first - start,
+                "first_gap": second - first,
+            }
+            print(path.name, name, "startup", *(f"{k}_ms={v*1000:.3f}" for k, v in stages.items()),
+                  file=sys.stderr)
         slow = [(i, j) for (a, i), (b, j) in zip(ordered, ordered[1:]) if b - a > 0.031]
         commit = [float(gpu[j][5]) - float(gpu[i][5]) for i, j in slow]
         execution = [float(gpu[j][7]) - float(gpu[j][6]) for _, j in slow]

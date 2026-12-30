@@ -221,6 +221,29 @@ final class SurfaceTests: XCTestCase {
         XCTAssertTrue(queue.finish(next))
     }
 
+    func testCachedPanOverlapAfterIdle() {
+        for rate in [60, 120] {
+            for newestFirst in [true, false] {
+                var queue = ScreenSubmissions()
+                let initial = queue.begin(zoomPreview: nil, time: 0)
+                XCTAssertTrue(queue.finish(initial))
+                let first = queue.begin(zoomPreview: nil, time: 1, continuous: true, panRate: rate)
+                let early = 1 + 1.1 / Double(rate), next = 1 + 1.9 / Double(rate)
+                XCTAssertFalse(queue.allows(generation: 3, preview: false, stream: true, panTime: early))
+                XCTAssertFalse(queue.allows(generation: 4, preview: false, panTime: next))
+                XCTAssertFalse(queue.allows(generation: 4, preview: true, stream: true, panTime: next))
+                XCTAssertFalse(queue.allows(generation: 4, preview: false, stream: true))
+                XCTAssertTrue(queue.allows(generation: 4, preview: false, stream: true, panTime: next))
+                let second = queue.begin(zoomPreview: nil, time: next, continuous: true, panRate: rate)
+                XCTAssertFalse(queue.allows(generation: 5, preview: false, stream: true, panTime: 1.1))
+                XCTAssertEqual(queue.finish(newestFirst ? second : first), newestFirst)
+                XCTAssertEqual(queue.allows(generation: 5, preview: false, stream: true, panTime: 1.1), !newestFirst)
+                XCTAssertEqual(queue.finish(newestFirst ? first : second), !newestFirst)
+                XCTAssertFalse(queue.busy)
+            }
+        }
+    }
+
     @MainActor func testFittedScrollCoverageAndPixels() async throws {
         let doc = try PDFMetalDocument(data: fixture(content))
         let size = CGSize(width: 768, height: 160)

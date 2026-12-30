@@ -434,23 +434,33 @@ struct ScreenSubmissions {
     private var outstanding = Set<Int>()
     private var zoomGeneration: Int?
     private var lastCommit: Double?
-    private var resuming: Int?
+    private var resuming: (id: Int, panRate: Int)?
     private(set) var submitted = 0
     var busy: Bool { !outstanding.isEmpty }
 
-    func allows(generation: Int, preview: Bool, stream: Bool = false) -> Bool {
-        guard outstanding.count < 2, resuming == nil else { return false }
+    func allows(generation: Int, preview: Bool, stream: Bool = false,
+                panTime: @autoclosure () -> Double? = nil) -> Bool {
+        guard outstanding.count < 2 else { return false }
+        if let resuming {
+            // Keep the first refresh protected after idle. A second complete
+            // cached pan can use the spare drawable on the next input tick.
+            // Split the first and second intervals midway to tolerate jitter.
+            guard stream, !preview, resuming.id == submitted, resuming.panRate > 0,
+                  let lastCommit, let now = panTime(),
+                  now - lastCommit >= 1.5 / Double(resuming.panRate) else { return false }
+        }
         return !busy || (!preview && zoomGeneration == generation) ||
             (stream && outstanding.count == 1 && outstanding.contains(submitted))
     }
 
-    mutating func begin(zoomPreview: Int?, time: Double? = nil, continuous: Bool = false) -> Int {
+    mutating func begin(zoomPreview: Int?, time: Double? = nil, continuous: Bool = false,
+                        panRate: @autoclosure () -> Int = 0) -> Int {
         submitted += 1
         // A compositor waking from idle can skip the first drawable if the
-        // next replaces it too soon. Release on presentation or command error.
+        // next replaces it too soon. Only cached pans can overlap recovery.
         if let time {
             if continuous, outstanding.isEmpty, let lastCommit, time - lastCommit > 0.25 {
-                resuming = submitted
+                resuming = (submitted, zoomPreview == nil ? panRate() : 0)
             }
             lastCommit = time
         }
@@ -461,7 +471,7 @@ struct ScreenSubmissions {
 
     // A delayed zero-time preview callback must not requeue stale pixels.
     mutating func finish(_ id: Int) -> Bool {
-        if resuming == id { resuming = nil }
+        if resuming?.id == id { resuming = nil }
         guard outstanding.remove(id) != nil, id == submitted else { return false }
         zoomGeneration = nil
         return true
@@ -556,6 +566,7 @@ final class PDFMetalSurface: MTKView {
     private var pending: ScreenFrame?
     private var deferredViewport: [ScreenPage]?
     private var continuing = false
+    private var cachedPan = false
     private var generation = 0
     private var retries = 0
     private var submissions = ScreenSubmissions()
@@ -601,6 +612,7 @@ final class PDFMetalSurface: MTKView {
         work?.cancel()
         work = nil
         deferredViewport = nil
+        cachedPan = false
         continuing = false
         source = nil
         cached = nil
@@ -639,6 +651,7 @@ final class PDFMetalSurface: MTKView {
             deferredViewport = pages
             return
         }
+        cachedPan = false
         continuing = pan || scaling
         requestedAt = observe == nil ? 0 : CACurrentMediaTime()
         readyAt = 0
@@ -680,6 +693,7 @@ final class PDFMetalSurface: MTKView {
                     prepareNeighbor(current.number, size: size, previous: window) { _ in refill }
                 }
             }
+            cachedPan = pan
             frame.isPreview = false
             cached = frame
             pending = frame
@@ -798,7 +812,8 @@ final class PDFMetalSurface: MTKView {
     override func draw(_ rect: CGRect) {
         guard refreshLink == nil, let frame = pending, let compositor, window != nil,
               submissions.allows(generation: generation, preview: frame.isPreview,
-                                 stream: continuing && (layer as? CAMetalLayer)?.maximumDrawableCount == 3) else { return }
+                                 stream: continuing && (layer as? CAMetalLayer)?.maximumDrawableCount == 3,
+                                 panTime: cachedPan ? CACurrentMediaTime() : nil) else { return }
         let drawTime = observe == nil ? 0 : CACurrentMediaTime()
         guard let drawable = currentDrawable,
               let buffer = try? compositor.encode(frame, into: drawable.texture) else {
@@ -817,7 +832,8 @@ final class PDFMetalSurface: MTKView {
         let overlap = (frame.isZoomPreview || pan) && drawable.layer.maximumDrawableCount >= 3
         #if os(macOS)
         let id = submissions.begin(zoomPreview: overlap ? token : nil,
-                                   time: CACurrentMediaTime(), continuous: continuing)
+                                   time: CACurrentMediaTime(), continuous: continuing,
+                                   panRate: cachedPan ? (window?.screen?.maximumFramesPerSecond ?? 0) : 0)
         #else
         let id = submissions.begin(zoomPreview: overlap ? token : nil)
         #endif
