@@ -3,6 +3,26 @@ import XCTest
 @_spi(EBook) @testable import MVG
 
 final class OutlineQueueTests: XCTestCase, @unchecked Sendable {
+    func testViewportReturnRequiresOneTimedSubmission() throws {
+        let trace = MVGFrameTrace()
+        trace.ticketReturned()
+        trace.viewportReady()
+        XCTAssertNil(trace.viewportReturn)
+        trace.committing()
+        let start = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
+        trace.completed(start: start, end: start.nextUp, callback: start.nextUp, overflow: 0)
+        trace.viewportReady()
+        XCTAssertNil(trace.viewportReturn)
+        trace.ticketReturned()
+        XCTAssertNil(trace.viewportReturn)
+        trace.viewportReady()
+        let result = try XCTUnwrap(trace.viewportReturn)
+        XCTAssertGreaterThanOrEqual(result.ticket, start.nextUp)
+        XCTAssertGreaterThanOrEqual(result.ready, result.ticket)
+        trace.completed(start: start, end: start.nextUp, callback: start.nextUp, overflow: 0)
+        XCTAssertNil(trace.viewportReturn)
+    }
+
     func testSingleSubmissionAcrossDrawablePresentation() throws {
         let trace = MVGFrameTrace()
         XCTAssertNil(trace.singleSubmission)

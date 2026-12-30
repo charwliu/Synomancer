@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+@_spi(PDFReplay) import MVG
 @_spi(PDFRendering) import PDFCore
 
 extension PDFMetalDocument {
@@ -107,6 +108,7 @@ extension PDFMetalDocument {
             for try await tile in group { tiles.append(tile) }
         }
         try Task.checkCancellation()
+        MVGFrameTrace.current?.viewportReady()
         return Viewport(owner: self, page: page, box: box, rotation: rotation, pixels: pixels,
                         coverage: area, tiles: tiles)
     }

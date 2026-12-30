@@ -393,6 +393,7 @@ public actor PDFMetalDocument {
             ticket.cancel()
         }
         try Task.checkCancellation()
+        MVGFrameTrace.current?.ticketReturned()
         return output
     }
 

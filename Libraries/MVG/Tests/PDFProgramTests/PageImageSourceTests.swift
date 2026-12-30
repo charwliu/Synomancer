@@ -636,12 +636,12 @@ extension PageImageSourceTests {
         }
     }
 
-    @MainActor private func checkCIDScan(_ data: Data, order: [Int], size: CGSize,
-                                         control: PDFMetalDocument) async throws {
+    // The scan can keep working while AppKit is processing the first window.
+    // Timestamp main actor delivery separately, without queuing page textures.
+    private static func measureCIDScan(_ scan: isolated PDFMetalDocument, order: [Int], size: CGSize) async throws {
         let bounds = CGRect(origin: .zero, size: size)
-        // Keep the timed scan free of intervening reference draws, readbacks and logging.
-        let scan = try PDFMetalDocument(data: data)
         var samples = [[Double]]()
+        var deliveries = [Task<Double, Never>]()
         let epoch = CACurrentMediaTime()
         for page in order {
             let frame = MVGFrameTrace()
@@ -649,7 +649,9 @@ extension PageImageSourceTests {
             _ = try await MVGFrameTrace.$current.withValue(frame) {
                 try await scan.renderViewport(page: page, box: .mediaBox, rotation: 0, pixels: size, visible: bounds)
             }
-            let elapsed = (CACurrentMediaTime() - start) * 1000
+            let returned = CACurrentMediaTime()
+            deliveries.append(Task { @MainActor in CACurrentMediaTime() })
+            let elapsed = (returned - start) * 1000
             frame.mark(.wait)
             let ms = frame.milliseconds
             let stages = [MVGFrameTrace.Stage.submitToGPU, .gpu, .gpuToCallback, .resume]
@@ -663,11 +665,34 @@ extension PageImageSourceTests {
                 XCTAssertNil(ms[.submitToGPU])
             }
             let commit = interval.map { ($0.commit - epoch) * 1000 } ?? -1
-            samples.append([(start - epoch) * 1000, elapsed] + timing + [commit])
+            var sample = [(start - epoch) * 1000, elapsed] + timing + [commit]
+            if let interval {
+                let stamps = try XCTUnwrap(frame.viewportReturn)
+                XCTAssertLessThanOrEqual(interval.callback, stamps.ticket)
+                XCTAssertLessThanOrEqual(stamps.ticket, stamps.ready)
+                XCTAssertLessThanOrEqual(stamps.ready, returned)
+                sample += [(stamps.ticket - interval.callback) * 1000, (stamps.ready - stamps.ticket) * 1000,
+                           (returned - stamps.ready) * 1000]
+            } else {
+                XCTAssertNil(frame.viewportReturn)
+                sample += [-1, -1, -1]
+            }
+            samples.append(sample)
             XCTAssertEqual(frame.reuseCounters.compiled, 1)
             XCTAssertEqual(frame.counters.submissions, 1)
         }
-        print("CID forward pages=\(order) epoch_s=\(epoch) start,elapsed,submitToGPU,gpu,callback,resume,commit_ms=\(samples)")
+        for (index, delivery) in deliveries.enumerated() {
+            let main = await delivery.value
+            samples[index].append((main - epoch) * 1000)
+        }
+        print("CID forward pages=\(order) epoch_s=\(epoch) start,elapsed,submitToGPU,gpu,callback,resume,commit," +
+              "callbackToTicket,ticketToReady,readyToReturn,mainSinceEpoch_ms=\(samples)")
+    }
+
+    @MainActor private func checkCIDScan(_ data: Data, order: [Int], size: CGSize,
+                                         control: PDFMetalDocument) async throws {
+        let bounds = CGRect(origin: .zero, size: size)
+        try await Self.measureCIDScan(PDFMetalDocument(data: data), order: order, size: size)
 
         // Replay each order separately so the comparison does not retain full-page textures.
         let replay = try PDFMetalDocument(data: data)

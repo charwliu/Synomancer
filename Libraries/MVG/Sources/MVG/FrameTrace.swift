@@ -28,8 +28,32 @@ import os
         state.withLock { $0.submissions == 1 ? $0.timing : nil }
     }
 
+    // Separate completion on the document actor from scheduling the caller.
+    // A group of tiles has no unique ticket-to-viewport interval.
+    package var viewportReturn: (ticket: Double, ready: Double)? {
+        state.withLock {
+            guard $0.submissions == 1, let ticket = $0.ticket, let ready = $0.ready else { return nil }
+            return (ticket, ready)
+        }
+    }
+
+    package func ticketReturned() {
+        state.withLock {
+            guard $0.submissions == 1, $0.timing != nil else { return }
+            $0.ticket = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
+        }
+    }
+
+    package func viewportReady() {
+        state.withLock {
+            guard $0.submissions == 1, $0.ticket != nil, $0.ready == nil else { return }
+            $0.ready = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
+        }
+    }
+
     private struct State {
         var timing: SubmissionTiming?
+        var ticket, ready: Double?
         var twoStripCount = 0
         var rasterized = 0
         var direct = 0
