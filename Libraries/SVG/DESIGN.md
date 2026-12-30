@@ -4678,3 +4678,20 @@ text-intro-03-b 按三列方向和顺序验收。逐字形将局部横轴经过�
 | 重叠字形绘制顺序 | ComparisonTests/testOverlappingTextPaintOrder |
 
 后续 SVG 2 外部用例单独记录来源版本、测试页和参考页，先区分静态可独立渲染的对照与依赖 DOM、脚本或浏览器布局的用例，避免混入 SVG 1.1 固定 PNG 统计。
+
+### 第 421 阶段 · 首批 SVG 2 WPT 对照归因
+
+见 MVG 同阶段的选集和门槛。按 [固定版本的上游用例](https://github.com/web-platform-tests/wpt/tree/542a238f92a317d1c6bb0e4a172f8d75904b3435/svg) 核查两侧原文及像素。包含 tentative 与探索性用例，分类说明复核方向，不覆盖整页结论。
+
+| 重点 | 超限 | 未出图 | 证据与后续检查 |
+| --- | ---: | ---: | --- |
+| CSS Color 4 填色 | 16 | 0 | lab、lch、a98-rgb、prophoto-rgb、rec2020、xyz、xyz-d50、xyz-d65 各含属性和样式表两种。全部在 (60,60) 得到不透明黑色，参考为 (51,147,119,255)。每页 14400 点超差，优先检查颜色解析与转换。 |
+| 嵌套 svg 尺寸 | 9 | 5 | style 宽高裁掉圆的一部分。calc-size、fit-content、max-content、min-content 和 stretch 导致场景 invalidGeometry。检查 CSS 尺寸与 SVG 视口属性适用范围。 |
+| 零尺寸 viewBox | 0 | 5 | 根元素三例解析失败，marker 和 symbol 两例场景失败，均为 invalidGeometry。参考要求停绘相关元素。 |
+| CSS d | 2 | 0 | priority 和 marker-path，核查路径属性优先级与 marker 所用路径。 |
+| 画刷、标记 | 3 | 0 | markerUnits 配合非缩放描边、use 上下文画刷的 currentColor 归属、负 fr 的径向渐变各一例。 |
+| 路径 B/b 与层叠 | 3 | 0 | bearing 两例及 z-index.tentative 一例在 Chromium 也超限，保留为跨实现差异。 |
+
+另以 Chromium 151.0.7922.34 在同尺寸透明 Canvas 中解码这 284 份 SVG，独立比较浏览器两侧。上述 43 项中 38 项在浏览器达到项目门槛。除路径转向和层叠三例，Rec.2020 两例在浏览器也有 14400 点超差，峰值 34。MVG 的黑色回退仍需处理，不应以追平该参考色为唯一依据。浏览器输出仅作诊断，未写入参考文件。
+
+整页门槛内的 29 对非零差异中，路径长度 7、画刷变换 5、标记方向 3、use 继承 3、标记舍入 2、CSS 变换 2，另有非缩放标记、bearing、d、重合渐变圆、虚线、use 片段编码、嵌套尺寸各 1。部分 100×100 色块在 800×600 页面只占 2.08%，例如 use-encoding 和 d-none 各有 10000 点不同，需保留逐例差异。两侧用同一渲染器也可能同时偏离其他实现。paint-order-002 和 pattern-transform-01 在 MVG 内逐字节相同，但两侧与 Chromium 的均差分别约 12.425 和 15.938，留作独立几何核查。

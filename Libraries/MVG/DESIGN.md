@@ -8385,3 +8385,29 @@ macOS 和 iPad 模拟器各五项径向渐变专项通过，四向画布与独�
 混合、颜色矩阵、形态学、路径文字四页在两种主体窗口中都低于整页使用的两个数字门槛。高光页 417 主体白底均差 0.320、超差约 0.20%，保留原始透明度差异。噪声页排除外框和版本后剩余画布均差 2.892，但只取六块噪声图仍为 8.062，空白会稀释误差。文字裁剪、径向渐变和字距也仍有主体差异。未由这些分区统计确认新的渲染缺陷。
 
 macOS 重新构建，iPad 模拟器全包构建遇到并行 PDFRenderer 的 CAMetalDrawable.addPresentedHandler 编译错误，使用已有 SVGRendererTests 产物执行 test-without-building。两端默认与扩展字体共四轮，每轮 272 页。全部 Metal 输出、参考字节和结果记录逐页与第 419 阶段相同，九页诊断 JSON 四轮一致。固定 PNG 匹配分别为 214、213，综合验收均为 262/271，沿用一项忽略。30 项脚本测试通过。未修改基线、判据、参考图、阈值或渲染器。
+
+### 第 421 阶段 · WPT SVG 静态对照与双端 Metal 基线
+
+固定 [WPT svg 子树](https://github.com/web-platform-tests/wpt/tree/542a238f92a317d1c6bb0e4a172f8d75904b3435/svg)，树对象为 `e6c4837cfcee26f0f66de91d7d4dc57e1e3da73c`。首次运行用 Git 提取到 .build，排除 import 中的旧套件。也可传入同一版本的 `--svg <checkout>/svg`。运行前校验全部 SVG 相对路径和原始字节的摘要，另校验测试页、参考页、视口的配对摘要。SVG 1.1 入口和既有基线保持独立。
+
+在仓库根目录使用含 NumPy 的 Python 3 环境。首次构建用 Release，复用同一测试产物时可加 `--skip-build`。
+
+```sh
+python3 Tests/run-wpt-svg.py --inventory
+python3 Tests/run-wpt-svg.py
+python3 Tests/run-wpt-svg.py --ipad "$SIMULATOR_UDID"
+python3 -m unittest discover -s Tests -p 'test*wpt*.py'
+```
+
+880 个独立 SVG 文档中有 365 个包含 XHTML match 或 mismatch 链接，另 5 个疑似 match 的命名空间不符合要求。纳入 197 个单一静态 match，去重后两侧共 284 份文档。排除原因按首先命中的规则统计，详见运行目录的 excluded.json。HTML 宿主页、脚本驱动和外部资源不计入本轮。缺省或 100% 宽高按 800×600 的对应轴处理，整数及 px 按声明值处理。只接受两侧相同且单轴不超过 2048 的确定视口。不重写源文件或参考页。
+
+测试和参考两侧均使用 SVGDocument 默认入口、同一 Metal 录制与回读流程。按整页透明底预乘 RGBA，最大通道差大于 32 计一个超差像素。均差严格小于 3 且超差比例严格小于 5.5% 才记为项目 match。不以 WPT fuzzy 元数据放宽门槛，也不将此结果等同浏览器 WPT 官方通过数。分别记录逐字节相同、门槛内仍有差异、超限和出图失败。
+
+| 运行平台 | 逐字节相同 | 门槛内有差异 | 超限 | 解析失败 | 场景失败 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| macOS | 125 | 29 | 33 | 3 | 7 |
+| iPad 模拟器 | 125 | 29 | 33 | 3 | 7 |
+
+两端分别新构建并复跑。iPad 使用 `--package` 指向 .build 下隔离的 MVG 包，采用已提交的 PDF 文件和本轮相同的 SVG 测试源码，避开并行 PDF 编译改动。两端的 274 份 RGBA 和 10 份错误记录均逐字节一致。10 项失败均在测试侧。7 项 WPT 脚本测试通过。
+
+Tests/wpt-svg-baseline.json 记录逐例整数总量。absolute 除以四倍像素数得到均差，outliers 除以像素数得到超差比例，different 统计任一通道变化的像素，alpha 为 Alpha 绝对差之和，peak 为最大通道差。已出图变为错误、错误侧或阶段改变、已有 match 丢失或五项误差任一增大均触发回退。输入清单变化需独立复核。每次只在 .build 生成候选结果、原始像素和分类，不自动覆盖基线。测试方法执行成功只表示完成采集，判定以 Python 入口为准。

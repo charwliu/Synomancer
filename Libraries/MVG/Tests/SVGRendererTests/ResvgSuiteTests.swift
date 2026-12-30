@@ -4739,3 +4739,49 @@ extension ResvgSuiteTests {
         }
     }
 }
+
+// WPT reftests use live SVG references, not the SVG 1.1 PNG fixtures.
+// Both documents go through the same recorder and unmodified Metal readback.
+extension ResvgSuiteTests {
+    private struct WPTJob: Decodable {
+        let source: URL
+        let width: Int
+        let height: Int
+    }
+
+    func testWPTStaticSVG() async throws {
+        guard let path = ProcessInfo.processInfo.environment["MVG_WPT_MANIFEST"] else {
+            throw XCTSkip("Run Tests/run-wpt-svg.py with the pinned WPT checkout")
+        }
+        let manifest = URL(fileURLWithPath: path)
+        let jobs = try JSONDecoder().decode([WPTJob].self, from: Data(contentsOf: manifest))
+        XCTAssertFalse(jobs.isEmpty)
+        let renderer = try MVGRenderer()
+        for (index, job) in jobs.enumerated() {
+            try Task.checkCancellation()
+            guard job.source.isFileURL, (1...2048).contains(job.width), (1...2048).contains(job.height) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let output = manifest.deletingLastPathComponent().appendingPathComponent(String(index))
+            let data = try Data(contentsOf: job.source)
+            var stage = "parse"
+            let bytes: [UInt8]
+            do {
+                let document = try SVGDocument(data: data, source: job.source.lastPathComponent, limits: SVGLimits())
+                stage = "scene"
+                let scene = try document.scene(viewport: .init(width: Double(job.width), height: Double(job.height)),
+                                               preferredLanguages: ["en"])
+                bytes = try await metalPixels(scene, width: job.width, height: job.height,
+                                              renderer: renderer, stage: &stage)
+            } catch {
+                try Task.checkCancellation()
+                try "\(stage)\n\(error)".write(to: output.appendingPathExtension("error"),
+                                               atomically: true, encoding: .utf8)
+                await renderer.trim()
+                continue
+            }
+            try Data(bytes).write(to: output.appendingPathExtension("rgba"))
+            await renderer.trim()
+        }
+    }
+}
