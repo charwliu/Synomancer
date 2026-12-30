@@ -168,12 +168,11 @@ kernel void draw_leaf(uint3 local_id [[thread_position_in_threadgroup]],
                 // Rebasing after normalization changes radial roots near stops.
                 transform.translate += float2(config.grid_x, config.grid_y);
                 Transform inv = transform_inverse(transform);
-                // For eccentric gradients subtract the device center before
-                // normalization. Keep the focal displacement in radius units.
+                // Subtract the device center before scaling. Normalizing two
+                // large coordinates separately loses subpixel distances.
                 float4 m = inv.matrx / r1;
                 float2 delta = -offset;
-                float2 shift = all(offset == 0.0f) ? (inv.translate - p1) / r1
-                                                   : transform_apply(transform, p1);
+                float2 shift = transform_apply(transform, p1);
                 for (uint k = 0; k < 4; ++k) info[di + 1u + k] = as_type<uint>(m[k]);
                 info[di + 5u] = as_type<uint>(shift.x);
                 info[di + 6u] = as_type<uint>(shift.y);

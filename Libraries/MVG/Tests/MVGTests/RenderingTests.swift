@@ -137,6 +137,27 @@ extension RenderingTests {
         }
     }
 
+    func testConcentricGradientAtDistantDeviceOrigin() throws {
+        let gradient = Gradient([.init(0, .black), .init(1, .white)])
+        var scene = Scene()
+        for dx: Float in [0, 8192] {
+            scene.fill(.rect(0, 0, 32, 32),
+                       with: .radial(gradient, center: Point(16, 16), radius: 15),
+                       transform: .translation(dx, 0))
+        }
+        let image = try VectorRenderer().render(scene, width: 8224, height: 32)
+        for y in 0..<32 {
+            for x in 0..<32 {
+                let t = min(1, hypot(Double(x) - 15.5, Double(y) - 15.5) / 15)
+                let gray = UInt32((255 * t).rounded())
+                let expected = 0xff00_0000 | gray * 0x010101
+                for dx in [0, 8192] {
+                    XCTAssertEqual(pixel(image, x + dx, y), expected, "x=\(x + dx) y=\(y)")
+                }
+            }
+        }
+    }
+
     func testRadialFocusSurvivesLargeLocalOrigin() throws {
         // Half a Float ULP at 65536 disappears when added to the center.
         let f = 1.0 / 4096

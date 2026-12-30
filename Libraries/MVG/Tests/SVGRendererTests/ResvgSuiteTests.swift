@@ -2617,6 +2617,28 @@ extension ResvgSuiteTests {
                     XCTAssertTrue(rgba[i..<(i + 4)].elementsEqual(expected), "skewed radial (\(x),\(y))")
                 }
             }
+        case "styling-inherit-01-b.svg":
+            guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
+            // Both objectBoundingBox gradients have radii 90 and 60 in device
+            // space. The midpoint inherits green or resolves currentColor (#700).
+            for (cy, middle) in [(80, [0.0, 128, 0]), (220, [119.0, 0, 0])] {
+                for y in (cy - 60)..<(cy + 60) {
+                    for x in 40..<220 {
+                        let u = (Double(x) + 0.5 - 130) / 90
+                        let v = (Double(y - cy) + 0.5) / 60
+                        let t = min(2, 2 * hypot(u, v))
+                        let a = t <= 1 ? [255.0, 255, 0] : middle
+                        let b = t <= 1 ? middle : [255.0, 255, 255]
+                        let fraction = t <= 1 ? t : t - 1
+                        let i = offset(x, y)
+                        for channel in 0..<3 {
+                            let value = a[channel] + (b[channel] - a[channel]) * fraction
+                            XCTAssertEqual(rgba[i + channel], UInt8(value.rounded()), "radial (\(x),\(y))")
+                        }
+                        XCTAssertEqual(rgba[i + 3], 255)
+                    }
+                }
+            }
         case "pservers-grad-11-b.svg":
             guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
             // The 40-unit miter stroke expands the second rectangle by 20
@@ -3692,6 +3714,7 @@ extension ResvgSuiteTests {
             case "painting-marker-03-f.svg": replay = (55, 205, 370)
             case "painting-render-01-b.svg": replay = (35, 214, 312)
             case "pservers-grad-13-b.svg": replay = (13, 153, 447)
+            case "styling-inherit-01-b.svg": replay = (33, 103, 192)
             case "pservers-grad-11-b.svg": replay = (13, 43, 429)
             case "pservers-grad-06-b.svg": replay = (127, 93, 189)
             default: replay = nil
