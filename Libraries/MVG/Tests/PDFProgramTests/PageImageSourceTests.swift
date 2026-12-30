@@ -10,6 +10,35 @@ import XCTest
 import zlib
 
 final class PageImageSourceTests: XCTestCase {
+    @MainActor func testPresentationProbeReusesQueueButNotCommandBuffers() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let disabled = PresentationProbe(policy: .disabled)
+        XCTAssertNil(disabled.queue(for: device))
+        XCTAssertEqual(disabled.creations, 0)
+        XCTAssertEqual(disabled.creationSeconds, 0)
+
+        let probe = PresentationProbe()
+        let first = try XCTUnwrap(probe.queue(for: device)?.makeCommandBuffer())
+        first.commit()
+        first.waitUntilCompleted()
+        XCTAssertEqual(first.status, .completed)
+        let retry = try XCTUnwrap(probe.queue(for: device)?.makeCommandBuffer())
+        XCTAssertTrue(first.commandQueue === retry.commandQueue)
+        XCTAssertFalse(first === retry)
+        XCTAssertEqual(probe.creations, 1)
+        probe.finish()
+        let next = try XCTUnwrap(probe.queue(for: device))
+        XCTAssertFalse(next === first.commandQueue)
+        XCTAssertEqual(probe.creations, 2)
+
+        let control = PresentationProbe(policy: .fresh)
+        let a = try XCTUnwrap(control.queue(for: device))
+        let b = try XCTUnwrap(control.queue(for: device))
+        XCTAssertFalse(a === b)
+        XCTAssertEqual(control.creations, 2)
+        XCTAssertFalse(a === first.commandQueue)
+    }
+
     private func compressed(_ raw: Data) throws -> Data {
         var length = compressBound(uLong(raw.count))
         var bytes = [UInt8](repeating: 0, count: Int(length))
