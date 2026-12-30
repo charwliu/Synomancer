@@ -127,8 +127,29 @@ struct RasterPlan: Sendable {
     var effects: [Int: [EffectPass]] = [:]
     private(set) var surfaces = [Surface]()
     private(set) var batches = [RasterBatch]()
-    var atlases = [(page: AtlasPage, target: Int, source: Int)]()
+    private(set) var atlases = [(page: AtlasPage, target: Int, source: Int)]()
     private(set) var textPass: DirectText?
+    // Validate immutable destinations once. Budget and target eligibility
+    // still belong to each submission, as do the bound atlas coordinates.
+    #if os(macOS)
+    private(set) var pdfGrid: PDFGlyphGrid?
+    private(set) var monoTileEligible = false
+    // Keep the small tile scan bounded. Larger pages use the spatial grid.
+    private static func canResolveMono(_ plan: RasterPlan) -> Bool {
+        guard let text = plan.textPass, text.paper.value == SIMD4<Float>(repeating: 1),
+              plan.atlases.count == 1, let page = plan.atlases.first?.page,
+              !page.color, page.bounds == page.bounds.integral,
+              plan.output.width <= 512, plan.output.height <= 512,
+              page.instances.count <= 128 else { return false }
+        return page.instances.allSatisfy {
+            $0.tint == SIMD4<Float>(0, 0, 0, 1)
+                && $0.destination.x.rounded() == $0.destination.x
+                && $0.destination.y.rounded() == $0.destination.y
+        }
+    }
+    #else
+    var monoTileEligible: Bool { false }
+    #endif
     let output: Surface
     var wide: Bool { output.floating }
     var glyphFormat: MTLPixelFormat {
@@ -189,6 +210,12 @@ struct RasterPlan: Sendable {
                         atlases.append((page, -1, surfaces.count))
                         surfaces.append(.init(width: page.width, height: page.height, coverageOnly: !page.color))
                     }
+                    #if os(macOS)
+                    if options.textRasterization == .pageLocalAtlas {
+                        monoTileEligible = Self.canResolveMono(self)
+                        if !monoTileEligible { pdfGrid = PDFGlyphGrid(self) }
+                    }
+                    #endif
                     MVGFrameTrace.current?.directDraws(atlases.count)
                     return
                 }

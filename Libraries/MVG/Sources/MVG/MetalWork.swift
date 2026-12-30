@@ -57,10 +57,11 @@ struct PDFGlyphGrid {
         // Prepend back to front so the pixel shader visits glyphs in draw order.
         for i in plan.atlases.indices.reversed() {
             let page = plan.atlases[i].page, clip = text.scissors[i]
+            let originX = Int(page.bounds.minX), originY = Int(page.bounds.minY)
             let glyphs = instances[i].contents().assumingMemoryBound(to: GlyphInstance.self)
             for j in page.instances.indices.reversed() {
                 let glyph = glyphs[j], d = glyph.destination
-                let x = Int(page.bounds.minX) + Int(d.x), y = Int(page.bounds.minY) + Int(d.y)
+                let x = originX + Int(d.x), y = originY + Int(d.y)
                 let left = max(clip.x, x), top = max(clip.y, y)
                 let right = min(clip.x + clip.width, x + Int(d.z))
                 let bottom = min(clip.y + clip.height, y + Int(d.w))
@@ -95,24 +96,6 @@ struct AllocationPlan {
     let directPDF: Bool
     let monoTile: Bool
 
-    // Keep the small tile scan bounded. Larger pages use the spatial grid.
-    private static func canResolveMono(_ plan: RasterPlan) -> Bool {
-        #if os(macOS)
-        guard let text = plan.textPass, text.paper.value == SIMD4<Float>(repeating: 1),
-              plan.atlases.count == 1, let page = plan.atlases.first?.page,
-              !page.color, page.bounds == page.bounds.integral,
-              plan.output.width <= 512, plan.output.height <= 512,
-              page.instances.count <= 128 else { return false }
-        return page.instances.allSatisfy {
-            $0.tint == SIMD4<Float>(0, 0, 0, 1)
-                && $0.destination.x.rounded() == $0.destination.x
-                && $0.destination.y.rounded() == $0.destination.y
-        }
-        #else
-        return false
-        #endif
-    }
-
     let history: ScratchHistory?
 
     init(_ plan: RasterPlan, device: any MTLDevice, growth: Int, external: Bool,
@@ -129,11 +112,11 @@ struct AllocationPlan {
         directPDF = (!external || writableTarget) && request?.pageAtlas == .pageLocal && request?.output == .sRGB
             && request?.format == .bgra8Unorm && plan.textPass == nil
         monoTile = !external && request?.pageAtlas == .pageLocal && request?.format == .bgra8Unorm
-            && request?.output == .sRGB && Self.canResolveMono(plan)
+            && request?.output == .sRGB && plan.monoTileEligible
         #if os(macOS)
         // The budget retry omits the optional index and uses instanced draws.
         grid = !monoTile && allowGrid && !external && request?.pageAtlas == .pageLocal
-            && request?.format == .bgra8Unorm && request?.output == .sRGB ? PDFGlyphGrid(plan) : nil
+            && request?.format == .bgra8Unorm && request?.output == .sRGB ? plan.pdfGrid : nil
         #else
         grid = nil
         #endif

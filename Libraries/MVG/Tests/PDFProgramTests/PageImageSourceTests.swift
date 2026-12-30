@@ -612,6 +612,10 @@ extension PageImageSourceTests {
                 #if !DEBUG
                 let ms = (CACurrentMediaTime() - start) * 1000
                 let repeatUsage = await fullDoc.usage()
+                let stages = repeatTrace.milliseconds
+                let detail = [MVGFrameTrace.Stage.allocation, .admission, .resources, .encode,
+                              .submitToGPU, .gpu, .gpuToCallback, .resume].map { stages[$0] ?? -1 }
+                print("CID repeat allocation,admission,resources,encode,submitToGPU,gpu,gpuToCallback,resume_ms=\(detail)")
                 print("CID repeat shear=\(shear) ms=\(ms) gpu_ms=\(repeatTrace.milliseconds[.gpu] ?? -1) peak=\(repeatUsage.peakGPUBytes)")
                 #endif
                 var pixels = [UInt32](repeating: 0, count: whole.count)

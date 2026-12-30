@@ -59,12 +59,15 @@ final class KernelTests: XCTestCase {
         desc.usage = .shaderWrite
         let atlas = try XCTUnwrap(device.makeTexture(descriptor: desc))
         let region = MTLRegionMake2D(0, 0, 72, 5)
-        for width in [32, 33, 64, 65] {
+        for width in [32, 33, 34, 63, 64, 65] {
+            // Cross a batch boundary with only lane 31 voting in one
+            // group and only lane 0 in the next, including padding lanes.
+            let tail = width == 34 || width == 63 ? 95 : 64
             var pixels = [UInt8](repeating: 37, count: 72 * 5)
             atlas.replace(region: region, mipmapLevel: 0, withBytes: pixels, bytesPerRow: 72)
-            var data = [SIMD4<UInt32>](repeating: .zero, count: 2 + 66)
+            var data = [SIMD4<UInt32>](repeating: .zero, count: 2 + tail + 2)
             data[0] = SIMD4(1, 0, UInt32(width), 5)
-            data[1] = SIMD4(2, 66, 0, 0)
+            data[1] = SIMD4(2, UInt32(tail + 2), 0, 0)
             // Sixteen narrow bars occupy all 32 lanes. A final pair in
             // lanes 0 and 31 spans a sparse batch, then two tail edges.
             func bar(_ x: Int, _ first: Int, _ last: Int) {
@@ -73,7 +76,7 @@ final class KernelTests: XCTestCase {
             }
             for i in 0..<16 { bar(2 * i, 2 * i, 2 * i + 1) }
             if width > 33 { bar(32, 32, 63) }
-            bar(width - 1, 64, 65)
+            bar(width - 1, tail, tail + 1)
             let command = try XCTUnwrap(queue.makeCommandBuffer())
             let encoder = try XCTUnwrap(command.makeComputeCommandEncoder())
             encoder.setComputePipelineState(state)
