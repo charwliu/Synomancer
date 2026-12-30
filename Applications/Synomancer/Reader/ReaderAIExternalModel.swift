@@ -1,6 +1,6 @@
 import Foundation
 
-/// The exact service, model and endpoint shown to the reader before sending text.
+/// The service, model and endpoint captured when preparing a reader request.
 @MainActor
 struct ReaderAIExternalModel {
     private enum Service {
@@ -44,7 +44,7 @@ struct ReaderAIExternalModel {
                                                           expectedGenerationEndpoint: endpoint, readKey: readOpenAIKey)
         }
         guard configuration.generationEndpoint == endpoint else {
-            throw OpenAIError.message(String(appLocalized: "The model endpoint changed. Reopen the preview to use the new address."))
+            throw OpenAIError.message(String(appLocalized: "The model endpoint changed. Check the address before trying again."))
         }
         try Task.checkCancellation()
         return try await OpenAIChatService.shared.generate(modelID: modelID, messages: messages, configuration: configuration,

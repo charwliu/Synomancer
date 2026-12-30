@@ -16,24 +16,12 @@ extension EnvironmentValues {
 
 struct Chat: View, Sendable {
     #if os(macOS) || os(visionOS)
-    private struct BookQuestion: Identifiable {
-        let id = UUID()
-        let prompt: String
-        let context: ReaderChatContext
-        let model: LanguageModelSD
-        let image: Image?
-        let trimmingMessageId: String?
-        let conversationID: UUID?
-        let externalModel: ReaderAIExternalModel
-    }
-
     #if os(macOS)
     @Environment(\.translationRequest) private var translationRequest
     @State private var requestedBook: ReaderBook?
     @State private var translationIntent: TranslationIntent?
     @State private var translationTitle: String?
     #endif
-    @State private var pendingBookQuestion: BookQuestion?
     @State private var bookQuestionError: String?
     @State private var confirmedBookSend: UUID?
     #endif
@@ -103,7 +91,7 @@ struct Chat: View, Sendable {
     #if os(macOS) || os(visionOS)
     @MainActor
     private func submitMessage(prompt: String, model: LanguageModelSD, image: Image?, trimmingMessageId: String?) -> Bool {
-        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, pendingBookQuestion == nil else { return false }
+        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         do {
             #if os(macOS)
             if image == nil, trimmingMessageId == nil,
@@ -131,9 +119,9 @@ struct Chat: View, Sendable {
                 bookQuestionError = String(appLocalized: "This model is unavailable. Choose another model.")
                 return false
             }
-            pendingBookQuestion = BookQuestion(prompt: prompt, context: context, model: model, image: image,
-                trimmingMessageId: trimmingMessageId, conversationID: conversationStore.selectedConversation?.id,
-                externalModel: external)
+            sendBookQuestion(prompt, context: context, model: model, image: image,
+                             trimmingMessageId: trimmingMessageId, endpoint: external.endpoint)
+            return true
         } catch {
             bookQuestionError = error.localizedDescription
         }
@@ -148,23 +136,6 @@ struct Chat: View, Sendable {
             requestInstructions: ReaderChatContext.instructions, expectedGenerationEndpoint: endpoint)
     }
 
-    @MainActor
-    private func confirmBookQuestion(_ question: BookQuestion) {
-        guard pendingBookQuestion?.id == question.id,
-              conversationStore.selectedConversation?.id == question.conversationID else { return }
-        do {
-            guard let current = try ReaderAIExternalModel(model: question.model),
-                  current.endpoint == question.externalModel.endpoint, current.displayName == question.externalModel.displayName else {
-                bookQuestionError = String(appLocalized: "The model endpoint changed. Reopen the preview to use the new address.")
-                return
-            }
-            sendBookQuestion(question.prompt, context: question.context, model: question.model, image: question.image,
-                             trimmingMessageId: question.trimmingMessageId, endpoint: question.externalModel.endpoint)
-            confirmedBookSend = question.id
-        } catch {
-            bookQuestionError = error.localizedDescription
-        }
-    }
     #endif
     
     func onConversationTap(_ conversation: ConversationSD) {
@@ -299,21 +270,12 @@ struct Chat: View, Sendable {
                 }
             }
             #endif
-            .sheet(item: $pendingBookQuestion) { question in
-                ReaderChatExternalQuestionView(prompt: question.prompt, context: question.context, model: question.externalModel,
-                                               includesHistory: question.conversationID != nil) {
-                    confirmBookQuestion(question)
-                }
-            }
             .alert("Could Not Send Question", isPresented: Binding(
                 get: { bookQuestionError != nil }, set: { if !$0 { bookQuestionError = nil } }
             )) {
                 Button("OK", role: .cancel) { bookQuestionError = nil }
             } message: {
                 if let bookQuestionError { Text(bookQuestionError) }
-            }
-            .onChange(of: conversationStore.selectedConversation?.id) { _, current in
-                if let pendingBookQuestion, pendingBookQuestion.conversationID != current { self.pendingBookQuestion = nil }
             }
 #else
             SideBarStack(sidebarWidth: 300,showSidebar: $showMenu, sidebar: {

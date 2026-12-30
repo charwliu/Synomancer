@@ -15791,16 +15791,6 @@
         }
       }
     },
-    "Send Question to an External Model" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "发送问题到外部模型"
-          }
-        }
-      }
-    },
     "Send temperature parameter" : {
       "localizations" : {
         "zh-Hans" : {
@@ -18186,12 +18176,12 @@
         }
       }
     },
-    "The model endpoint changed. Reopen the preview to use the new address." : {
+    "The model endpoint changed. Check the address before trying again." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "模型端点已更改。请重新打开预览以使用新地址。"
+            "value" : "模型服务地址已更改。请核对地址后重试。"
           }
         }
       }

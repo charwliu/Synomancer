@@ -142,7 +142,7 @@ struct OpenAIConfiguration: Sendable {
         let url = try normalizedBaseURL(service.baseURL)
         if let expectedGenerationEndpoint,
            url.appendingPathComponent(generationPath(useResponses: service.useResponses)) != expectedGenerationEndpoint {
-            throw OpenAIError.message(String(localized: "The model endpoint changed. Reopen the preview to use the new address."))
+            throw OpenAIError.message(String(localized: "The model endpoint changed. Check the address before trying again."))
         }
         return try transport(apiKey: readKey(keychainAccount(serviceID: id, baseURL: url)), baseURL: url.absoluteString,
                              useResponses: service.useResponses, sendTemperature: service.sendTemperature)

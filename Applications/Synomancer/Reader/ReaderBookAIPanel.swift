@@ -606,12 +606,6 @@ struct ReaderSourceAIPanel: View {
 }
 
 private struct ReaderSourceAIChat: View {
-    private struct ExternalRequest: Identifiable {
-        let id = UUID()
-        let submission: ReaderBookAIConversation.Submission
-        let model: ReaderAIExternalModel
-    }
-
     private struct SaveRequest: Identifiable {
         let id = UUID()
         let revisionID = UUID()
@@ -651,7 +645,6 @@ private struct ReaderSourceAIChat: View {
     @AppStorage("readerLastRemoteModel") private var lastRemoteModel = ""
     @State private var modelConfigurationError: String?
     @State private var saveRequest: SaveRequest?
-    @State private var externalRequest: ExternalRequest?
     @State private var summaryPreview: SummaryPreview?
     @State private var confirmingClear = false
 
@@ -763,11 +756,6 @@ private struct ReaderSourceAIChat: View {
                 try await request.save(confirmation, operation, request.revisionID)
             }
         }
-        .sheet(item: $externalRequest) { request in
-            ReaderAIExternalQuestionView(question: request.submission.question, model: request.model) {
-                conversation.send(request.submission, to: .external(request.model))
-            }
-        }
         .sheet(item: $summaryPreview) { preview in
             ReaderAISummaryPreview(
                 prepared: preview.submission.prepared, modelName: preview.modelName, destination: preview.destination,
@@ -789,7 +777,6 @@ private struct ReaderSourceAIChat: View {
             Button("Clear Conversation", role: .destructive) { Task { await conversation.clearHistory() } }
         }
         .onChange(of: conversation.history?.generation) { _, _ in
-            externalRequest = nil
             summaryPreview = nil
             summaryPreparation?.cancel()
         }
@@ -802,7 +789,6 @@ private struct ReaderSourceAIChat: View {
             sourcePreparation?.cancel()
             summaryPreparation?.cancel()
             summaryPreview = nil
-            externalRequest = nil
         }
         .task { await conversation.refresh() }
         .task {
@@ -919,9 +905,10 @@ private struct ReaderSourceAIChat: View {
     }
 
     private func sendQuestion() {
-        guard let model = selectedModel, conversation.canSend, sourcePreparation == nil, summaryPreparation == nil else { return }
+        guard let model = selectedModel, conversation.canSend, sourcePreparation == nil, summaryPreparation == nil,
+              let destination = questionDestination(for: model) else { return }
         if let readNote {
-            preparePassages(with: model) { question in
+            preparePassages(to: destination) { question in
                 let revision = try await readNote()
                 let passages = ReaderAINoteEvidence.passages(in: revision, question: question)
                 guard !passages.isEmpty else { throw ReaderNoteError.noReadableText }
@@ -932,7 +919,7 @@ private struct ReaderSourceAIChat: View {
         var currentText: ReaderAICurrentText?
         if conversation.selectedPassage == nil {
             if searchesBook, let readBookPassages {
-                preparePassages(with: model) { question in (source, try await readBookPassages(question)) }
+                preparePassages(to: destination) { question in (source, try await readBookPassages(question)) }
                 return
             }
             if let readCurrentText {
@@ -944,10 +931,10 @@ private struct ReaderSourceAIChat: View {
             }
         }
         guard let submission = conversation.prepareQuestion(source: source, currentText: currentText) else { return }
-        send(submission, with: model)
+        conversation.send(submission, to: destination)
     }
 
-    private func preparePassages(with model: LanguageModelSD,
+    private func preparePassages(to destination: ReaderBookAIConversation.Destination,
                                  read: @escaping @MainActor (String) async throws -> (ReaderAISource, [ReaderAITextPassage])) {
         let question = conversation.question
         let generation = conversation.history?.generation
@@ -964,7 +951,7 @@ private struct ReaderSourceAIChat: View {
                       conversation.question.utf8.elementsEqual(question.utf8),
                       let submission = conversation.prepareQuestion(source: source, bookPassages: note ? nil : passages,
                                                                     notePassages: note ? passages : nil) else { return }
-                send(submission, with: model)
+                conversation.send(submission, to: destination)
             } catch is CancellationError {
                 if !Task.isCancelled, !conversation.closed {
                     conversation.feedback = String(appLocalized: "The search source changed. Try the question again.")
@@ -975,20 +962,18 @@ private struct ReaderSourceAIChat: View {
         }
     }
 
-    private func send(_ submission: ReaderBookAIConversation.Submission, with model: LanguageModelSD) {
-        if model.provider == .kernstride {
-            conversation.send(submission, to: .local(modelID: model.requestModelID))
-            return
-        }
-        guard !conversation.isPrivate else { return }
+    private func questionDestination(for model: LanguageModelSD) -> ReaderBookAIConversation.Destination? {
+        if model.provider == .kernstride { return .local(modelID: model.requestModelID) }
+        guard !conversation.isPrivate else { return nil }
         do {
             guard let external = try externalModel(for: model) else {
                 conversation.feedback = String(appLocalized: "This model is unavailable. Choose another model.")
-                return
+                return nil
             }
-            externalRequest = ExternalRequest(submission: submission, model: external)
+            return .external(external)
         } catch {
             conversation.feedback = error.localizedDescription
+            return nil
         }
     }
 
