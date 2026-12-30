@@ -172,8 +172,8 @@ struct PDFScanner {
 extension PDFValue {
     /// Destination names are byte strings. Literal and hexadecimal notation
     /// can denote the same entry, including PDF octal escapes.
-    func stringBytes() throws -> Data {
-        guard range.count <= 65536 else { throw PDFObjectError.limit }
+    func stringBytes(limit: Int = 65536) throws -> Data {
+        guard range.count <= limit else { throw PDFObjectError.limit }
         let raw = Array(self.raw)
         guard raw.count >= 2 else { throw PDFObjectError.invalid }
         var result = Data()

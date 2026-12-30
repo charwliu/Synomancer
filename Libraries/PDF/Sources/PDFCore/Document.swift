@@ -143,6 +143,9 @@ public final class PDFDocument: NSObject, NSCopying {
 
     fileprivate private(set) var source: Data
     private var reference: CGPDFDocument?
+    // An authenticated owner edits an in-memory revision. Every document
+    // export must reapply its protection unless new credentials are supplied.
+    private var protection: PDFProtection?
     fileprivate var reader: PDFReadingSnapshot?
     private var pages = [Int: PDFPage]()
     // A copied page keeps its single-page editing context alive until insertion.
@@ -235,7 +238,7 @@ public final class PDFDocument: NSObject, NSCopying {
     /// Restore selected form defaults atomically. The returned page indices are zero based.
     @discardableResult
     public func resetForm(_ action: PDFActionResetForm) throws -> IndexSet {
-        guard !isEncrypted, accessPermissions.includes(.allowsFormFieldEntry), let reader,
+        guard permissionsStatus == .owner, accessPermissions.includes(.allowsFormFieldEntry), let reader,
               try PDFCatalogInspection(reader.document).allowsEditing else { throw PDFReadOnly() }
         let reset = try FormReset(action, document: reader.document, live: livePages)
         try Task.checkCancellation()
@@ -248,7 +251,7 @@ public final class PDFDocument: NSObject, NSCopying {
     }
 
     func updateWidget(_ edit: PDFEdit) throws {
-        guard !isEncrypted, accessPermissions.includes(.allowsFormFieldEntry), let reader else { throw PDFReadOnly() }
+        guard permissionsStatus == .owner, accessPermissions.includes(.allowsFormFieldEntry), let reader else { throw PDFReadOnly() }
         let inspection = try PDFCatalogInspection(reader.document)
         guard inspection.allowsEditing || inspection.calculation != nil else { throw PDFReadOnly() }
         let bytes = try PDFEditingDocument.applying([edit], to: geometryBase ?? source,
@@ -267,6 +270,7 @@ public final class PDFDocument: NSObject, NSCopying {
     public func copy(with zone: NSZone? = nil) -> Any {
         let result = PDFDocument()
         result.source = source
+        result.protection = protection
         result.documentURL = documentURL
         result.pendingAttributes = pendingAttributes?.mapValues { ($0 as? NSCopying)?.copy(with: zone) ?? $0 }
         result.geometryBase = geometryBase
@@ -323,12 +327,12 @@ public final class PDFDocument: NSObject, NSCopying {
     public var minorVersion: Int { version.1 }
     public var pageCount: Int { reader?.count ?? 0 }
     public var isLocked: Bool { !empty && reader == nil }
-    public var isEncrypted: Bool { reference?.isEncrypted == true }
+    public var isEncrypted: Bool { protection != nil || reference?.isEncrypted == true }
     public var permissionsStatus: PDFDocumentPermissions {
         if isLocked { return .none }
         // Core Graphics does not identify the credential used. An unrestricted
         // user password must not be interpreted as proof of ownership.
-        return isEncrypted ? .user : .owner
+        return isEncrypted && protection == nil ? .user : .owner
     }
     public var accessPermissions: PDFAccessPermissions {
         empty ? .unrestricted : reader?.accessPermissions ?? .locked
@@ -342,7 +346,7 @@ public final class PDFDocument: NSObject, NSCopying {
     }
     public var allowsFormFieldEntry: Bool {
         if empty { return true }
-        guard !isEncrypted, accessPermissions.includes(.allowsFormFieldEntry), let reader,
+        guard permissionsStatus == .owner, accessPermissions.includes(.allowsFormFieldEntry), let reader,
               let inspection = try? PDFCatalogInspection(reader.document) else { return false }
         return inspection.allowsEditing || inspection.calculation != nil
     }
@@ -350,15 +354,36 @@ public final class PDFDocument: NSObject, NSCopying {
     public var allowsPrinting: Bool { empty || reader?.allowsPrinting == true }
     public var allowsDocumentChanges: Bool {
         if empty { return true }
-        guard !isEncrypted, accessPermissions.includes(.allowsDocumentChanges), let reader else { return false }
+        guard permissionsStatus == .owner, accessPermissions.includes(.allowsDocumentChanges), let reader else { return false }
         return (try? PDFCatalogInspection(reader.document).allowsEditing) == true
     }
 
     @discardableResult public func unlock(withPassword password: String) -> Bool {
-        if !isLocked { return true }
-        guard let opened = try? PDFReadingSnapshot(data: source, password: password) else { return false }
-        reader = opened
-        labels = (try? PDFPageLabels.display(in: opened.document)) ?? []
+        guard isEncrypted, protection == nil else { return !isLocked }
+        let wasLocked = isLocked
+        // A document with an empty user password is already open. Authenticate
+        // on a fresh reference so a failed owner upgrade cannot relock it.
+        guard !password.utf8.contains(0), let provider = CGDataProvider(data: source as CFData),
+              let candidate = CGPDFDocument(provider),
+              password.withCString({ candidate.unlockWithPassword($0) }), candidate.isUnlocked,
+              candidate.numberOfPages > 0 else { return false }
+        if candidate.accessPermissions.rawValue & 0xff == 0xff,
+           let (security, working) = try? PDFProtection.openForEditing(source, ownerPassword: password),
+           let snapshot = try? PDFReadingSnapshot(data: working), snapshot.count == candidate.numberOfPages,
+           let bindings = try? livePages.map({ ($0, try snapshot.source($0.index + 1)) }) {
+            protection = security
+            source = working
+            reader = snapshot
+            for (page, ref) in bindings {
+                page.ref = ref
+                page.reader = snapshot
+                page.source = working
+            }
+        } else if wasLocked {
+            reader = PDFReadingSnapshot(document: candidate)
+        }
+        guard wasLocked else { return true }
+        labels = (try? PDFPageLabels.display(in: candidate)) ?? []
         let notification = Notification(name: .PDFDocumentDidUnlock, object: self)
         if let unlocked, Thread.isMainThread {
             MainActor.assumeIsolated { unlocked() }
@@ -672,8 +697,8 @@ public final class PDFDocument: NSObject, NSCopying {
     // and internal snapshots do not publish document-write notifications.
     private func export(burn: Bool) throws -> Data {
         guard !reportingWrite else { throw PDFUnsupported("recursive document write") }
-        guard burn || pageOrderVersion != 0 else { return try serialized() }
-        let bytes = try serialized()
+        let bytes = try workingRevision()
+        guard burn || pageOrderVersion != 0 else { return bytes }
         let document = try PDFEditingDocument.open(bytes)
         guard document.numberOfPages == pageCount else { throw PDFUnsupported("export page count") }
         reportingWrite = true
@@ -706,26 +731,22 @@ public final class PDFDocument: NSObject, NSCopying {
     /// Burn-in is a visual export. Earlier revisions can still contain editable
     /// annotations and original text. Use redaction to remove sensitive content.
     public func dataRepresentation(options: [AnyHashable: Any]) -> Data? {
-        var burn: Bool?
-        for (key, value) in options {
-            let raw = (key.base as? PDFDocumentWriteOption)?.rawValue ?? key.base as? String
-            guard let raw, let flag = value as? NSNumber, flag == 0 || flag == 1 else { return nil }
-            switch PDFDocumentWriteOption(rawValue: raw) {
-            case .burnInAnnotationsOption:
-                guard burn == nil else { return nil }
-                burn = flag.boolValue
-            case .saveTextFromOCROption, .saveImagesAsJPEGOption, .optimizeImagesForScreenOption:
-                guard !flag.boolValue else { return nil }
-            default:
-                // Never silently write an unprotected copy or ignore an unknown option.
-                return nil
-            }
-        }
-        guard burn != true || allowsDocumentChanges else { return nil }
-        return try? export(burn: burn == true)
+        do {
+            let request = try PDFWriteOptions(options)
+            let security = try request.protection(reusing: protection)
+            guard !request.burn || allowsDocumentChanges,
+                  security == nil || permissionsStatus == .owner else { return nil }
+            let bytes = try export(burn: request.burn)
+            return try security?.seal(bytes) ?? bytes
+        } catch { return nil }
     }
 
     public func serialized() throws -> Data {
+        let bytes = try workingRevision()
+        return try protection?.seal(bytes) ?? bytes
+    }
+
+    private func workingRevision() throws -> Data {
         guard !empty else { throw PDFUnsupported("empty document") }
         var edits = [PDFEdit]()
         var added = [PDFSnapshotAnnotation]()

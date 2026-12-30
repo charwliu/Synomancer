@@ -3417,7 +3417,7 @@ import GraphicsCoreCG
             precondition(page.annotations.first === mark)
             #if !REFERENCE_PDFKIT
             let saved = try! Data(contentsOf: output)
-            precondition(!doc.write(to: output, withOptions: [.ownerPasswordOption: "test"]))
+            precondition(!doc.write(to: output, withOptions: [.ownerPasswordOption: ""]))
             precondition(!doc.write(to: output, withOptions: [.accessPermissionsOption: 0]))
             precondition(!doc.write(to: output, withOptions: [.burnInAnnotationsOption: "yes"]))
             precondition(!doc.write(to: output, withOptions: [.saveImagesAsJPEGOption: true]))
@@ -3462,6 +3462,48 @@ import GraphicsCoreCG
         let red = stride(from: 0, to: data.count, by: 4).filter { data[$0] > 220 && data[$0 + 1] < 40 }
         precondition(red.count > 800)
         #endif
+    }
+
+    @MainActor static func checkEncryption(_ output: URL, input: URL?, verify: Bool) async throws {
+        let original = input.map { PDFDocument(url: $0)! } ?? PDFDocument(data: fixture())!
+        let options: [PDFDocumentWriteOption: Any] = [
+            .userPasswordOption: "fixture-reader", .ownerPasswordOption: "fixture-owner",
+            .accessPermissionsOption: NSNumber(value: PDFAccessPermissions.allowsLowQualityPrinting.rawValue)
+        ]
+        if !verify {
+            precondition(original.write(to: output, withOptions: options))
+            precondition(!original.isEncrypted)
+        }
+        let user = PDFDocument(url: output)!
+        precondition(user.isLocked && user.isEncrypted && !user.unlock(withPassword: "wrong"))
+        precondition(user.unlock(withPassword: "fixture-reader") && user.permissionsStatus == .user)
+        precondition(user.allowsPrinting && !user.allowsCopying && user.pageCount == original.pageCount)
+        let owner = PDFDocument(url: output)!
+        precondition(owner.unlock(withPassword: "fixture-owner") && owner.allowsCopying)
+        #if !REFERENCE_PDFKIT
+        // Legacy system output is read-only. PDFCore authenticates owner edits for R6.
+        if !verify { precondition(owner.permissionsStatus == .owner) }
+        #endif
+        for index in 0..<original.pageCount {
+            let a = original.page(at: index)!, b = owner.page(at: index)!
+            precondition(a.bounds(for: .cropBox) == b.bounds(for: .cropBox) && a.rotation == b.rotation)
+            precondition(a.annotations.count == b.annotations.count)
+            precondition(a.string == b.string)
+        }
+        #if METAL_PDF_CLIENT
+        if let input, !verify {
+            let plain = try PDFMetalDocument(data: Data(contentsOf: input))
+            let protected = try PDFMetalDocument(data: Data(contentsOf: output), password: "fixture-reader")
+            for n in 1...original.pageCount {
+                let before = try await plain.pageImage(page: n, width: 512)
+                let after = try await protected.pageImage(page: n, width: 512)
+                precondition(before.width == after.width && before.height == after.height)
+                precondition(before.dataProvider!.data! as Data == after.dataProvider!.data! as Data,
+                             "Encrypted page pixels changed on page \(n)")
+            }
+        }
+        #endif
+        print("Verified encrypted Swift document", original.pageCount)
     }
 
     @MainActor static func checkPermissions(_ file: URL) {
@@ -3696,6 +3738,11 @@ import GraphicsCoreCG
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--encrypted") {
+            let input = args.firstIndex(of: "--source").map { URL(fileURLWithPath: args[$0 + 1]) }
+            try! await checkEncryption(output, input: input, verify: args.contains("--verify"))
+            return
+        }
         if args.contains("--widget-text") {
             try! checkWidgetText(output, verify: args.contains("--verify"))
             return

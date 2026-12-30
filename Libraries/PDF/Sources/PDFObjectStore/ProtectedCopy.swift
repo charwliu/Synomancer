@@ -1,0 +1,146 @@
+import Foundation
+
+extension PDFProtection {
+    /// Always rewrite the reachable graph. An incremental trailer would leave
+    /// previous plaintext revisions and deleted objects in the exported file.
+    package func seal(_ data: Data) throws -> Data {
+        try ProtectedCopy(store: PDFObjectStore(data), protection: self, opening: false).write()
+    }
+
+    package static func openForEditing(_ data: Data, ownerPassword: String) throws -> (PDFProtection, Data) {
+        let index = try PDFObjectStore(data, permissionsOnly: true)
+        guard let encryption = index.trailer["Encrypt"] else { throw PDFObjectError.invalid }
+        let handler = try owner(index.dictionary(encryption), password: ownerPassword)
+        let clear = try ProtectedCopy(store: index, protection: handler, opening: true).write()
+        _ = try PDFObjectStore(clear)
+        return (handler, clear)
+    }
+}
+
+private final class ProtectedCopy {
+    private let store: PDFObjectStore
+    private let protection: PDFProtection
+    private let opening: Bool
+    private var ids = [PDFObjectReference: Int]()
+    private var pending = [PDFObjectReference]()
+    private var remaining = 8_000_000
+
+    init(store: PDFObjectStore, protection: PDFProtection, opening: Bool) {
+        self.store = store
+        self.protection = protection
+        self.opening = opening
+    }
+
+    private func reference(_ ref: PDFObjectReference) throws -> Int {
+        if let id = ids[ref] { return id }
+        guard pending.count < 2_000_000 else { throw PDFObjectError.limit }
+        pending.append(ref)
+        ids[ref] = pending.count
+        return pending.count
+    }
+
+    private func encode(_ item: PDFValue, to out: inout Data, streamLength: Int? = nil) throws {
+        remaining -= 1
+        guard remaining >= 0 else { throw PDFObjectError.limit }
+        if remaining.isMultiple(of: 512) { try Task.checkCancellation() }
+        switch item.kind {
+        case .reference(let ref):
+            out.append(Data("\(try reference(ref)) 0 R".utf8))
+        case .array(let items):
+            out.append(91)
+            for value in items {
+                try encode(value, to: &out)
+                out.append(32)
+            }
+            out.append(93)
+        case .dictionary(let fields):
+            guard fields["ByteRange"] == nil, fields["Type"]?.name != "Sig",
+                  fields["Type"]?.name != "XRef", fields["Type"]?.name != "ObjStm"
+            else { throw PDFObjectError.unsupported }
+            out.append(contentsOf: [60, 60])
+            for (name, value) in fields {
+                out.append(32)
+                PDFObjectStore.appendName(name, to: &out)
+                out.append(32)
+                if name == "Length", let streamLength {
+                    out.append(Data(String(streamLength).utf8))
+                } else {
+                    try encode(value, to: &out)
+                }
+            }
+            out.append(contentsOf: [32, 62, 62])
+        case .scalar where item.bytes[item.range.lowerBound] == 40 || item.bytes[item.range.lowerBound] == 60:
+            // Encrypted strings are hexadecimal, with an IV and up to a
+            // block of padding. Keep the same decoded limit on both passes.
+            let value = try item.stringBytes(limit: 2 * (65536 + 32) + 2)
+            let transformed = try protection.transform(value, opening: opening)
+            guard (opening ? transformed : value).count <= 65536 else { throw PDFObjectError.limit }
+            out.appendHexString(transformed)
+        default:
+            out.append(item.raw)
+        }
+        guard out.count <= 1 << 30 else { throw PDFObjectError.limit }
+    }
+
+    func write() throws -> Data {
+        guard let root = store.catalogReference else { throw PDFObjectError.invalid }
+        var trailer = ["Root": Data("\(try reference(root)) 0 R".utf8)]
+        if let info = store.trailer["Info"]?.reference {
+            trailer["Info"] = Data("\(try reference(info)) 0 R".utf8)
+        }
+        var output = Data("%PDF-2.0\n%".utf8)
+        output.append(contentsOf: [226, 227, 207, 211, 10])
+        var offsets = [Int]()
+        func beginObject() {
+            offsets.append(output.count)
+            output.append(Data("\(offsets.count) 0 obj\n".utf8))
+        }
+
+        while offsets.count < pending.count {
+            let ref = pending[offsets.count]
+            let item = try store.object(ref)
+            let stream = try store.encodedStream(ref, value: item)
+            if stream != nil, let filter = item.dictionary?["Filter"] {
+                let resolved = try store.resolve(filter)
+                for f in resolved.array ?? [resolved] {
+                    guard let name = try store.resolve(f).name, name != "Crypt" else { throw PDFObjectError.unsupported }
+                }
+            }
+            let payload = try stream.map { try protection.transform($0, opening: opening) }
+            guard (payload?.count ?? 0) <= 64 << 20 else { throw PDFObjectError.limit }
+            beginObject()
+            try encode(item, to: &output, streamLength: payload?.count)
+            if let payload {
+                guard payload.count <= (1 << 30) - output.count else { throw PDFObjectError.limit }
+                output.append(Data("\nstream\n".utf8))
+                output.append(payload)
+                output.append(Data("\nendstream".utf8))
+            }
+            output.append(Data("\nendobj\n".utf8))
+        }
+        if !opening {
+            beginObject()
+            trailer["Encrypt"] = Data("\(offsets.count) 0 R".utf8)
+            output.append(try protection.dictionary())
+            output.append(Data("\nendobj\n".utf8))
+        }
+        var id = Data([91])
+        let original = try store.trailer["ID"]?.array?.first?.stringBytes()
+        id.appendHexString(try original ?? PDFProtection.random(16))
+        id.appendHexString(try PDFProtection.random(16))
+        id.append(93)
+        trailer["ID"] = id
+        let start = output.count, size = offsets.count + 1
+        output.append(Data("xref\n0 \(size)\n0000000000 65535 f \n".utf8))
+        for (index, offset) in offsets.enumerated() {
+            if index.isMultiple(of: 512) { try Task.checkCancellation() }
+            output.append(Data(String(format: "%010d 00000 n \n", offset).utf8))
+        }
+        trailer["Size"] = Data(String(size).utf8)
+        output.append(Data("trailer\n".utf8))
+        output.append(try PDFObjectStore.encode([:], replacing: trailer))
+        output.append(Data("\nstartxref\n\(start)\n%%EOF\n".utf8))
+        guard output.count <= 1 << 30 else { throw PDFObjectError.limit }
+        return output
+    }
+}

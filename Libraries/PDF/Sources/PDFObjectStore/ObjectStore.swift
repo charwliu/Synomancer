@@ -73,7 +73,7 @@ package final class PDFObjectStore {
         try self.init(input, permissionsOnly: false)
     }
 
-    private init(_ input: Data, permissionsOnly: Bool) throws {
+    init(_ input: Data, permissionsOnly: Bool) throws {
         source = input.startIndex == 0 ? input : Data(input)
         guard source.starts(with: "%PDF-".utf8), source.count <= 1 << 30,
             let start = source.range(

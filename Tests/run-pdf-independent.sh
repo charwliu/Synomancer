@@ -330,6 +330,17 @@ for mode in none low full; do
 done
 "$bin/NativeViewClient" --denied "$out/access-none.pdf"
 echo "Verified PDF view copy and print permission notifications"
+"$bin/PDFKitReference" "$out/system-protected.pdf" --encrypted
+"$bin/PDFAPIClient" "$out/system-protected.pdf" --encrypted --verify
+for file in "${files[@]}"; do
+    protected="$out/protected-$(basename "$file")"
+    "$bin/PDFAPIClient" "$protected" --encrypted --source "$file"
+    "$bin/PDFKitReference" "$protected" --encrypted --source "$file" --verify
+    qpdf --password=fixture-owner --show-encryption "$protected" > "$protected.security"
+    grep -qx 'R = 6' "$protected.security"
+    grep -qx 'stream encryption method: AESv3' "$protected.security"
+    grep -qx 'string encryption method: AESv3' "$protected.security"
+done
 for writer in PDFKitReference PDFAPIClient; do
     "$bin/$writer" "$out/burn-$writer.pdf" --write-options
     "$bin/PDFAPIClient" "$out/burn-$writer.pdf" --write-options --verify
@@ -689,6 +700,7 @@ done
 for edited in "$out"/*.pdf; do
     case "${edited##*/}" in
         access-none.pdf|access-low.pdf|access-full.pdf) qpdf --password=reader --check "$edited" ;;
+        system-protected.pdf|protected-*.pdf) qpdf --password=fixture-reader --check "$edited" ;;
         *) qpdf --check "$edited" ;;
     esac
 done

@@ -67,7 +67,7 @@
 | PanZoom、TrackpadSlide | `zoom-viewport` 覆盖主视图接收浮窗目标的路径。`previews` 检查四种旋转、偏移裁切、Retina 像素和托管批注前景。实体触控板手势与浮窗拖动仍需界面验收。 |
 | IPadContentEditor、View | 以正式编译清单和入口检查为准。独立 Metal 窗口覆盖四种显示模式、双视图与密集批注缩放。宿主菜单、另存为面板和 Pencil 交互不在该窗口测试范围内。 |
 
-本次分批运行的 36 个书库 PDF 测试入口均通过。其中 `print` 单独复测。测试用 qpdf 给已保存的副本设置密码与打印权限，再核对 150 和 300 DPI 的受限打印、禁止打印、旋转裁切和墨迹可见性。三本样书逐页核对打印尺寸并比较原件字节。PDFCore 仍拒绝写出带密码或权限选项的新文件。
+本次分批运行的 36 个书库 PDF 测试入口均通过。其中 `print` 单独复测。测试用 qpdf 给已保存的副本设置密码与打印权限，再核对 150 和 300 DPI 的受限打印、禁止打印、旋转裁切和墨迹可见性。三本样书逐页核对打印尺寸并比较原件字节。PDFCore 的原生加密写出另由 [Swift 对照客户端](../../Tests/PDFAPIClient.swift) 和 [加密测试](../MVG/Tests/PDFProgramTests/EncryptionTests.swift) 验证。
 
 ### 自定义批注的原生扩展方案
 
@@ -863,11 +863,31 @@ import PDF
 
 [增量写入器](Sources/PDFObjectStore/ObjectStore.swift) 根据最后一次 `startxref` 实际指向的表或流选择追加格式。线性化文件的首页目录可向后指向主目录，需核对首对象位置、文件长度和主目录偏移，并保留循环检查。Flate 交叉引用流支持单通道 8 位 PNG 预测器和五种逐行滤波。
 
-[文档权限](Sources/PDFCore/Document.swift) 提供 `majorVersion`、`minorVersion`、`permissionsStatus` 和 `accessPermissions`。新建空文档的版本为 0.0。未加密文档报告 owner，锁定时报告 none 和零权限。Core Graphics 未公开解锁凭证的类型，所以加密文件解锁后统一报告 user，即使输入的是所有者密码。不会用全部权限位推定所有权。
+[文档权限](Sources/PDFCore/Document.swift) 提供 `majorVersion`、`minorVersion`、`permissionsStatus` 和 `accessPermissions`。新建空文档的版本为 0.0。未加密文档报告 owner，锁定时报告 none 和零权限。加密文档经平台解锁后默认报告 user。只有标准安全处理器 R6 的所有者认证、权限块和可编辑对象图验证均通过后才报告 owner。不会用全部权限位推定所有权。
 
-`PDFAccessPermissions` 保留底层报告的八个权限位，供文档、阅读快照和异步阅读器查询。编辑相关的 `allowsDocumentChanges`、`allowsDocumentAssembly`、`allowsCommenting` 和 `allowsFormFieldEntry` 还受独立写入器能力约束。加密文件始终只读，受支持的计算表单仍可单独填写。辅助功能权限不会授予复制权限。低质量打印文件的系统权限可能同时包含两个打印位，实际打印继续核对文件中的打印权限并限制分辨率。
+`PDFAccessPermissions` 保留底层报告的八个权限位，供文档、阅读快照和异步阅读器查询。编辑相关的 `allowsDocumentChanges`、`allowsDocumentAssembly`、`allowsCommenting` 和 `allowsFormFieldEntry` 还受独立写入器能力约束。加密文件的普通用户会话只读。辅助功能权限不会授予复制权限。低质量打印文件的系统权限可能同时包含两个打印位，实际打印继续核对文件中的打印权限并限制分辨率。
 
-[带选项保存](Sources/PDFCore/Document.swift) 提供 `dataRepresentation(options:)`、`write(to:withOptions:)` 和 `write(toFile:withOptions:)`。默认保留可编辑批注。`PDFDocumentWriteOption.burnInAnnotationsOption` 为真时，将当前修订在 1× 下可见的批注和表单外观作为矢量 Form 合入页面，清空批注数组并移除表单目录，原文档内存中的批注仍可编辑。隐藏批注和无外观的链接不会变成可交互对象。缺失彩色背景图案的印章在导出副本里使用透明图案，保留边框和文字。该操作保留历史字节，不能用于脱敏。密码、访问权限、启用 OCR 或图像重编码、未知选项或无效值会返回 nil 或 false，已有目标文件保持不变。
+[带选项保存](Sources/PDFCore/Document.swift) 提供 `dataRepresentation(options:)`、`write(to:withOptions:)` 和 `write(toFile:withOptions:)`。默认保留可编辑批注。`PDFDocumentWriteOption.burnInAnnotationsOption` 为真时，将当前修订在 1× 下可见的批注和表单外观作为矢量 Form 合入页面，清空批注数组并移除表单目录，原文档内存中的批注仍可编辑。隐藏批注和无外观的链接不会变成可交互对象。缺失彩色背景图案的印章在导出副本里使用透明图案，保留边框和文字。烧录不能用于脱敏。启用 OCR 或图像重编码、未知选项或无效值会返回 nil 或 false，已有目标文件保持不变。
+
+**加密保存**使用 PDFKit 的 Swift 选项名。密码由调用者提供，示例允许低分辨率打印与无障碍读取。
+
+```swift
+func saveProtected(_ document: PDFDocument, to url: URL, user: String, owner: String) -> Bool {
+    let mask = PDFAccessPermissions.allowsLowQualityPrinting.rawValue
+        | PDFAccessPermissions.allowsContentAccessibility.rawValue
+    let options: [PDFDocumentWriteOption: Any] = [
+        .userPasswordOption: user,
+        .ownerPasswordOption: owner,
+        .accessPermissionsOption: NSNumber(value: mask)
+    ]
+    return document.write(to: url, withOptions: options)
+}
+```
+
+- 新建保护时只传所有者密码，文档可以免密阅读。只传非空用户密码时生成随机所有者凭据，不提供可找回的所有者密码。需再次编辑时应同时传入两组不同密码。显式所有者密码不能为空。密码采用已完成 NFKC 规范化、无控制字符的 UTF-8，最多 127 字节，超限拒绝保存。
+- 权限默认全部允许。支持 `NSNumber`、整数、`PDFAccessPermissions` 或 `CGPDFAccessPermissions` 的八位掩码。新建时只给权限而未提供密码会失败。权限限制由阅读器执行，保护打开操作需要非空用户密码。
+- [写入器](Sources/PDFObjectStore/ProtectedCopy.swift) 从当前目录和文档信息重新遍历引用，保留共享资源，重建交叉引用表。使用 [标准安全处理器](Sources/PDFObjectStore/StandardSecurity.swift) 和系统密码库写出 PDF 2.0 AES-256（V5、R6、AESV3），逐个加密字符串和数据流，包括元数据。不会追加旧明文修订或创建明文临时 PDF。加密与烧录组合时先烧录再加密。输出副本不改变原文档的保护状态。
+- 用 `unlock(withPassword:)` 验证所有者后可在内存中编辑。普通保存和 `serialized()` 会保留两组密码和权限。只传权限可更改权限并保留密码。换密码需同时提供两组新凭据，未传权限时保留原限制。受保护文档的旧版处理器、加密对象流、特殊密码过滤器、签名和无法完整验证的对象图不进入编辑模式。平台可打开时仍可阅读。
 
 组页后的保存和烧录导出会同步发送 `PDFDocumentDidBeginWrite`、每页配对的 `PDFDocumentDidBeginPageWrite` 与 `PDFDocumentDidEndPageWrite`、最后的 `PDFDocumentDidEndWrite`。通知对象为原文档，逐页通知的 `PDFDocumentPageIndexKey` 从 0 开始。组页时页面树已提前构建，通知覆盖对输出快照的逐页校验。烧录时通知覆盖逐页处理批注。单纯增量保存和内部 `serialized()` 快照不发进度通知。回调中对同一文档递归保存会失败。结束通知只表示页面处理结束，文件写入是否成功仍以 `write` 返回值为准。
 
