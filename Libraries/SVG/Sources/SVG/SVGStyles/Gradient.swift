@@ -85,7 +85,9 @@ private struct GradientDefinition {
                 }
             }
             if focus == center, fr == radius {
-                // Coincident circles sweep no area. Resolve the URL to a transparent paint.
+                // Treat a constant RGBA ramp like a single stop. A varying
+                // ramp sweeps no area, but still resolves the paint URL.
+                if stops.allSatisfy({ $0.color == last.color }) { return .color(last.color) }
                 return .color(try last.color.scaledAlpha(0))
             }
             if focus == center, fr > radius, spread == .pad {

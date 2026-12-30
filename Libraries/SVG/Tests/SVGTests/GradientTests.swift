@@ -407,3 +407,27 @@ extension GradientTests {
         XCTAssertEqual(b.toUser, Affine2D(a: 20, b: 0, c: 0, d: 10, tx: 0, ty: 0))
     }
 }
+
+extension GradientTests {
+    func testCoincidentRadialConstantPaintAfterInheritance() throws {
+        let list = paints(try scene("""
+        <defs>
+          <radialGradient id="base" r="25%">
+            <stop stop-color="cyan" stop-opacity=".5"/>
+            <stop offset="1" stop-color="#00ffff" stop-opacity=".5"/>
+          </radialGradient>
+          <radialGradient id="equal" href="#base" fr=".25"/>
+          <radialGradient id="moving" href="#equal" fx=".4"/>
+          <radialGradient id="invalid" href="#equal" gradientTransform="scale(0)"/>
+        </defs>
+        <rect width="20" height="10" fill="url(#equal) red" fill-opacity=".5"/>
+        <rect width="20" height="10" fill="url(#moving) red"/>
+        <rect width="20" height="10" fill="url(#invalid) red"/>
+        """))
+        guard list.count == 3, case .color(let solid) = list[0].fill,
+              case .gradient = list[1].fill, case .color(let fallback) = list[2].fill
+        else { return XCTFail("constant, nonconcentric and invalid paints must remain distinct") }
+        XCTAssertEqual(solid.channels, SIMD4(0, 1, 1, 0.25))
+        XCTAssertEqual(fallback.channels, SIMD4(1, 0, 0, 1))
+    }
+}

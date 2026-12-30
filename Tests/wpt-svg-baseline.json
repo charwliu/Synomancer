@@ -135,7 +135,7 @@
     "pservers/reftests/pattern-viewbox-01.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "pservers/reftests/radial-gradient-transform-empty-attr.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "pservers/reftests/radialgradient-basic-003.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
-    "pservers/reftests/radialgradient-fully-overlapping.svg": {"status": "match", "absolute": 3830000, "outliers": 10000, "different": 10000, "alpha": 0, "peak": 255},
+    "pservers/reftests/radialgradient-fully-overlapping.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "pservers/reftests/stroke-fallback-invalid-uri.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "render/order/clip-path-filter-order.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "render/order/z-index.tentative.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},

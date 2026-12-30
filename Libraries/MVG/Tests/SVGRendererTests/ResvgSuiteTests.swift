@@ -5317,3 +5317,52 @@ extension ResvgSuiteTests {
         XCTAssertTrue(pixels.elementsEqual(expected))
     }
 }
+
+extension ResvgSuiteTests {
+    func testCoincidentRadialPaintPixels() async throws {
+        let xml = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">
+          <radialGradient id="solid" r="100" fr="100">
+            <stop stop-color="green"/><stop offset="1" stop-color="green"/>
+          </radialGradient>
+          <radialGradient id="cyan" gradientUnits="userSpaceOnUse" cx="40" cy="10" r="3" fr="3">
+            <stop stop-color="cyan" stop-opacity=".8"/>
+            <stop offset=".3" stop-color="cyan" stop-opacity=".8"/>
+            <stop offset="1" stop-color="cyan" stop-opacity=".8"/>
+          </radialGradient>
+          <radialGradient id="vary" r="4" fr="4">
+            <stop stop-color="cyan"/><stop offset="1" stop-color="cyan" stop-opacity=".8"/>
+          </radialGradient>
+          <radialGradient id="middle" href="#solid">
+            <stop stop-color="green"/><stop offset=".5"/><stop offset="1" stop-color="green"/>
+          </radialGradient>
+          <rect width="24" height="24" fill="red"/>
+          <rect width="24" height="24" fill="url(#solid) orange"/>
+          <rect x="28" y="4" width="24" height="12" fill="url(#cyan) orange"/>
+          <rect x="28" y="16" width="24" height="16" fill="url(#vary) orange"/>
+          <rect x="52" width="12" height="32" fill="url(#middle) orange"/>
+        </svg>
+        """
+        let scene = try SVGDocument(data: Data(xml.utf8), source: "coincident.svg", limits: SVGLimits()).scene()
+        var stage = "record"
+        let pixels = try await metalPixels(scene, width: 64, height: 32, renderer: MVGRenderer(), stage: &stage)
+        // A constant brush covers its entire rectangle, even outside the small circle.
+        var expected = [UInt8](repeating: 0, count: 64 * 32 * 4)
+        for y in 0..<24 {
+            for x in 0..<24 {
+                let i = 4 * (64 * y + x)
+                expected[i + 1] = 128
+                expected[i + 3] = 255
+            }
+        }
+        for y in 4..<16 {
+            for x in 28..<52 {
+                let i = 4 * (64 * y + x)
+                expected[i + 1] = 204
+                expected[i + 2] = 204
+                expected[i + 3] = 204
+            }
+        }
+        XCTAssertTrue(pixels.elementsEqual(expected))
+    }
+}
