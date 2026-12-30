@@ -82,6 +82,14 @@ func prepare() throws -> Data {
 }
 @MainActor func runView(_ view: QAView) async throws {
     let bitmap = CommandLine.arguments.contains("bitmap")
+    let tracing = CommandLine.arguments.contains("trace")
+    #if os(macOS)
+        // AppKit's update notification is a host boundary, not proof of scanout.
+        let updates = tracing ? NotificationCenter.default.addObserver(
+            forName: NSWindow.didUpdateNotification, object: view.window, queue: .main
+        ) { _ in print("WINDOW", CACurrentMediaTime()) } : nil
+        defer { if let updates { NotificationCenter.default.removeObserver(updates) } }
+    #endif
     view.pageDisplayBackend = bitmap ? .bitmap : .automatic
     view.displayMode = .singlePage
     PDFMetalDocument.installPageDrawing()
@@ -93,6 +101,7 @@ func prepare() throws -> Data {
         let before = view.metalSurface?.presented ?? 0
         let start = CACurrentMediaTime()
         change()
+        let changed = CACurrentMediaTime()
         #if os(macOS)
             view.window?.displayIfNeeded()
         #else
@@ -100,6 +109,7 @@ func prepare() throws -> Data {
             view.documentView?.subviews.forEach { $0.layer.displayIfNeeded() }
         #endif
         let cpu = CACurrentMediaTime()
+        if tracing { print("LAYOUT", tag, start, changed, cpu) }
         if bitmap {
             while view.draws == draws && CACurrentMediaTime() - start < 2 {
                 try await Task.sleep(for: .milliseconds(1))
@@ -118,6 +128,18 @@ func prepare() throws -> Data {
         if !bitmap && (view.metalSurface?.presented ?? 0) <= before { exit(4) }
     }
     try await step("first") { view.document = doc }
+    // Join GPU and SHOW by serial. A zero presentedTime is a skipped drawable.
+    // GPU end to nonzero presentedTime includes compositor and refresh waits.
+    if tracing {
+        view.metalSurface?.observe = { event in
+            switch event {
+            case let .gpu(id, request, ready, draw, commit, start, end, completed):
+                print("GPU", id, request, ready, draw, commit, start, end, completed)
+            case let .display(id, presented, callback, main):
+                print("SHOW", id, presented, callback, main)
+            }
+        }
+    }
     for i in [1, 2, 3, 2, 1] { try await step("page") { view.go(to: doc.page(at: i)!) } }
     try await step("double") {
         view.displayMode = .twoUpContinuous

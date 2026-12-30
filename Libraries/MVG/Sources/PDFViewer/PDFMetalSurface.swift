@@ -26,6 +26,15 @@ struct ScreenFrame: Sendable {
         return Self(size: size, pages: matched, windows: windows, isPreview: true)
     }
 
+    // A page turn can leave the last presented drawable attached until the
+    // replacement arrives. Never project old pixels into a different layout.
+    func canReplaceInPlace(with next: [ScreenPage], size: CGSize) -> Bool {
+        guard self.size == size, !isPreview, pages.count == 1, next.count == 1,
+              let old = pages.first, let page = next.first, windows[old.number] != nil else { return false }
+        return old.number != page.number && old.frame == page.frame && old.visible == page.visible
+            && old.box == page.box && old.rotation == page.rotation
+    }
+
     static func render(_ pages: [ScreenPage], size: CGSize, document: PDFMetalDocument,
                        previous: ScreenFrame?) async throws -> Self {
         var windows = [Int: Window]()
@@ -201,6 +210,17 @@ final class PDFMetalSurface: MTKView {
         }
     }
 
+    // Optional Release probe. A skipped drawable can report presentation
+    // before its GPU completion handler runs. Join both records by submission.
+    enum Sample: Sendable {
+        case gpu(id: Int, request: Double, ready: Double, draw: Double, commit: Double,
+                 start: Double, end: Double, completed: Double)
+        case display(id: Int, presented: Double, callback: Double, main: Double)
+    }
+    var observe: (@Sendable (Sample) -> Void)?
+    private var requestedAt = 0.0
+    private var readyAt = 0.0
+
     private var refreshLink: CADisplayLink?
     private var setup: Task<(PDFMetalDocument, ScreenCompositor), Error>?
     private var compositor: ScreenCompositor?
@@ -261,6 +281,15 @@ final class PDFMetalSurface: MTKView {
     func update(document: CGPDFDocument, bytes: Data, pages: [ScreenPage], size: CGSize) {
         if source !== document { reset(); source = document }
         guard pages != requested || drawableSize != size else { return }
+        requestedAt = observe == nil ? 0 : CACurrentMediaTime()
+        readyAt = 0
+        #if os(macOS)
+        let replace = !isHidden && !submitting && refreshLink == nil && presented > 0
+            && window?.occlusionState.contains(.visible) == true
+            && cached?.canReplaceInPlace(with: pages, size: size) == true
+        #else
+        let replace = false
+        #endif
         generation &+= 1
         work?.cancel()
         requested = pages
@@ -271,10 +300,11 @@ final class PDFMetalSurface: MTKView {
         pending = cached?.preview(pages, size: size)
         active = Set(pages.map(\.number))
         if let pending, !pending.pages.isEmpty {
+            if observe != nil { readyAt = CACurrentMediaTime() }
             requestDisplay()
         } else {
             pending = nil
-            isHidden = true
+            if !replace { isHidden = true }
         }
         let token = generation
         let old = cached
@@ -294,12 +324,21 @@ final class PDFMetalSurface: MTKView {
                 self?.compositor = output
                 let result = try await ScreenFrame.render(pages, size: size, document: doc, previous: old)
                 guard let self, self.generation == token, !Task.isCancelled else { return }
+                if self.observe != nil { self.readyAt = CACurrentMediaTime() }
                 self.cached = result
                 self.pending = result
                 self.active = Set(result.windows.keys)
                 if result.windows.count != pages.count { self.changed?() }
-                if self.active.isEmpty { self.pending = nil; self.isHidden = true }
-                else { self.requestDisplay() }
+                if self.active.isEmpty {
+                    self.pending = nil
+                    self.isHidden = true
+                } else if replace, !self.submitting, self.window != nil {
+                    // Called after asynchronous preparation, outside layout and
+                    // draw callbacks. MTKView.draw() manages drawable lifetime.
+                    self.draw()
+                } else {
+                    self.requestDisplay()
+                }
             } catch {
                 if self?.generation == token { self?.fallback() }
             }
@@ -337,6 +376,7 @@ final class PDFMetalSurface: MTKView {
 
     override func draw(_ rect: CGRect) {
         guard !submitting, refreshLink == nil, let frame = pending, let compositor, window != nil else { return }
+        let drawTime = observe == nil ? 0 : CACurrentMediaTime()
         guard let drawable = currentDrawable else {
             guard retries < 8 else { fallback(); return }
             retries += 1
@@ -351,10 +391,21 @@ final class PDFMetalSurface: MTKView {
         submitted += 1
         let token = generation
         pending = nil
+        let id = submitted
+        let observer = observe
+        if let observer {
+            let request = requestedAt, ready = readyAt, commit = CACurrentMediaTime()
+            buffer.addCompletedHandler { command in
+                observer(.gpu(id: id, request: request, ready: ready, draw: drawTime, commit: commit,
+                              start: command.gpuStartTime, end: command.gpuEndTime, completed: CACurrentMediaTime()))
+            }
+        }
         drawable.addPresentedHandler { [weak self] item in
             let time = item.presentedTime
+            let callback = observer == nil ? 0 : CACurrentMediaTime()
             Task { @MainActor in
                 guard let self else { return }
+                observer?(.display(id: id, presented: time, callback: callback, main: CACurrentMediaTime()))
                 self.submitting = false
                 if self.generation == token, time > 0, !frame.isPreview { self.presented += 1 }
                 if self.pending == nil, self.generation == token, time == 0 {

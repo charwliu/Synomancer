@@ -50,6 +50,14 @@ final class SurfaceTests: XCTestCase {
         }
         let next = ScreenPage(number: 2, box: .mediaBox, rotation: 0, frame: rect, visible: page.visible)
         XCTAssertTrue(frame.preview([next], size: size).pages.isEmpty)
+        XCTAssertTrue(frame.canReplaceInPlace(with: [next], size: size))
+        XCTAssertFalse(frame.canReplaceInPlace(with: [page], size: size))
+        XCTAssertFalse(frame.canReplaceInPlace(with: [page, next], size: size))
+        XCTAssertFalse(frame.canReplaceInPlace(with: [next], size: rect.size))
+        let moved = ScreenPage(number: 2, box: .mediaBox, rotation: 0,
+                               frame: rect.offsetBy(dx: 1, dy: 0), visible: page.visible)
+        XCTAssertFalse(frame.canReplaceInPlace(with: [moved], size: size))
+        XCTAssertFalse(frame.preview([page], size: size).canReplaceInPlace(with: [next], size: size))
     }
 
     @MainActor func testPanAcrossTileBoundary() async throws {
