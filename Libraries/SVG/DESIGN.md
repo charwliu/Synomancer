@@ -4662,3 +4662,19 @@ text-intro-03-b 按三列方向和顺序验收。逐字形将局部横轴经过�
 复核 pservers-grad-13-b 的 89088 个主体点。7 个相差一级的点均位于圆内焦点图块，对应 9 个 RGB 通道，双精度值与最近半整数的距离不超过 0.000102 个八位色阶。Alpha 一致。未对这些点引入统一偏置。
 
 另用圆周焦点构造可精确表达的二进制分数坐标，在紧邻切线的像素复现更大的偏差。修复位于 MVG 的绘制编码，保留 SVG 1.1 圆外焦点投影、色标及扩展模式。该场景不等同于官方图中的 7 个舍入点。其余八页沿用第 417、418 阶段的混合、矩阵、高光、形态学、噪声、文字裁剪、路径定位和字距对照。
+
+### 第 420 阶段 · SVG 1.1 整页诊断收尾与 SVG 2 测试起点
+
+九页逐区计数见 MVG 设计文档第 420 阶段。四页公共装饰与说明文字影响整页结果，一页受底色影响，其余四页仍需区分噪声、裁剪字形、径向渐变和字距本身的差异。保留全部九页原判定及整页严格回归，不将主体诊断作为替代判据。
+
+转向 SVG 2 前在 macOS 和 iPad 模拟器各执行五项已有测试，均通过。iPad 使用已有测试产物。以下为本地能力检查，不计入 W3C SVG 1.1，也未计作外部 SVG 2 测试集结果。
+
+| 能力 | SVGRendererTests 测试 |
+| --- | --- |
+| use 上下文画刷与透明度 | SVGTests/testUseContextPaintRetainsHostGradientAndConsumerOpacity |
+| 异心收缩双圆渐变 | ComparisonTests/testOffCenterShrinkingRadialGradientMatchesAnalyticPixels |
+| 非缩放描边与圆形裁剪 | ComparisonTests/testCircleClipOnNonScalingSegmentMatchesExplicitPixels |
+| 尖角裁切 | ComparisonTests/testMiterClipAgainstExplicitPolygons |
+| 重叠字形绘制顺序 | ComparisonTests/testOverlappingTextPaintOrder |
+
+后续 SVG 2 外部用例单独记录来源版本、测试页和参考页，先区分静态可独立渲染的对照与依赖 DOM、脚本或浏览器布局的用例，避免混入 SVG 1.1 固定 PNG 统计。
