@@ -13,7 +13,7 @@ public struct PDFFormSnapshot: Sendable {
     let calculation: PDFFormCalculation?
     private var addresses = [String: Address]()
 
-    init(_ document: CGPDFDocument, calculation: PDFFormCalculation?) throws {
+    init(_ document: PDFDocumentRef, calculation: PDFFormCalculation?) throws {
         self.calculation = calculation
         let outputs = Set(calculation?.steps.map(\.field) ?? [])
         var bytes = 16 << 20
@@ -22,15 +22,16 @@ public struct PDFFormSnapshot: Sendable {
             try Task.checkCancellation()
             let native = try require(document.page(at: page))
             rotations.append((Int(native.rotationAngle) % 360 + 360) % 360)
-            guard let items = list(try require(native.dictionary), "Annots") else { continue }
-            for index in 0..<CGPDFArrayGetCount(items) {
+            guard native.dictionary.value.dictionary?["Annots"] != nil else { continue }
+            let items = try require(native.dictionary["Annots"])
+            let count = try require(items.value.array?.count)
+            for index in 0..<count {
                 if index.isMultiple(of: 256) { try Task.checkCancellation() }
-                var entry: Dict?
-                guard CGPDFArrayGetDictionary(items, index, &entry), let entry,
-                      name(entry, "Subtype") == "Widget" else { continue }
-                let info = try WidgetInfo(entry)
+                let entry = try require(items[index])
+                guard entry["Subtype"]?.name == "Widget" else { continue }
+                let info = try entry.widgetInfo()
                 let field = info.field
-                let flags = try has(entry, "F") ? integer(entry, "F") : 0
+                let flags = try entry.value.dictionary?["F"] == nil ? 0 : require(entry["F"]?.integer)
                 guard field.type == "Tx", !field.password, !field.name.isEmpty, flags & 0x23 == 0 else { continue }
                 let value = field.value ?? ""
                 bytes -= field.name.utf8.count + value.utf8.count
@@ -95,7 +96,7 @@ public struct PDFFormSnapshot: Sendable {
 
 extension PDFEditingDocument {
     public func formSnapshot() throws -> PDFFormSnapshot {
-        try PDFFormSnapshot(Self.open(data), calculation: calculation)
+        try PDFFormSnapshot(PDFDocumentRef(data: data), calculation: calculation)
     }
 }
 

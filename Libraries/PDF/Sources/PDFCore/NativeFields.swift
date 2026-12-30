@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import PDFObjectStore
+import PDFCatalogCore
 
 // The editing machinery still needs borrowed appearance resources. Both
 // sources use the same field inheritance, masking and choice validation.
@@ -140,10 +141,33 @@ extension PDFObjectRef {
     }
 }
 
+private struct StoredField: CalculationNode {
+    let node: PDFObjectRef
+    var id: PDFObjectReference? { node.reference }
+    var parent: PDFObjectReference? { node["Parent"]?.reference }
+    func contains(_ key: String) -> Bool { node.value.dictionary?[key] != nil }
+    func token(_ key: String) -> String? { node[key]?.name }
+    func integer(_ key: String) -> Int? { node[key]?.integer }
+    func title() -> String? { node["T"]?.text(limit: 1024) }
+    func count(_ key: String) -> Int? { node[key]?.value.array?.count }
+    func child(_ key: String, _ index: Int) -> Self? { node[key]?[index].map(Self.init) }
+
+    func script(_ key: String) -> String? {
+        guard let actions = node["AA"], actions.value.dictionary?.count == 1,
+              let action = actions[key], action["S"]?.name == "JavaScript",
+              action.value.dictionary?["Next"] == nil, let js = action["JS"] else { return nil }
+        if js.value.dictionary == nil { return js.text(limit: 4096)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard let data = try? js.decodedResource(limit: 4096) else { return nil }
+        let unicode = data.starts(with: [0xFE, 0xFF]) || data.starts(with: [0xFF, 0xFE])
+        return String(data: data, encoding: unicode ? .utf16 : .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 extension PDFDocumentRef {
-    /// Inspect passive AcroForm trees without opening a rendering document.
-    /// Action chains and calculation plans need the full action validator.
-    func passiveEditing() throws -> Bool? {
+    /// A calculation plan authorizes only its validated field transactions.
+    /// Other action types still use the catalog action validator.
+    func inspectFields(calculation: inout PDFFormCalculation?) throws -> Bool? {
+        var scan: CalculationScan<StoredField>?
         var budget = 100_000, entries = 1_000_000
         var visited = Set<PDFObjectReference>()
         func valid(_ field: PDFObjectRef) throws -> Bool? {
@@ -156,6 +180,10 @@ extension PDFDocumentRef {
             if keys["V"] != nil {
                 guard let value = field["V"], value["Type"]?.name != "Sig",
                       value.value.dictionary?["ByteRange"] == nil else { return false }
+            }
+            if let scan {
+                guard keys["A"] == nil else { return false }
+                return keys["AA"] == nil || field.reference.map(scan.approved.contains) == true
             }
             return keys["A"] == nil && keys["AA"] == nil ? true : nil
         }
@@ -181,7 +209,13 @@ extension PDFDocumentRef {
         if keys["AcroForm"] != nil {
             guard let form = catalog["AcroForm"], let fields = form.value.dictionary,
                   fields["XFA"] == nil, fields["SigFlags"] == nil || form["SigFlags"]?.integer == 0 else { return false }
-            if fields["CO"] != nil { return nil }
+            if fields["CO"] != nil {
+                guard let count = form["CO"]?.value.array?.count else { return false }
+                if count > 0 {
+                    guard let plan = try CalculationScan(StoredField(node: form)) else { return false }
+                    scan = plan
+                }
+            }
             if fields["Fields"] != nil {
                 guard let roots = form["Fields"] else { return false }
                 let accepted = try walk(roots, depth: 0)
@@ -199,6 +233,9 @@ extension PDFDocumentRef {
                 if i.isMultiple(of: 256) { try Task.checkCancellation() }
                 guard var field = items[i], let kind = field["Subtype"]?.name else { return false }
                 guard kind == "Widget" else { continue }
+                if scan != nil {
+                    guard let id = field.reference, scan?.record(id, page: number, index: i) == true else { return false }
+                }
                 var chain = Set<PDFObjectReference>()
                 for level in 0..<64 {
                     guard field.reference.map({ chain.insert($0).inserted }) ?? true else { return false }
@@ -210,6 +247,7 @@ extension PDFDocumentRef {
                 }
             }
         }
-        return true
+        calculation = scan?.completed
+        return scan == nil
     }
 }

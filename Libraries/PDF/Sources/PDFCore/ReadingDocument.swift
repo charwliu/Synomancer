@@ -147,13 +147,14 @@ public final class PDFReadingSnapshot {
         return page
     }
 
-    private var passiveAccess: Bool?
+    private var fieldAccess: Bool?
+    private var fieldCalculation: PDFFormCalculation?
     func editAccess() throws -> (allowsEditing: Bool, calculation: PDFFormCalculation?) {
         try Task.checkCancellation()
         guard !isEncrypted else { return (false, nil) }
         if let documentRef {
-            if passiveAccess == nil { passiveAccess = try documentRef.passiveEditing() }
-            if let passiveAccess { return (passiveAccess, nil) }
+            if fieldAccess == nil { fieldAccess = try documentRef.inspectFields(calculation: &fieldCalculation) }
+            if let fieldAccess { return (fieldAccess, fieldCalculation) }
         }
         let result = try PDFCatalogInspection(require(document))
         return (result.allowsEditing, result.calculation)

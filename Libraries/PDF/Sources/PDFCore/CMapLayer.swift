@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import PDFObjectStore
 
 /// Resolve the PDF stream references locally, base first. A PostScript usecmap
 /// operand may repeat the base name declared by the stream dictionary.
@@ -27,6 +28,32 @@ struct CMapLayer {
                 value = token
             }
             return result
+        }
+    }
+
+    static func resolve(_ root: PDFObjectRef) throws -> [Self] {
+        var current = root
+        var layers = [Self]()
+        var seen = Set<PDFObjectReference>()
+        var remaining = 4 << 20
+        while true {
+            guard layers.count < 8, let id = current.reference, seen.insert(id).inserted else {
+                throw PDFUnsupported("cyclic or deep CMap inheritance")
+            }
+            let bytes = try current.decodedResource(limit: remaining)
+            remaining -= bytes.count
+            if let child = layers.indices.last, layers[child].parentName == nil {
+                layers[child].parentName = try declaredName(bytes)
+            }
+            let fields = try require(current.value.dictionary)
+            let mode = fields["WMode"] == nil ? nil : try require(current["WMode"]?.integer)
+            guard mode == nil || mode == 0 || mode == 1 else { throw PDFUnsupported("CMap writing mode") }
+            let base = fields["UseCMap"] == nil ? nil : try require(current["UseCMap"], "invalid UseCMap")
+            let parent = base?.name ?? base?["CMapName"]?.name
+            let inherited = base != nil && base?.name == nil
+            layers.append(Self(bytes: bytes, writingMode: mode, parentName: parent, hasParentStream: inherited))
+            guard inherited, let base else { return layers.reversed() }
+            current = base
         }
     }
 

@@ -31,11 +31,11 @@ import zlib
         }
     }
 
-    func content(_ page: CGPDFPage) throws -> Data? {
+    func nativePage(_ page: CGPDFPage) throws -> PDFPageRef? {
         guard page.document === document, !document.isEncrypted,
               let store = try objects(), store.numberOfPages == document.numberOfPages,
               let ref = store.page(at: page.pageNumber) else { return nil }
-        return try ref.dictionary.pageContent()
+        return ref
     }
 
     // Restrict direct access to unambiguous page-local resources. Nested Forms,

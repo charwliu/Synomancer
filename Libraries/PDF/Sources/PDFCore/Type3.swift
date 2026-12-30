@@ -20,7 +20,10 @@ struct Type3Font {
     let procedures: Dict
     let resources: Dict?
 
-    init(_ root: Dict, page: CGPDFPage) throws {
+    let native: PDFObjectRef?
+
+    init(_ root: Dict, page: CGPDFPage, native: PDFObjectRef? = nil) throws {
+        self.native = native
         owner = page
         transform = try matrix(numbers(list(root, "FontMatrix"), 6))
         let box = try numbers(list(root, "FontBBox"), 4)
@@ -83,7 +86,10 @@ struct Type3Font {
         let metrics: [Double]
 
         init(_ stream: Stream) throws {
-            let bytes = try decoded(stream)
+            try self.init(decoded(stream))
+        }
+
+        init(_ bytes: Data) throws {
             let (start, values) = try Self.header(bytes)
             metrics = values
             width = values[0]
@@ -112,6 +118,14 @@ struct Type3Font {
 }
 
 extension PageFont {
+    func procedureBytes(_ code: Int, stream: Stream) throws -> Data {
+        if let root = type3?.native {
+            let label = try require(simpleNames?[code] ?? decodedCharacter(code).flatMap(SimpleGlyphNames.glyph))
+            return try require(root["CharProcs"]?[label]).decodedResource()
+        }
+        return try decoded(stream)
+    }
+
     func procedure(_ code: Int) throws -> Stream {
         let font = try require(type3)
         let label = simpleNames?[code] ?? decodedCharacter(code).flatMap(SimpleGlyphNames.glyph)
@@ -136,7 +150,7 @@ extension Interpreter {
                 ink = cached
             } else if metricBytes < 64 << 20, procedureBounds.count < 4096 {
                 try Task.checkCancellation()
-                if let bytes = try? decoded(source) {
+                if let bytes = try? font.procedureBytes(code, stream: source) {
                     metricBytes += bytes.count
                     if let (_, v) = try? Type3Font.Body.header(bytes), v.count == 6, v[4] > v[2], v[5] > v[3] {
                         ink = CGRect(x: v[2], y: v[3], width: v[4] - v[2], height: v[5] - v[3])
@@ -155,7 +169,7 @@ extension Interpreter {
         if let cached = procedures[stream] {
             body = cached
         } else {
-            body = try Type3Font.Body(stream)
+            body = try Type3Font.Body(font.procedureBytes(code, stream: stream))
             procedures[stream] = body
         }
         guard let width = font.widths[code],
@@ -182,7 +196,8 @@ extension Interpreter {
         state.ctm = type3.placement(transform)
         let first = commands.count
         commands.append(.save)
-        try run(body.content, type3.resources ?? resources, depth: depth + 1)
+        try run(body.content, type3.resources ?? resources, depth: depth + 1,
+                nativeResources: type3.resources == nil ? nativeResources : type3.native?["Resources"])
         commands.append(.restore)
         // Native redaction treats even recursively composed artwork as one glyph.
         if scale == nil, enclosingStencil == nil { procedureRanges[first] = commands.count }

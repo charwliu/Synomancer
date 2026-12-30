@@ -188,7 +188,7 @@ extension PDFObjectStore {
         for key in procs.keys.sorted() {
             try Task.checkCancellation()
             guard let source = stream(font.procedures, key),
-                  let proc = try? Type3Font.Body(source) else { return [:] }
+                  let proc = try? Type3Font.Body(font.native?["CharProcs"]?[key]?.decodedResource() ?? decoded(source)) else { return [:] }
             var header = "\(number(proc.width)) 0 "
             if proc.stencil {
                 guard let rect = shifted(Array(proc.metrics.dropFirst(2))) else { return [:] }

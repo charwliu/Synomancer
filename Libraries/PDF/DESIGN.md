@@ -14,7 +14,11 @@
 
 普通文档从 PDFObjectStore 读取页树、继承页框与旋转、页码标签、元数据、书签和命名目的地。页面内容数组通过对象索引按原序拼接，允许指令跨流拆分。先处理加密过滤器，再按声明顺序处理 Flate、LZW、ASCIIHex、ASCII85、RunLength 和预测器。标准密码认证、权限、普通 AcroForm 字段继承及选项、批注元数据、链接与常用阅读批注从同一修订读取。未打开渲染资源时无需创建系统文档。签名、循环字段和无效父节点不能授予编辑权限。公开打印掩码遵循 PDFKit，实际高分辨率输出仍核对原修订和权限位。
 
-存量 CGPDF 页面入口、字体和嵌套资源、特殊加密兼容读取、含计算或动作的表单检查、批注外观和打印仍有 Core Graphics 调用。需要系统句柄的内部调用方通过 `PDFRendering` SPI 访问 `renderingDocument` 和 `renderingPage`。仅兼容路径能打开时，自研引用可能为空。
+带有自研页面引用的解释器及 PDFRenderer 的页面和批注层从同一修订解析资源。页面沿父节点继承资源。Form 和 Type 3 字形使用本地资源字典，省略时沿用调用处资源，离开后恢复外层。平铺图案使用自身字典，软蒙版的透明组按 Form 处理。嵌入字体、字宽、CID 到字形映射、编码和 ToUnicode 的继承流、批注正常和按下外观的状态流共用对象索引。CMap 最多八层、解码后合计 4 MiB，拒绝循环。旧文件仅允许无加密、无过滤器的原始 FontFile2 使用 Length1 补足缺失的 Length，并校验流尾。
+
+计算表单以对象号和代次核对字段、子控件、计算顺序与页面位置。公式可来自字符串或解码后不超过 4096 字节的流。两种读取入口共用 PDFCatalogCore 的公式和依赖校验器。只允许已验证的字段事务，保存重开后重新核对计划和字段值。计算校验失败时保持只读。
+
+仍有 CGPDF 调用的路径包括解释器借用的页面、资源字典和流句柄，部分字体编码与图像、可选内容、缺失外观生成、特殊加密兼容读取、其他动作检查和打印。需要系统句柄的内部调用方通过 `PDFRendering` SPI 访问 `renderingDocument` 和 `renderingPage`。仅兼容路径能打开时，自研引用可能为空。
 
 本目标不要求替换或卸载系统框架、同名模块、二进制或 Objective-C 运行时兼容，也不要求重写 CGPDF、移除全部旧宿主代码或复刻阅读器交互。下文 P0 至 P4 和冻结接口记录原引擎演进方案，保留其历史含义。当前工作按本节排序。绘制质量、内存和宿主迁移分开跟踪。
 
@@ -1273,7 +1277,7 @@ let updated = document.dataRepresentation(options: [
 
 [PDF 包](Package.swift) 提供 PDFCore、PDFCatalogCore、PDFLabelCore 和旧阅读器使用的 PDF 产品。PDFObjectStore 是包内目标。PDFCore 的独立调用方只需检出 PDF 和 GraphicsCore 两个包。运行 `bash Tests/run-pdf-core.sh` 可在隔离目录验证这一依赖关系、保存重开和 PDFKit 链接检查。
 
-[PDFRenderer](../MVG/Package.swift) 是 MVG 包的可选渲染产品。它通过 PDFRendering SPI 访问页面命令缓存、批注模式和打印操作。PDFCore 通过 CGPDF 读取对象和解码内容流，受限词法器逐条检查操作符。页面命令、字形定位和带 MCID 或 ActualText 原始字节的标记区间可独立检查。嵌入式 WinAnsi 或 MacRoman TrueType、Identity-H CIDFontType2 和样书使用的 CIDFontType0C 通过 GraphicsCoreHB 按字形编号读取轮廓。普通 JPEG 和 JPEG 2000 均通过 GraphicsCore 解码。未指定 Decode 的 8 位 ICC 灰度与 RGB 图像可直接转换为 sRGB 上传到 MVG。图像 Intent 优先于图形状态中的 ri。图像和画笔共享页内 ICC 缓存和预算。独立阅读器提供页面标签、链接和批注编辑，旧阅读器的交互仍依赖 PDFKit。
+[PDFRenderer](../MVG/Package.swift) 是 MVG 包的可选渲染产品。它通过 PDFRendering SPI 访问页面命令缓存、批注模式和打印操作。PDFCore 通过 PDFObjectStore 读取页面和嵌套资源流，存量 CGPDF 页面入口保留借用句柄的解码路径。受限词法器逐条检查操作符。页面命令、字形定位和带 MCID 或 ActualText 原始字节的标记区间可独立检查。嵌入式 WinAnsi 或 MacRoman TrueType、Identity-H CIDFontType2 和样书使用的 CIDFontType0C 通过 GraphicsCoreHB 按字形编号读取轮廓。普通 JPEG 和 JPEG 2000 均通过 GraphicsCore 解码。未指定 Decode 的 8 位 ICC 灰度与 RGB 图像可直接转换为 sRGB 上传到 MVG。图像 Intent 优先于图形状态中的 ri。图像和画笔共享页内 ICC 缓存和预算。独立阅读器提供页面标签、链接和批注编辑，旧阅读器的交互仍依赖 PDFKit。
 
 PDFMetalDocument 按修订持有文档，按页码、裁切框、旋转和输出像素尺寸缓存最近一页的编译结果。MVG 直接栅格化路径与源图像。两个库 target 都不导入 PDFKit 或 Core Text。旧 PDF 包仍可单独构建。旧阅读器曾默认使用 Quartz。旧阅读器选择 MVG 后，PDFView 保留布局、手势和命中，原生瓦片暂停正文绘制。视口的所有页完成后一起提交，跨页边界或大范围跳转可能短暂显示底色。不支持的指令、字体或设备错误会显示诊断并提供手动切回 Quartz 的按钮。动态表单、复杂透明组、竖排字体、Type 3、加密文件解锁和全部交互高亮尚未达到替换原路径的条件。
 

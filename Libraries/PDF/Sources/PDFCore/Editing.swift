@@ -967,11 +967,11 @@ public actor PDFEditingDocument {
     public private(set) var revision = UUID()
 
     public init(data: Data) throws {
-        let document = try Self.open(data)
-        let inspection = try PDFCatalogInspection(document)
+        let snapshot = try PDFReadingSnapshot(data: data)
+        let inspection = try snapshot.editAccess()
         calculation = inspection.calculation
         if let plan = inspection.calculation {
-            do { formInputs = try PDFFormSnapshot(document, calculation: plan).writable }
+            do { formInputs = try PDFFormSnapshot(require(snapshot.documentRef), calculation: plan).writable }
             catch is CancellationError { throw CancellationError() }
             catch { throw PDFReadOnly() }
         } else {
@@ -1049,7 +1049,7 @@ public actor PDFEditingDocument {
         let doc = try Self.open(source)
         guard doc.numberOfPages == store.pages.count else { throw PDFUnsupported("page tree mismatch") }
         let transaction = try calculation.map { plan in
-            try PDFFormSnapshot(doc, calculation: plan).expanded(commands)
+            try PDFFormSnapshot(PDFDocumentRef(store: store), calculation: plan).expanded(commands)
         }
         let commands = transaction?.commands ?? commands
         var checks = [Int: (Int, Int)]()
@@ -1561,8 +1561,9 @@ public actor PDFEditingDocument {
             }
         }
         if let transaction {
-            guard try PDFCatalogInspection(reopened).calculation == calculation,
-                  try PDFFormSnapshot(reopened, calculation: calculation).values == transaction.values else {
+            let snapshot = try PDFReadingSnapshot(data: candidate)
+            guard try snapshot.editAccess().calculation == calculation,
+                  try PDFFormSnapshot(require(snapshot.documentRef), calculation: calculation).values == transaction.values else {
                 throw PDFUnsupported("reopen calculated fields")
             }
         }

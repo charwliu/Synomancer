@@ -43,7 +43,8 @@ extension Interpreter {
         let fields = pattern.fields
         var transform = pattern.base
         if has(fields, "Matrix") {
-            transform = try matrix(numbers(list(fields, "Matrix"), 6)).concatenating(transform)
+            let values = try pattern.native?.coordinates("Matrix", count: 6) ?? numbers(list(fields, "Matrix"), 6)
+            transform = try matrix(values).concatenating(transform)
         }
         state.fillPattern = nil
         state.ctm = transform
@@ -60,7 +61,7 @@ extension Interpreter {
                 throw PDFUnsupported("colored tiling pattern")
             }
             let local = try require(dict(fields, "Resources"), "tile resources")
-            let b = try numbers(list(fields, "BBox"), 4)
+            let b = try pattern.native?.coordinates("BBox", count: 4) ?? numbers(list(fields, "BBox"), 4)
             let box = CGRect(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1]).standardized
             let visible = bounds.intersection(pageRect)
             guard !visible.isEmpty, !box.isEmpty else { return }
@@ -79,7 +80,8 @@ extension Interpreter {
             let (ys, dy) = try indices("YStep", area.minY - box.maxY, area.maxY - box.minY)
             guard xs.count * ys.count <= 4096 - tileCount else { throw PDFUnsupported("tile budget") }
             tileCount += xs.count * ys.count
-            let data = try decoded(source)
+            let data = try pattern.native?.decodedResource() ?? decoded(source)
+            let scope = pattern.native?["Resources"]
             let initial = state
             for y in ys {
                 for x in xs {
@@ -89,7 +91,7 @@ extension Interpreter {
                     state.ctm = t
                     commands.append(.save)
                     commands.append(.clip(try GraphicsCG.path(CGPath(rect: box, transform: &t)), .nonZero))
-                    try run(data, local, depth: depth + 1, formStream: source)
+                    try run(data, local, depth: depth + 1, formStream: source, nativeResources: scope)
                     commands.append(.restore)
                 }
             }

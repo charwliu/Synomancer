@@ -14,6 +14,7 @@ struct StreamPattern {
     let source: Stream?
     let resources: Dict?
     let base: CGAffineTransform
+    let native: PDFObjectRef?
 }
 
 enum PatternFill {
@@ -263,6 +264,8 @@ final class Interpreter {
     var imageSource: PageImageSource?
     let cache: PageFontCache
     let page: CGPDFPage
+    var nativePage: PDFPageRef?
+    private(set) var nativeResources: PDFObjectRef?
     let scale: CGSize?
     private let greekingThreshold: CGFloat
     let imageQuality: CGInterpolationQuality
@@ -283,7 +286,10 @@ final class Interpreter {
     var tileCount = 0, ordinal = 0, segments = 0, imageBytes = 0, sourcePixels = 0, fontBytes = 0, contentBytes = 0
 
     func run(_ data: Data, _ resources: Dict?, depth: Int, formStream: Stream? = nil, generated: Bool = false,
-             windowed: Bool = false) throws {
+             windowed: Bool = false, nativeResources: PDFObjectRef? = nil) throws {
+        let enclosing = self.nativeResources
+        self.nativeResources = nativeResources
+        defer { self.nativeResources = enclosing }
         contentBytes += data.count
         guard contentBytes <= 64 << 20 else { throw PDFUnsupported("expanded Form budget") }
         guard depth <= 16 else { throw PDFUnsupported("Form depth") }
@@ -295,8 +301,10 @@ final class Interpreter {
     private func selectFont(_ d: Dict, size: Double, resource: FontResource) throws {
         if fonts[d] == nil {
             guard fonts.count < 64 else { throw PDFUnsupported("font budget") }
-            let loaded = try cache.load(d, page: page)
-            if reading { try loaded.loadUnicode(d) }
+            let entry = nativeResources?[resource.kind.rawValue]?[resource.name]
+            let native = resource.kind == .font ? entry : entry?["Font"]?[0]
+            let loaded = try cache.load(d, page: page, native: native)
+            if reading { try loaded.loadUnicode(d, native: native) }
             fontBytes += loaded.byteCount
             guard fontBytes <= 64 << 20 else { throw PDFUnsupported("font byte budget") }
             fonts[d] = loaded
@@ -763,7 +771,8 @@ final class Interpreter {
                         }
                         let source = stream(table, key)
                         let fields = try require(dict(table, key) ?? source.flatMap { CGPDFStreamGetDictionary($0) }, "pattern")
-                        state.fillPattern = .selected(StreamPattern(fields: fields, source: source, resources: resources, base: patternBase))
+                        state.fillPattern = .selected(StreamPattern(fields: fields, source: source, resources: resources,
+                            base: patternBase, native: nativeResources?["Pattern"]?[key]))
                         break
                     }
                     let space = stroking ? state.strokeSpace : state.fillSpace
@@ -1055,7 +1064,8 @@ final class Interpreter {
                         try selectFont(font, size: size, resource: FontResource(kind: .graphicsState, name: resource))
                     }
                     if has(fields, "SMask") {
-                        let mask = try softMask(fields, resources, depth)
+                        let mask = try softMask(fields, resources, depth,
+                            native: nativeResources?["ExtGState"]?[resource]?["SMask"])
                         state.softMask = mask
                     }
                 case "Do":
@@ -1079,7 +1089,8 @@ final class Interpreter {
                     let enclosing = enclosingImageSpan
                     if reading { enclosingImageSpan = imageSpan() }
                     defer { enclosingImageSpan = enclosing }
-                    let form = try object(resource, resources, depth, key: key, window: window)
+                    let form = try object(resource, resources, depth, key: key, window: window,
+                                          native: nativeResources?["XObject"]?[key])
                     if depth == 0, let movement {
                         let bounds = form ?? CGRect(x: 0, y: 0, width: 1, height: 1).applying(state.ctm)
                         movement.add(bytes: start..<lexer.i, glyphs: firstGlyph..<glyphCount,

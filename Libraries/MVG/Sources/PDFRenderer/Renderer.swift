@@ -889,7 +889,7 @@ extension PDFMetalDocument {
         try Task.checkCancellation()
         let program = try PageProgram(page: page, geometry: geometry, cache: fonts, pixels: pixels,
                                       annotations: .screen, displayZoom: zoom, appearancesOnly: true,
-                                      excludingAnnotation: excluding, onlyAnnotation: lifting)
+                                      excludingAnnotation: excluding, onlyAnnotation: lifting, imageSource: imageSource)
         // Multiply and other PDF blend modes must see the original backdrop.
         // Replay that composite only in the occupied windows, never into the body surface.
         // A lifted appearance travels over the live page. Never bake the source text into it.

@@ -95,6 +95,34 @@ func program(_ data: Data) throws -> PageProgram {
 }
 
 final class ProgramTests: XCTestCase {
+    func testStoredNestedResourcesAndStateAppearance() throws {
+        func stream(_ body: String, _ fields: String) -> String {
+            "<< \(fields) /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
+        }
+        let form = "/Subtype /Form /BBox [0 0 40 30]"
+        let font = "/Type /Font /Subtype /Type1 /BaseFont /Helvetica"
+        let local = "/Font << /F 11 0 R >> /XObject << /Fm 12 0 R >>"
+        let source = fixture("/Fm Do BT /F 8 Tf 50 40 Td (A) Tj ET",
+            annotation: "/Resources << /Font << /F 6 0 R >> /XObject << /Fm 10 0 R >> >> /Annots [14 0 R]",
+            baseFont: "Helvetica", extraObjects: [
+                stream("/Fm Do", "\(form) /Resources << \(local) >>"),
+                "<< \(font) /ToUnicode 13 0 R >>",
+                stream("BT /F 8 Tf 10 15 Td (A) Tj ET", form),
+                stream("1 beginbfchar <41> <005A> endbfchar", ""),
+                "<< /Subtype /Stamp /Rect [10 10 50 40] /AS /On /AP << /N << /On 15 0 R /Off 16 0 R >> >> >>",
+                stream("/Fm Do", "\(form) /Matrix [1 0 0 1 3 5] /Resources << /XObject << /Fm 17 0 R >> >>"),
+                stream("invalid", form),
+                stream("0 0 10 10 re f", form)
+            ])
+        let snapshot = try PDFReadingSnapshot(data: source)
+        let page = try XCTUnwrap(snapshot.documentRef?.page(at: 1))
+        let text = try snapshot.text(1).text
+        XCTAssertEqual(text.filter { !$0.isWhitespace }.sorted(), ["A", "Z"])
+        let program = try PageProgram(page: page, geometry: PageGeometry(page))
+        XCTAssertEqual(program.commands.filter { if case .path = $0 { return true }; return false }.count, 1)
+    }
+
+
     func testCloudGeometryInUserSpace() throws {
         let border = try PDFCloudBorder(rect: .init(origin: .init(x: -8, y: 12), size: .init(width: 40, height: 20)),
                                         ellipse: false, width: 2, intensity: 2)

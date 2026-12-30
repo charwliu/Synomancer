@@ -7,10 +7,13 @@ import GraphicsCoreCG
 extension Interpreter {
     /// Return the displayed clip bounds for a Form invocation.
     @discardableResult
-    func object(_ s: Stream, _ resources: Dict?, _ depth: Int, key: String? = nil, window: CGRect? = nil) throws -> CGRect? {
+    func object(_ s: Stream, _ resources: Dict?, _ depth: Int, key: String? = nil, window: CGRect? = nil,
+                native: PDFObjectRef? = nil) throws -> CGRect? {
         let d = try require(CGPDFStreamGetDictionary(s))
         if has(d, "OC"), try !layerVisible(require(dict(d, "OC"))) { return nil }
-        switch name(d, "Subtype") {
+        let subtype = name(d, "Subtype")
+        if let native, native["Subtype"]?.name != subtype { throw PDFUnsupported("XObject subtype mismatch") }
+        switch subtype {
         case "Form":
             guard !has(d, "Ref") else {
                 throw PDFUnsupported("referenced Form")
@@ -21,8 +24,11 @@ extension Interpreter {
                 state = saved
                 needsBackdrop = backdrop
             }
-            if has(d, "Matrix") { state.ctm = try matrix(numbers(list(d, "Matrix"), 6)).concatenating(state.ctm) }
-            let b = try numbers(list(d, "BBox"), 4)
+            if has(d, "Matrix") {
+                let values = try native?.coordinates("Matrix", count: 6) ?? numbers(list(d, "Matrix"), 6)
+                state.ctm = try matrix(values).concatenating(state.ctm)
+            }
+            let b = try native?.coordinates("BBox", count: 4) ?? numbers(list(d, "BBox"), 4)
             let rect = CGRect(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1])
             let ordinary = window != nil && !has(d, "Group")
             if ordinary, let window, !rect.isEmpty, !rect.applying(state.ctm).intersects(window) {
@@ -36,7 +42,10 @@ extension Interpreter {
             let local = dict(d, "Resources") ?? resources
             let grouped = try beginTransparency(d, resources: local, pageGroup: false)
             commands.append(.clip(try GraphicsCG.path(CGPath(rect: rect, transform: &t)), .nonZero))
-            try run(decoded(s), local, depth: depth + 1, formStream: s, windowed: ordinary)
+            // A local resource dictionary replaces the enclosing scope in full.
+            let scope = has(d, "Resources") ? native?["Resources"] : (resources == nil ? nil : nativeResources)
+            try run(native?.decodedResource() ?? decoded(s), local, depth: depth + 1, formStream: s,
+                    windowed: ordinary, nativeResources: scope)
             try endTransparency(grouped)
             commands.append(.restore)
             return rect.applying(t)
@@ -375,15 +384,18 @@ extension Interpreter {
         guard CGPDFArrayGetCount(annotations) <= 4096 else { throw PDFUnsupported("annotation count") }
         let count = CGPDFArrayGetCount(annotations)
         if let prefix, !(0...count).contains(prefix) { throw PDFUnsupported("annotation prefix") }
+        let records = nativePage?.dictionary["Annots"]
+        if let records, records.value.array?.count != count { throw PDFUnsupported("annotation count mismatch") }
         for i in 0..<(prefix ?? count) where i != excluding && (only == nil || only == i) {
             var item: Dict?
             guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
-            let mode = pressed.contains(i) && !printing ? name(item, "H") : nil
+            let record = records?[i]
+            let mode = pressed.contains(i) && !printing ? (record?["H"]?.name ?? name(item, "H")) : nil
             let highlighted = pressed.contains(i) && !printing && mode != "N"
             let invert = mode == "I" || mode == "O"
-            let down = highlighted && !invert ? annotationStream(item, key: "D") : nil
+            let down = highlighted && !invert ? annotationStream(item, key: "D", native: record) : nil
             let appearance = try annotationAppearance(item, printing: printing, defaults: defaults,
-                                                     layers: layers, viewport: viewport, down: down,
+                                                     layers: layers, viewport: viewport, down: down, native: record,
                                                      explicitDraw: explicitDraw, footprint: { rect in
                 if collectBounds { bounds[i] = rect.applying(geometry.userToPage) }
             })
@@ -412,7 +424,7 @@ extension Interpreter {
             let firstCommand = commands.count
             state = State()
             switch appearance {
-            case .form(let stream, _, let transform):
+            case .form(let stream, let stateName, let transform):
                 // Older library snapshots retained the weave metadata but
                 // dropped both the uncolored Pattern space and its tile.
                 if name(item, "SynomancerHatch") == "weave" {
@@ -423,7 +435,7 @@ extension Interpreter {
                     }
                 }
                 state.ctm = transform.concatenating(geometry.userToPage)
-                try object(stream, nil, 0)
+                try object(stream, nil, 0, native: record?.appearance(down: down != nil, state: stateName))
             case .generated(let drawing, let transform):
                 var t = transform.concatenating(geometry.userToPage)
                 state.ctm = t
@@ -452,20 +464,35 @@ func normalAnnotationStream(_ item: Dict) -> (stream: Stream, state: String?)? {
     annotationStream(item, key: "N")
 }
 
-private func annotationStream(_ item: Dict, key entry: String) -> (stream: Stream, state: String?)? {
+private func annotationStream(_ item: Dict, key entry: String, native: PDFObjectRef? = nil) -> (stream: Stream, state: String?)? {
     guard let ap = dict(item, "AP") else { return nil }
     if let normal = stream(ap, entry) { return (normal, nil) }
-    guard let states = dict(ap, entry), let key = name(item, "AS"),
+    guard let states = dict(ap, entry), let key = native?["AS"]?.name ?? name(item, "AS"),
           let normal = stream(states, key) else { return nil }
     return (normal, key)
 }
 
+extension PDFObjectRef {
+    func appearance(down: Bool, state: String?) throws -> PDFObjectRef {
+        let entry = try require(self["AP"]?[down ? "D" : "N"], "appearance entry")
+        let form: PDFObjectRef
+        if let state {
+            guard self["AS"]?.name == state else { throw PDFUnsupported("appearance state") }
+            form = try require(entry[state], "appearance state stream")
+        } else {
+            form = entry
+        }
+        guard form.reference != nil, form["Subtype"]?.name == "Form" else { throw PDFUnsupported("appearance Form") }
+        return form
+    }
+}
+
 func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
                           layers: PageLayers, viewport: (PageGeometry, CGFloat)? = nil,
-                          down: (stream: Stream, state: String?)? = nil,
+                          down: (stream: Stream, state: String?)? = nil, native: PDFObjectRef? = nil,
                           explicitDraw: Bool = false,
                           footprint: (CGRect) -> Void = { _ in }) throws -> AnnotationAppearance? {
-    let flags = has(item, "F") ? try integer(item, "F") : 0
+    let flags = try native?["F"]?.integer ?? (has(item, "F") ? integer(item, "F") : 0)
     if printing {
         guard flags & 6 == 4 else { return nil }
     } else if flags & (explicitDraw ? 3 : 0x22) != 0 { return nil }
@@ -515,15 +542,16 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
     // when constructing the missing normal appearance.
     // Buttons often store one normal appearance per export state.
     // Never guess the selected state or execute a widget action.
-    guard let (normal, stateName) = down ?? normalAnnotationStream(item), let d = CGPDFStreamGetDictionary(normal),
+    guard let (normal, stateName) = down ?? annotationStream(item, key: "N", native: native), let d = CGPDFStreamGetDictionary(normal),
         name(d, "Subtype") == "Form"
     else { throw PDFUnsupported("annotation appearance") }
     guard try layers.allows(d) else { return nil }
-    let values = try numbers(list(item, "Rect"), 4)
-    let box = try numbers(list(d, "BBox"), 4)
+    let form = try native?.appearance(down: down != nil, state: stateName)
+    let values = try native?.coordinates("Rect", count: 4) ?? numbers(list(item, "Rect"), 4)
+    let box = try form?.coordinates("BBox", count: 4) ?? numbers(list(d, "BBox"), 4)
     let rect = CGRect(x: values[0], y: values[1], width: values[2] - values[0], height: values[3] - values[1])
         .standardized
-    let t = has(d, "Matrix") ? try matrix(numbers(list(d, "Matrix"), 6)) : .identity
+    let t = has(d, "Matrix") ? try matrix(form?.coordinates("Matrix", count: 6) ?? numbers(list(d, "Matrix"), 6)) : .identity
     let mapped = CGRect(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1]).applying(t)
     guard !rect.isEmpty, !mapped.isEmpty else { throw PDFUnsupported("appearance bounds") }
     let transform = CGAffineTransform(translationX: rect.minX, y: rect.minY)

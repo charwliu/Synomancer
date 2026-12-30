@@ -277,9 +277,10 @@ public struct PageProgram: Sendable {
         engine.movement = movement
         engine.pageRect = CGRect(origin: .zero, size: geometry.size)
         engine.state.ctm = geometry.userToPage
+        engine.nativePage = try nativePage ?? imageSource?.nativePage(page)
         if skipBody { return engine }
         var content = Data()
-        if let body = try nativePage?.dictionary.pageContent() ?? imageSource?.content(page) {
+        if let body = try engine.nativePage?.dictionary.pageContent() {
             content = body
         } else if let array = list(d, "Contents") {
             guard CGPDFArrayGetCount(array) <= 4096 else { throw PDFUnsupported("stream count") }
@@ -299,7 +300,8 @@ public struct PageProgram: Sendable {
         // procedure ranges. Inserting it afterwards would shift their indices.
         if isolateBody { engine.commands.append(.save) }
         let grouped = try engine.beginTransparency(d, resources: resources, pageGroup: true)
-        try engine.run(content, resources, depth: 0, windowed: engine.visiblePage != nil)
+        try engine.run(content, resources, depth: 0, windowed: engine.visiblePage != nil,
+                       nativeResources: engine.nativePage?.dictionary.inheritedResources())
         try engine.endTransparency(grouped)
         if isolateBody { engine.commands.append(.restore) }
         return engine

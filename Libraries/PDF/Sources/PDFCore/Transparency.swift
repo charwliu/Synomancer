@@ -577,10 +577,10 @@ extension Interpreter {
     /// Freeze the mask in page coordinates at gs, before later cm operators.
     /// Share the page resource table and expansion budgets, but keep the
     /// group's text and procedure indices out of the document body.
-    func softMask(_ fields: Dict, _ resources: Dict?, _ depth: Int) throws -> Int? {
+    func softMask(_ fields: Dict, _ resources: Dict?, _ depth: Int, native: PDFObjectRef?) throws -> Int? {
         if name(fields, "SMask") == "None" || reading { return nil }
         let mask = try require(dict(fields, "SMask"), "soft mask dictionary")
-        let mode = try require(name(mask, "S"), "soft mask mode")
+        let mode = try require(native?["S"]?.name ?? name(mask, "S"), "soft mask mode")
         guard mode == "Alpha" || mode == "Luminosity",
               let form = stream(mask, "G"), let d = CGPDFStreamGetDictionary(form),
               name(d, "Subtype") == "Form", let group = dict(d, "Group"),
@@ -623,7 +623,7 @@ extension Interpreter {
             let paper = try GraphicsCG.path(CGPath(rect: pageRect, transform: nil))
             commands.append(.path(paper, try Paint(fill: background)))
         }
-        try object(form, resources, depth)
+        try object(form, resources, depth, native: native?["G"])
         let id = masks.count
         // Mask commands are detached from the parent stream. Keep each
         // composite glyph atomic in the new, zero-based command array.

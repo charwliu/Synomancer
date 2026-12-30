@@ -23,53 +23,88 @@ extension PDFObjectRef {
         var output = Data(), budget = 128 << 20
         for part in parts {
             try Task.checkCancellation()
-            let ref = try require(part.reference, "Contents")
-            let (payload, fields) = try store.streamPayload(ref, value: store.object(ref))
-            var bytes = payload
-            if let filter = try fields["Filter"].map(store.resolve), filter.raw != Data("null".utf8) {
-                let names = filter.array ?? [filter]
-                guard (1...16).contains(names.count) else { throw PDFUnsupported("content filters") }
-                var params = [PDFValue]()
-                if let options = try fields["DecodeParms"].map(store.resolve), options.raw != Data("null".utf8) {
-                    params = options.array ?? [options]
-                    guard params.count == names.count else { throw PDFUnsupported("content DecodeParms") }
-                }
-                for (i, key) in names.enumerated() {
-                    let name = try require(store.resolve(key).name, "content filter")
-                    var values = [String: Operand]()
-                    if !params.isEmpty {
-                        let item = try store.resolve(params[i])
-                        if item.raw != Data("null".utf8) {
-                            for (key, value) in try require(item.dictionary, "content parameters") {
-                                values[key] = .value(Double(try require(store.resolve(value).integer)))
-                            }
-                        }
-                    }
-                    let lzw = name == "LZWDecode" || name == "LZW"
-                    let change = lzw ? values.removeValue(forKey: "EarlyChange") : nil
-                    let predictor = try InlinePredictor(.properties(values))
-                    guard budget > 0 else { throw PDFUnsupported("content filter budget") }
-                    if lzw {
-                        let early = try change.map { try require(Int(exactly: $0.scalar())) } ?? 1
-                        bytes = try bytes.decodePageLZW(earlyChange: early, limit: min(budget, 32 << 20))
-                    } else {
-                        bytes = try bytes.withUnsafeBytes { raw in
-                            var lexer = Lexer(data: raw)
-                            let result = try lexer.filtered(name, limit: min(budget, 32 << 20), exact: false, allowEmpty: true)
-                            guard raw[lexer.i...].allSatisfy(lexer.space) else { throw PDFUnsupported("trailing content bytes") }
-                            return result
-                        }
-                    }
-                    budget -= bytes.count
-                    if predictor.kind != 1 {
-                        guard lzw || name == "FlateDecode" || name == "Fl" else { throw PDFUnsupported("content predictor") }
-                        try predictor.undo(&bytes)
-                    }
-                }
-            }
-            try output.appendPageStream(bytes)
+            let stream = try PDFObjectRef(store, part)
+            try output.appendPageStream(stream.decodedResource(limit: 32 << 20, budget: &budget))
         }
         return output
+    }
+
+    func trueTypeBytes() throws -> Data {
+        // Only an unfiltered, unencrypted FontFile2 can use Length1 as its
+        // stored length. The store also verifies the exact stream terminator.
+        if value.dictionary?["Length"] == nil, store.authenticatedProtection == nil {
+            let bytes = try require(store.encodedStream(require(reference), value: value, trueType: true))
+            guard bytes.count <= 32 << 20 else { throw PDFUnsupported("font byte limit") }
+            return bytes
+        }
+        return try decodedResource()
+    }
+
+    func decodedResource(limit: Int = 32 << 20) throws -> Data {
+        var budget = 128 << 20
+        return try decodedResource(limit: limit, budget: &budget)
+    }
+
+    private func decodedResource(limit: Int, budget: inout Int) throws -> Data {
+        try Task.checkCancellation()
+        let ref = try require(reference, "indirect stream")
+        let (payload, fields) = try store.streamPayload(ref, value: value)
+        var bytes = payload
+        if let filter = try fields["Filter"].map(store.resolve), filter.raw != Data("null".utf8) {
+            let names = filter.array ?? [filter]
+            guard (1...16).contains(names.count) else { throw PDFUnsupported("content filters") }
+            var params = [PDFValue]()
+            if let options = try fields["DecodeParms"].map(store.resolve), options.raw != Data("null".utf8) {
+                params = options.array ?? [options]
+                guard params.count == names.count else { throw PDFUnsupported("content DecodeParms") }
+            }
+            for (i, key) in names.enumerated() {
+                let name = try require(store.resolve(key).name, "content filter")
+                var values = [String: Operand]()
+                if !params.isEmpty {
+                    let item = try store.resolve(params[i])
+                    if item.raw != Data("null".utf8) {
+                        for (key, value) in try require(item.dictionary, "content parameters") {
+                            values[key] = .value(Double(try require(store.resolve(value).integer)))
+                        }
+                    }
+                }
+                let lzw = name == "LZWDecode" || name == "LZW"
+                let change = lzw ? values.removeValue(forKey: "EarlyChange") : nil
+                let predictor = try InlinePredictor(.properties(values))
+                guard budget > 0 else { throw PDFUnsupported("content filter budget") }
+                if lzw {
+                    let early = try change.map { try require(Int(exactly: $0.scalar())) } ?? 1
+                    bytes = try bytes.decodePageLZW(earlyChange: early, limit: min(budget, limit))
+                } else {
+                    bytes = try bytes.withUnsafeBytes { raw in
+                        var lexer = Lexer(data: raw)
+                        let result = try lexer.filtered(name, limit: min(budget, limit), exact: false, allowEmpty: true)
+                        guard raw[lexer.i...].allSatisfy(lexer.space) else { throw PDFUnsupported("trailing content bytes") }
+                        return result
+                    }
+                }
+                budget -= bytes.count
+                if predictor.kind != 1 {
+                    guard lzw || name == "FlateDecode" || name == "Fl" else { throw PDFUnsupported("content predictor") }
+                    try predictor.undo(&bytes)
+                }
+            }
+        }
+        guard bytes.count <= limit else { throw PDFUnsupported("resource byte limit") }
+        return bytes
+    }
+
+    func inheritedResources() throws -> PDFObjectRef? {
+        var node = self
+        var seen = Set<PDFObjectReference>()
+        for _ in 0..<64 {
+            if let ref = node.reference, !seen.insert(ref).inserted { break }
+            if let resources = node["Resources"] { return resources }
+            guard let parent = node["Parent"] else { return nil }
+            node = parent
+        }
+        throw PDFUnsupported("page resource ancestry")
     }
 }
 

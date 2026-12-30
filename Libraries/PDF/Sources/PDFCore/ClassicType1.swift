@@ -7,10 +7,10 @@ struct ClassicType1 {
     let bytes: Data
     let glyphs: [Int: UInt32]
 
-    init(_ file: Stream) throws {
+    init(_ file: Stream, native: PDFObjectRef? = nil) throws {
         let fields = try require(CGPDFStreamGetDictionary(file))
         let clear = try integer(fields, "Length1"), body = try integer(fields, "Length2")
-        let data = try decoded(file)
+        let data = try native?.decodedResource() ?? decoded(file)
         guard (1...65536).contains(clear), (5...4194304).contains(body), clear + body <= data.count else {
             throw PDFUnsupported("Type 1 lengths")
         }

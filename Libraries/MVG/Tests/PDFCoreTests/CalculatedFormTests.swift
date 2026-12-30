@@ -20,6 +20,32 @@ extension ProgramTests {
             ])
     }
 
+    func testStoredCalculationStreamAndRejectedAction() throws {
+        let formula = "event.value = this.getField('Amount').value * 2;"
+        let hex = formula.utf8.map { String(format: "%02X", $0) }.joined() + ">"
+        func source(_ extra: String) -> Data {
+            fixture("", annotation: "/Annots [10 0 R 11 0 R]",
+                catalog: "/AcroForm << /Fields [10 0 R 11 0 R] /CO [11 0 R] >>",
+                extraObjects: [
+                    "<< /Subtype /Widget /FT /Tx /T (Amount) /V (2) /Rect [10 10 40 20] >>",
+                    "<< /Subtype /Widget /FT /Tx /T (Total) /Rect [10 30 40 40] /AA << /C << /S /JavaScript /JS 12 0 R \(extra) >> >> >>",
+                    "<< /Filter /ASCIIHexDecode /Length \(hex.utf8.count) >>\nstream\n\(hex)\nendstream"
+                ])
+        }
+        for extra in ["", "/Next 11 0 R"] {
+            let snapshot = try PDFReadingSnapshot(data: source(extra))
+            let access = try snapshot.editAccess()
+            XCTAssertFalse(access.allowsEditing)
+            if extra.isEmpty {
+                let plan = try XCTUnwrap(access.calculation)
+                XCTAssertEqual(plan.results(for: ["Amount": "4"])?["Total"], "8")
+            } else {
+                XCTAssertNil(access.calculation)
+            }
+            XCTAssertNil(snapshot.rendered)
+        }
+    }
+
     @MainActor func testCalculationTransaction() async throws {
         let source = invoice()
         let editor = try PDFEditingDocument(data: source)
