@@ -69,8 +69,64 @@ func prepare() throws -> Data {
         "\(xref)trailer\n<< /Size \(objects.count + 1) /Root 1 0 R >>\nstartxref\n\(data.count)\n%%EOF\n".utf8)
     return data
 }
+// CGContext has no drawable timestamp. Present a small sibling marker
+// from the page draw callback in the same Core Animation transaction.
+// This timestamps the transaction, not an optical sample of the page.
+@MainActor final class TransactionMarker {
+    private let layer = CAMetalLayer()
+    private let queue: any MTLCommandQueue
+    private var armed: (any CAMetalDrawable)?
+    private(set) var time: Double?
+
+    init(_ view: QAView) {
+        let device = MTLCreateSystemDefaultDevice()!
+        queue = device.makeCommandQueue()!
+        layer.device = device
+        layer.framebufferOnly = false
+        layer.presentsWithTransaction = true
+        layer.frame = CGRect(x: 0, y: 0, width: 4, height: 4)
+        layer.drawableSize = CGSize(width: 4, height: 4)
+        layer.zPosition = 1000
+        #if os(macOS)
+            view.wantsLayer = true
+            view.layer!.addSublayer(layer)
+        #else
+            view.layer.addSublayer(layer)
+        #endif
+    }
+
+    // Prepare before the timed input. No GPU wait in the draw callback.
+    func arm(_ index: Int) async throws {
+        time = nil
+        guard let drawable = layer.nextDrawable(), let buffer = queue.makeCommandBuffer() else { exit(10) }
+        // A blit avoids bringing up a render pipeline on the compute path.
+        let seed = [UInt32](repeating: index.isMultiple(of: 2) ? 0xff0000ff : 0xffff00ff, count: 256)
+        let source = queue.device.makeBuffer(bytes: seed, length: 1024, options: .storageModeShared)!
+        let blit = buffer.makeBlitCommandEncoder()!
+        blit.copy(from: source, sourceOffset: 0, sourceBytesPerRow: 256, sourceBytesPerImage: 1024,
+                  sourceSize: MTLSize(width: 4, height: 4, depth: 1), to: drawable.texture,
+                  destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
+        blit.endEncoding()
+        buffer.commit()
+        await buffer.completed()
+        guard buffer.status == .completed else { exit(11) }
+        armed = drawable
+    }
+
+    func present() {
+        guard let drawable = armed else { return }
+        armed = nil
+        drawable.addPresentedHandler { [weak self] item in
+            let timestamp = item.presentedTime
+            Task { @MainActor in self?.time = timestamp }
+        }
+        drawable.present()
+    }
+}
+
 @MainActor final class QAView: PDFView {
     override var supportsMetalPages: Bool { true }
+    var marker: TransactionMarker?
     var draws = 0
     var cost = 0.0
     override func draw(_ page: PDFPage, to context: CGContext) {
@@ -78,6 +134,7 @@ func prepare() throws -> Data {
         super.draw(page, to: context)
         cost += (CACurrentMediaTime() - t) * 1000
         draws += 1
+        marker?.present()
     }
 }
 @MainActor func runView(_ view: QAView) async throws {
@@ -95,7 +152,35 @@ func prepare() throws -> Data {
     PDFMetalDocument.installPageDrawing()
     let bytes = try prepare()
     let doc = PDFDocument(data: bytes)!
+    #if !os(macOS)
+        let activationDeadline = CACurrentMediaTime() + 5
+        while view.window?.windowScene?.activationState != .foregroundActive {
+            guard CACurrentMediaTime() < activationDeadline else { exit(15) }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+    #endif
+    do {
+        let marker = TransactionMarker(view)
+        // Establish the layer before measurement. Core Animation may drop
+        // the first drawable while attaching a new window.
+        for _ in 0..<4 {
+            try await marker.arm(0)
+            marker.present()
+            CATransaction.flush()
+            let deadline = CACurrentMediaTime() + 2
+            while marker.time == nil && CACurrentMediaTime() < deadline {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            guard let time = marker.time else { exit(13) }
+            if time > 0 { break }
+        }
+        guard (marker.time ?? 0) > 0 else { exit(14) }
+        view.marker = marker
+    }
+    var serial = 0
     func step(_ tag: String, _ change: () -> Void) async throws {
+        serial += 1
+        if bitmap { try await view.marker?.arm(serial) }
         let draws = view.draws
         view.cost = 0
         let before = view.metalSurface?.presented ?? 0
@@ -111,7 +196,7 @@ func prepare() throws -> Data {
         let cpu = CACurrentMediaTime()
         if tracing { print("LAYOUT", tag, start, changed, cpu) }
         if bitmap {
-            while view.draws == draws && CACurrentMediaTime() - start < 2 {
+            while view.marker?.time == nil && CACurrentMediaTime() - start < 3 {
                 try await Task.sleep(for: .milliseconds(1))
             }
         } else {
@@ -119,7 +204,14 @@ func prepare() throws -> Data {
                 try await Task.sleep(for: .milliseconds(1))
             }
         }
-        let elapsed = (CACurrentMediaTime() - start) * 1000
+        let observed = CACurrentMediaTime()
+        let shown = bitmap ? view.marker?.time : view.metalSurface?.lastPresentationTime
+        guard let shown, shown >= start, shown <= observed else {
+            print("UNPRESENTED", serial, tag, shown ?? -1)
+            exit(12)
+        }
+        let elapsed = (shown - start) * 1000
+        print("PRESENT", serial, tag, start, shown, observed)
         print(
             "STEP", tag, (cpu - start) * 1000, elapsed, footprint(), view.metalSurface?.active.sorted() ?? [],
             view.metalSurface?.submitted ?? 0, view.metalSurface?.presented ?? 0, view.draws - draws, view.cost,

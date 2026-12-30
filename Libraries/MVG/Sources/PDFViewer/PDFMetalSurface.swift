@@ -276,6 +276,7 @@ final class PDFMetalSurface: MTKView {
     private(set) var active = Set<Int>()
     var changed: (() -> Void)?
     private(set) var presented = 0
+    private(set) var lastPresentationTime = 0.0
     private(set) var submitted = 0
 
     #if os(macOS)
@@ -325,14 +326,15 @@ final class PDFMetalSurface: MTKView {
         requestedAt = observe == nil ? 0 : CACurrentMediaTime()
         readyAt = 0
         #if os(macOS)
-        let attached = !isHidden && !submitting && refreshLink == nil && presented > 0
-            && window?.occlusionState.contains(.visible) == true
+        let visible = window?.occlusionState.contains(.visible) == true
+        #else
+        let visible = window?.isHidden == false && window?.windowScene?.activationState == .foregroundActive
+        #endif
+        // Hiding a live Metal layer between pages can discard the next
+        // drawable even after the GPU finishes the composition.
+        let attached = visible && !isHidden && !submitting && refreshLink == nil && presented > 0
         let spread = attached && pages.count > 1 && cached?.size == size
         let replace = attached && cached?.canReplaceInPlace(with: pages, size: size) == true
-        #else
-        let replace = false
-        let spread = false
-        #endif
         generation &+= 1
         work?.cancel()
         requested = pages
@@ -453,7 +455,10 @@ final class PDFMetalSurface: MTKView {
                 guard let self else { return }
                 observer?(.display(id: id, presented: time, callback: callback, main: CACurrentMediaTime()))
                 self.submitting = false
-                if self.generation == token, time > 0, !frame.isPreview { self.presented += 1 }
+                if self.generation == token, time > 0, !frame.isPreview {
+                    self.lastPresentationTime = time
+                    self.presented += 1
+                }
                 if self.pending == nil, self.generation == token, time == 0 {
                     guard self.retries < 8 else { self.fallback(); return }
                     self.retries += 1
