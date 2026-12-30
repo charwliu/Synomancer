@@ -174,6 +174,56 @@ final class SurfaceTests: XCTestCase {
             let ordinary = queue.begin(zoomPreview: nil)
             XCTAssertFalse(queue.allows(generation: 8, preview: false))
             XCTAssertTrue(queue.finish(ordinary))
+            XCTAssertFalse(queue.finish(ordinary))
+            XCTAssertFalse(queue.busy)
+        }
+    }
+
+    @MainActor func testBudgetTilesAndReducedResolution() async throws {
+        let document = try PDFMetalDocument(data: fixture(content))
+        let page = ScreenPage(number: 1, box: .mediaBox, rotation: 0,
+            frame: CGRect(x: -256, y: -128, width: 1536, height: 1280),
+            visible: CGRect(x: 256, y: 128, width: 1024, height: 768))
+        let size = page.visible.size
+        let tiled = try await ScreenFrame.render([page], size: size, document: document,
+                                                previous: nil, limit: 3584 << 10)
+        XCTAssertEqual(tiled.windows[1]?.tiles.count, 4)
+        let actual = try await pixels(tiled)
+        for i in actual.indices {
+            let expected: UInt32 = i / 1024 < 352 ? 0xffffffff : (i % 1024 < 512 ? 0xffff0000 : 0xff0000ff)
+            guard actual[i] == expected else { return XCTFail("Tiled pixel mismatch at \(i)") }
+        }
+        let solid = try PDFMetalDocument(data: fixture("0 1 0 rg 0 0 96 80 re f"))
+        for (budget, width) in [(1024, 768), (320, 384)] {
+            let reduced = try await ScreenFrame.render([page], size: size, document: solid,
+                                                       previous: nil, limit: budget << 10)
+            XCTAssertEqual(reduced.windows[1]?.pageSize.width, CGFloat(width))
+            let green = try await pixels(reduced)
+            XCTAssertTrue(green.allSatisfy { $0 == 0xff00ff00 })
+        }
+        let rejected = try await ScreenFrame.render([page], size: size, document: document,
+                                                    previous: tiled, limit: 1)
+        XCTAssertTrue(rejected.windows.isEmpty)
+    }
+
+    @MainActor func testScreenRevisionWithLiveAnnotation() async throws {
+        let document = try XCTUnwrap(PDFDocument(data: fixture("1 0 0 rg 0 0 96 80 re f")))
+        let page = try XCTUnwrap(document.page(at: 0))
+        let renderer = PDFMetalDocument(screen: page.screenBase)
+        let rect = CGRect(x: 0, y: 0, width: 96, height: 80)
+        let mark = PDFAnnotation(bounds: CGRect(x: 16, y: 16, width: 40, height: 40), forType: .square)
+        mark.interiorColor = .blue
+        page.addAnnotation(mark)
+        var previous: ScreenFrame?
+        for show in [true, false, true] {
+            page.displaysAnnotations = show
+            let item = try XCTUnwrap(ScreenPage(page: page, number: 1, box: .mediaBox, frame: rect,
+                                                viewport: rect, density: 1))
+            let frame = try await ScreenFrame.render([item], size: rect.size, document: renderer, previous: previous)
+            let result = try await pixels(frame)
+            XCTAssertEqual(result[44 * 96 + 36], show ? 0xff0000ff : 0xffff0000)
+            XCTAssertEqual(result[4 * 96 + 4], 0xffff0000)
+            previous = frame
         }
     }
 

@@ -1,6 +1,7 @@
 #if os(iOS)
 import UIKit
-import PDFCore
+@_spi(PDFRendering) import PDFCore
+import MetalKit
 
 /// Only the selected page hosts the interactive canvas. Neighbours draw a
 /// preview so a cancelled gesture never changes the document or its history.
@@ -8,9 +9,34 @@ private final class PDFTurnPreview: UIView {
     weak var owner: PDFView?
     weak var page: PDFPage?
 
-    override func draw(_ rect: CGRect) {
-        guard let page, let context = UIGraphicsGetCurrentContext() else { return }
-        owner?.drawTurnPreview(page, in: context)
+    private var surface: PDFMetalSurface?
+    private let paper = UIView()
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { surface?.reset() }
+        else { setNeedsLayout() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !isHidden, let window, let owner, let page, let document = owner.document,
+              page.document === document, let reference = document.documentRef, !bounds.isEmpty else { return }
+        let frame = owner.turnFrame(page)
+        let scale = ScreenPage.density(window.screen.scale, for: bounds.size)
+        guard let item = ScreenPage(page: page, number: document.index(for: page) + 1, box: owner.displayBox,
+                                    frame: frame, viewport: bounds, density: scale) else { return }
+        if surface == nil, let device = MTLCreateSystemDefaultDevice() {
+            paper.backgroundColor = .white
+            addSubview(paper)
+            let view = PDFMetalSurface(device: device)
+            addSubview(view)
+            surface = view
+        }
+        paper.frame = frame
+        surface?.frame = bounds
+        surface?.update(document: reference, base: page.screenBase, pages: [item],
+                        size: CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded()))
     }
 }
 
@@ -142,7 +168,7 @@ private final class PDFLeaf: UIViewController {
         guard completed, pager === controller, let leaf = pager.viewControllers?.first as? PDFLeaf,
               leaf.page.document === document else { return }
         active?.preview.isHidden = false
-        active?.preview.setNeedsDisplay()
+        active?.preview.setNeedsLayout()
         active = leaf
         owner?.go(to: leaf.page)
     }

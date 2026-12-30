@@ -141,11 +141,32 @@ extension PDFPage {
 
     private func drawRevision(with box: PDFDisplayBox, in context: CGContext,
                               using draw: PDFPageDrawing.Driver, before limit: Int?) throws {
+        let revision = try screenRevision(before: limit)
+        guard let page = revision.document.page(at: index + 1) else { throw PDFUnsupported("page index") }
+        try draw(page, box.box, revision.mode, context)
+    }
+
+    // Share only immutable page data with the renderer. An already unlocked
+    // document must not be reopened without its credentials.
+    @_spi(PDFRendering) public struct ScreenRevision: @unchecked Sendable, Equatable {
+        public let document: CGPDFDocument
+        public let bytes: Data
+        public let mode: AnnotationMode
+
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.document === rhs.document && lhs.mode == rhs.mode
+        }
+    }
+
+    @_spi(PDFRendering) public func screenRevision() throws -> ScreenRevision {
+        try screenRevision(before: nil)
+    }
+
+    private func screenRevision(before limit: Int?) throws -> ScreenRevision {
         var discarded = IndexSet()
-        let pdf = try displaysAnnotations ? drawingRevision(before: limit) { number, slots in
+        let (bytes, pdf) = try displaysAnnotations ? drawingRevision(before: limit) { number, slots in
             if number == self.index + 1 { discarded = slots }
-        }.1 : reader.document
-        guard let page = pdf.page(at: index + 1) else { throw PDFUnsupported("page index") }
+        } : (source, reader.document)
         var mode: AnnotationMode = displaysAnnotations ? .screen : .omitted
         if displaysAnnotations, let marks {
             // Map source slots to the actual compacted /Annots array, including
@@ -162,7 +183,7 @@ extension PDFPage {
                 mode = .pressed(Set(slots), only: nil)
             }
         }
-        try draw(page, box.box, mode, context)
+        return ScreenRevision(document: pdf, bytes: bytes, mode: mode)
     }
 
     /// Export a fresh one-page graph, including local annotation drafts.
@@ -273,6 +294,12 @@ extension PDFPage {
 }
 
 extension PDFPage {
+    @_spi(PDFRendering) public var screenBase: ScreenRevision {
+        ScreenRevision(document: reader.document, bytes: source, mode: .screen)
+    }
+
+    @_spi(PDFRendering) public func screenBox(_ box: PDFDisplayBox) -> CGPDFBox { box.box }
+
     /// Only immutable, unencrypted source pages can share the screen renderer.
     /// Live appearance edits, pressed widgets and custom drawing stay with draw(with:to:).
     @_spi(PDFRendering) public func screenSource(for box: PDFDisplayBox) -> (Data, CGPDFBox)? {

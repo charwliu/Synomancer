@@ -228,6 +228,11 @@ public actor PDFMetalDocument {
         startup = Self.acquireDriver()
     }
 
+    package init(screen: PDFPage.ScreenRevision) {
+        document = screen.document
+        imageSource = PageImageSource(document: document, data: screen.bytes)
+    }
+
     package init(viewerData: Data, password: String?, windowLimit: Int = 32 << 20) throws {
         self.windowLimit = max(0, windowLimit)
         document = try openReadingSource(viewerData, password: password)
@@ -303,7 +308,8 @@ public actor PDFMetalDocument {
         let request = try RenderRequest.pdfPage(
             pageToPixels: GraphicsCG.transform(
                 CGAffineTransform(scaleX: pixels.width / geometry.size.width, y: pixels.height / geometry.size.height)),
-            region: PixelRegion(x: Int(rect.minX), y: Int(rect.minY), width: Int(rect.width), height: Int(rect.height)))
+            region: PixelRegion(x: Int(rect.minX), y: Int(rect.minY), width: Int(rect.width), height: Int(rect.height)),
+            antialias: PDFPageDrawing.shouldAntiAlias)
         generation &+= 1
         let current = generation
         var window = coverage ?? rect

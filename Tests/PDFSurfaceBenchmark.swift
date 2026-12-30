@@ -1,7 +1,7 @@
 // Standalone Release host. Build PDFViewer with ENABLE_TESTABILITY=YES.
 // Generate pdf-cid-window with Tests/create-pdf-cid-window-fixture.py.
 // Run from .build on Mac or bundle that directory in the iPad test app.
-// Use separate launches with argument "bitmap" or "direct".
+// Pass trace to collect GPU and presentation timestamps.
 import Foundation
 import MetalKit
 @_spi(PDFRendering) import PDFCore
@@ -69,9 +69,7 @@ func prepare() throws -> Data {
         "\(xref)trailer\n<< /Size \(objects.count + 1) /Root 1 0 R >>\nstartxref\n\(data.count)\n%%EOF\n".utf8)
     return data
 }
-// CGContext has no drawable timestamp. Present a small sibling marker
-// from the page draw callback in the same Core Animation transaction.
-// This timestamps the transaction, not an optical sample of the page.
+// Wait for a visible host window before starting the first page measurement.
 @MainActor final class TransactionMarker {
     private let layer = CAMetalLayer()
     private let queue: any MTLCommandQueue
@@ -126,7 +124,6 @@ func prepare() throws -> Data {
 
 @MainActor final class QAView: PDFView {
     override var supportsMetalPages: Bool { true }
-    var marker: TransactionMarker?
     var draws = 0
     var cost = 0.0
     override func draw(_ page: PDFPage, to context: CGContext) {
@@ -134,11 +131,9 @@ func prepare() throws -> Data {
         super.draw(page, to: context)
         cost += (CACurrentMediaTime() - t) * 1000
         draws += 1
-        marker?.present()
     }
 }
 @MainActor func runView(_ view: QAView) async throws {
-    let bitmap = CommandLine.arguments.contains("bitmap")
     let tracing = CommandLine.arguments.contains("trace")
     #if os(macOS)
         // AppKit's update notification is a host boundary, not proof of scanout.
@@ -147,7 +142,6 @@ func prepare() throws -> Data {
         ) { _ in print("WINDOW", CACurrentMediaTime()) } : nil
         defer { if let updates { NotificationCenter.default.removeObserver(updates) } }
     #endif
-    view.pageDisplayBackend = bitmap ? .bitmap : .automatic
     view.displayMode = .singlePage
     PDFMetalDocument.installPageDrawing()
     let bytes = try prepare()
@@ -175,12 +169,10 @@ func prepare() throws -> Data {
             if time > 0 { break }
         }
         guard (marker.time ?? 0) > 0 else { exit(14) }
-        view.marker = marker
     }
     var serial = 0
     func step(_ tag: String, _ change: () -> Void) async throws {
         serial += 1
-        if bitmap { try await view.marker?.arm(serial) }
         let draws = view.draws
         view.cost = 0
         let before = view.metalSurface?.presented ?? 0
@@ -195,17 +187,11 @@ func prepare() throws -> Data {
         #endif
         let cpu = CACurrentMediaTime()
         if tracing { print("LAYOUT", tag, start, changed, cpu) }
-        if bitmap {
-            while view.marker?.time == nil && CACurrentMediaTime() - start < 3 {
-                try await Task.sleep(for: .milliseconds(1))
-            }
-        } else {
-            while (view.metalSurface?.presented ?? 0) <= before && CACurrentMediaTime() - start < 3 {
-                try await Task.sleep(for: .milliseconds(1))
-            }
+        while (view.metalSurface?.presented ?? 0) <= before && CACurrentMediaTime() - start < 3 {
+            try await Task.sleep(for: .milliseconds(1))
         }
         let observed = CACurrentMediaTime()
-        let shown = bitmap ? view.marker?.time : view.metalSurface?.lastPresentationTime
+        let shown = view.metalSurface?.lastPresentationTime
         guard let shown, shown >= start, shown <= observed else {
             print("UNPRESENTED", serial, tag, shown ?? -1)
             exit(12)
@@ -216,8 +202,8 @@ func prepare() throws -> Data {
             "STEP", tag, (cpu - start) * 1000, elapsed, footprint(), view.metalSurface?.active.sorted() ?? [],
             view.metalSurface?.submitted ?? 0, view.metalSurface?.presented ?? 0, view.draws - draws, view.cost,
             view.scaleFactor)
-        if bitmap && view.draws == draws { exit(5) }
-        if !bitmap && (view.metalSurface?.presented ?? 0) <= before { exit(4) }
+        if view.draws != draws { exit(5) }
+        if (view.metalSurface?.presented ?? 0) <= before { exit(4) }
     }
     try await step("first") { view.document = doc }
     // Join GPU and SHOW by serial. A zero presentedTime is a skipped drawable.
@@ -241,27 +227,27 @@ func prepare() throws -> Data {
     try await step("reverse") { view.go(to: doc.page(at: 2)!) }
     for z in [0.5, 1.25, 3.5, 0.4] { try await step("zoom") { view.scaleFactor = z } }
     try await step("burst") { for i in 1...15 { view.scaleFactor = 0.35 + CGFloat(i) * 0.02 } }
-    if !bitmap {
+    do {
         let prior = view.metalSurface!.submitted
         view.highlightedSelections = []
         view.clearSelection()
         guard view.metalSurface!.submitted == prior else { exit(8) }
         let p = view.visiblePages.first!
         let a = PDFAnnotation(bounds: CGRect(x: 50, y: 50, width: 40, height: 40), forType: .square)
-        p.addAnnotation(a)
-        view.annotationsChanged(on: p)
-        guard !view.metalSurface!.active.contains(doc.index(for: p) + 1) else { exit(6) }
-        p.removeAnnotation(a)
-        view.annotationsChanged(on: p)
-        let old = view.draws
-        view.pageDisplayBackend = .bitmap
-        let start = CACurrentMediaTime()
-        while view.draws == old && CACurrentMediaTime() - start < 2 {
-            try await Task.sleep(for: .milliseconds(1))
+        // Neither live edits nor legacy backend selection may invoke draw(_:to:).
+        for add in [true, false] {
+            let before = view.metalSurface!.presented
+            if add { p.addAnnotation(a) } else { p.removeAnnotation(a) }
+            view.annotationsChanged(on: p)
+            let start = CACurrentMediaTime()
+            while view.metalSurface!.presented == before && CACurrentMediaTime() - start < 3 {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            guard view.metalSurface!.presented > before,
+                  view.metalSurface!.active.contains(doc.index(for: p) + 1) else { exit(6) }
         }
-        guard view.draws > old else { exit(9) }
-        print("MVG_BITMAP", view.draws - old)
-        guard view.metalSurface!.isHidden else { exit(7) }
+        view.pageDisplayBackend = .bitmap
+        guard view.draws == 0, !view.metalSurface!.isHidden else { exit(7) }
     }
     print("POOL", (view.metalSurface?.layer as? CAMetalLayer)?.maximumDrawableCount ?? 0)
     print("PASS", footprint())

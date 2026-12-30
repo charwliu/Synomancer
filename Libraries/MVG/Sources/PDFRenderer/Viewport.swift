@@ -11,6 +11,7 @@ extension PDFMetalDocument {
         fileprivate let box: CGPDFBox
         fileprivate let rotation: Int32
         fileprivate let pixels: CGSize
+        fileprivate var mode: AnnotationMode = .screen
         public let coverage: CGRect
         package var pageSize: CGSize { pixels }
         public let tiles: [PDFReplayTile]
@@ -81,6 +82,13 @@ extension PDFMetalDocument {
     @_spi(PDFReplay) public func renderViewport(page: Int, box: CGPDFBox, rotation: Int32,
                                                pixels: CGSize, visible: CGRect,
                                                previous: Viewport? = nil) async throws -> Viewport {
+        try await screenViewport(page: page, box: box, rotation: rotation, pixels: pixels,
+                                 visible: visible, previous: previous, mode: .screen)
+    }
+
+    package func screenViewport(page: Int, box: CGPDFBox, rotation: Int32, pixels: CGSize,
+                                visible: CGRect, previous: Viewport?, mode: AnnotationMode,
+                                tileLimit: Int? = nil) async throws -> Viewport {
         try Task.checkCancellation()
         let bounds = CGRect(origin: .zero, size: pixels)
         guard pixels.width > 0, pixels.height > 0, max(pixels.width, pixels.height) < 1e7,
@@ -88,12 +96,12 @@ extension PDFMetalDocument {
               bounds.contains(visible), visible.width * visible.height <= 32_000_000 else {
             throw PDFUnsupported("viewport dimensions")
         }
-        let area = Self.viewportCoverage(pixels: pixels, visible: visible)
+        let area = tileLimit == nil ? Self.viewportCoverage(pixels: pixels, visible: visible) : visible
         let grid = Self.usesViewportGrid(pixels: pixels, visible: visible)
-        let dx = grid ? Self.gridStep(visible.width) : Int(area.width)
-        let dy = grid ? Self.gridStep(visible.height) : Int(area.height)
+        let dx = max(1, tileLimit ?? (grid ? Self.gridStep(visible.width) : Int(area.width)))
+        let dy = max(1, tileLimit ?? (grid ? Self.gridStep(visible.height) : Int(area.height)))
         var retained = [Int: PDFReplayTile]()
-        if let previous, previous.owner === self, previous.page == page, previous.box == box,
+        if tileLimit == nil, let previous, previous.mode == mode, previous.owner === self, previous.page == page, previous.box == box,
            previous.rotation == rotation, previous.pixels == pixels {
             if previous.coverage.contains(grid ? area : visible) { return previous }
             for tile in previous.tiles {
@@ -120,13 +128,13 @@ extension PDFMetalDocument {
             var inFlight = 0
             for region in pending {
                 try Task.checkCancellation()
-                if inFlight == 2, let tile = try await group.next() {
+                if inFlight == (tileLimit == nil ? 2 : 1), let tile = try await group.next() {
                     tiles.append(tile)
                     inFlight -= 1
                 }
                 let work = try await preparePage(page: page, box: box, rotation: rotation,
                                                  pixels: pixels, region: region,
-                                                 annotations: .screen, displayZoom: nil, coverage: area)
+                                                 annotations: mode, displayZoom: nil, coverage: tileLimit == nil ? area : region)
                 group.addTask { try await self.submit(work) }
                 inFlight += 1
             }
@@ -135,6 +143,6 @@ extension PDFMetalDocument {
         try Task.checkCancellation()
         MVGFrameTrace.current?.viewportReady()
         return Viewport(owner: self, page: page, box: box, rotation: rotation, pixels: pixels,
-                        coverage: area, tiles: tiles)
+                        mode: mode, coverage: area, tiles: tiles)
     }
 }

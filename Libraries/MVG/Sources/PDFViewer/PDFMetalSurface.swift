@@ -1,4 +1,5 @@
 import MetalKit
+@_spi(PDFRendering) import PDFCore
 @_spi(PDFReplay) import PDFRenderer
 
 /// Integral top-left device pixels relative to the current viewport.
@@ -8,6 +9,27 @@ struct ScreenPage: Equatable, Sendable {
     let rotation: Int32
     let frame: CGRect
     let visible: CGRect
+    var revision: PDFPage.ScreenRevision?
+    var mode: AnnotationMode = .screen
+}
+
+extension ScreenPage {
+    static func density(_ native: CGFloat, for size: CGSize) -> CGFloat {
+        min(native, 8192 / max(size.width, size.height), sqrt(16_000_000 / (size.width * size.height)))
+    }
+
+    @MainActor init?(page: PDFPage, number: Int, box: PDFDisplayBox, frame: CGRect,
+                     viewport: CGRect, density: CGFloat) {
+        let rect = CGRect(x: ((frame.minX - viewport.minX) * density).rounded(),
+                          y: ((frame.minY - viewport.minY) * density).rounded(),
+                          width: (frame.width * density).rounded(), height: (frame.height * density).rounded())
+        let clip = rect.intersection(CGRect(x: 0, y: 0, width: (viewport.width * density).rounded(),
+                                             height: (viewport.height * density).rounded()))
+        guard !clip.isEmpty, let snapshot = try? page.screenRevision() else { return nil }
+        self.init(number: number, box: page.screenBox(box), rotation: Int32(page.rotation), frame: rect,
+                  visible: clip.offsetBy(dx: -rect.minX, dy: -rect.minY),
+                  revision: snapshot.document === page.screenBase.document ? nil : snapshot, mode: snapshot.mode)
+    }
 }
 
 struct ScreenFrame: Sendable {
@@ -28,7 +50,7 @@ struct ScreenFrame: Sendable {
     /// In particular, never reuse another page's texture as a zoom preview.
     func preview(_ pages: [ScreenPage], size: CGSize) -> Self {
         let matched = pages.filter { next in
-            windows[next.number] != nil && self.pages.contains { $0.number == next.number && $0.box == next.box && $0.rotation == next.rotation }
+            windows[next.number] != nil && self.pages.contains { $0.number == next.number && $0.box == next.box && $0.rotation == next.rotation && $0.revision == next.revision && $0.mode == next.mode }
         }
         return Self(size: size, pages: matched, windows: windows, isPreview: true)
     }
@@ -43,17 +65,16 @@ struct ScreenFrame: Sendable {
     }
 
     static func render(_ pages: [ScreenPage], size: CGSize, document: PDFMetalDocument,
-                       previous: ScreenFrame?) async throws -> Self {
+                       previous: ScreenFrame?, limit: Int = 96 << 20) async throws -> Self {
         var windows = [Int: Window]()
-        let limit = 96 << 20
         var bytes = 0
         #if os(macOS)
         // Cold spreads only. Leave tile reuse, zoom grids and near-budget
         // admission on the serial path. One preparation at a time preserves
         // the document cache generation, even when GPU work overlaps.
         // At most 48 MiB of nominal BGRA output. Charge actual allocations below.
-        if pages.count > 1, pages.count <= 12, pages.allSatisfy({
-            $0.frame.width * $0.frame.height <= 1_048_576 &&
+        if limit >= 96 << 20, pages.count > 1, pages.count <= 12, pages.allSatisfy({
+            $0.revision == nil && $0.mode == .screen && $0.frame.width * $0.frame.height <= 1_048_576 &&
                 previous?.windows[$0.number]?.pageSize != $0.frame.size
         }) {
             try await withThrowingTaskGroup(of: (Int, Window?).self) { group in
@@ -89,19 +110,37 @@ struct ScreenFrame: Sendable {
         #endif
         for page in pages where windows[page.number] == nil {
             try Task.checkCancellation()
-            let area = PDFMetalDocument.viewportCoverage(pixels: page.frame.size, visible: page.visible)
-            guard area.width * area.height * 4 <= CGFloat(limit - bytes) else { continue }
-            do {
-                let result = try await document.renderViewport(
-                    page: page.number, box: page.box, rotation: page.rotation,
-                    pixels: page.frame.size, visible: page.visible, previous: previous?.windows[page.number])
-                let cost = result.tiles.reduce(0) { $0 + $1.texture.allocatedSize }
-                guard cost <= limit - bytes else { continue }
-                bytes += cost
-                windows[page.number] = result
-            } catch {
+            let renderer: PDFMetalDocument
+            if let revision = page.revision {
+                renderer = PDFMetalDocument(screen: revision)
+                await renderer.shareDisplayDriver(with: document)
+            } else {
+                renderer = document
+            }
+            // First drop overscan and serialize small tiles. Only sacrifice
+            // resolution if the visible pixels themselves cannot be retained.
+            let attempts: [(CGFloat, Int?)] = [(1, nil), (1, 512), (0.5, 256), (0.25, 128)]
+            for (scale, edge) in attempts {
                 try Task.checkCancellation()
-                // Only this page needs the CGContext path.
+                let pixels = CGSize(width: max(1, (page.frame.width * scale).rounded()),
+                                    height: max(1, (page.frame.height * scale).rounded()))
+                let visible = page.visible.applying(CGAffineTransform(
+                    scaleX: pixels.width / page.frame.width, y: pixels.height / page.frame.height))
+                    .integral.intersection(CGRect(origin: .zero, size: pixels))
+                let area = edge == nil ? PDFMetalDocument.viewportCoverage(pixels: pixels, visible: visible) : visible
+                guard area.width * area.height * 4 <= CGFloat(limit - bytes) else { continue }
+                do {
+                    let result = try await renderer.screenViewport(page: page.number, box: page.box,
+                        rotation: page.rotation, pixels: pixels, visible: visible,
+                        previous: previous?.windows[page.number], mode: page.mode, tileLimit: edge)
+                    let cost = result.tiles.reduce(0) { $0 + $1.texture.allocatedSize }
+                    guard cost <= limit - bytes else { continue }
+                    bytes += cost
+                    windows[page.number] = result
+                    break
+                } catch {
+                    try Task.checkCancellation()
+                }
             }
         }
         return Self(size: size, pages: pages, windows: windows)
@@ -239,26 +278,25 @@ final class ScreenCompositor: Sendable {
 // The compositor uses one ordered Metal queue. Allow one final drawable
 // behind its own zoom preview, never behind another request or final frame.
 struct ScreenSubmissions {
-    private var count = 0
+    private var outstanding = Set<Int>()
     private var zoomGeneration: Int?
     private(set) var submitted = 0
-    var busy: Bool { count != 0 }
+    var busy: Bool { !outstanding.isEmpty }
 
     func allows(generation: Int, preview: Bool) -> Bool {
         !busy || (!preview && zoomGeneration == generation)
     }
 
     mutating func begin(zoomPreview: Int?) -> Int {
-        count += 1
         submitted += 1
+        outstanding.insert(submitted)
         zoomGeneration = zoomPreview
         return submitted
     }
 
     // A delayed zero-time preview callback must not requeue stale pixels.
     mutating func finish(_ id: Int) -> Bool {
-        count -= 1
-        guard id == submitted else { return false }
+        guard outstanding.remove(id) != nil, id == submitted else { return false }
         zoomGeneration = nil
         return true
     }
@@ -355,7 +393,7 @@ final class PDFMetalSurface: MTKView {
         active = []
     }
 
-    func update(document: CGPDFDocument, bytes: Data, pages: [ScreenPage], size: CGSize) {
+    func update(document: CGPDFDocument, base: PDFPage.ScreenRevision, pages: [ScreenPage], size: CGSize) {
         if source !== document { reset(); source = document }
         guard pages != requested || drawableSize != size else { return }
         requestedAt = observe == nil ? 0 : CACurrentMediaTime()
@@ -397,7 +435,10 @@ final class PDFMetalSurface: MTKView {
             setup = Task.detached(priority: .userInitiated) {
                 try Task.checkCancellation()
                 guard let device = MTLCreateSystemDefaultDevice() else { throw ScreenCompositor.MVGSurfaceError.unavailable }
-                return try (PDFMetalDocument(data: bytes), pipeline ?? ScreenCompositor(device: device))
+                #if os(macOS)
+                PDFMetalDocument.prewarm()
+                #endif
+                return try (PDFMetalDocument(screen: base), pipeline ?? ScreenCompositor(device: device))
             }
         }
         guard let setup else { return }
@@ -409,13 +450,15 @@ final class PDFMetalSurface: MTKView {
                 let result = try await ScreenFrame.render(pages, size: size, document: doc, previous: old)
                 guard let self, self.generation == token, !Task.isCancelled else { return }
                 if self.observe != nil { self.readyAt = CACurrentMediaTime() }
+                if result.windows.count != pages.count { self.requested = [] }
                 self.cached = result
                 self.pending = result
                 self.active = Set(result.windows.keys)
                 if result.windows.count != pages.count { self.changed?() }
                 if self.active.isEmpty {
                     self.pending = nil
-                    self.isHidden = true
+                    // Retain only a preview of the same revision and pages.
+                    self.isHidden = old?.preview(pages, size: size).pages.isEmpty ?? true
                 } else if replace || spread || zoom, self.submissions.allows(generation: token, preview: false),
                           self.refreshLink == nil, self.window != nil {
                     // Called after asynchronous preparation, outside layout and
@@ -425,16 +468,24 @@ final class PDFMetalSurface: MTKView {
                     self.requestDisplay()
                 }
             } catch {
-                if self?.generation == token { self?.fallback() }
+                if self?.generation == token { self?.setup = nil; self?.fallback() }
             }
         }
     }
 
     private func fallback() {
+        // A later invalidation of the same viewport must be able to retry.
+        requested = []
         pending = nil
-        isHidden = true
         active = []
         changed?()
+    }
+
+    private func retry(_ frame: ScreenFrame) {
+        guard retries < 8 else { fallback(); return }
+        retries += 1
+        pending = frame
+        retryWhenVisible()
     }
 
     private func retryWhenVisible() {
@@ -463,14 +514,9 @@ final class PDFMetalSurface: MTKView {
         guard refreshLink == nil, let frame = pending, let compositor, window != nil,
               submissions.allows(generation: generation, preview: frame.isPreview) else { return }
         let drawTime = observe == nil ? 0 : CACurrentMediaTime()
-        guard let drawable = currentDrawable else {
-            guard retries < 8 else { fallback(); return }
-            retries += 1
-            retryWhenVisible()
-            return
-        }
-        guard let buffer = try? compositor.encode(frame, into: drawable.texture) else {
-            fallback()
+        guard let drawable = currentDrawable,
+              let buffer = try? compositor.encode(frame, into: drawable.texture) else {
+            retry(frame)
             return
         }
         let token = generation
@@ -485,6 +531,20 @@ final class PDFMetalSurface: MTKView {
             buffer.addCompletedHandler { command in
                 observer(.gpu(id: id, request: request, ready: ready, draw: drawTime, commit: commit,
                               start: command.gpuStartTime, end: command.gpuEndTime, completed: CACurrentMediaTime()))
+            }
+        }
+        // A command error can prevent presentation altogether. Retire the
+        // ticket exactly once even if a zero-time callback also arrives.
+        buffer.addCompletedHandler { [weak self] command in
+            guard command.status == .error else { return }
+            Task { @MainActor in
+                guard let self else { return }
+                let latest = self.submissions.finish(id)
+                if latest, self.generation == token, self.pending == nil {
+                    self.retry(frame)
+                } else if !self.submissions.busy, self.pending != nil {
+                    self.requestDisplay()
+                }
             }
         }
         drawable.addPresentedHandler { [weak self] item in
@@ -502,10 +562,7 @@ final class PDFMetalSurface: MTKView {
                     self.presented += 1
                 }
                 if self.pending == nil, self.generation == token, time == 0 {
-                    guard self.retries < 8 else { self.fallback(); return }
-                    self.retries += 1
-                    self.pending = frame
-                    self.retryWhenVisible()
+                    self.retry(frame)
                     return
                 }
                 if self.pending != nil { self.requestDisplay() }
