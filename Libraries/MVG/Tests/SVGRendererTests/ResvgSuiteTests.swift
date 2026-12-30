@@ -4883,6 +4883,46 @@ extension ResvgSuiteTests {
 }
 
 extension ResvgSuiteTests {
+    func testMarkerViewportCoverageOnce() async throws {
+        let renderer = try MVGRenderer()
+        func draw(_ body: String) async throws -> [UInt8] {
+            let xml = "<svg width='48' height='32'>\(body)</svg>"
+            let doc = try SVGDocument(data: Data(xml.utf8), source: "marker.svg", limits: SVGLimits())
+            var stage = "record"
+            return try await metalPixels(doc.scene(), width: 48, height: 32, renderer: renderer, stage: &stage)
+        }
+        // 8x8 viewport at (4.25, 3.5), with a larger rectangle sharing
+        // two of its edges. Fractional coverage applies once on all sides.
+        let pixels = try await draw("""
+        <marker id="m" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse">
+          <rect width="12" height="12" fill="blue"/>
+        </marker>
+        <path d="M4.25 3.5H30" marker-start="url(#m)"/>
+        """)
+        var expected = [UInt8](repeating: 0, count: 48 * 32 * 4)
+        for y in 3...11 {
+            for x in 4...12 {
+                let dx = x == 4 ? 0.75 : x == 12 ? 0.25 : 1
+                let dy = y == 3 || y == 11 ? 0.5 : 1
+                let i = (y * 48 + x) * 4
+                expected[i + 2] = UInt8((255 * dx * dy).rounded())
+                expected[i + 3] = expected[i + 2]
+            }
+        }
+        XCTAssertEqual(pixels, expected)
+        let rotated = try await draw("""
+        <marker id="m" markerWidth="16" markerHeight="16" viewBox="-5 -5 10 10" orient="auto">
+          <path d="M0 -5L5 5H-5Z" fill="blue"/>
+        </marker>
+        <path d="M8 16H24V28" fill="none" marker-mid="url(#m)"/>
+        """)
+        let triangle = try await draw("""
+        <path transform="translate(24 16) rotate(45)" d="M0 -8L8 8H-8Z" fill="blue"/>
+        """)
+        XCTAssertEqual(rotated, triangle)
+        XCTAssertEqual(rotated[(16 * 48 + 24) * 4 + 3], 255)
+    }
+
     func testInlineMarkerAndInertUsePixels() async throws {
         let library = """
         <svg xmlns="http://www.w3.org/2000/svg">

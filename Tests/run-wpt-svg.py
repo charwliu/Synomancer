@@ -79,6 +79,15 @@ FONT_TESTS = {
         ("Ahem.ttf", ("multiple-textpaths", "text-decoration-zero-width-fragment-stroke")),
     ] for stem in stems
 }
+# Pin readable labels and the sans-serif fallback on both sides. The WPT
+# template's relative FreeSans URL does not resolve in the pinned svg tree.
+PAINT_TESTS = {f"painting/marker-{i:03}.svg" for i in range(1, 7)} | {
+    "painting/reftests/paint-context-006.svg",
+    "painting/reftests/paint-order-003.svg",
+    "painting/reftests/paint-order-text-decorations.svg",
+    "shapes/reftests/pathlength-003.svg",
+}
+FONT_TESTS.update(dict.fromkeys(PAINT_TESTS, "Arial.ttf"))
 FONT_DOCS = {name[:-4] + suffix: face for name, face in FONT_TESTS.items()
              for suffix in (".svg", "-ref.svg")}
 
@@ -90,7 +99,66 @@ def checked_text_font(face, folder=Path("/System/Library/Fonts/Supplemental")):
     return file.as_uri()
 
 
+def verify_paint_geometry(name, image):
+    black, clear = (0, 0, 0, 255), (0, 0, 0, 0)
+    purple, green, blue = (128, 0, 128, 255), (0, 128, 0, 255), (0, 0, 255, 255)
+    alpha = image[:, :, 3]
+    probes = {}
+    valid = True
+    if name.startswith("painting/marker-"):
+        number = int(Path(name).stem[-3:])
+        # Titles must have black ink independent of the marker artwork.
+        bottom = (30, 30, 28, 47, 55, 30)[number - 1]
+        title = image[:bottom]
+        valid = np.any((title[:, :, 3] > 0) & ~title[:, :, :3].any(axis=2))
+        if number in (1, 6):
+            # The same 32px markers with two different viewBox origins.
+            probes = {(130, 40): purple, (180, 135): green, (180, 185): blue,
+                      (180, 230): blue, (165, 245): clear, (170, 280): blue}
+        elif number == 2:
+            probes = {(30, 60): black, (30, 190): green, (23, 190): black,
+                      (270, 190): black, (263, 190): blue}
+        elif number == 3:
+            probes = {p: (65, 105, 225, 255) for p in
+                      ((60, 80), (150, 80), (240, 80), (330, 80), (420, 160))}
+        elif number == 4:
+            # CSS shorthand is not a presentation attribute.
+            valid = valid and not np.any(np.all(image == (255, 0, 0, 255), axis=2))
+            probes = {(100, 133): black, (250, 133): black, (625, 200): black}
+        else:
+            # 0.6 scale, 8px pen, 2-unit viewport. Top-left x=40.8.
+            # Only visible/auto allow the larger purple rectangle through.
+            for col in range(5):
+                x = 90 * col
+                probes[x + 41, 92] = purple
+                probes[x + 53, 103] = purple if col in (1, 2) else clear
+                probes[x + 78, 156] = green
+                probes[x + 47, 211] = blue
+                probes[x + 40, 99] = (26, 0, 26, 51)
+                if col not in (1, 2):
+                    probes[x + 82, 160] = (0, 82, 0, 163)  # 0.8 x 0.8
+    elif "paint-context" in name:
+        # Host ramp spans x=150..690 even inside the nested marker.
+        probes = {(100, 90): (255, 0, 0, 255), (420, 90): (127, 0, 128, 255),
+                  (675, 400): (7, 0, 248, 255), (100, 200): clear}
+    elif "paint-order" in name:
+        probes = {(58, 84): (0, 128, 127, 255), (57, 86): blue, (60, 100): (0, 128, 0, 128),
+                  (62, 407): blue if "decorations" in name else clear}
+    else:
+        # Two r=100 circles on a 480x360 viewBox. Glyph ink extends
+        # above y=233 at both the measured and calibrated 3/4 offsets.
+        valid = not image[:, :, :3].any()
+        for cx in (200, 600):
+            valid = valid and alpha[200:230, cx - 80:cx + 80].any()
+            probes[cx, 400] = clear
+            valid = valid and alpha[400, cx + 165:cx + 168].any()
+    if not valid or any(tuple(image[y, x]) != rgba for (x, y), rgba in probes.items()):
+        raise ValueError("Unexpected painting geometry or RGBA: " + name)
+
+
 def verify_text_geometry(name, image):
+    if name in PAINT_TESTS:
+        return verify_paint_geometry(name, image)
     alpha = image[:, :, 3]
     peak = alpha.max(axis=0)
     black = not image[:, :, :3].any()
@@ -652,6 +720,15 @@ def compare(pairs, jobs, ahem_cases=()):
         if errors:
             results[name] = dict(status="error", errors=errors)
             continue
+        if name == "painting/marker-005.svg":
+            # Only the reference overpaints the auto start square. Its
+            # coincident 20% edge gives 1 - 0.8**2 coverage.
+            if [int(im[148, 224, 3]) for im in images] != [51, 92]:
+                raise ValueError("Unexpected auto marker overlap")
+        if name == "painting/reftests/paint-context-006.svg":
+            # The reference's separate A extends above the marker viewport.
+            if images[0][:75, :, 3].any() or not images[1][74, :, 3].any():
+                raise ValueError("Unexpected marker text clipping")
         if name in FONT_TESTS:
             for image in images:
                 verify_text_geometry(name, image)
@@ -688,6 +765,10 @@ def fetch():
 
 def diagnosis(name):
     # Reviewed families at this revision. These labels never change acceptance.
+    if name == "painting/marker-005.svg":
+        return "reference-auto-marker-overpaint"
+    if name == "painting/reftests/paint-context-006.svg":
+        return "marker-glyph-clip-and-rounding"
     if name in ("painting/marker-007.svg", "painting/marker-008.svg"):
         return "marker-rounding"
     for prefix, group in (

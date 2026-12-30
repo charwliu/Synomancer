@@ -318,7 +318,7 @@ class WPTTests(unittest.TestCase):
 
     def test_reviewed_font_documents_and_independent_geometry(self):
         verify = self.runner["verify_text_geometry"]
-        self.assertEqual(len(self.runner["FONT_DOCS"]), 14)
+        self.assertEqual(len(self.runner["FONT_DOCS"]), 34)
         with tempfile.TemporaryDirectory() as tmp:
             for face in self.runner["TEXT_FONTS"]:
                 (Path(tmp) / face).write_bytes(b"substituted")
@@ -335,11 +335,43 @@ class WPTTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify(name, image)
 
+    def test_marker_overflow_and_decoration_probes(self):
+        check = self.runner["verify_paint_geometry"]
+        self.assertEqual(len(self.runner["PAINT_TESTS"]), 10)
+        image = np.zeros((500, 500, 4), np.uint8)
+        image[40, 100, 3] = 255
+        for col in range(5):
+            x = col * 90
+            image[92, x + 41] = [128, 0, 128, 255]
+            image[99, x + 40] = [26, 0, 26, 51]
+            image[156, x + 78] = [0, 128, 0, 255]
+            image[211, x + 47] = [0, 0, 255, 255]
+            if col in (1, 2):
+                image[103, x + 53] = [128, 0, 128, 255]
+            else:
+                image[160, x + 82] = [0, 82, 0, 163]
+        name = "painting/marker-005.svg"
+        check(name, image)
+        for point in ((103, 143, 3), (99, 40, 3), (160, 82, 1)):
+            wrong = image.copy()
+            wrong[point] ^= 1
+            with self.assertRaises(ValueError):
+                check(name, wrong)
+        image.fill(0)
+        image[84, 58] = [0, 128, 127, 255]
+        image[86, 57] = image[407, 62] = [0, 0, 255, 255]
+        image[100, 60] = [0, 128, 0, 128]
+        name = "painting/reftests/paint-order-text-decorations.svg"
+        check(name, image)
+        image[407, 62] = [0, 128, 127, 255]
+        with self.assertRaises(ValueError):
+            check(name, image)
+
     def test_baseline_consistency(self):
         report = json.loads(self.runner["BASELINE"].read_text())
         self.assertEqual(report["revision"], self.runner["REVISION"])
         self.assertEqual(report["digest"], self.runner["DIGEST"])
-        self.assertEqual(len(report["cases"]), 283)
+        self.assertEqual(len(report["cases"]), 293)
         for name, row in report["cases"].items():
             if row.get("different") != 0:
                 self.assertNotEqual(self.runner["diagnosis"](name), "unclassified", name)

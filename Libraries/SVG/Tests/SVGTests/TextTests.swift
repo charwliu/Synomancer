@@ -966,6 +966,25 @@ final class TextTests: XCTestCase {
         }
         XCTAssertEqual(try bands(xml), [[.move(.init(x: 18, y: 45)), .line(.init(x: 78, y: 45)),
                                          .line(.init(x: 78, y: 51)), .line(.init(x: 18, y: 51)), .close]])
+        // Reversed paint order must extend both passes across tspan
+        // boundaries, also when the completed strike follows the glyphs.
+        for line in ["underline", "line-through"] {
+            let reversed = xml.replacingOccurrences(of: "text-decoration=\"underline\"",
+                with: "text-decoration='\(line)' paint-order='stroke fill'")
+            let drawing = try SVGDocument(data: Data(reversed.utf8), source: "band.svg", limits: SVGLimits())
+                .scene(text: SVGHarfBuzzProvider())
+            let layers = drawing.commands.compactMap { op -> ([PathElement2D], Paint)? in
+                guard case .path(let path, let paint, _) = op else { return nil }
+                return (path, paint)
+            }
+            XCTAssertEqual(layers.count, 2)
+            let first = try XCTUnwrap(layers.first), last = try XCTUnwrap(layers.last)
+            XCTAssertEqual(first.0, last.0)
+            XCTAssertNil(first.1.fill)
+            XCTAssertNotNil(first.1.stroke)
+            XCTAssertNotNil(last.1.fill)
+            XCTAssertNil(last.1.stroke)
+        }
         for boundary in ["dx='2'", "opacity='.5'", "text-decoration='underline' stroke='black'"] {
             let split = xml.replacingOccurrences(of: #"stroke="none">A</tspan><tspan fill="#,
                                                  with: boundary + ">A</tspan><tspan fill=")

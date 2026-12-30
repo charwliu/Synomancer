@@ -80,6 +80,31 @@ private final class Builder {
         }
     }
 
+    // Match only closed rectangles with canonical winding and start corner.
+    private func rectangle(_ path: [PathElement2D]) -> Rect2D? {
+        guard path.count == 5, case .move(let a) = path[0], case .line(let b) = path[1],
+              case .line(let c) = path[2], case .line(let d) = path[3], case .close = path[4],
+              a.y == b.y, b.x == c.x, c.y == d.y, d.x == a.x, a.x < c.x, a.y < c.y else { return nil }
+        return Rect2D(origin: a, size: Size2D(width: c.x - a.x, height: c.y - a.y))
+    }
+
+    // Inspect a single fill wrapped only in transforms, as emitted for
+    // marker content. Do not fold siblings, effects or stroke geometry.
+    private func singlePolygon(_ commands: [SVGCommand], at start: Int) throws
+        -> (path: [PathElement2D], paint: GraphicsCore.Paint, end: Int)? {
+        var i = start
+        while i < commands.count, case .push = commands[i] { i += 1 }
+        let end = i + 1 + (i - start)
+        guard end < commands.count, case .endGroup = commands[end],
+              case .path(let path, let paint, _) = commands[i],
+              paint.stroke == nil, path.count <= 128 else { return nil }
+        for command in commands[(i + 1)..<end] {
+            guard case .pop = command else { return nil }
+        }
+        let (polygon, _) = try singleShape(commands[start..<end])
+        return (polygon, paint, end)
+    }
+
     private func pureClip(_ group: SVGGroup) -> [SVGCommand]? {
         guard group.opacity == 1, group.blend == .normal, group.mask == nil,
               group.filters.isEmpty, !group.filterOptions.outputIsCropped,
@@ -211,9 +236,40 @@ private final class Builder {
                     catch MVGError.unsupportedFeature { return nil }
                 }
                 if group.filters.isEmpty, !outputIsCropped, group.mask == nil, clip == nil || simple != nil {
+                    let box = simple.flatMap { rectangle($0.0) }
+                    // Intersect a single fill with a viewport geometrically
+                    // when one contains the other. Touching edges otherwise
+                    // multiply the same fractional coverage twice.
+                    if let box, let (shape, _) = simple, group.opacity == 1, blend == .normal,
+                       group.region.minX <= box.minX, group.region.minY <= box.minY,
+                       group.region.maxX >= box.maxX, group.region.maxY >= box.maxY,
+                       let child = try singlePolygon(commands, at: index) {
+                        if child.path.allSatisfy({ element in
+                            switch element {
+                            case .move(let p), .line(let p):
+                                return (box.minX...box.maxX).contains(p.x) && (box.minY...box.maxY).contains(p.y)
+                            case .close: return true
+                            default: return false
+                            }
+                        }) {
+                            try record(commands, index: &index, into: r, depth: depth + 1,
+                                       parent: parent, grouped: true, skips: skips)
+                            continue
+                        }
+                        if case .color? = child.paint.fill, let fill = rectangle(child.path),
+                           fill.minX <= box.minX, fill.minY <= box.minY,
+                           fill.maxX >= box.maxX, fill.maxY >= box.maxY {
+                            try r.draw(path: shape, paint: child.paint)
+                            index = child.end + 1
+                            continue
+                        }
+                    }
                     try r.beginLayer(.init(bounds: group.region, opacity: group.opacity),
                                      blend: blend)
-                    if let (shape, paint) = simple { try r.clip(shape, rule: paint.rule) }
+                    // beginLayer already applies the rectangular viewport clip.
+                    if let (shape, paint) = simple, box != group.region {
+                        try r.clip(shape, rule: paint.rule)
+                    }
                     try record(commands, index: &index, into: r, depth: depth + 1, parent: parent, grouped: true, skips: skips)
                     try r.endLayer()
                 } else {

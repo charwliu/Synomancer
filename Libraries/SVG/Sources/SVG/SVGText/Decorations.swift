@@ -4,7 +4,7 @@
  */
 
 import Foundation
-import CSS
+@_spi(Values) @_spi(Parsing) import CSS
 import GraphicsCore
 
 enum DecorationInk {
@@ -23,6 +23,7 @@ struct DecorationBand {
 
     let source: Int
     var command: Int
+    let passes: Int
     let left, right, top, bottom: Double
 }
 
@@ -136,6 +137,19 @@ extension SceneBuilder {
                         guard segments >= 5 else { throw SVGError.limitExceeded }
                         segments -= 5
                         let top = y - width / 2, bottom = y + width / 2
+                        // Use the decoration owner's order, including inherited
+                        // paint-order on a use instance. Extend both passes together.
+                        let order = content.styles[source]?["paint-order"].flatMap { CSSSyntax.svgPaintOrder($0.tokens) }
+                        let paints: [Paint]
+                        if let fill = paint.fill, order?.first(where: { $0 != "markers" }) == "stroke" {
+                            paints = try [Paint(fill: nil, stroke: paint.stroke, style: paint.style),
+                                          Paint(fill: fill, rule: paint.rule)]
+                        } else {
+                            paints = [paint]
+                        }
+                        func commands(_ path: [PathElement2D]) -> [SVGCommand] {
+                            paints.map { .path(path, paint: $0, nonScalingStroke: false) }
+                        }
                         // A glyph paint change must not close the inherited outline
                         // twice at a shared edge. Backgrounds extend in place, while a
                         // strike must follow the last glyph of the continued span.
@@ -146,27 +160,27 @@ extension SceneBuilder {
                             let position = content.positions[part.range.lowerBound]
                             var left = span.start.x, slot = output.commands.count
                             if let previous = previous[line], previous.source == source,
-                               line != .lineThrough || previous.command == output.commands.count - 1,
+                               previous.passes == paints.count,
+                               line != .lineThrough || previous.command == output.commands.count - previous.passes,
                                position.x == nil, position.y == nil,
                                abs(previous.right - left) < 1e-6, previous.top == a, previous.bottom == b {
                                 left = previous.left
                                 slot = previous.command
                             }
                             let right = span.end.x
-                            let command = SVGCommand.path([.move(.init(left, a)), .line(.init(right, a)),
-                                .line(.init(right, b)), .line(.init(left, b)), .close],
-                                paint: paint, nonScalingStroke: false)
+                            let band = commands([.move(.init(left, a)), .line(.init(right, a)),
+                                                 .line(.init(right, b)), .line(.init(left, b)), .close])
                             if line == .lineThrough {
                                 // Only remove our own trailing strike, never an intervening
                                 // glyph, group boundary or unrelated drawing command.
-                                if slot < output.commands.count { output.commands.removeLast() }
-                                foreground.append(command)
+                                if slot < output.commands.count { output.commands.removeLast(band.count) }
+                                foreground += band
                             } else if slot == output.commands.count {
-                                output.commands.append(command)
+                                output.commands += band
                             } else {
-                                output.commands[slot] = command
+                                output.commands.replaceSubrange(slot..<(slot + band.count), with: band)
                             }
-                            bands[line] = DecorationBand(source: source, command: slot, left: left,
+                            bands[line] = DecorationBand(source: source, command: slot, passes: band.count, left: left,
                                                          right: right, top: a, bottom: b)
                             continue
                         }
@@ -174,9 +188,8 @@ extension SceneBuilder {
                             .line(.init(length, bottom)), .line(.init(0, bottom)), .close]
                         let projected = band.map { $0.mapped(map) }
                         let drawn = try warp?.path(projected, remaining: &segments) ?? projected
-                        let command = SVGCommand.path(drawn, paint: paint, nonScalingStroke: false)
-                        if line == .lineThrough { foreground.append(command) }
-                        else { output.commands.append(command) }
+                        if line == .lineThrough { foreground += commands(drawn) }
+                        else { output.commands += commands(drawn) }
                         continue
                     }
                     guard let brush else { continue }
