@@ -597,6 +597,25 @@ extension PageImageSourceTests {
                 XCTAssertNil(a.indices.first { a[$0] != b[$0] })
             }
         }
+
+        // Keep the scan free of intervening reference draws, readbacks and logging.
+        let scan = try PDFMetalDocument(data: data)
+        var samples = [[Double]]()
+        for page in 1...bodies.count {
+            let frame = MVGFrameTrace()
+            let start = CACurrentMediaTime()
+            _ = try await MVGFrameTrace.$current.withValue(frame) {
+                try await scan.renderViewport(page: page, box: .mediaBox, rotation: 0, pixels: size,
+                                              visible: CGRect(origin: .zero, size: size))
+            }
+            let elapsed = (CACurrentMediaTime() - start) * 1000
+            frame.mark(.wait)
+            let ms = frame.milliseconds
+            let stages = [MVGFrameTrace.Stage.submitToGPU, .gpu, .gpuToCallback, .resume]
+            samples.append([elapsed] + stages.map { ms[$0] ?? -1 })
+            XCTAssertEqual(frame.reuseCounters.compiled, 1)
+        }
+        print("CID forward elapsed,submitToGPU,gpu,callback,resume_ms=\(samples)")
     }
 
     @MainActor func testChineseCIDWindow() async throws {

@@ -19,16 +19,19 @@ final class OutlineBatchTests: XCTestCase {
             Stamp(box: .init(x: 0, y: 0, width: 4, height: Double(height)), pixels: [], color: false,
                   edges: [.init(left, 0, left, Float(height)), .init(3, Float(height), 3, 0)])
         }
+        // The diagonal crosses a different column in the last unpaired row.
+        let wedge = Stamp(box: .init(x: 0, y: 0, width: 4, height: 3), pixels: [], color: false,
+                          edges: [.init(0.75, 0, 0.75, 3), .init(1.5, 3, 3, 0)])
         let page = AtlasPage(id: UUID(), generation: 0, width: 18, height: 12,
-                             stamps: [bar(0.25, 9), bar(0, 9), bar(1.75, 3)], indices: [], instances: [],
+                             stamps: [bar(0.25, 9), bar(0, 9), bar(1.75, 3), wedge], indices: [], instances: [],
                              bounds: .init(x: 0, y: 0, width: 18, height: 12), color: false)
         // Upload in reverse order, skipping a resident slot. The last
-        // four-row band has only one valid row in the taller glyph.
-        let binding = AtlasBinding(texture: atlas, positions: [.init(1, 1), .init(6, 1), .init(11, 2)],
-                                   owner: nil, jobs: [2, 0])
-        XCTAssertEqual(page.computeLength, 3 * 32 + 6 * 16)
+        // band has only one valid row in the taller glyph.
+        let binding = AtlasBinding(texture: atlas, positions: [.init(1, 1), .init(6, 1), .init(11, 2), .init(11, 7)],
+                                   owner: nil, jobs: [3, 2, 0])
+        XCTAssertEqual(page.computeLength, 4 * 32 + 8 * 16)
         let batch = try GlyphCompute(device: device, page: page, binding: binding)
-        XCTAssertEqual(batch.buffer.length, 2 * 32 + 4 * 16)
+        XCTAssertEqual(batch.buffer.length, 3 * 32 + 6 * 16)
         let command = try XCTUnwrap(queue.makeCommandBuffer())
         let encoder = try XCTUnwrap(command.makeComputeCommandEncoder())
         var pipelines = try Pipelines(device: device, glyphOnly: true)
@@ -42,6 +45,9 @@ final class OutlineBatchTests: XCTestCase {
         var expected = [UInt8](repeating: 37, count: 18 * 12)
         for y in 1...9 { expected.replaceSubrange((18 * y + 1)...(18 * y + 4), with: [191, 255, 255, 0]) }
         for y in 2...4 { expected.replaceSubrange((18 * y + 11)...(18 * y + 14), with: [0, 64, 255, 0]) }
+        expected.replaceSubrange((18 * 7 + 11)...(18 * 7 + 14), with: [64, 255, 191, 0])
+        expected.replaceSubrange((18 * 8 + 11)...(18 * 8 + 14), with: [64, 255, 64, 0])
+        expected.replaceSubrange((18 * 9 + 11)...(18 * 9 + 14), with: [64, 191, 0, 0])
         XCTAssertEqual(pixels, expected)
     }
 
@@ -53,6 +59,9 @@ final class OutlineBatchTests: XCTestCase {
         let path = try RecordedPath([
             .move(.init(1, 1)), .line(.init(38, 1)), .line(.init(38, 10)), .line(.init(1, 10)),
             .move(.init(3, 3)), .line(.init(3, 7)), .line(.init(7, 7)), .line(.init(7, 3)), .close,
+            // Opposite vertical edges cross just half a scanline.
+            .move(.init(12.125, 4.25)), .line(.init(12.125, 4.75)),
+            .line(.init(14.125, 4.75)), .line(.init(14.125, 4.25)), .close,
             // The sloping side ends exactly at the SIMD strip boundary before translation.
             .move(.init(30, 4)), .line(.init(30, 5)), .line(.init(32, 5)), .line(.init(31.5, 4)), .close
         ])
@@ -80,6 +89,10 @@ final class OutlineBatchTests: XCTestCase {
             XCTAssertEqual(values[start], 0)
             XCTAssertEqual(Int(values[start + 1]), 255 - 64 * i, accuracy: 1)
             XCTAssertEqual(values[start + 4], 0)
+            // Remaining coverage is 1 - 1/2 times the horizontal overlap.
+            XCTAssertEqual(Int(values[start + 12]), [143, 175, 207, 239][i])
+            XCTAssertEqual(values[start + 13], 128)
+            XCTAssertEqual(Int(values[start + 14]), [239, 207, 175, 143][i])
             // Subtract the hole by integrating its linear edge over row 4.
             // At 1/4 px translation each strip contains a triangle of area 1/16.
             XCTAssertEqual(Int(values[start + 31]), [64, 16, 0, 0][i])
