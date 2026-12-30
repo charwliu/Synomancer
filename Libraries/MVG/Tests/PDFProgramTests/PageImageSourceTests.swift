@@ -1,4 +1,5 @@
 import Metal
+@_spi(PDFReplay) import MVG
 import PDFRenderer
 import QuartzCore
 @_spi(PDFRendering) import GraphicsCore
@@ -525,10 +526,23 @@ extension PageImageSourceTests {
             let sample = shear ? try document(nil, shear: true) : data
             let startFull = CACurrentMediaTime()
             let fullDoc = try PDFMetalDocument(data: sample)
-            let full = try await fullDoc.render(page: 1, pixels: size)
+            let trace = MVGFrameTrace()
+            let full = try await MVGFrameTrace.$current.withValue(trace) {
+                try await fullDoc.render(page: 1, pixels: size)
+            }
+            trace.mark(.wait)
+            XCTAssertEqual(trace.computedGlyphs, 2048)
+            if shear {
+                XCTAssertGreaterThan(trace.twoStripGlyphs, 1900)
+            } else {
+                XCTAssertEqual(trace.twoStripGlyphs, 0)
+            }
             #if !DEBUG
             let elapsed = (CACurrentMediaTime() - startFull) * 1000
             let usage = await fullDoc.usage()
+            let ms = trace.milliseconds
+            let times = [MVGFrameTrace.Stage.submitToGPU, .gpu, .gpuToCallback, .resume, .commitCPU].map { ms[$0] ?? -1 }
+            print("CID full submitToGPU,gpu,gpuToCallback,resume,commitCPU_ms=\(times) strips2=\(trace.twoStripGlyphs)")
             print("CID full shear=\(shear) ms=\(elapsed) gpu=\(usage.peakGPUBytes)")
             #endif
             let renderer = try PDFMetalDocument(data: sample)

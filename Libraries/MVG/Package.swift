@@ -28,7 +28,7 @@ let package = Package(
         ]),
         .executableTarget(name: "PDFBench", dependencies: ["PDFRenderer"]),
         .testTarget(name: "PDFProgramTests", dependencies: [
-            "PDFRenderer", "PDFViewer", .product(name: "PDFCore", package: "PDF"),
+            "MVG", "PDFRenderer", "PDFViewer", .product(name: "PDFCore", package: "PDF"),
             .product(name: "PDFCatalogCore", package: "PDF")
         ]),
         .target(name: "SVGRenderer", dependencies: ["MVG", "SVG", "GraphicsCore", .product(name: "SVGHBText", package: "SVG")]),

@@ -3,7 +3,7 @@ import os
 
 /// Opt-in diagnostics for one sequential render. GPU and detail intervals
 /// overlap wall stages and must not be added to the frame elapsed time.
-@_spi(EBook) public final class MVGFrameTrace: Sendable {
+@_spi(PDFReplay) @_spi(EBook) public final class MVGFrameTrace: Sendable {
     @TaskLocal public static var current: MVGFrameTrace?
     public enum Stage: String, CaseIterable, Sendable {
         case dispatch, record, compile, prepare, allocation, admission, resources, encode, wait, pixels, readback, image
@@ -12,6 +12,7 @@ import os
     }
 
     private struct State {
+        var twoStripCount = 0
         var rasterized = 0
         var direct = 0
         var queueStarts = 0
@@ -56,11 +57,10 @@ import os
         state.withLock { $0.commitTime = Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
     }
 
-    func completed(start: Double, end: Double, overflow: UInt32) {
+    func completed(start: Double, end: Double, callback: Double, overflow: UInt32) {
         state.withLock {
             $0.submissions += 1
             if let commit = $0.commitTime {
-                let callback = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
                 $0.commitTime = nil
                 $0.callbackTime = callback
                 if start >= commit, end > start, end <= callback {
@@ -76,6 +76,10 @@ import os
             }
         }
     }
+
+    /// Number of freshly rasterized glyphs spanning two 32-column strips.
+    public var twoStripGlyphs: Int { state.withLock { $0.twoStripCount } }
+    func twoStrips(_ count: Int) { state.withLock { $0.twoStripCount += count } }
 
     public var computedGlyphs: Int { state.withLock { $0.rasterized } }
     func rasterized(_ count: Int) { state.withLock { $0.rasterized += count } }

@@ -4,6 +4,51 @@ import XCTest
 @_spi(PDFReplay) @testable import MVG
 
 final class KernelTests: XCTestCase {
+    func testGlyphCoverageAcrossSIMDStrips() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+        var pipelines = try Pipelines.pdf(device: device, glyphOnly: true)
+        let state = try pipelines.coverageState()
+        for width in [32, 33, 40, 64, 65] {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: 100, height: 1, mipmapped: false)
+            desc.storageMode = .shared
+            desc.usage = .shaderWrite
+            let atlas = try XCTUnwrap(device.makeTexture(descriptor: desc))
+            var pixels = [UInt8](repeating: 37, count: 100)
+            let region = MTLRegionMake2D(0, 0, 100, 1)
+            atlas.replace(region: region, mipmapLevel: 0, withBytes: pixels, bytesPerRow: 100)
+            // Opposite sides of a trapezoid in consecutive edge batches.
+            let left = min(30.5, Float(width) - 3.5)
+            let right = Float(width) - 0.25
+            var data = [SIMD4<UInt32>](repeating: .zero, count: 35)
+            data[0] = SIMD4(1, 0, UInt32(width), 1)
+            data[1] = SIMD4(2, 33, 0, 0)
+            data[33] = SIMD4(left.bitPattern, 0, (left + 2).bitPattern, Float(1).bitPattern)
+            data[34] = SIMD4(right.bitPattern, Float(1).bitPattern, right.bitPattern, 0)
+            let command = try XCTUnwrap(queue.makeCommandBuffer())
+            let encoder = try XCTUnwrap(command.makeComputeCommandEncoder())
+            encoder.setComputePipelineState(state)
+            encoder.setBytes(data, length: data.count * MemoryLayout<SIMD4<UInt32>>.stride, index: 0)
+            encoder.setTexture(atlas, index: 0)
+            encoder.dispatchThreadgroups(.init(width: 1, height: 1, depth: 1),
+                                         threadsPerThreadgroup: .init(width: 32, height: 4, depth: 1))
+            encoder.endEncoding()
+            command.commit()
+            command.waitUntilCompleted()
+            XCTAssertEqual(command.status, .completed)
+            atlas.getBytes(&pixels, bytesPerRow: 100, from: region, mipmapLevel: 0)
+            // Integrate the filled height from the left edge to x.
+            func area(_ x: Int) -> Float {
+                let d = max(0, min(Float(x), right) - left)
+                return d < 2 ? d * d / 4 : d - 1
+            }
+            for i in pixels.indices {
+                let expected = (1...width).contains(i) ? UInt8(((area(i) - area(i - 1)) * 255).rounded()) : 37
+                XCTAssertEqual(pixels[i], expected, "width \(width), pixel \(i)")
+            }
+        }
+    }
+
     func testStartupSharesTextStatesWithoutVectorPromotion() throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         try MVGRenderer.preparePDFTextPipelines(device: device)

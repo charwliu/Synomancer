@@ -37,9 +37,11 @@ final class Submission: @unchecked Sendable {
         }
         let trace = MVGFrameTrace.current
         command.addCompletedHandler { completed in
+            // Capture entry before taking the submission lock or publishing glyphs.
+            let callback = trace == nil ? 0 : Double(DispatchTime.now().uptimeNanoseconds) / 1e9
             // Some Metal drivers invoke callbacks while disposing an uncommitted buffer.
             if completed.status == .notEnqueued { record.dropped() }
-            else { record.complete(completed, trace: trace) }
+            else { record.complete(completed, trace: trace, callback: callback) }
         }
         return record
     }
@@ -90,7 +92,7 @@ final class Submission: @unchecked Sendable {
         waiters.removeAll()
     }
 
-    private func complete(_ command: any MTLCommandBuffer, trace: MVGFrameTrace?) {
+    private func complete(_ command: any MTLCommandBuffer, trace: MVGFrameTrace?, callback: Double) {
         let success = command.status == .completed
         lock.withLock {
             guard state == .encoded || state == .submitted else { return }
@@ -98,7 +100,7 @@ final class Submission: @unchecked Sendable {
             let failed = success ? work.reduce(UInt32(0)) { $0 | $1.overflowMask } : 0
             if success {
                 for item in work { item.publishGlyphs() }
-                trace?.completed(start: command.gpuStartTime, end: command.gpuEndTime, overflow: failed)
+                trace?.completed(start: command.gpuStartTime, end: command.gpuEndTime, callback: callback, overflow: failed)
             }
             if !success { finish(.failed, error: .gpuFailure) }
             else if failed != 0 { finish(.failed, error: .capacityExceeded) }

@@ -107,6 +107,9 @@ struct GlyphCompute {
             }
             offset += stamp.edges.count
         }
+        if let trace = MVGFrameTrace.current {
+            trace.twoStrips(jobs.reduce(0) { $0 + ((33...64).contains(Int(page.stamps[$1].box.width)) ? 1 : 0) })
+        }
         buffer = input
         texture = binding.texture
         count = jobs.count

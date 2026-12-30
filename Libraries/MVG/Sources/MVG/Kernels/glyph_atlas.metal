@@ -87,6 +87,27 @@ kernel void glyph_coverage(device const uint4 *data [[buffer(0)]],
     uint row = group.y * 4 + lane.y;
     if (row >= rect.w) return;
     uint end = range.x + range.y;
+    // Sheared CIDs often extend just beyond the first SIMD strip. Clip
+    // each edge once per row, preserving the per-pixel accumulation order.
+    if (width == 32 && rect.z > 32 && rect.z <= 64) {
+        uint right = lane.x + 32;
+        float leftArea = 0.0f, rightArea = 0.0f;
+        for (uint base = range.x; base < end; base += 32) {
+            uint i = base + lane.x;
+            float3 span = i < end ? glyph_span(as_type<float4>(data[i]), float(row)) : float3(0);
+            uint mask = simd_sum(span.z != 0.0f ? (1u << lane.x) : 0u);
+            while (mask) {
+                float3 edge = simd_shuffle(span, ushort(ctz(mask)));
+                leftArea += glyph_area(edge, float(lane.x));
+                // maxX <= 32 contributes zero throughout the second strip.
+                if (edge.y > 32.0f) rightArea += glyph_area(edge, float(right));
+                mask &= mask - 1;
+            }
+        }
+        atlas.write(float4(saturate(abs(leftArea))), rect.xy + uint2(lane.x, row));
+        if (right < rect.z) atlas.write(float4(saturate(abs(rightArea))), rect.xy + uint2(right, row));
+        return;
+    }
     for (uint x = 0; x < rect.z; x += 32) {
         uint col = x + lane.x;
         float area = 0.0f;
