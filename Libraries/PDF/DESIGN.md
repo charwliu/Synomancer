@@ -943,7 +943,7 @@ func saveReview(_ document: PDFDocument, identity: SecIdentity, to url: URL) -> 
 | EnvelopedData | `seal(_:for:cipher:)` | `open(_:with:cipher:)` |
 | SignedAndEnvelopedData | `signAndSeal(_:using:for:cipher:)` | `openAndVerify(_:with:certificate:cipher:)` |
 
-- [签名容器](Sources/PDFObjectStore/GMSignedData.swift) 支持版本 1、1 至 16 个 SM2 签名者、SM3 摘要和签发者加序列号标识。生成 SignedData 时签署内容类型及消息摘要属性，读取时也接受直接签名。默认内嵌原文，只有分离签名允许传入外部原文。单证书入口仅验证指定证书的签名。要验证证书链与吊销状态，需明确使用下述 `.trusted` 策略。
+- [签名容器](Sources/PDFObjectStore/GMSignedData.swift) 支持版本 1、1 至 16 个 SM2 签名者、SM3 摘要和签发者加序列号标识。生成 SignedData 时签署内容类型及消息摘要属性，读取时也接受直接签名。默认内嵌原文，只有分离签名允许传入外部原文。单证书入口仅验证指定证书的签名。要验证证书链与吊销状态，可使用离线 `.trusted` 策略或下述异步验证接口。
 - [数字信封](Sources/PDFObjectStore/GMEnvelope.swift) 采用 SM2 密钥传输，支持 1 至 128 个收件人、2 MiB 收件人信息、512 MiB 原文。保留原有两参数接口，默认 SM4-GCM，使用 12 字节 nonce 与 16 字节认证标签。收发双方都须显式选择 `.sm4CBC` 才能使用 CBC，采用随机 16 字节 IV 和 PKCS#7 填充。普通 CBC 信封不验证完整性，建议优先选择 GCM 或签名联合容器。PDF 文档处理器仍只接受 GCM。
 - 联合容器使用独立的 SignedAndEnvelopedData 结构，直接签署明文。解密后必须验证签名才能返回内容。普通解封入口拒绝联合容器。签名不覆盖外层收件人名单。当前 DER 子集不支持 BER 不定长编码。
 - 样书回归对每本书执行 SM4 导出、解锁、签名、封装、解封及批注重开，比较两种联合容器还原后的原始字节。独立脚本用 OpenSSL 验证 PDF 内嵌签名，用 Python cryptography 和 ASN.1 解密 CBC、GCM 信封与 PDF 批注。
@@ -969,9 +969,30 @@ let document = PDFDocument(data: verified.data)
 
 - `verify(_:policy:detachedContent:)` 和 `openAndVerify(_:with:policy:cipher:)` 都要求签名者集合与预期证书完全一致。缺失、重复、额外或无效签名均使整份验证失败。返回的 `VerifiedContent.signers` 按容器中的 DER 顺序排列，按证书识别各签名者。
 - `.pinned` 仅核对证书和签名，返回空的 `verifiedChain`。原有 `certificate:` 重载继续使用此模式。`.trusted` 使用 [OpenSSL 路径验证](Sources/PDFObjectStore/GMTrust.swift)，只信任调用方指定的根。验证时间默认为调用时刻，允许指定 `date`。每位签名者的 `verifiedChain` 从叶证书到信任锚。系统证书库和网络均不参与。
-- [完整 CRL 检查](https://docs.openssl.org/master/man3/X509_VERIFY_PARAM_set_flags/) 覆盖叶证书和中间证书。传入非空 `crls` 会整体替代内嵌清单，便于使用本地最新数据。每个签发者只接受一份有效期内的完整 DER 清单，最多 32 份，合计 8 MiB。缺少所需清单、过期、签名无效或发生吊销时拒绝验证。没有在线更新、增量 CRL 或 OCSP，需由调用方管理清单的新鲜度。
+- [完整 CRL 检查](https://docs.openssl.org/master/man3/X509_VERIFY_PARAM_set_flags/) 覆盖叶证书和中间证书。传入非空 `crls` 会整体替代内嵌清单，便于使用本地最新数据。每个签发者接受一份有效期内的完整 DER 清单和可选的一份增量清单，最多 32 份，合计 8 MiB。缺少所需清单、过期、签名无效或发生吊销时拒绝验证。同步接口不发起网络请求。
 - [未签名属性](Sources/PDFObjectStore/GMAttributes.swift) 使用 `[String: [Data]]`，键为点分 OID，值为完整 ASN.1 DER 编码的集合。每人最多 128 个属性，每个属性最多 128 个值，合计不超过 256 KiB。读取结果位于 `SignerInfo.unsignedAttributes`。属性不受当前签名保护，不参与身份、信任、时间或吊销判定，也不自动验证时间戳或会签。
 - 样书回归使用共享中间证书的两位签名者和两份 CRL，检查 SignedData 与两种联合容器。合成用例覆盖分离签名、签名者集合不符、缺失中间证书、缺失或损坏清单、过期清单、叶证书与中间证书吊销。
+
+#### 在线吊销检查与清单更新
+
+[异步验证](Sources/PDFCore/GMOnline.swift) 适用于 SignedData、分离签名和 SignedAndEnvelopedData。宿主为每个签发者配置服务，包括签发中间证书的根。先核对预期签名者和证书路径，再检查路径上的每张非根证书。全部通过后才返回原文。在线策略以配置的服务为准，不使用容器内嵌的清单替代失败的请求。
+
+```swift
+let service = try PDFGMEnvelope.RevocationService(sources: [
+    .init(issuer: intermediate, ocsp: responderURL, crl: fullURL, deltaCRL: deltaURL),
+    .init(issuer: root, crl: rootURL)
+])
+let result = try await PDFGMEnvelope.verify(
+    container, signers: [authorCertificate, reviewerCertificate],
+    anchors: [root], revocation: service
+)
+```
+
+- `openAndVerify(_:with:signers:anchors:revocation:cipher:isolation:)` 使用相同服务。可以单独配置 OCSP 或 CRL。同时配置时两项都必须成功。请求只发往宿主指定的 HTTPS 地址，允许本机测试用的 127.0.0.1 HTTP。拒绝重定向，不跟随文件中的 AIA 或分发点。OCSP 会向响应者发送证书标识，PDF 内容、私钥和批注留在本地。
+- [OCSP](Sources/PDFObjectStore/GMOCSP.swift) 使用 POST、SHA-256 CertID 和每次生成的 32 字节随机数。通过 [OpenSSL](https://docs.openssl.org/master/man3/OCSP_resp_find_status/) 校验响应者签名与授权，要求单一匹配结果、随机数回显、good 状态和有效的 thisUpdate、nextUpdate、producedAt。响应时间和状态更新时间最多距今 24 小时。响应上限为 1 MiB。不支持省略随机数或 nextUpdate 的服务。
+- [增量清单](Sources/PDFObjectStore/GMRevocation.swift) 支持签发者直接签署、覆盖该签发者全部证书的完整 DER CRL 与 delta CRL。按 [RFC 5280 第 5.2.4 节](https://www.rfc-editor.org/rfc/rfc5280.html#section-5.2.4) 核对基准编号、增量编号和签发者，校验签名及时间，应用新增吊销和解除暂停。要求编号可表示为 UInt64，增量指示器为关键扩展。拒绝间接或按分发点分区的清单。增量与在线清单限 SM3 或 SHA-256/384/512 签名摘要。
+- 每个服务实例按签发者在内存中缓存带编号的清单，单组最多 8 MiB。默认每小时或到期前 60 秒按需刷新。设置 `refreshInterval: 0` 每次验证刷新。可调用 `try await service.refresh()` 主动更新，或在宿主管理的 Task 内执行 `await service.runAutomaticUpdates()` 定时刷新，取消任务即可停止。刷新失败后不能继续使用旧快照。编号回退、同编号内容变化都会被拒绝。缓存与历史编号不跨进程保存，应用挂起时不保证运行。
+- [回归服务](../../Tests/pdf-recipient-fixtures.py) 只监听本机随机端口，以一次性 SM2 身份签发 OCSP 响应和 CRL。覆盖旧响应重放、错误签发者、未知状态、服务错误、拒绝重定向、定时更新、缓存复用、编号回退及增量吊销，并对三本样书执行在线验签。
 
 #### PDF 收件人选项
 

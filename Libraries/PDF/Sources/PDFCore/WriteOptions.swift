@@ -70,8 +70,8 @@ public enum PDFGMEnvelope {
 
         fileprivate var value: GMEnvelope.Policy {
             switch self {
-            case .pinned(let signers): return (signers, nil, [], Date())
-            case let .trusted(signers, anchors, crls, date): return (signers, anchors, crls, date ?? Date())
+            case .pinned(let signers): return (signers, nil, [], Date(), false)
+            case let .trusted(signers, anchors, crls, date): return (signers, anchors, crls, date ?? Date(), false)
             }
         }
     }
@@ -87,7 +87,7 @@ public enum PDFGMEnvelope {
         public let data: Data
         public let signers: [SignerInfo]
 
-        fileprivate init(_ result: GMEnvelope.Result) {
+        init(_ result: GMEnvelope.Result) {
             data = result.data
             signers = result.signers.map {
                 SignerInfo(certificate: $0.certificate, verifiedChain: $0.path, unsignedAttributes: $0.attributes)
@@ -100,7 +100,7 @@ public enum PDFGMEnvelope {
         /// CBC without a signature does not authenticate the plaintext.
         case sm4CBC
 
-        fileprivate var method: GMEnvelope.Cipher { self == .sm4GCM ? .sm4GCM : .sm4CBC }
+        var method: GMEnvelope.Cipher { self == .sm4GCM ? .sm4GCM : .sm4CBC }
     }
 
     public static func seal(_ data: Data, for certificates: [SecCertificate]) throws -> Data {

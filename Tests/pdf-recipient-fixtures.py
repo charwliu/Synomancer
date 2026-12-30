@@ -1,6 +1,8 @@
 """Independent interoperability probes using pyHanko 0.38.2 and disposable identities."""
 import datetime
 import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 import os
 import re
 from pathlib import Path
@@ -9,7 +11,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from asn1crypto import cms, core, x509 as asn1
+from asn1crypto import cms, core, ocsp, x509 as asn1
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, padding as symmetric_padding, serialization
@@ -270,12 +272,14 @@ def gm_chain(directory):
     run("x509", "-in", "root.crt", "-outform", "DER", "-out", "root.cer")
     for issuer in ("root", "issuer"):
         (directory / f"{issuer}.index").write_text("")
+        (directory / f"{issuer}.number").write_text("01\n")
         (directory / f"{issuer}.serial").write_text("1000\n")
         (directory / f"{issuer}.cnf").write_text(f"""
 [ca]
 default_ca = authority
 [authority]
 database = {issuer}.index
+crlnumber = {issuer}.number
 serial = {issuer}.serial
 new_certs_dir = .
 certificate = {issuer}.crt
@@ -289,6 +293,12 @@ crl_extensions = list
 commonName = supplied
 [list]
 authorityKeyIdentifier = keyid:always
+[delta]
+authorityKeyIdentifier = keyid:always
+2.5.29.27 = critical,DER:02:01:01
+[wrongbase]
+authorityKeyIdentifier = keyid:always
+2.5.29.27 = critical,DER:02:01:09
 [intermediate]
 basicConstraints = critical,CA:true,pathlen:0
 keyUsage = critical,keyCertSign,cRLSign
@@ -307,8 +317,8 @@ authorityKeyIdentifier = keyid:always
             "-notext", "-out", label + ".crt")
         run("x509", "-in", label + ".crt", "-outform", "DER", "-out", label + ".cer")
 
-    def crl(issuer, name):
-        run("ca", "-config", issuer + ".cnf", "-gencrl", "-out", name + ".list")
+    def crl(issuer, name, profile="list"):
+        run("ca", "-config", issuer + ".cnf", "-gencrl", "-crlexts", profile, "-out", name + ".list")
         run("crl", "-in", name + ".list", "-outform", "DER", "-out", name + ".crl")
 
     run("genpkey", "-algorithm", "SM2", "-out", "issuer.pem")
@@ -317,10 +327,100 @@ authorityKeyIdentifier = keyid:always
     issue("issuer", "second", "t", "leaf")
     crl("root", "root")
     crl("issuer", "issuer")
+    crl("issuer", "delta", "delta")
+    crl("issuer", "wrongbase", "wrongbase")
+    for label in ("root", "issuer"):
+        (directory / (label + ".good")).write_bytes((directory / (label + ".index")).read_bytes())
+    (directory / "issuer.unknown").write_text("")
+    crl("issuer", "updated")
     run("ca", "-config", "issuer.cnf", "-revoke", "second.crt")
     crl("issuer", "revoked")
+    crl("issuer", "delta-revoked", "delta")
+    for reason, profile in (("certificateHold", "list"), ("removeFromCRL", "delta")):
+        (directory / "issuer.index").write_bytes((directory / "issuer.good").read_bytes())
+        run("ca", "-config", "issuer.cnf", "-revoke", "second.crt", "-crl_reason", reason)
+        crl("issuer", reason, profile)
+    (directory / "issuer.index").write_bytes((directory / "issuer.good").read_bytes())
+    run("ca", "-config", "issuer.cnf", "-revoke", "second.crt")
     run("ca", "-config", "root.cnf", "-revoke", "issuer.crt")
     crl("root", "revoked-issuer")
+
+
+def online_checks(directory, command):
+    """Serve only synthetic signed CRLs and OCSP replies to the local test client."""
+    counts = {}
+    replay = {}
+    errors = []
+
+    class Responder(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, data, mime):
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            counts[self.path] = counts.get(self.path, 0) + 1
+            name = {"/root": "root", "/issuer": "issuer", "/delta": "delta", "/cached": "issuer",
+                    "/revoked": "delta-revoked", "/rollback": "updated", "/refresh": "issuer", "/scheduled": "issuer"}.get(self.path)
+            if self.path == "/redirect":
+                self.send_response(302)
+                self.send_header("Location", "/issuer")
+                self.end_headers()
+                return
+            if not name or (self.path == "/refresh" and counts[self.path] > 1):
+                self.send_error(503)
+                return
+            if self.path == "/rollback" and counts[self.path] > 1:
+                name = "issuer"
+            if self.path == "/scheduled" and counts[self.path] > 1:
+                name = "revoked"
+            self.reply((directory / (name + ".crl")).read_bytes(), "application/pkix-crl")
+
+        def do_POST(self):
+            if self.path not in ("/ocsp", "/ca", "/bad", "/replay", "/denied", "/unauthorized", "/unknown", "/no-expiry"):
+                self.send_error(404)
+                return
+            assert self.headers["Content-Type"] == "application/ocsp-request"
+            length = int(self.headers["Content-Length"])
+            assert 0 < length < 4096
+            request = self.rfile.read(length)
+            issuer = "root" if self.path == "/ca" else "issuer"
+            signer = "root" if self.path == "/unauthorized" else issuer
+            index = issuer + (".index" if self.path == "/denied" else ".good")
+            if self.path == "/unknown":
+                index = "issuer.unknown"
+            expiry = [] if self.path == "/no-expiry" else ["-nmin", "10"]
+            reply = subprocess.check_output([OPENSSL, "ocsp", "-index", index, "-CA", issuer + ".crt",
+                "-rsigner", signer + ".crt", "-rkey", signer + ".pem", "-rmd", "sm3", *expiry,
+                "-reqin", "-", "-respout", "-"], cwd=directory, input=request)
+            if self.path == "/bad":
+                reply = reply[:-1]
+            if self.path == "/replay":
+                cert_id = ocsp.OCSPRequest.load(request)["tbs_request"]["request_list"][0]["req_cert"]
+                reply = replay.setdefault(cert_id.dump(), reply)
+            self.reply(reply, "application/ocsp-response")
+
+    class Server(HTTPServer):
+        def handle_error(self, request, client_address):
+            errors.append(sys.exc_info()[1])
+            super().handle_error(request, client_address)
+
+    with Server(("127.0.0.1", 0), Responder) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            subprocess.run(command, check=True, env={**os.environ, "PDF_OCSP_TEST": str(server.server_port)})
+        finally:
+            server.shutdown()
+            thread.join()
+    assert not errors, errors
+    assert counts["/scheduled"] >= 2
+    assert counts["/cached"] == 1 and counts["/refresh"] == counts["/rollback"] == 2
 
 
 def gm_fixture(directory, data):
@@ -447,7 +547,7 @@ def main():
         interop = os.getenv("PDF_GM_INTEROP")
         if interop:
             subprocess.run([Path(interop).resolve(), "generate", source.resolve()], cwd=directory, check=True)
-        subprocess.run([client, directory, source, *inputs, "damaged"], check=True)
+        online_checks(directory, [client, directory, source, *inputs, "damaged"])
         if interop:
             subprocess.run([Path(interop).resolve(), "verify", source.resolve()], cwd=directory, check=True)
         verify_gm(directory, source.read_bytes())

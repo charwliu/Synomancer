@@ -177,7 +177,7 @@ extension GMEnvelope {
             var path = [SecCertificate]()
             if let anchors = policy.anchors {
                 path = try validate(pinned, intermediates: certificates.filter { $0.key != id }.map(\.value),
-                                    anchors: anchors, crls: policy.crls.isEmpty ? lists : policy.crls, date: policy.date)
+                                    anchors: anchors, crls: policy.crls.isEmpty ? lists : policy.crls, date: policy.date, online: policy.online)
             }
             results.append((pinned, path, attrs))
         }

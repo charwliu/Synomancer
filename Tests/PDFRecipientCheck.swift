@@ -197,7 +197,86 @@ import Security
         }
     }
 
-    @MainActor static func main() throws {
+    @MainActor struct Online {
+        typealias GM = PDFGMEnvelope
+        let signers: [SecCertificate]
+        let root: SecCertificate
+        let service: GM.RevocationService
+
+        init(directory: URL, receiver: PDFRecipientIdentity, bytes: Data) async throws {
+            func read(_ name: String) throws -> Data { try Data(contentsOf: directory.appendingPathComponent(name)) }
+            func cert(_ name: String) throws -> SecCertificate {
+                SecCertificateCreateWithData(nil, try read(name + ".cer") as CFData)!
+            }
+            let port = Int(ProcessInfo.processInfo.environment["PDF_OCSP_TEST"]!)!
+            func url(_ name: String) -> URL { URL(string: "http://127.0.0.1:\(port)/" + name)! }
+            let issuer = try cert("issuer")
+            root = try cert("root")
+            signers = try [cert("first"), cert("second")]
+            let ca = try GM.RevocationSource(issuer: root, ocsp: url("ca"), crl: url("root"))
+            func make(_ ocsp: String? = nil, _ crl: String? = nil, _ delta: String? = nil,
+                      interval: TimeInterval = 3600) throws -> GM.RevocationService {
+                try GM.RevocationService(sources: [
+                    ca, GM.RevocationSource(issuer: issuer, ocsp: ocsp.map(url), crl: crl.map(url), deltaCRL: delta.map(url))
+                ], refreshInterval: interval)
+            }
+            service = try make("ocsp", "cached", "delta")
+            let signed = try read("swift-multi.der")
+            let combined = try read("swift-multi-combined.der")
+            let crls = try [read("root.crl"), read("issuer.crl")]
+            let policy = GM.VerificationPolicy.trusted(signers: signers, anchors: [root], crls: crls + [try read("delta.crl")])
+            let offline = try GM.verify(signed, policy: policy)
+            precondition(offline.data == bytes)
+            let held = try [crls[0], read("certificateHold.crl")]
+            let released = held + [try read("removeFromCRL.crl")]
+            let restored = try GM.verify(signed, policy: .trusted(signers: signers, anchors: [root], crls: released))
+            precondition(restored.data == bytes)
+            var damaged = try read("delta.crl")
+            damaged[damaged.count - 1] ^= 1
+            for lists in [held, [crls[0], try read("revoked.crl"), try read("removeFromCRL.crl")],
+                          crls + [try read("delta-revoked.crl")], crls + [try read("wrongbase.crl")],
+                          crls + [damaged], [crls[0], try read("delta.crl")]] {
+                let bad = GM.VerificationPolicy.trusted(signers: signers, anchors: [root], crls: lists)
+                precondition((try? GM.verify(signed, policy: bad)) == nil)
+            }
+            print("Verified base and delta CRL pairing and revocation")
+            let first = try await GM.verify(signed, signers: signers, anchors: [root], revocation: service)
+            let second = try await GM.openAndVerify(combined, with: receiver, signers: signers,
+                                                    anchors: [root], revocation: service)
+            precondition(first.data == bytes && second.data == bytes)
+            for test in try [make("denied"), make("bad"), make("unauthorized"), make("unknown"), make("no-expiry"),
+                             make(nil, "redirect"), make(nil, "issuer", "revoked"), GM.RevocationService(sources: [ca])] {
+                let rejected = try? await GM.verify(signed, signers: signers, anchors: [root], revocation: test)
+                precondition(rejected == nil)
+            }
+            for test in try [make(nil, "refresh", interval: 0), make(nil, "rollback", interval: 0)] {
+                _ = try await GM.verify(signed, signers: signers, anchors: [root], revocation: test)
+                let rejected = try? await GM.verify(signed, signers: signers, anchors: [root], revocation: test)
+                precondition(rejected == nil)
+            }
+            let scheduled = try make(nil, "scheduled")
+            _ = try await GM.verify(signed, signers: signers, anchors: [root], revocation: scheduled)
+            let polling = Task { await scheduled.runAutomaticUpdates() }
+            var detected = false
+            for _ in 0..<50 {
+                try await Task.sleep(for: .milliseconds(100))
+                if (try? await GM.verify(signed, signers: signers, anchors: [root], revocation: scheduled)) == nil {
+                    detected = true
+                    break
+                }
+            }
+            polling.cancel()
+            await polling.value
+            precondition(detected)
+            let replay = try make("replay")
+            _ = try await GM.verify(signed, signers: signers, anchors: [root], revocation: replay)
+            let stale = try? await GM.verify(signed, signers: signers, anchors: [root], revocation: replay)
+            precondition(stale == nil)
+            print("Verified online OCSP, nonce binding, CRL cache, refresh and rollback rejection")
+        }
+    }
+
+    @MainActor static func main() async throws {
         let dir = URL(fileURLWithPath: CommandLine.arguments[1])
         func read(_ name: String) throws -> Data { try Data(contentsOf: dir.appendingPathComponent(name)) }
         func credential(_ name: String) throws -> (SecCertificate, SecKey) {
@@ -267,6 +346,7 @@ import Security
         try checkContainers(original, directory: dir, signer: signer, certificate: cert,
                             recipient: second, receiver: other, sender: identity)
         let chain = try Chain(directory: dir, bytes: original, recipient: second, receiver: other)
+        let online = try await Online(directory: dir, receiver: other, bytes: original)
         let external = try PDFGMEnvelope.open(read("external-gm.der"), with: identity)
         precondition(external == original)
         let empty = try PDFGMEnvelope.seal(Data(), for: [cert])
@@ -487,6 +567,9 @@ import Security
                 let signedContainer = try PDFGMEnvelope.sign(signedBook, options: chain.options)
                 let verified = try PDFGMEnvelope.verify(signedContainer, policy: chain.policy).data
                 precondition(verified == signedBook)
+                let remote = try await PDFGMEnvelope.verify(signedContainer, signers: online.signers,
+                                                           anchors: [online.root], revocation: online.service)
+                precondition(remote.data == signedBook)
                 for mode in [PDFGMEnvelope.Cipher.sm4CBC, .sm4GCM] {
                     let combined = try PDFGMEnvelope.signAndSeal(verified, options: chain.options, for: [second], cipher: mode)
                     let restored = try PDFGMEnvelope.openAndVerify(combined, with: other, policy: chain.policy, cipher: mode).data
