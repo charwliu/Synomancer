@@ -116,13 +116,14 @@ struct ReaderSearchStatus: View {
 
 struct ReaderSearchIndexMenu: View {
     let session: ReaderSearchSession
+    var symbol = "ellipsis.circle"
 
     var body: some View {
         Menu {
             Button("Rebuild Search Index", action: session.rebuild)
             Button("Clear Search Index", action: session.clearIndex)
         } label: {
-            Label("Search Index", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+            Label("Search Index", systemImage: symbol).labelStyle(.iconOnly)
         }
         .help("Search Index")
     }

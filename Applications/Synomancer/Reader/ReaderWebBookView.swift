@@ -7,6 +7,24 @@ import CoreServices
 import UIKit
 #endif
 
+private struct PublicationSearchButtonStyle: ButtonStyle {
+    #if os(macOS)
+    private let diameter: CGFloat = 24
+    #else
+    private let diameter: CGFloat = 32
+    #endif
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: diameter * 0.5, weight: .medium))
+            .foregroundStyle(.primary)
+            .frame(width: diameter, height: diameter)
+            .background(.primary.opacity(configuration.isPressed ? 0.16 : 0.08), in: Circle())
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+}
+
 struct ReaderReflowBookView: View {
     let edition: ReaderDerivedEPUB?
     let file: URL
@@ -994,16 +1012,18 @@ struct ReaderReflowBookView: View {
                 .accessibilityAddTraits(.isHeader)
                 .overlay(alignment: .leading) {
                     if native.textIndex.unitCount > 0 {
-                        ReaderSearchIndexMenu(session: native.textIndex)
-                            .buttonStyle(.bordered)
-                            .buttonBorderShape(.circle)
+                        ReaderSearchIndexMenu(session: native.textIndex, symbol: "ellipsis")
+                            #if os(macOS)
+                            .menuStyle(.button)
+                            #endif
+                            .menuIndicator(.hidden)
+                            .buttonStyle(PublicationSearchButtonStyle())
                     }
                 }
                 .overlay(alignment: .trailing) {
                     Button("Close", systemImage: "xmark", action: close)
                         .labelStyle(.iconOnly)
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.circle)
+                        .buttonStyle(PublicationSearchButtonStyle())
                         .keyboardShortcut(.cancelAction)
                 }
                 .padding(.horizontal, 20)
