@@ -998,9 +998,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     typealias RecognizedWordCompletion = @MainActor (ReaderPDFOCRWordSelection?) -> Void
     typealias RecognizedWordFinder = @MainActor (PDFPage, CGPoint, @escaping RecognizedWordCompletion) -> Bool
     private final class LinkDelegate: NSObject, PDFViewDelegate {
-        nonisolated func pdfViewWillClick(onLink sender: PDFView, with url: URL) {
-            guard let view = sender as? ReaderPDFNavigationView, Thread.isMainThread else { return }
-            MainActor.assumeIsolated { view.openWebLink(url) }
+        @MainActor func pdfViewWillClick(onLink sender: PDFView, with url: URL) {
+            (sender as? ReaderPDFNavigationView)?.openWebLink(url)
         }
     }
 
