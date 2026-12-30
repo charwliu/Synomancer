@@ -18,7 +18,20 @@ func authenticatePDF(_ document: CGPDFDocument, data: Data, password: String) ->
 }
 
 @_spi(PDFRendering) public func openReadingSource(_ data: Data, password: String?) throws -> CGPDFDocument {
-    guard let provider = CGDataProvider(data: data as CFData), let source = CGPDFDocument(provider) else {
+    let input: Data
+    switch PDFProtection.specialMode(data) {
+    case .certificate:
+        throw PDFUnsupported("recipient identity required")
+    case .embeddedPassword where password != nil:
+        guard let password, !password.utf8.contains(0),
+              let opened = try? PDFProtection.openForEditing(data, ownerPassword: PDFCredential(password))
+        else { throw PDFOpenError.incorrectPassword }
+        input = opened.1
+    case .embeddedPassword, .embeddedCertificate:
+        input = try PDFProtection.preview(data)
+    case nil: input = data
+    }
+    guard let provider = CGDataProvider(data: input as CFData), let source = CGPDFDocument(provider) else {
         throw PDFUnsupported("invalid document")
     }
     if !source.isUnlocked {

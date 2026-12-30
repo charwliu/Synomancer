@@ -38,6 +38,7 @@ struct PDFWriteOptions {
 
     func protection(reusing current: PDFProtection?) throws -> PDFProtection? {
         if user == nil && owner == nil && permissions == nil { return current }
+        guard current?.isPublicKey != true else { throw PDFUnsupported("recipient policy change") }
         // The SDK's compact bits differ from Table 22 in ISO 32000-2.
         // High-quality printing requires both print bits. Other rights are
         // independent, in particular filling forms does not allow comments.
@@ -61,6 +62,6 @@ struct PDFWriteOptions {
             guard user != nil, owner != nil else { throw PDFUnsupported("incomplete password change") }
             if permissions == nil, let current { flags = current.permissions }
         }
-        return try PDFProtection(user: user, owner: owner, permissions: flags)
+        return try PDFProtection(user: user, owner: owner, permissions: flags).retainingScope(of: current)
     }
 }

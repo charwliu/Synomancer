@@ -888,11 +888,35 @@ func saveProtected(_ document: PDFDocument, to url: URL, user: String, owner: St
 - 权限默认全部允许。支持 `NSNumber`、整数、`PDFAccessPermissions` 或 `CGPDFAccessPermissions` 的八位掩码。新建时只给权限而未提供密码会失败。权限限制由阅读器执行，保护打开操作需要非空用户密码。
 - [写入器](Sources/PDFObjectStore/ProtectedCopy.swift) 从当前目录和文档信息重新遍历引用，保留共享资源，重建交叉引用表。使用 [标准安全处理器](Sources/PDFObjectStore/StandardSecurity.swift) 和系统密码库为新文件写出 PDF 2.0 AES-256（V5、R6、AESV3），逐个加密字符串和数据流，包括元数据。不会追加旧明文修订或创建明文临时 PDF。加密与烧录组合时先烧录再加密。输出副本不改变原文档的保护状态。
 - 用 `unlock(withPassword:)` 验证所有者后可在内存中编辑。普通保存和 `serialized()` 会保留两组密码和权限。只传权限可更改权限并保留密码。换密码需同时提供两组新凭据，未传权限时保留原限制。调用者应检查 `permissionsStatus == .owner`，解锁成功也可能只获得阅读权限。
-- [旧版处理器](Sources/PDFObjectStore/LegacySecurity.swift) 接收 R2、R3 的 RC4 和 R4 的 RC4 或 AES-128。普通保存升级为 R6，按 R2 的打印、修改、复制和批注权限映射新增权限位。旧密码有效长度最多 32 字节，可使用空用户密码。R5 普通保存保留 R5 的 AES-256 凭据，同时指定两组新密码可升级为 R6。原来未加密的 XMP 在保存时一并加密。
+- [旧版处理器](Sources/PDFObjectStore/LegacySecurity.swift) 接收 R2、R3 的 RC4 和 R4 的 RC4 或 AES-128。普通保存升级为 R6，按 R2 的打印、修改、复制和批注权限映射新增权限位。旧密码有效长度最多 32 字节，可使用空用户密码。R5 普通保存保留 R5 的 AES-256 凭据，同时指定两组新密码可升级为 R6。普通整份文档保护会在保存时一并加密 XMP。
 - [对象流](Sources/PDFObjectStore/ObjectStore.swift) 按交叉引用定位，先解密容器再解压，成员中的字符串直接读取。交叉引用流保持明文。支持无过滤器或单层 Flate、单元素过滤器数组、直接或独立间接长度。保存时展开成员并重新加密，保留引用共享关系。签名和无法完整验证的对象图不进入编辑模式。平台可以打开时仍可阅读。
 - [旧密码编码](Sources/PDFObjectStore/LegacyPassword.swift) 由 `PDFDocument.unlock(withPassword:)` 和阅读快照共用。对同一输入先按 UTF-8 认证，失败后仅对 Standard R2–R4 尝试可无损表示的 PDFDocEncoding。编辑时使用平台验证过的字节，另行验证所有者权限。迁移用户密码时，若所有者以 PDFDocEncoding 认证就按该编码解释，否则优先采用有效 UTF-8，无法解码时使用 PDFDocEncoding。旧格式没有记录字符编码，两个密码混用编码或字节存在多种解释时无法保证自动判断正确。已知原密码时可用两组写入选项明确指定新密码。迁移必须满足 R6 的规范化和密码约束。
-- [加密过滤器](Sources/PDFObjectStore/CryptFilters.swift) 分别处理字符串 `/StrF`、普通流 `/StmF` 和附件 `/EFF`。流字典里的字符串仍由 `/StrF` 决定。支持 `/Identity`、文档打开时认证的命名过滤器和首位显式 `/Crypt`，包括对象流中的 `[/Crypt /FlateDecode]`。移除已处理的过滤器和对应参数，保留后续解码顺序。保存统一加密字符串、XMP 和附件，原本明文的流也受保护。未知名称、重复或非首位 `/Crypt`、独立附件认证和公钥处理器不进入编辑模式。
+- [加密过滤器](Sources/PDFObjectStore/CryptFilters.swift) 分别处理字符串 `/StrF`、普通流 `/StmF` 和附件 `/EFF`。流字典里的字符串仍由 `/StrF` 决定。支持 `/Identity`、文档打开时认证的命名过滤器和首位显式 `/Crypt`，包括对象流中的 `[/Crypt /FlateDecode]`。移除已处理的过滤器和对应参数，保留后续解码顺序。普通密码保护保存时统一加密字符串、XMP 和附件。仅保护附件的文档和公钥文档保留各自的加密范围。未知名称、重复或非首位 `/Crypt` 不进入编辑模式。
 - [回归测试](../../Tests/run-pdf-independent.sh) 用 qpdf 构造六种加密组合，检查旧批注、明文或加密的元数据、密码轮换和权限。对样书副本生成 AES-128 加密对象流，编辑批注并保存，以自研接口和系统 PDFKit 交叉重开，最后用 qpdf 检查输出。[扩展用例](../../Tests/pdf-crypt-fixtures.py) 覆盖 PDFDocEncoding、中文 UTF-8、混合加密流与未知过滤器。当前测试机的系统 PDFKit 无法用 `café€` 解锁 qpdf 生成的 R6 对照文件，这组改由 PDFCore 重开并用 qpdf 按精确 UTF-8 字节复核。中文与混合流继续由系统 PDFKit 交叉重开。
+
+**独立附件认证和公钥文档**
+
+`PDFDocument` 保留 PDFKit 的密码、权限与保存接口。证书解锁使用 PDFCore 扩展，由调用者提供 `Security` 身份或配对的证书和私钥。PDFCore 不搜索钥匙串，也不导出私钥。
+
+```swift
+import PDFCore
+import Security
+
+func saveReview(_ document: PDFDocument, identity: SecIdentity, to url: URL) -> Bool {
+    guard document.unlock(withIdentity: identity),
+          document.permissionsStatus == .owner,
+          document.allowsCommenting, let page = document.page(at: 0) else { return false }
+    let mark = PDFAnnotation(bounds: .init(x: 30, y: 30, width: 24, height: 24), forType: .text)
+    mark.contents = "Review"
+    page.addAnnotation(mark)
+    return document.write(to: url)
+}
+```
+
+- `/EFOpen` 支持一个独立的附件过滤器，正文的 `/StmF` 和 `/StrF` 均为 `/Identity`。此时 `isLocked` 为假，`areEmbeddedFilesLocked` 为真。预览只提供公开页面，嵌入文件流为空。认证失败不替换预览，认证成功后重新绑定原页面对象。标准 R4 至 R6 的 `unlock(withPassword:)` 可用用户密码读取附件，再用所有者密码编辑。保存时保持正文公开并为附件写回 `/Crypt` 和 `/EFF`，R4 密码附件升级为 R6。若嵌入文件声明了 `/Params/Size`，对原始数据或单层 Flate 解码后的数据校验长度及可选的 `/CheckSum`，最大 64 MiB。校验失败时保留原预览，禁止编辑。已登录用户的只读副本始终导出原始受保护字节。
+- [公钥处理器](Sources/PDFObjectStore/PublicKeySecurity.swift) 通过有效 trailer 识别 `/Adobe.PubSec`，不依赖系统是否报告已加密。支持 `/adbe.pkcs7.s5`、一个直接的 AESV2 或 AESV3 过滤器、多个收件人和仅保护附件的文档。除身份接口外，也提供 `unlock(withCertificate:privateKey:)`。[CMS 读取器](Sources/PDFObjectStore/RecipientEnvelope.swift) 支持 DER EnvelopedData、以签发者和序列号标识的 RSA KeyTrans、PKCS#1 v1.5 或 OAEP（SHA-256/384/512，MGF1 使用同一摘要且标签为空），内容加密为 AES-CBC。
+- 整份公钥文档只有拥有全部操作及更改加密权限的收件人进入编辑模式。其他收件人按权限只读。编辑保存沿用原始 CMS 收件人列表及其顺序和权限，重新加密可达对象。禁止通过写入选项替换收件人、改为密码保护或修改证书权限。暂不支持创建收件人列表、多个独立密钥过滤器、ECDH、旧公钥子过滤器、需要 PDF MAC 验证的文件以及签名文档编辑。
+- [独立验证](../../Tests/pdf-recipient-fixtures.py) 使用装有 pyHanko 0.38.2 的 Python，运行 `PDF_RECIPIENT_PYTHON=/path/to/python python3 Scripts/build.py pdf`。依赖只用于测试。脚本先用 qpdf 检查按对象加密的 R4 附件输入，在临时目录生成两个收件人和一个未授权身份，调用 [Swift 客户端](../../Tests/PDFRecipientCheck.swift) 修改副本，再用 pyHanko 分别读取两位收件人的新批注和附件。未设置该环境变量时仅运行原有 PDF 回归。
 
 组页后的保存和烧录导出会同步发送 `PDFDocumentDidBeginWrite`、每页配对的 `PDFDocumentDidBeginPageWrite` 与 `PDFDocumentDidEndPageWrite`、最后的 `PDFDocumentDidEndWrite`。通知对象为原文档，逐页通知的 `PDFDocumentPageIndexKey` 从 0 开始。组页时页面树已提前构建，通知覆盖对输出快照的逐页校验。烧录时通知覆盖逐页处理批注。单纯增量保存和内部 `serialized()` 快照不发进度通知。回调中对同一文档递归保存会失败。结束通知只表示页面处理结束，文件写入是否成功仍以 `write` 返回值为准。
 

@@ -45,13 +45,36 @@ package final class PDFObjectStore {
     // XRef streams are always clear, even in an encrypted document.
     private(set) var opening: PDFOpening?
 
-    func authenticate(ownerPassword: PDFCredential) throws -> PDFProtection {
-        guard let encryption = trailer["Encrypt"], groups.isEmpty,
+    func encryptionFields() throws -> PDFDictionary {
+        guard trailer["AuthCode"] == nil, let encryption = trailer["Encrypt"], groups.isEmpty,
               encryption.reference.map({ !isPacked($0) }) ?? true else { throw PDFObjectError.invalid }
-        let handler = try PDFProtection.owner(dictionary(encryption), password: ownerPassword,
+        return try dictionary(encryption)
+    }
+
+    func authenticate(ownerPassword: PDFCredential) throws -> PDFProtection {
+        let handler = try PDFProtection.owner(encryptionFields(), password: ownerPassword,
                                               id: trailer["ID"]?.array?.first?.stringBytes())
         opening = handler
         return handler.output
+    }
+
+    func prepare(recipient: PDFRecipient?) throws -> PDFProtection {
+        let fields = try encryptionFields()
+        guard let version = fields["V"]?.integer, [4, 5].contains(version),
+              fields["Filter"]?.name == "Adobe.PubSec" || fields["Filter"]?.name == "Standard" else {
+            throw PDFObjectError.unsupported
+        }
+        let filters = try PDFCryptFilters(fields, revision: version, metadata: fields["EncryptMetadata"]?.raw != Data("false".utf8))
+        var security: PDFProtection
+        if let recipient {
+            security = try PDFProtection(recipient: PublicKeySecurity(fields, filters: filters, recipient: recipient))
+        } else {
+            guard filters.attachmentName != nil else { throw PDFObjectError.invalid }
+            security = .preview
+        }
+        security.attachmentName = filters.attachmentName
+        opening = PDFOpening(output: security, filters: filters, legacy: nil, preview: recipient == nil)
+        return security
     }
 
     func isPacked(_ ref: PDFObjectReference) -> Bool {

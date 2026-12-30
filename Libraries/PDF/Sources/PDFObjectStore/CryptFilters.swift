@@ -1,4 +1,6 @@
+import CryptoKit
 import Foundation
+import zlib
 
 /// ISO 32000 §7.6. A stream dictionary's strings always follow StrF,
 /// independently of the filter selected for its payload.
@@ -8,10 +10,20 @@ struct PDFCryptFilters {
     private let streams: Method
     private let embedded: Method
     private let named: [String: Method]
-    private let metadata: Bool
+    let metadata: Bool
+    let attachmentName: String?
 
     init(_ fields: PDFDictionary, revision: Int, metadata: Bool) throws {
-        self.metadata = metadata
+        let pub = fields["Filter"]?.name == "Adobe.PubSec"
+        let definitions = fields["CF"]?.dictionary
+        let metadataValue = pub ? definitions?.values.first?.dictionary?["EncryptMetadata"] : nil
+        switch metadataValue?.raw {
+        case nil: self.metadata = metadata
+        case Data("true".utf8): self.metadata = true
+        case Data("false".utf8): self.metadata = false
+        default: throw PDFObjectError.invalid
+        }
+        attachmentName = try Self.attachmentFilter(fields)
         if revision < 4 {
             guard metadata, fields["CF"] == nil, fields["StmF"] == nil, fields["StrF"] == nil,
                   fields["EFF"] == nil else { throw PDFObjectError.unsupported }
@@ -27,8 +39,8 @@ struct PDFCryptFilters {
         var methods: [String: Method] = ["Identity": .identity]
         for (name, value) in filters {
             guard let spec = value.dictionary,
-                  spec["AuthEvent"] == nil || spec["AuthEvent"]?.name == "DocOpen",
-                  spec["Recipients"] == nil, let method = spec["CFM"]?.name else {
+                  spec["AuthEvent"] == nil || spec["AuthEvent"]?.name == "DocOpen" || name == attachmentName,
+                  pub || spec["Recipients"] == nil, let method = spec["CFM"]?.name else {
                 throw PDFObjectError.unsupported
             }
             let length: Int
@@ -45,7 +57,7 @@ struct PDFCryptFilters {
                 length = 32
             default: throw PDFObjectError.unsupported
             }
-            guard spec["Length"] == nil || spec["Length"]?.integer == length else { throw PDFObjectError.unsupported }
+            guard spec["Length"] == nil || spec["Length"]?.integer == (pub ? length * 8 : length) else { throw PDFObjectError.unsupported }
         }
         func selected(_ key: String, default fallback: Method) throws -> Method {
             guard let value = fields[key] else { return fallback }
@@ -58,7 +70,22 @@ struct PDFCryptFilters {
         named = methods
     }
 
+    static func attachmentFilter(_ fields: PDFDictionary) throws -> String? {
+        guard let cf = fields["CF"]?.dictionary,
+              cf.values.contains(where: { $0.dictionary?["AuthEvent"]?.name == "EFOpen" }) else { return nil }
+        guard cf.count == 1, let name = fields["EFF"]?.name, name != "Identity",
+              cf[name]?.dictionary?["AuthEvent"]?.name == "EFOpen",
+              fields["StrF"]?.name == "Identity", fields["StmF"]?.name == "Identity"
+        else { throw PDFObjectError.unsupported }
+        return name
+    }
+
     func stream(type: String?, explicit: String?) throws -> Method {
+        if let attachmentName {
+            if type == "EmbeddedFile" {
+                guard explicit == nil || explicit == attachmentName else { throw PDFObjectError.invalid }
+            } else if let explicit, explicit != "Identity" { throw PDFObjectError.invalid }
+        }
         if let explicit {
             guard let method = named[explicit], metadata || type != "Metadata" || method == .identity
             else { throw PDFObjectError.unsupported }
@@ -117,6 +144,76 @@ extension PDFObjectStore {
         }
         let type = try fields["Type"].map(resolved)?.name
         let method = try opening.filters.stream(type: type, explicit: explicit)
-        return try opening.decrypt(bytes, at: ref, method: method)
+        let payload = try opening.decrypt(bytes, at: ref, method: method)
+        if opening.filters.attachmentName != nil, type == "EmbeddedFile" {
+            try validateAttachment(payload, fields: fields)
+        }
+        return payload
+    }
+
+    // EFOpen has no authenticated content tag. Check the optional PDF file
+    // parameters before publishing a new session or re-encrypting a payload.
+    private func validateAttachment(_ payload: Data, fields: PDFDictionary) throws {
+        guard let params = fields["Params"] else { return }
+        let info = try dictionary(params)
+        guard let size = info["Size"] else { return }
+        guard let expected = try resolve(size).integer, (0...64 << 20).contains(expected) else {
+            throw PDFObjectError.limit
+        }
+        let data: Data
+        if let filter = try fields["Filter"].map(resolve) {
+            let chain = filter.array ?? [filter]
+            guard chain.count == 1, try resolve(chain[0]).name == "FlateDecode" else {
+                throw PDFObjectError.unsupported
+            }
+            var decoded = Data(count: max(1, expected))
+            var actual = uLongf(decoded.count)
+            let status = decoded.withUnsafeMutableBytes { destination in
+                payload.withUnsafeBytes { input in
+                    uncompress(destination.bindMemory(to: UInt8.self).baseAddress, &actual,
+                               input.bindMemory(to: UInt8.self).baseAddress, uLong(input.count))
+                }
+            }
+            guard status == Z_OK, actual == expected else { throw PDFObjectError.invalid }
+            decoded.count = expected
+            data = decoded
+        } else {
+            guard payload.count == expected else { throw PDFObjectError.invalid }
+            data = payload
+        }
+        if let sum = info["CheckSum"] {
+            guard try resolve(sum).stringBytes() == Data(Insecure.MD5.hash(data: data)) else {
+                throw PDFObjectError.invalid
+            }
+        }
+    }
+}
+
+extension PDFObjectStore {
+    func insertCrypt(_ name: String, fields: inout PDFDictionary) throws {
+        var encoded = Data("<< /Type /CryptFilterDecodeParms /Name ".utf8)
+        Self.appendName(name, to: &encoded)
+        encoded.append(contentsOf: " >>".utf8)
+        var parser = PDFScanner(bytes: encoded)
+        let crypt = try parser.value()
+        let filter = try fields["Filter"].map(resolve)
+        let params = try fields["DecodeParms"].map(resolve)
+        let filters = filter.map { $0.array ?? [$0] } ?? []
+        let values: [PDFValue]
+        var nullParser = PDFScanner(bytes: Data("null".utf8))
+        let null = try nullParser.value()
+        if let params, params.raw != null.raw {
+            values = params.array ?? [params]
+            guard values.count == filters.count else { throw PDFObjectError.invalid }
+        } else {
+            values = Array(repeating: null, count: filters.count)
+        }
+        var nameParser = PDFScanner(bytes: Data("/Crypt".utf8))
+        let selector = try nameParser.value()
+        func list(_ values: [PDFValue]) -> PDFValue {
+            PDFValue(bytes: Data(), range: 0..<0, kind: .array(values))
+        }
+        fields["Filter"] = list([selector] + filters)
+        fields["DecodeParms"] = list([crypt] + values)
     }
 }

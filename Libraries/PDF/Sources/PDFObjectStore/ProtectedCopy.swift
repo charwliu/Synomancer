@@ -1,6 +1,47 @@
 import Foundation
+import Security
 
 extension PDFProtection {
+    package enum Mode { case certificate, embeddedPassword, embeddedCertificate }
+
+    package static func specialMode(_ data: Data) -> Mode? {
+        // CGPDF can report Adobe.PubSec as unencrypted. Use the effective
+        // trailer, including escaped names and previous revisions.
+        guard let index = try? PDFObjectStore(data, permissionsOnly: true) else {
+            return data.range(of: Data("/Adobe.PubSec".utf8)) == nil ? nil : .certificate
+        }
+        guard let encryption = index.trailer["Encrypt"] else { return nil }
+        guard let fields = try? index.dictionary(encryption) else { return .certificate }
+        let certificate = fields["Filter"]?.name == "Adobe.PubSec"
+        if (try? PDFCryptFilters.attachmentFilter(fields)) != nil {
+            return certificate ? .embeddedCertificate : .embeddedPassword
+        }
+        return certificate ? .certificate : nil
+    }
+
+    package static func preview(_ data: Data) throws -> Data {
+        let store = try PDFObjectStore(data, permissionsOnly: true)
+        return try ProtectedCopy(store: store, protection: store.prepare(recipient: nil)).write()
+    }
+
+    package static func open(_ data: Data, certificate: SecCertificate, privateKey: SecKey) throws -> (Self, Data) {
+        let store = try PDFObjectStore(data, permissionsOnly: true)
+        let security = try store.prepare(recipient: PDFRecipient(certificate: certificate, privateKey: privateKey))
+        return try security.session(store)
+    }
+
+    private func session(_ store: PDFObjectStore) throws -> (Self, Data) {
+        let clear = try ProtectedCopy(store: store, protection: self).write()
+        _ = try PDFObjectStore(clear)
+        if readOnly {
+            // Bind all page, copy and print APIs to the recipient's permissions.
+            // Keep the original ciphertext as the sole exportable revision.
+            let view = try Self(userBytes: Data(), ownerBytes: Self.random(32), permissions: permissions & ~3)
+            return (self, try view.seal(clear))
+        }
+        return (self, clear)
+    }
+
     /// Always rewrite the reachable graph. An incremental trailer would leave
     /// previous plaintext revisions and deleted objects in the exported file.
     package func seal(_ data: Data) throws -> Data {
@@ -9,10 +50,15 @@ extension PDFProtection {
 
     package static func openForEditing(_ data: Data, ownerPassword: PDFCredential) throws -> (PDFProtection, Data) {
         let index = try PDFObjectStore(data, permissionsOnly: true)
-        let handler = try index.authenticate(ownerPassword: ownerPassword)
-        let clear = try ProtectedCopy(store: index, protection: handler).write()
-        _ = try PDFObjectStore(clear)
-        return (handler, clear)
+        let handler: PDFProtection
+        do {
+            handler = try index.authenticate(ownerPassword: ownerPassword)
+        } catch {
+            guard let encoded = ownerPassword.pdfDocEncoding(for: data),
+                  try PDFCryptFilters.attachmentFilter(index.encryptionFields()) != nil else { throw error }
+            handler = try index.authenticate(ownerPassword: encoded)
+        }
+        return try handler.session(index)
     }
 }
 
@@ -22,6 +68,7 @@ private final class ProtectedCopy {
     private var opening: Bool { store.opening != nil }
     private var ids = [PDFObjectReference: Int]()
     private var pending = [PDFObjectReference]()
+    private var outputRef = PDFObjectReference(number: 0, generation: 0)
     private var remaining = 8_000_000
 
     init(store: PDFObjectStore, protection: PDFProtection) {
@@ -76,7 +123,7 @@ private final class ProtectedCopy {
                 // A packed value already passed through its container's cipher.
                 transformed = store.isPacked(ref) ? value : try handler.decrypt(value, at: ref, method: handler.filters.strings)
             } else {
-                transformed = try protection.encrypt(value)
+                transformed = try protection.encrypt(value, at: outputRef)
             }
             guard (opening ? transformed : value).count <= 65536 else { throw PDFObjectError.limit }
             out.appendHexString(transformed)
@@ -102,6 +149,7 @@ private final class ProtectedCopy {
 
         while offsets.count < pending.count {
             let ref = pending[offsets.count]
+            outputRef = PDFObjectReference(number: offsets.count + 1, generation: 0)
             var item = try store.object(ref)
             let stream = try store.encodedStream(ref, value: item)
             if !opening, stream != nil, let filter = item.dictionary?["Filter"] {
@@ -111,9 +159,21 @@ private final class ProtectedCopy {
                 }
             }
             let payload = try stream.map { bytes in
-                guard opening else { return try protection.encrypt(bytes) }
                 guard var fields = item.dictionary else { throw PDFObjectError.invalid }
-                let result = try store.openStream(bytes, at: ref, fields: &fields)
+                let type = try fields["Type"].map(store.resolve)?.name
+                let result: Data
+                if !opening {
+                    if type == "EmbeddedFile", let name = protection.attachmentName {
+                        try store.insertCrypt(name, fields: &fields)
+                    }
+                    result = try protection.encrypt(bytes, at: outputRef, type: type)
+                } else if store.opening?.preview == true && type == "EmbeddedFile" {
+                    // No attachment data or filter parameters in the page preview.
+                    fields = fields.filter { ["Type", "Length"].contains($0.key) }
+                    result = Data()
+                } else {
+                    result = try store.openStream(bytes, at: ref, fields: &fields)
+                }
                 item = PDFValue(bytes: item.bytes, range: item.range, kind: .dictionary(fields))
                 return result
             }

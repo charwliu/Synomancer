@@ -380,6 +380,11 @@ for file in "${files[@]}"; do
     grep -qx 'R = 6' "$dest.info"
 done
 python3 Tests/pdf-crypt-fixtures.py "$security" "$bin/PDFAPIClient" "$bin/PDFKitReference"
+if [[ -n ${PDF_RECIPIENT_PYTHON:-} ]]; then
+    xcrun swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macos14.0" \
+        -I "$bin" "${flags[@]}" Tests/PDFRecipientCheck.swift "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFRecipientCheck"
+    "$PDF_RECIPIENT_PYTHON" Tests/pdf-recipient-fixtures.py "$bin/PDFRecipientCheck" "$security/source.pdf" "${files[@]}"
+fi
 # End encryption matrix
 for file in "${files[@]}"; do
     protected="$out/protected-$(basename "$file")"

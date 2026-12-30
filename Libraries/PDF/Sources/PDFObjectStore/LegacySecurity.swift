@@ -2,11 +2,11 @@ import CommonCrypto
 import CryptoKit
 import Foundation
 
-/// Input-only adapter for ISO 32000-1 §7.6.3. The caller has already
-/// authenticated with CGPDF. Never emit RC4 or use an old object key for writes.
+/// Input-only adapter for ISO 32000-1 §7.6.3. Verify the supplied credential
+/// before exposing content. Never emit RC4 or reuse an old object key for writes.
 struct LegacySecurity {
     private let key: Data
-    let output: PDFProtection
+    let output: PDFProtection?
 
     private static let padding = Data([
         0x28, 0xbf, 0x4e, 0x5e, 0x4e, 0x75, 0x8a, 0x41, 0x64, 0x00, 0x4e, 0x56, 0xff, 0xfa, 0x01, 0x08,
@@ -37,7 +37,7 @@ struct LegacySecurity {
               [(2, 1), (3, 2), (4, 4)].contains(where: { $0 == (revision, version) }),
               let o = try fields["O"]?.stringBytes(), o.count == 32,
               let u = try fields["U"]?.stringBytes(), u.count == 32,
-              (1...32).contains(password.bytes.count)
+              password.bytes.count <= 32
         else { throw PDFObjectError.unsupported }
         let bits = fields["Length"]?.integer ?? 40
         guard (40...128).contains(bits), bits.isMultiple(of: 8), revision != 2 || bits == 40 else {
@@ -53,20 +53,33 @@ struct LegacySecurity {
         for round in (0..<(revision == 2 ? 1 : 20)).reversed() {
             padded = try Self.rc4(padded, key: Data(wrap.prefix(length).map { $0 ^ UInt8(round) }))
         }
-        var word = flags.littleEndian
-        var material = padded + o + withUnsafeBytes(of: &word) { Data($0) } + id
-        if !metadata { material.append(contentsOf: [255, 255, 255, 255]) }
-        var hash = Self.digest(material)
-        if revision >= 3 {
-            for _ in 0..<50 { hash = Self.digest(hash.prefix(length)) }
+        func verifiedKey(_ padded: Data) throws -> Data? {
+            var word = flags.littleEndian
+            var material = padded + o + withUnsafeBytes(of: &word) { Data($0) } + id
+            if !metadata { material.append(contentsOf: [255, 255, 255, 255]) }
+            var hash = Self.digest(material)
+            if revision >= 3 {
+                for _ in 0..<50 { hash = Self.digest(hash.prefix(length)) }
+            }
+            let key = hash.prefix(length)
+            var check = revision == 2 ? Self.padding : Self.digest(Self.padding + id)
+            for round in 0..<(revision == 2 ? 1 : 20) {
+                check = try Self.rc4(check, key: Data(key.map { $0 ^ UInt8(round) }))
+            }
+            return zip(check, u).reduce(UInt8(0), { $0 | ($1.0 ^ $1.1) }) == 0 ? key : nil
         }
-        key = hash.prefix(length)
-        var check = revision == 2 ? Self.padding : Self.digest(Self.padding + id)
-        for round in 0..<(revision == 2 ? 1 : 20) {
-            check = try Self.rc4(check, key: Data(key.map { $0 ^ UInt8(round) }))
-        }
-        guard zip(check, u).reduce(UInt8(0), { $0 | ($1.0 ^ $1.1) }) == 0 else {
-            throw PDFObjectError.protectedDocument
+        if !password.bytes.isEmpty, let verified = try verifiedKey(padded) {
+            key = verified
+        } else {
+            // Only EFOpen needs independent user authentication. A valid U
+            // record may read its payload but never issues writer credentials.
+            guard revision == 4, try PDFCryptFilters.attachmentFilter(fields) != nil,
+                  let verified = try verifiedKey((password.bytes + Self.padding).prefix(32)) else {
+                throw PDFObjectError.protectedDocument
+            }
+            key = verified
+            output = nil
+            return
         }
 
         guard let size = (0...32).first(where: { padded.dropFirst($0) == Self.padding.prefix(32 - $0) })
@@ -83,7 +96,7 @@ struct LegacySecurity {
         output = try PDFProtection(user: password.migratedUser(padded.prefix(size)), owner: password.text, permissions: rights)
     }
 
-    func open(_ bytes: Data, at ref: PDFObjectReference, aes: Bool) throws -> Data {
+    static func objectKey(_ key: Data, at ref: PDFObjectReference, aes: Bool) throws -> Data {
         guard (1...0xffffff).contains(ref.number), (0...65535).contains(ref.generation) else {
             throw PDFObjectError.invalid
         }
@@ -92,7 +105,11 @@ struct LegacySecurity {
             material.append(UInt8(truncatingIfNeeded: n))
         }
         if aes { material.append(contentsOf: "sAlT".utf8) }
-        let objectKey = Self.digest(material).prefix(min(key.count + 5, 16))
+        return Self.digest(material).prefix(min(key.count + 5, 16))
+    }
+
+    func open(_ bytes: Data, at ref: PDFObjectReference, aes: Bool) throws -> Data {
+        let objectKey = try Self.objectKey(key, at: ref, aes: aes)
         if aes { return try PDFProtection.openAES(bytes, key: objectKey) }
         return try Self.rc4(bytes, key: objectKey)
     }

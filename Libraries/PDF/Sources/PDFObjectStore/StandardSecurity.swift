@@ -7,12 +7,34 @@ import Security
 /// per-file key and its wrapped representations survive the write transaction.
 package struct PDFProtection {
     private let key: Data
+    static var preview: Self { return Self(key: Data(), user: (Data(), Data()), owner: (Data(), Data()), permissions: 0) }
     private var revision = 6
+    let recipient: PublicKeySecurity?
+    package var isPublicKey: Bool { recipient != nil }
+    var attachmentName: String?
+    package var attachmentsOnly: Bool { attachmentName != nil }
+    package private(set) var readOnly = false
+
+    init(recipient: PublicKeySecurity) {
+        self.recipient = recipient
+        permissions = recipient.permissions
+        readOnly = permissions & 0xf3e != 0xf3e
+        key = recipient.key
+        userEntry = (Data(), Data())
+        ownerEntry = (Data(), Data())
+    }
+
+    package func retainingScope(of prior: Self?) -> Self {
+        var result = self
+        result.attachmentName = prior?.attachmentName
+        return result
+    }
     private let userEntry: (Data, Data)
     private let ownerEntry: (Data, Data)
     package private(set) var permissions: Int32
 
     private init(key: Data, user: (Data, Data), owner: (Data, Data), permissions: Int32) {
+        recipient = nil
         self.key = key
         userEntry = user
         ownerEntry = owner
@@ -106,7 +128,7 @@ package struct PDFProtection {
         try self.init(userBytes: userBytes, ownerBytes: ownerBytes, permissions: permissions)
     }
 
-    private init(userBytes: Data, ownerBytes: Data, permissions: Int32) throws {
+    init(userBytes: Data, ownerBytes: Data, permissions: Int32) throws {
         guard !ownerBytes.isEmpty, ownerBytes != userBytes else { throw PDFObjectError.unsupported }
         let key = try Self.random(32)
         let u = try Self.record(userBytes, binding: Data(), key: key)
@@ -115,14 +137,17 @@ package struct PDFProtection {
     }
 
     func dictionary() throws -> Data {
+        if let recipient { return recipient.dictionary }
         let (u, ue) = userEntry
         let (o, oe) = ownerEntry
         // A single unpadded block with a zero IV is the specified ECB operation.
-        let perms = try Self.cipher(Self.permissionBlock(permissions) + Self.random(4), key: key, iv: Self.zero)
+        let perms = try Self.cipher(Self.permissionBlock(permissions, metadata: !attachmentsOnly) + Self.random(4), key: key, iv: Self.zero)
+        let event = attachmentsOnly ? "EFOpen" : "DocOpen"
+        let scope = attachmentsOnly ? "/StmF /Identity /StrF /Identity /EFF /StdCF" : "/StmF /StdCF /StrF /StdCF"
         var fields = Data("""
-            << /Filter /Standard /V 5 /Length 256 /R \(revision) /P \(permissions) /EncryptMetadata true
-            /CF << /StdCF << /CFM /AESV3 /Length 32 /AuthEvent /DocOpen >> >>
-            /StmF /StdCF /StrF /StdCF
+            << /Filter /Standard /V 5 /Length 256 /R \(revision) /P \(permissions) /EncryptMetadata \(!attachmentsOnly)
+            /CF << /StdCF << /CFM /AESV3 /Length 32 /AuthEvent /\(event) >> >>
+            \(scope)
             """.utf8)
         for (name, value) in [("U", u), ("UE", ue), ("O", o), ("OE", oe), ("Perms", perms)] {
             fields.append(Data(" /\(name) ".utf8))
@@ -132,9 +157,8 @@ package struct PDFProtection {
         return fields
     }
 
-    // The platform must already have opened the document with this credential.
-    // Validate the owner entry independently: unrestricted user rights alone
-    // are insufficient to allow editing or replacing the security handler.
+    // Whole-document passwords have already passed CGPDF. EFOpen credentials
+    // are checked here. Unrestricted user permissions do not imply ownership.
     static func owner(_ fields: PDFDictionary, password: PDFCredential, id: Data?) throws -> PDFOpening {
         guard fields["Filter"]?.name == "Standard", let revision = fields["R"]?.integer,
               let p = fields["P"]?.integer, let flags = Int32(exactly: p)
@@ -149,7 +173,10 @@ package struct PDFProtection {
         if revision < 5, let id {
             let legacy = try LegacySecurity(fields, password: password, id: id, revision: revision,
                                             flags: flags, metadata: metadata)
-            return PDFOpening(output: legacy.output, filters: filters, legacy: legacy)
+            var security = legacy.output ?? Self.preview.withPermissions(flags)
+            security.readOnly = legacy.output == nil
+            if filters.attachmentName != nil { security.attachmentName = "StdCF" }
+            return PDFOpening(output: security, filters: filters, legacy: legacy)
         }
         guard fields["V"]?.integer == 5, revision == 5 || revision == 6,
               fields["Length"]?.integer == 256
@@ -160,19 +187,28 @@ package struct PDFProtection {
         }
         let o = try bytes("O", 48), u = try bytes("U", 48)
         let input = try Self.password(password.text)
-        func ownerHash(_ salt: Data) throws -> Data {
-            if revision == 5 { return Data(SHA256.hash(data: input + salt + u)) }
-            return try derive(input, salt: salt, user: u)
+        func credentialHash(_ salt: Data, binding: Data) throws -> Data {
+            if revision == 5 { return Data(SHA256.hash(data: input + salt + binding)) }
+            return try derive(input, salt: salt, user: binding)
         }
-        let expected = try ownerHash(o.subdata(in: 32..<40))
-        guard zip(expected, o.prefix(32)).reduce(UInt8(0), { $0 | ($1.0 ^ $1.1) }) == 0
-        else { throw PDFObjectError.protectedDocument }
-        let wrapping = try ownerHash(o.suffix(8))
-        let key = try cipher(bytes("OE", 32), key: wrapping, iv: zero, decrypt: true)
+        func matches(_ entry: Data, binding: Data) throws -> Bool {
+            let expected = try credentialHash(entry.subdata(in: 32..<40), binding: binding)
+            return zip(expected, entry.prefix(32)).reduce(UInt8(0), { $0 | ($1.0 ^ $1.1) }) == 0
+        }
+        let owner = try matches(o, binding: u)
+        if !owner {
+            guard filters.attachmentName != nil, try matches(u, binding: Data()) else {
+                throw PDFObjectError.protectedDocument
+            }
+        }
+        let wrapping = try credentialHash((owner ? o : u).suffix(8), binding: owner ? u : Data())
+        let key = try cipher(bytes(owner ? "OE" : "UE", 32), key: wrapping, iv: zero, decrypt: true)
         let perms = try cipher(bytes("Perms", 16), key: key, iv: zero, decrypt: true)
         guard perms.starts(with: permissionBlock(flags, metadata: metadata)) else { throw PDFObjectError.protectedDocument }
         var result = try Self(key: key, user: (u, bytes("UE", 32)), owner: (o, bytes("OE", 32)), permissions: flags)
         result.revision = revision
+        result.readOnly = !owner
+        if filters.attachmentName != nil { result.attachmentName = "StdCF" }
         return PDFOpening(output: result, filters: filters, legacy: nil)
     }
 
@@ -185,7 +221,10 @@ package struct PDFProtection {
         try Self.openAES(input, key: key)
     }
 
-    func encrypt(_ input: Data) throws -> Data {
+    func encrypt(_ input: Data, at ref: PDFObjectReference, type: String? = nil) throws -> Data {
+        if attachmentsOnly && type != "EmbeddedFile" { return input }
+        if type == "Metadata", recipient?.metadata == false { return input }
+        let key = try recipient?.objectKey(ref) ?? self.key
         let iv = try Self.random(16)
         return try iv + Self.cipher(input, key: key, iv: iv, padding: true)
     }
@@ -195,8 +234,13 @@ struct PDFOpening {
     let output: PDFProtection
     let filters: PDFCryptFilters
     let legacy: LegacySecurity?
+    var preview = false
 
     func decrypt(_ input: Data, at ref: PDFObjectReference, method: PDFCryptFilters.Method) throws -> Data {
+        if preview && method != .identity { throw PDFObjectError.protectedDocument }
+        if method != .identity, let recipient = output.recipient {
+            return try PDFProtection.openAES(input, key: recipient.objectKey(ref))
+        }
         switch method {
         case .identity: return input
         case .aes256: return try output.open(input)

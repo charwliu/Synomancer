@@ -6,6 +6,7 @@ import AppKit
 import PDFCatalogCore
 import PDFLabelCore
 import PDFObjectStore
+import Security
 
 extension Notification.Name {
     public static let PDFDocumentDidBeginWrite = Self("PDFDidBeginDocumentWrite")
@@ -146,6 +147,13 @@ public final class PDFDocument: NSObject, NSCopying {
     // An authenticated owner edits an in-memory revision. Every document
     // export must reapply its protection unless new credentials are supplied.
     private var protection: PDFProtection?
+    private var securityMode: PDFProtection.Mode?
+    private var authenticatedAttachments = false
+
+    /// A public wrapper page can be visible while its embedded files remain locked.
+    public var areEmbeddedFilesLocked: Bool {
+        (securityMode == .embeddedPassword || securityMode == .embeddedCertificate) && !authenticatedAttachments
+    }
     fileprivate var reader: PDFReadingSnapshot?
     private var pages = [Int: PDFPage]()
     // A copied page keeps its single-page editing context alive until insertion.
@@ -271,6 +279,8 @@ public final class PDFDocument: NSObject, NSCopying {
         let result = PDFDocument()
         result.source = source
         result.protection = protection
+        result.securityMode = securityMode
+        result.authenticatedAttachments = authenticatedAttachments
         result.documentURL = documentURL
         result.pendingAttributes = pendingAttributes?.mapValues { ($0 as? NSCopying)?.copy(with: zone) ?? $0 }
         result.geometryBase = geometryBase
@@ -282,7 +292,7 @@ public final class PDFDocument: NSObject, NSCopying {
             // This also preserves an unlocked session without retaining a password.
             result.reference = reader.document
             result.reader = PDFReadingSnapshot(document: reader.document)
-        } else if !empty, let provider = CGDataProvider(data: source as CFData) {
+        } else if securityMode == nil, !empty, let provider = CGDataProvider(data: source as CFData) {
             result.reference = CGPDFDocument(provider)
         }
         for (index, page) in pages {
@@ -297,7 +307,7 @@ public final class PDFDocument: NSObject, NSCopying {
         return result
     }
 
-    private var empty: Bool { reference == nil && reader == nil }
+    private var empty: Bool { reference == nil && reader == nil && securityMode == nil }
 
     public convenience init?(url: URL) {
         guard url.isFileURL, let data = try? Data(contentsOf: url) else { return nil }
@@ -307,6 +317,17 @@ public final class PDFDocument: NSObject, NSCopying {
 
     public init?(data: Data) {
         let bytes = data.startIndex == 0 ? data : Data(data)
+        if let mode = PDFProtection.specialMode(bytes) {
+            source = bytes
+            securityMode = mode
+            if mode != .certificate {
+                guard let preview = try? PDFProtection.preview(bytes),
+                      let snapshot = try? PDFReadingSnapshot(data: preview) else { return nil }
+                reader = snapshot
+                reference = snapshot.document
+            }
+            return
+        }
         guard let provider = CGDataProvider(data: bytes as CFData), let ref = CGPDFDocument(provider),
               !ref.isUnlocked || ref.numberOfPages > 0 else { return nil }
         reference = ref
@@ -327,7 +348,7 @@ public final class PDFDocument: NSObject, NSCopying {
     public var minorVersion: Int { version.1 }
     public var pageCount: Int { reader?.count ?? 0 }
     public var isLocked: Bool { !empty && reader == nil }
-    public var isEncrypted: Bool { protection != nil || reference?.isEncrypted == true }
+    public var isEncrypted: Bool { securityMode != nil || protection != nil || reference?.isEncrypted == true }
     public var permissionsStatus: PDFDocumentPermissions {
         if isLocked { return .none }
         // Core Graphics does not identify the credential used. An unrestricted
@@ -358,8 +379,52 @@ public final class PDFDocument: NSObject, NSCopying {
         return (try? PDFCatalogInspection(reader.document).allowsEditing) == true
     }
 
+    @discardableResult public func unlock(withIdentity identity: SecIdentity) -> Bool {
+        var certificate: SecCertificate?
+        var key: SecKey?
+        guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess,
+              SecIdentityCopyPrivateKey(identity, &key) == errSecSuccess,
+              let certificate, let key else { return false }
+        return unlock(withCertificate: certificate, privateKey: key)
+    }
+
+    @discardableResult public func unlock(withCertificate certificate: SecCertificate, privateKey: SecKey) -> Bool {
+        guard securityMode == .certificate || securityMode == .embeddedCertificate,
+              protection == nil, let session = try? PDFProtection.open(source, certificate: certificate, privateKey: privateKey)
+        else { return false }
+        return install(session)
+    }
+
+    private func install(_ session: (PDFProtection, Data)) -> Bool {
+        let (security, working) = session
+        let wasLocked = isLocked
+        guard let snapshot = try? PDFReadingSnapshot(data: working),
+              wasLocked || snapshot.count == pageCount,
+              let bindings = try? livePages.map({ ($0, try snapshot.source($0.index + 1)) }) else { return false }
+        if !security.readOnly {
+            protection = security
+            source = working
+        }
+        authenticatedAttachments = security.attachmentsOnly
+        reader = snapshot
+        reference = snapshot.document
+        for (page, ref) in bindings {
+            page.ref = ref
+            page.reader = snapshot
+            page.source = working
+        }
+        if wasLocked { notifyUnlocked(snapshot.document) }
+        return true
+    }
+
     @discardableResult public func unlock(withPassword password: String) -> Bool {
         guard isEncrypted, protection == nil else { return !isLocked }
+        if let securityMode {
+            guard securityMode == .embeddedPassword, !password.utf8.contains(0),
+                  let session = try? PDFProtection.openForEditing(source, ownerPassword: PDFCredential(password))
+            else { return false }
+            return install(session)
+        }
         let wasLocked = isLocked
         // A document with an empty user password is already open. Authenticate
         // on a fresh reference so a failed owner upgrade cannot relock it.
@@ -383,13 +448,17 @@ public final class PDFDocument: NSObject, NSCopying {
             reader = PDFReadingSnapshot(document: candidate)
         }
         guard wasLocked else { return true }
+        notifyUnlocked(candidate)
+        return true
+    }
+
+    private func notifyUnlocked(_ candidate: CGPDFDocument) {
         labels = (try? PDFPageLabels.display(in: candidate)) ?? []
         let notification = Notification(name: .PDFDocumentDidUnlock, object: self)
         if let unlocked, Thread.isMainThread {
             MainActor.assumeIsolated { unlocked() }
         }
         NotificationCenter.default.post(notification)
-        return true
     }
 
     public var pageClass: AnyClass { PDFPage.self }
