@@ -52,7 +52,9 @@ final class OutlineBatchTests: XCTestCase {
         let box = Rect2D(x: 0, y: 0, width: 40, height: 12)
         let path = try RecordedPath([
             .move(.init(1, 1)), .line(.init(38, 1)), .line(.init(38, 10)), .line(.init(1, 10)),
-            .move(.init(3, 3)), .line(.init(3, 7)), .line(.init(7, 7)), .line(.init(7, 3)), .close
+            .move(.init(3, 3)), .line(.init(3, 7)), .line(.init(7, 7)), .line(.init(7, 3)), .close,
+            // The sloping side ends exactly at the SIMD strip boundary before translation.
+            .move(.init(30, 4)), .line(.init(30, 5)), .line(.init(32, 5)), .line(.init(31.5, 4)), .close
         ])
         let stamps = try (0..<4).map {
             try Stamp.vector(path, box: box, local: .init(translationX: Double($0) / 4, y: 0))
@@ -78,6 +80,10 @@ final class OutlineBatchTests: XCTestCase {
             XCTAssertEqual(values[start], 0)
             XCTAssertEqual(Int(values[start + 1]), 255 - 64 * i, accuracy: 1)
             XCTAssertEqual(values[start + 4], 0)
+            // Subtract the hole by integrating its linear edge over row 4.
+            // At 1/4 px translation each strip contains a triangle of area 1/16.
+            XCTAssertEqual(Int(values[start + 31]), [64, 16, 0, 0][i])
+            XCTAssertEqual(Int(values[start + 32]), [255, 239, 191, 128][i])
             XCTAssertEqual(values[start + 35], 255)
             XCTAssertEqual(Int(values[start + 38]), 64 * i, accuracy: 1)
         }

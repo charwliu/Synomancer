@@ -556,11 +556,11 @@ extension PageImageSourceTests {
         XCTAssertEqual(limited.reuseCounters.compiled, 6)
 
         // Fill all four scrolling slots between fitting and revisiting a
-        // spread. Never pass previous textures to the renderer.
+        // spread and the first page beyond it. Never pass previous textures to the renderer.
         for limit in [32, 8] {
             let book = try PDFMetalDocument(viewerData: data, password: nil, windowLimit: limit << 20)
             let bounds = CGRect(origin: .zero, size: size)
-            for page in [5, 6] {
+            for page in [4, 5, 6] {
                 _ = try await book.renderViewport(page: page, box: .mediaBox, rotation: 0,
                                                   pixels: size, visible: bounds)
             }
@@ -571,14 +571,21 @@ extension PageImageSourceTests {
                                                       pixels: size, visible: strip)
                 }
             }
-            for page in [6, 5] {
+            for page in [6, 5, 4] {
                 let revisit = MVGFrameTrace()
                 let view = try await MVGFrameTrace.$current.withValue(revisit) {
                     try await book.renderViewport(page: page, box: .mediaBox, rotation: 0,
                                                   pixels: size, visible: bounds)
                 }
-                XCTAssertEqual(revisit.reuseCounters.compiled, limit == 32 ? 0 : 1)
-                if limit == 32 { XCTAssertEqual(revisit.computedGlyphs, 0) }
+                let hit = limit == 32 && page != 4
+                XCTAssertEqual(revisit.reuseCounters.compiled, hit ? 0 : 1)
+                if hit { XCTAssertEqual(revisit.computedGlyphs, 0) }
+                if page == 4 {
+                    revisit.mark(.wait)
+                    let ms = revisit.milliseconds
+                    let stages = [MVGFrameTrace.Stage.submitToGPU, .gpu, .gpuToCallback, .resume].map { ms[$0] ?? -1 }
+                    print("CID third back limit=\(limit) submitToGPU,gpu,callback,resume_ms=\(stages)")
+                }
                 let tile = try XCTUnwrap(view.tiles.first)
                 let full = try await control.render(page: page, box: .mediaBox, pixels: size)
                 var a = [UInt32](repeating: 0, count: 1024 * 1024)
