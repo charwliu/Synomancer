@@ -53,6 +53,26 @@ final class SystemFontsTests: XCTestCase {
         }
     }
 
+    func testConcurrentOutlineCallbacksKeepGlyphStorageIndependent() throws {
+        let blob = try shape("中文直立 AOg", family: "PingFang SC", weight: 400)
+        let samples = try blob.runs.flatMap { run in
+            try run.glyphs.map { glyph in
+                (run.font, glyph.id, try blob.fonts.outline(glyph.id, in: run.font))
+            }
+        }
+        XCTAssertGreaterThan(Set(samples.compactMap { $0.2 }).count, 4)
+        guard !samples.isEmpty else { return }
+        DispatchQueue.concurrentPerform(iterations: 256) { i in
+            let (face, glyph, expected) = samples[i % samples.count]
+            do {
+                let actual = try blob.fonts.outline(glyph, in: face)
+                XCTAssertEqual(actual, expected)
+            } catch {
+                XCTFail(String(describing: error))
+            }
+        }
+    }
+
     func testHeitiRetryAndShaping() throws {
         let catalog = HBSystemFonts.shared
         var checked = 0

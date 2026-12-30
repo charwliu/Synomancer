@@ -1,6 +1,6 @@
 import Metal
 @_spi(PDFReplay) import MVG
-import PDFRenderer
+@_spi(Startup) import PDFRenderer
 import QuartzCore
 @_spi(PDFRendering) import GraphicsCore
 import CoreGraphics
@@ -480,6 +480,26 @@ extension PageImageSourceTests {
             return data
         }
         let data = try document(nil)
+        // Race speculative startup with the first document. Read back only
+        // after timing and release the document before measuring local tiles.
+        PDFMetalDocument.prewarmPipelines()
+        var firstPage = [UInt32](repeating: 0, count: 2048 * 1024)
+        do {
+            let trace = MVGFrameTrace()
+            let start = CACurrentMediaTime()
+            let initial = try PDFMetalDocument(data: data)
+            let output = try await MVGFrameTrace.$current.withValue(trace) {
+                try await initial.render(page: 1, pixels: size)
+            }
+            trace.mark(.wait)
+            #if !DEBUG
+            let elapsed = (CACurrentMediaTime() - start) * 1000
+            let usage = await initial.usage()
+            print("CID initial ms=\(elapsed) gpuBytes=\(usage.peakGPUBytes) stages=\(trace.milliseconds)")
+            #endif
+            output.texture.getBytes(&firstPage, bytesPerRow: 8192,
+                                    from: MTLRegionMake2D(0, 0, 2048, 1024), mipmapLevel: 0)
+        }
         let source = try openReadingSource(data, password: nil)
         let page = try XCTUnwrap(source.page(at: 1))
         let geometry = try PageGeometry(page)
@@ -550,6 +570,10 @@ extension PageImageSourceTests {
             // both sides of every atlas boundary and the paper margins.
             var whole = [UInt32](repeating: 0, count: 2048 * 1024)
             full.texture.getBytes(&whole, bytesPerRow: 8192, from: MTLRegionMake2D(0, 0, 2048, 1024), mipmapLevel: 0)
+            if !shear {
+                XCTAssertNil(whole.indices.first { whole[$0] != firstPage[$0] })
+                firstPage.removeAll(keepingCapacity: false)
+            }
             var block = [UInt32](repeating: 0, count: 256 * 256)
             for y in stride(from: 0, to: 1024, by: 256) {
                 for x in stride(from: 0, to: 2048, by: 256) {
