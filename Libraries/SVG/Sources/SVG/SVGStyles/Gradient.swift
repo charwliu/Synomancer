@@ -220,7 +220,7 @@ final class GradientResolver {
                                                color: color.scaledAlpha(css.opacity("stop-opacity"))))
                 }
             }
-            guard let href = node.href else { break }
+            guard let href = node.href?.trimmingCharacters(in: .whitespacesAndNewlines) else { break }
             if !href.hasPrefix("#") {
                 // A bare invalid local ID supplies no template. External
                 // fragment references still require an unsupported document.
@@ -267,6 +267,7 @@ final class GradientResolver {
      * @throws SVGError 当引用为外部资源、目标缺失、变换不可逆、对象框退化或渐变解析失败时抛出。
      */
     func resolve(_ reference: String, in space: EffectSpace) throws -> Brush? {
+        let reference = reference.trimmingCharacters(in: .whitespacesAndNewlines)
         if let entry = imported[reference] {
             // Resolve lazily so an override never loads an unused definition.
             // Charge the same visits in the child before adoptExternal takes

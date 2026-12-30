@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from urllib.parse import unquote_to_bytes
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -74,6 +75,25 @@ OPTIONAL_FACE = """@font-face {
 FONT_UNIT = re.compile(rb"[0-9.](?:r?(?:em|ex|ch|cap|ic|lh))\b", re.I)
 
 
+def static_svg_image(value):
+    # Only admit self-contained vector images, with no nested fetches or font dependencies.
+    header, _, body = value.partition(",")
+    if header.lower() != "data:image/svg+xml" or not body:
+        return False
+    xml, _, fragment = body.partition("#")
+    try:
+        raw = unquote_to_bytes(xml)
+        child = ET.fromstring(raw)
+    except ET.ParseError:
+        return False
+    if fragment and not any(n.get("id") == fragment and n.get("viewBox")
+                            for n in child.iter(SVG + "view")):
+        return False
+    if any(n.tag in (SVG + "image", SVG + "feImage", LINK) for n in child.iter()):
+        return False
+    return exclusion(child, raw) is None
+
+
 def exclusion(root, raw):
     if root.tag != SVG + "svg":
         return "non-svg"
@@ -99,7 +119,9 @@ def exclusion(root, raw):
         for key, value in node.attrib.items():
             if (local_base or (ahem and node.tag == SVG + "a")) and key.split("}")[-1] == "href":
                 continue
-            if key.split("}")[-1] in ("href", "src") and not value.startswith("#"):
+            if key.split("}")[-1] in ("href", "src") and not value.strip().startswith("#"):
+                if node.tag == SVG + "image" and static_svg_image(value):
+                    continue
                 return "external-resource"
         css = " ".join(node.attrib.values())
         if tag == "style":
@@ -111,7 +133,7 @@ def exclusion(root, raw):
             return "font-face"
         if re.search(r"@import|@keyframes|animation\s*:|transition\s*:|:hover|:active|:focus", css, re.I):
             return "dynamic-css"
-        if any(not url.strip().strip("'\"").startswith("#")
+        if any(not url.strip().strip("'\"").strip().startswith("#")
                for url in re.findall(r"url\s*\((.*?)\)", css, re.I | re.S)):
             return "external-resource"
     return None
@@ -228,6 +250,19 @@ def compare_images(a, b):
     return metrics["different"] == 0, metrics
 
 
+LOCAL_URL_CASES = {
+    "linking/reftests/url-processing-whitespace-001.svg",
+    "linking/reftests/url-processing-whitespace-002.svg",
+    "linking/reftests/url-processing-whitespace-003.svg",
+    "embedded/image-embedding-svg-viewref-with-viewbox.svg",
+    "embedded/image-embedding-svg-with-auto-height.svg",
+    "embedded/image-embedding-svg-with-fractional-viewbox.svg",
+    "embedded/image-embedding-svg-with-viewport-units-inline-style.svg",
+    "embedded/image-embedding-svg-with-viewport-units.svg",
+    "embedded/image-fractional-width-vertical-fidelity.svg",
+}
+
+
 def verify_geometry(name, image):
     # Independent checks on native readbacks. Identical blank pages must not pass.
     if name in ("geometry/reftests/ellipse-005.svg", "geometry/reftests/ellipse-006.svg"):
@@ -240,7 +275,7 @@ def verify_geometry(name, image):
                 np.any(image[outside]) or np.any(image[:, :, :2]) or
                 not np.array_equal(image[:, :, 2], image[:, :, 3])):
             raise ValueError("Unexpected blue disk coverage: " + name)
-    elif name in ("struct/reftests/nested-svg-through-display-contents.svg",
+    elif name in LOCAL_URL_CASES or name in ("struct/reftests/nested-svg-through-display-contents.svg",
                   "struct/reftests/use-svg-inline-css.svg",
                   "struct/reftests/use-symbol-inline-css-001.svg",
                   "struct/reftests/use-symbol-inline-css-002.svg",
@@ -322,7 +357,7 @@ def compare(pairs, jobs, ahem_cases=()):
             for image in images:
                 verify_ahem(name, image)
         ok, metrics = compare_images(*images)
-        if ok and images[0].shape != images[1].shape:
+        if name in LOCAL_URL_CASES or (ok and images[0].shape != images[1].shape):
             for image in images:
                 verify_geometry(name, image)
         results[name] = dict(status="match" if ok else "difference", **metrics)

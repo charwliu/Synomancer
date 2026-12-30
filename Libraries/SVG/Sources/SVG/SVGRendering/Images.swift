@@ -29,7 +29,7 @@ package protocol SVGImageDecoder {
 }
 
 /**
- * @brief 检测 `data:` URI 前缀是否声明了受支持的内联 Base64 图像格式。
+ * @brief 检测 `data:` URI 前缀是否声明了受支持的内联图像格式。
  *
  * @param href `<image>` 元素的 `href` 字符串。
  * @return 支持的 UTI 或自动检测标记；非内联或不受支持时返回 `nil`。
@@ -41,7 +41,7 @@ func embeddedType(_ href: String) -> String? {
     case "data:image/webp;base64": return "org.webmproject.webp"
     case "data:image/tiff;base64": return "public.tiff"
     case "data:image/gif;base64": return "com.compuserve.gif"
-    case "data:image/svg+xml;base64": return "public.svg-image"
+    case "data:image/svg+xml", "data:image/svg+xml;base64": return "public.svg-image"
     case "data:;base64": return "auto"
     default: return nil
     }
@@ -101,7 +101,7 @@ extension SceneBuilder {
     /**
      * @brief 按 `href` 解析、缓存并解码 SVG 引用的内联或外部供给图像资源。
      *
-     * @param href 图像引用地址（支持内联 Base64 `data:` URI 或已供给的本地相对资源键）。
+     * @param href 图像引用地址（支持内联 `data:` URI 或已供给的本地相对资源键）。
      * @param nearest 是否使用最近邻采样。
      * @return 计入资源预算的位图或独立 SVG 文档。
      * @throws 当解码器缺失、资源不存在、Base64 无效或输入字节/像素预算超限时抛出错误。
@@ -109,13 +109,18 @@ extension SceneBuilder {
     private func resource(_ href: String, base: String, nearest: Bool, filter: Bool) throws -> ImageContent {
         let type = embeddedType(href)
         let key: String
+        let svgPrefix = "data:image/svg+xml,"
+        let plainSVG = href.prefix(svgPrefix.count).lowercased() == svgPrefix
+        var viewID: String?
         let payload: String?
         if let type {
             guard let comma = href.firstIndex(of: ",") else { throw SVGError.invalidDocument }
-            let encoded = href[href.index(after: comma)...].filter { !$0.isWhitespace }
+            let body = href[href.index(after: comma)...]
+            // XML whitespace is significant. Only Base64 allows line wrapping.
+            let encoded = plainSVG ? String(body) : body.filter { !$0.isWhitespace }
             // Normalize wrapping and MIME case, but keep the declared format in the
             // key so a cache hit cannot bypass the decoder's type check.
-            key = "data:\(type):\(encoded)"
+            key = plainSVG ? href : "data:\(type):\(encoded)"
             payload = encoded
         } else {
             key = try SVGDocument.resourceKey(base: base, reference: href)
@@ -127,8 +132,18 @@ extension SceneBuilder {
         if let cached = embeddedDocuments[key] { return .vector(cached) }
         let bytes: Data, revision: String
         if let payload {
-            guard let data = Data(base64Encoded: payload) else { throw SVGError.invalidDocument }
-            bytes = data
+            if plainSVG {
+                // Split before decoding so %23 in colors or local URLs stays in the XML.
+                let parts = payload.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+                if parts.count == 2 { viewID = String(parts[1]).removingPercentEncoding }
+                guard let xml = String(parts[0]).removingPercentEncoding else {
+                    throw SVGError.invalidDocument
+                }
+                bytes = Data(xml.utf8)
+            } else {
+                guard let data = Data(base64Encoded: payload) else { throw SVGError.invalidDocument }
+                bytes = data
+            }
             revision = ""
         } else {
             guard let input = supplied[key] else { throw SVGError.missingResource(key) }
@@ -151,7 +166,7 @@ extension SceneBuilder {
             let xml = gzip ? try inflateSVG(bytes, limit: encodedRemaining) : bytes
             if gzip { encodedRemaining -= xml.count }
             let child = try SVGDocument(xml: xml, source: suppliedSVG ? key : "embedded/\(embeddedDocuments.count)",
-                                        limits: document.limits)
+                                        limits: document.limits, viewID: viewID)
             guard suppliedSVG || (child.references.isEmpty && !child.nodes.contains(where: { ["image", "feImage"].contains($0.name) }))
             else { throw SVGError.forbiddenResource }
             try gradients.charge(child.nodes.count)

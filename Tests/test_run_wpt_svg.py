@@ -4,6 +4,7 @@ from pathlib import Path
 import runpy
 import tempfile
 import unittest
+from urllib.parse import quote
 
 try:
     import numpy as np
@@ -172,11 +173,36 @@ class WPTTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify("opacity.svg", image)
 
+    def test_self_contained_image_and_local_urls(self):
+        inspect = self.runner["inspect"]
+        for body in ("""<rect fill="url(' #green ') red"/>""", '<use href=" #green "/>',
+                     '<linearGradient href=" #green "/>'):
+            self.assertIsNone(inspect(svg(LINK + body))[2])
+        for child, allowed in (("<rect/>", True), ("<script/>", False),
+                               ("<image href='other.svg'/>", False), ("<text/>", False),
+                               ("<use href='other.svg#id'/>", False)):
+            uri = "data:image/svg+xml," + quote(svg(child))
+            reason = inspect(svg(LINK + f'<image href="{uri}"/>'))[2]
+            self.assertEqual(reason, None if allowed else "external-resource")
+        self.assertEqual(inspect(svg(LINK + '<use href=" other.svg#green "/>'))[2],
+                         "external-resource")
+
+    def test_local_url_full_rgba(self):
+        image = np.zeros((101, 102, 4), dtype=np.uint8)
+        image[:100, :100] = [0, 128, 0, 255]
+        for name in self.runner["LOCAL_URL_CASES"]:
+            self.runner["verify_geometry"](name, image)
+            for point in ((100, 100, 3), (99, 99, 1), (0, 0, 3)):
+                wrong = image.copy()
+                wrong[point] ^= 1
+                with self.assertRaises(ValueError):
+                    self.runner["verify_geometry"](name, wrong)
+
     def test_baseline_consistency(self):
         report = json.loads(self.runner["BASELINE"].read_text())
         self.assertEqual(report["revision"], self.runner["REVISION"])
         self.assertEqual(report["digest"], self.runner["DIGEST"])
-        self.assertEqual(len(report["cases"]), 230)
+        self.assertEqual(len(report["cases"]), 239)
         for name, row in report["cases"].items():
             if row.get("different") != 0:
                 self.assertNotEqual(self.runner["diagnosis"](name), "unclassified", name)

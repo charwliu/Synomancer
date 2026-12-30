@@ -18,6 +18,25 @@ final class SVGTests: XCTestCase {
         }
     }
 
+    func testInlineSVGViewAndURLBoundaries() throws {
+        let data = "data:image/svg+xml,%3Csvg viewBox='0 0 40 20'%3E%3Cview id='half' viewBox='0 0 20 20'/%3E%3Crect width='20' height='20' fill='%23008000'/%3E%3C/svg%3E"
+        let doc = try document("""
+        <svg width="60" height="20">
+          <image id="full" href="\(data)" height="20"/>
+          <image id="half" x="40" href="\(data)#h%61lf" width="20"/>
+        </svg>
+        """)
+        XCTAssertTrue(doc.references.isEmpty)
+        let drawing = try doc.scene()
+        XCTAssertEqual(paths(drawing).count, 2)
+        XCTAssertEqual(drawing.hitTest(.init(x: 50, y: 18))?.instance.node, "half")
+        for body in ["%ZZ", "%3Csvg%3E%3Cimage href='other.svg'/%3E%3C/svg%3E"] {
+            XCTAssertThrowsError(try document("""
+            <svg><image href="data:image/svg+xml,\(body)" width="10" height="10"/></svg>
+            """).scene())
+        }
+    }
+
     func testInvalidTransformFallsBackWithoutRemovingSiblings() throws {
         let drawing = try document("""
         <svg width="60" height="25">

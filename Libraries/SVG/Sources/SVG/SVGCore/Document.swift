@@ -50,6 +50,7 @@ public struct SVGDocument: Sendable {
     private let links: [SVGReference]
     /// @brief 从根元素 `width`、`height` 与 `viewBox` 推导出的固有尺寸缓存。
     private let intrinsic: Size2D?
+    let rootViewBox: Rect2D?
     private let viewBoxSize: Size2D?
     /// @brief 文档中引用的外部相对资源列表，供宿主提前预取。
     public var references: [SVGReference] { links }
@@ -81,7 +82,7 @@ public struct SVGDocument: Sendable {
     }
 
     // Embedded images already account for decompression against the shared budget.
-    init(xml: Data, source: String, limits: SVGLimits, defaultSVG11: Bool = false) throws {
+    init(xml: Data, source: String, limits: SVGLimits, defaultSVG11: Bool = false, viewID: String? = nil) throws {
         let reader = XMLReader(limits)
         try reader.read(xml, defaultSVG11: defaultSVG11)
         foreignText = reader.foreignText
@@ -168,7 +169,11 @@ public struct SVGDocument: Sendable {
         let a = reader.nodes[0].attributes
         // Empty viewBoxes supply no intrinsic aspect ratio. Keep the outer
         // viewport dimensions and let scene traversal suppress the content.
-        let extent = try svgViewBox(a["viewBox"])?.size
+        // An image fragment selects a view without changing root attributes seen by CSS.
+        let view = viewID.flatMap { reader.ids[$0] }.map { reader.nodes[$0] }
+        let override = view?.name == "view" ? view?.attributes["viewBox"] : nil
+        rootViewBox = try svgViewBox(override ?? a["viewBox"])
+        let extent = rootViewBox?.size
         let box = extent?.isEmptyViewBox == true ? nil : extent
         viewBoxSize = box
         let base = box ?? Self.defaultViewport

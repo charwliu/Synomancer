@@ -994,7 +994,7 @@ final class SceneBuilder {
             guard width >= 0, height >= 0 else { throw SVGError.invalidGeometry }
             if width == 0 || height == 0 { return }
             let size = try Size2D(width: width, height: height).checked()
-            let box = try svgViewBox(node.attributes["viewBox"])
+            let box = id == 0 ? document.rootViewBox : try svgViewBox(node.attributes["viewBox"])
             if box?.size.isEmptyViewBox == true { return }
             // The referencing image already fitted its viewport to the intrinsic size.
             let aspectRatio = id == 0 && asImage ? "none" : node.attributes["preserveAspectRatio"]
