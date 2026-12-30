@@ -2096,9 +2096,16 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     func presentSelectionActions(at point: CGPoint) -> Bool {
         guard let document, let page = page(for: point, nearest: false), canCopySelectedReaderText else { return false }
         let location = convert(point, to: page)
-        let selected = selectedOCRText?.contains(location, on: document.index(for: page))
-            ?? (currentSelection?.selectionsByLine().contains { $0.bounds(for: page).contains(location) } == true)
-        guard selected else { return false }
+        let line: CGRect?
+        if let ocr = selectedOCRText {
+            let index = document.index(for: page)
+            line = ocr.fragments.lazy.filter { $0.page == index }.flatMap(\.regions).first { $0.contains(location) }
+        } else {
+            line = currentSelection?.selectionsByLine().lazy.map { $0.bounds(for: page) }.first { $0.contains(location) }
+        }
+        guard window != nil, let line, visibleRect.contains(point) else { return false }
+        let hit = convert(line, from: page).intersection(visibleRect)
+        guard !hit.isEmpty else { return false }
         selectionPopover?.close()
         let panel = NSPopover()
         panel.behavior = .transient
@@ -2120,10 +2127,26 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
             case .read(let origin): self.readAloud?(origin)
             }
         }
-        panel.contentViewController = NSHostingController(rootView: buttons)
+        // Size before AppKit chooses the arrow position. The hosting controller
+        // otherwise starts at zero and changes its frame after presentation.
+        let controller = NSHostingController(rootView: buttons)
+        let size = controller.view.fittingSize
+        controller.preferredContentSize = size
+        controller.view.setFrameSize(size)
+        panel.contentViewController = controller
+        panel.contentSize = size
         selectionPopover = panel
-        panel.show(relativeTo: CGRect(origin: point, size: CGSize(width: 2, height: 2)),
-                   of: self, preferredEdge: isFlipped ? .minY : .maxY)
+
+        // Keep the arrow at the click even in a long, multi-line selection.
+        // Clear just the clicked line, and allow AppKit to flip at screen edges.
+        let anchor = CGRect(x: point.x - 1, y: hit.minY - 4, width: 2, height: hit.height + 8)
+        let low = anchor.minY - visibleRect.minY
+        let high = visibleRect.maxY - anchor.maxY
+        let above = isFlipped ? low : high
+        let below = isFlipped ? high : low
+        let preferAbove = above >= size.height + 12 || above >= below
+        let edge: NSRectEdge = preferAbove == isFlipped ? .minY : .maxY
+        panel.show(relativeTo: anchor, of: self, preferredEdge: edge)
         return true
     }
 
@@ -5024,6 +5047,7 @@ private struct ReaderPDFSelectionButtons: View {
         .labelStyle(.iconOnly)
         .padding(12)
         .fixedSize()
+        .background(Color(nsColor: .windowBackgroundColor))
         .accessibilityIdentifier("ReaderPDFSelectionActions")
     }
 }
