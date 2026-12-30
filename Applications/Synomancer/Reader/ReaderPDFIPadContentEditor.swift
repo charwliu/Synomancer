@@ -563,10 +563,8 @@ struct ReaderPDFIPadContentEditor: View {
                         Text("Right").tag(ReaderPDFBodyText.Alignment.right)
                         Text("Justify").tag(ReaderPDFBodyText.Alignment.justified)
                     }
-                    ColorPicker("Text Color", selection: Binding(
-                        get: { draft.style.foreground.map { Color(cgColor: $0.cgColor) } ?? .black },
-                        set: { draft.style.foreground = ReaderPDFIPadContentEditor.pdfColor(UIColor($0)) }
-                    ))
+                    ReaderPDFColorChoices(role: .bodyText, title: "Text Color", selection: $draft.style.foreground,
+                                          defaultColor: .black, presets: [.red, .black, .blue, .green, .orange])
                 }
                 .navigationTitle("Edit Page Text")
                 .toolbar {

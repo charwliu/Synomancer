@@ -243,6 +243,7 @@ struct ReaderLibraryTests {
         }
         if CommandLine.arguments.dropFirst().first == "--pdf-previews" {
             checkPDFSlideDrawing()
+            checkPDFDragPreview()
             for path in CommandLine.arguments.dropFirst(2) {
                 let file = URL(fileURLWithPath: path)
                 let document = PDFDocument(url: file)!
@@ -6643,6 +6644,75 @@ struct ReaderLibraryTests {
         let rotatedAnchor = ReaderPDFAnnotations.textResizeAnchor(upper, sideways: true)
         precondition(rotatedAnchor.maxY == upper.maxY && rotatedAnchor.width == upper.height)
         print("FreeText resize kept the opposite handle fixed on both width axes")
+    }
+
+    @MainActor
+    private static func checkPDFDragPreview() {
+        let document = PDFDocument()
+        document.insert(PDFPage(), at: 0)
+        let page = document.page(at: 0)!
+        page.setBounds(CGRect(x: 15, y: 25, width: 260, height: 260), for: .cropBox)
+        let start = CGRect(x: 105, y: 125, width: 20, height: 20)
+        let mark = PDFAnnotation(bounds: start, forType: .square)
+        mark.interiorColor = .red
+        page.addAnnotation(mark)
+        let frame = CGRect(x: 0, y: 0, width: 600, height: 600)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        let view = ReaderPDFNavigationView(frame: frame)
+        window.contentView = view
+        defer { window.contentView = nil }
+        view.document = document
+        view.autoScales = false
+        view.scaleFactor = 2
+        view.artwork.register(mark)
+        let layer = view.dragPreviewSurface
+
+        func verify(_ offset: CGSize) {
+            precondition(layer.superview === view.documentView && layer.superview != nil)
+            precondition(view.artwork.visible(on: page).isEmpty && !mark.shouldDisplay && mark.bounds == start)
+            let center = view.convert(CGPoint(x: start.midX, y: start.midY), from: page)
+            let target = CGPoint(x: center.x + offset.width, y: center.y + (view.isFlipped ? offset.height : -offset.height))
+            let image = layer.bitmapImageRepForCachingDisplay(in: layer.bounds)!
+            layer.cacheDisplay(in: layer.bounds, to: image)
+            func alpha(_ location: CGPoint) -> CGFloat {
+                let point = layer.convert(location, from: view)
+                let x = Int(point.x * CGFloat(image.pixelsWide) / layer.bounds.width)
+                let y = Int(point.y * CGFloat(image.pixelsHigh) / layer.bounds.height)
+                return image.colorAt(x: x, y: y)!.alphaComponent
+            }
+            precondition(alpha(center) < 0.05 && alpha(target) > 0.95, "Missing or duplicated drag preview")
+        }
+
+        for rotation in [0, 90, 180, 270] {
+            page.rotation = rotation
+            view.layoutDocumentView()
+            window.layoutIfNeeded()
+            for offset in [CGSize(width: 70, height: 60), CGSize(width: -55, height: 80)] {
+                view.previewAnnotationMove(mark, offset: offset)
+                verify(offset)
+            }
+            let data = view.withVisiblePDFAnnotations { document.dataRepresentation() }
+            guard let data, let reopened = PDFDocument(data: data), let copy = reopened.page(at: 0) else {
+                preconditionFailure("Cannot save during an annotation drag")
+            }
+            precondition(copy.annotations.count == 1 && copy.annotations[0].bounds == start &&
+                         copy.annotations[0].shouldDisplay && !mark.shouldDisplay)
+            view.previewAnnotationMove(nil)
+            precondition(layer.superview == nil && view.artwork.visible(on: page) == [mark])
+        }
+        let resized = PDFAnnotation(bounds: start.offsetBy(dx: 55, dy: 10).insetBy(dx: -5, dy: -5), forType: .square)
+        resized.interiorColor = .blue
+        view.previewDrawing(mark, as: resized)
+        precondition(layer.superview != nil && view.artwork.visible(on: page).isEmpty)
+        view.previewDrawing(mark, as: nil)
+        view.artwork.previewDrawing(mark, as: resized)
+        precondition(view.artwork.preview(for: mark) === resized && mark.bounds == start)
+        view.artwork.previewDrawing(mark, as: nil)
+        precondition(view.artwork.preview(for: mark) == nil && !mark.shouldDisplay)
+        view.withVisiblePDFAnnotations { precondition(mark.shouldDisplay && mark.bounds == start) }
+        view.artwork.reset()
+        precondition(mark.shouldDisplay && layer.superview == nil)
+        print("Managed PDF annotations followed drag offsets at four rotations and restored on cancellation")
     }
 
     @MainActor

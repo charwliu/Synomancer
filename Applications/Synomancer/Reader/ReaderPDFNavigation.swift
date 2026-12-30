@@ -553,7 +553,8 @@ class ReaderPDFArtworkPage: ReaderArtworkView {
         context.setAllowsAntialiasing(true)
         context.setShouldAntialias(true)
         context.concatenate(drawingTransform(for: paper, in: reader, on: page))
-        for annotation in owner.visible(on: page) {
+        for original in owner.visible(on: page) {
+            let annotation = owner.preview(for: original) ?? original
             context.saveGState()
             if annotation.page == nil { page.transform(context, for: box) }
             annotation.draw(with: box, in: context)
@@ -589,6 +590,27 @@ final class ReaderPDFArtwork: NSObject, PDFPageOverlayViewProvider {
     private let managed = NSHashTable<PDFAnnotation>(options: [.weakMemory, .objectPointerPersonality])
     private let views = NSHashTable<ReaderPDFArtworkPage>.weakObjects()
     var previewing: [PDFAnnotation] = [] { didSet { refresh() } }
+
+    // Touch editing replaces the artwork in its existing page layer. The
+    // stored annotation and its appearance stay intact until the drop.
+    private var replacement: (original: PDFAnnotation, preview: PDFAnnotation)?
+
+    func preview(for annotation: PDFAnnotation) -> PDFAnnotation? {
+        guard let replacement, replacement.original === annotation else { return nil }
+        return replacement.preview
+    }
+
+    func previewDrawing(_ original: PDFAnnotation, as preview: PDFAnnotation?) {
+        guard managed.contains(original) else { return }
+        replacement = preview.map { (original, $0) }
+        for overlay in views.allObjects where overlay.page === original.page {
+            #if os(macOS)
+            overlay.needsDisplay = true
+            #else
+            overlay.setNeedsDisplay()
+            #endif
+        }
+    }
 
     func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> ReaderArtworkView? {
         let overlay = ReaderPDFArtworkPage(frame: .zero)
@@ -639,6 +661,7 @@ final class ReaderPDFArtwork: NSObject, PDFPageOverlayViewProvider {
 
     func remove(_ annotation: PDFAnnotation) {
         guard managed.contains(annotation) else { return }
+        if replacement?.original === annotation { replacement = nil }
         managed.remove(annotation)
         annotation.shouldDisplay = true
         refresh()
@@ -646,6 +669,7 @@ final class ReaderPDFArtwork: NSObject, PDFPageOverlayViewProvider {
 
     func reset() {
         for annotation in managed.allObjects { annotation.shouldDisplay = true }
+        replacement = nil
         managed.removeAllObjects()
         previewing = []
     }
@@ -800,6 +824,9 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     var updateViewportCursor: ((CGPoint) -> Bool)?
     var refreshViewportHover: (() -> Void)?
     private let annotationSurface = ReaderPDFAnnotationSurface(frame: .zero)
+    #if READER_LIBRARY_TESTS
+    var dragPreviewSurface: NSView { annotationSurface }
+    #endif
     private var markupPreview: [PDFPage: [PDFAnnotation]] = [:]
     private var pendingMarkup: [String: (page: PDFPage, annotation: PDFAnnotation)] = [:]
     var previewOCRMarkup: ((ReaderPDFOCRSelection?) -> Void)?
@@ -839,7 +866,10 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
             annotationSurface.removeFromSuperview()
             return
         }
-        guard !surfaceAnnotations.isEmpty || !pendingMarkup.isEmpty || !markupPreview.isEmpty else {
+        // Managed artwork is already hidden from the page renderer and never
+        // enters surfaceAnnotations. Its preview still needs the drag surface.
+        guard !surfaceAnnotations.isEmpty || !artwork.previewing.isEmpty ||
+                !pendingMarkup.isEmpty || !markupPreview.isEmpty else {
             if annotationSurface.superview != nil {
                 annotationSurface.pages = []
                 annotationSurface.removeFromSuperview()

@@ -253,15 +253,6 @@ private struct ReaderPDFTextToolIcon: View {
     }
 }
 
-private extension ReaderPDFAnnotationStyle.Color {
-    init?(_ color: Color) {
-        guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return nil }
-        self.init(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent, alpha: rgb.alphaComponent)
-    }
-
-    var swiftUI: Color { Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha) }
-}
-
 private enum ReaderPDFPropertyChange {
     case text(ReaderPDFTextStyle)
     case callout(ReaderPDFCallout, ReaderPDFTextStyle)
@@ -294,6 +285,7 @@ private enum ReaderPDFPropertyChange {
 
 private struct ReaderPDFTextProperties: View {
     @Binding var style: ReaderPDFTextStyle
+    var textRole: ReaderPDFColorChoices.Role = .text
     var bodyAlignment: Binding<ReaderPDFBodyText.Alignment>?
     var allowsRotation = true
     var showsPreview = true
@@ -352,10 +344,10 @@ private struct ReaderPDFTextProperties: View {
                 alignmentButton(.justified, title: "Justify", symbol: "text.justify", alignment: bodyAlignment)
             }
         }
-        ReaderPDFColorChoices(title: "Text Color", selection: $style.foreground,
+        ReaderPDFColorChoices(role: textRole, title: "Text Color", selection: $style.foreground,
                               defaultColor: .black, presets: [.red, .black, .blue, .green, .orange])
         if bodyAlignment == nil && showsBackground {
-            ReaderPDFColorChoices(title: "Background Color", selection: $style.background,
+            ReaderPDFColorChoices(role: .textBackground, title: "Background Color", selection: $style.background,
                                   defaultColor: .clear, presets: [.white, .gray, .yellow, .green], allowsClear: true)
             if allowsRotation {
                 HStack {
@@ -389,18 +381,49 @@ private struct ReaderPDFTextProperties: View {
     }
 }
 
-private struct ReaderPDFColorChoices: View {
+#endif
+
+private extension ReaderPDFAnnotationStyle.Color {
+    init?(_ color: Color) {
+        #if os(macOS)
+        guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return nil }
+        self.init(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent, alpha: rgb.alphaComponent)
+        #else
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let values = UIColor(color).cgColor.converted(to: space, intent: .defaultIntent, options: nil)?.components,
+              values.count == 4 else { return nil }
+        self.init(red: values[0], green: values[1], blue: values[2], alpha: values[3])
+        #endif
+    }
+
+    var swiftUI: Color { Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha) }
+}
+
+// Custom colors belong to this reader and tool, independent of the active annotation.
+@Observable private final class ReaderPDFCustomColors {
+    var values: [ReaderPDFColorChoices.Role: ReaderPDFAnnotationStyle.Color] = [:]
+}
+
+struct ReaderPDFColorChoices: View {
+    enum Role: Hashable {
+        case markup(ReaderPDFMark.Kind), stroke(ReaderPDFDrawingTool), fill(ReaderPDFDrawingTool)
+        case bodyText, text, textBackground, calloutText, calloutBorder, calloutBackground
+        case signature, pen, note
+    }
+
+    let role: Role
+    @Environment(ReaderPDFCustomColors.self) private var palette
     let title: LocalizedStringKey
     @Binding var selection: ReaderPDFAnnotationStyle.Color?
     let defaultColor: Color
     let presets: [Color]
+    var presetLabels: [LocalizedStringKey] = []
     var allowsClear = false
-    var customColor: Binding<ReaderPDFAnnotationStyle.Color?>?
     var swatchColor: ((ReaderPDFAnnotationStyle.Color?) -> Color)?
-    @State private var usesCustomColor = false
+    @State private var activeRole: Role?
 
     private var isCustomColorSelected: Bool {
-        usesCustomColor && selection != nil && selection == customColor?.wrappedValue
+        activeRole == role && selection != nil && selection == palette.values[role]
     }
 
     var body: some View {
@@ -408,19 +431,23 @@ private struct ReaderPDFColorChoices: View {
             Text(title).foregroundStyle(.secondary)
             HStack(spacing: 8) {
                 if allowsClear {
-                    Button { selection = nil } label: { Image(systemName: "nosign") }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("No Background")
-                        .accessibilityAddTraits(selection == nil ? .isSelected : [])
+                    Button {
+                        activeRole = nil
+                        selection = nil
+                    } label: { Image(systemName: "nosign") }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("No Background")
+                    .accessibilityAddTraits(selection == nil ? .isSelected : [])
                 }
                 ForEach(presets.indices, id: \.self) { index in
                     let color = presets[index]
+                    let label = presetLabels.indices.contains(index) ? presetLabels[index] : LocalizedStringKey(color.description)
                     let value = ReaderPDFAnnotationStyle.Color(color)
                     let isDefault = swatchColor != nil && selection == nil
                         && value == ReaderPDFAnnotationStyle.Color(defaultColor)
                     let selected = !isCustomColorSelected && (value == selection || isDefault)
                     Button {
-                        usesCustomColor = false
+                        activeRole = nil
                         selection = value
                     } label: {
                         Circle().fill(swatchColor?(value) ?? color)
@@ -431,48 +458,50 @@ private struct ReaderPDFColorChoices: View {
                             }
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(color.description)
+                    .accessibilityLabel(label)
+                    .help(label)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
-                if let customColor {
-                    customColorControls(customColor)
-                } else {
-                    ColorPicker(title, selection: Binding(
-                        get: { selection?.swiftUI ?? defaultColor },
-                        set: { selection = ReaderPDFAnnotationStyle.Color($0) }
-                    ))
-                    .labelsHidden()
-                    .help("Custom Color")
-                }
+                customColorControls
             }
         }
     }
 
-    private func customColorControls(_ customColor: Binding<ReaderPDFAnnotationStyle.Color?>) -> some View {
-        let saved = customColor.wrappedValue
-        let fallback = ReaderPDFAnnotationStyle.Color(defaultColor)
+    private var customColorControls: some View {
+        let saved = palette.values[role] ?? ReaderPDFAnnotationStyle.Color(defaultColor == .clear ? .white : defaultColor)
+        let define: @MainActor @Sendable (Color) -> Void = { color in
+            guard let value = ReaderPDFAnnotationStyle.Color(color), value.isValid else { return }
+            let apply = isCustomColorSelected
+            palette.values[role] = value
+            if apply { selection = value }
+        }
         return HStack(spacing: 3) {
             Button {
-                guard let color = saved ?? fallback else { return }
-                customColor.wrappedValue = color
-                usesCustomColor = true
-                selection = color
+                guard let saved else { return }
+                palette.values[role] = saved
+                activeRole = role
+                selection = saved
             } label: {
-                Circle().fill(swatchColor?(saved ?? fallback) ?? saved?.swiftUI ?? defaultColor)
+                Circle().fill(swatchColor?(saved) ?? saved?.swiftUI ?? defaultColor)
                     .frame(width: 15, height: 15)
                     .padding(3)
+                    .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Use Custom Color")
             .accessibilityAddTraits(isCustomColorSelected ? .isSelected : [])
             .help("Use Custom Color")
 
-            ReaderPDFColorWheel(color: saved?.swiftUI ?? defaultColor) { color in
-                guard let value = ReaderPDFAnnotationStyle.Color(color) else { return }
-                let wasSelected = isCustomColorSelected
-                customColor.wrappedValue = value
-                if wasSelected { selection = value }
+            Group {
+                #if os(macOS)
+                ReaderPDFColorWheel(color: saved?.swiftUI ?? defaultColor, onChange: define)
+                #else
+                ColorPicker("Choose Custom Color", selection: Binding(
+                    get: { saved?.swiftUI ?? defaultColor }, set: define
+                )).labelsHidden().opacity(0.02)
+                #endif
             }
+            .id(role)
             .frame(width: 21, height: 21)
             .overlay {
                 Circle()
@@ -494,7 +523,8 @@ private struct ReaderPDFColorChoices: View {
     }
 }
 
-/// Keep the visual selection in PDFKit's scrolling document. SwiftUI retains
+#if os(macOS)
+/// Keep the visual selection in the scrolling document. SwiftUI retains
 /// the gesture targets, but scrolling never waits for a SwiftUI layout pass.
 private struct ReaderPDFSelectionOutline: NSViewRepresentable {
     struct Handle: Equatable {
@@ -585,7 +615,7 @@ private struct ReaderPDFSelectionOutline: NSViewRepresentable {
 
 private struct ReaderPDFColorWheel: NSViewRepresentable {
     let color: Color
-    let onChange: (Color) -> Void
+    let onChange: @MainActor @Sendable (Color) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -608,7 +638,7 @@ private struct ReaderPDFColorWheel: NSViewRepresentable {
 
     @MainActor final class Coordinator: NSObject {
         let well = NSColorWell()
-        var onChange: ((Color) -> Void)?
+        var onChange: (@MainActor @Sendable (Color) -> Void)?
 
         override init() {
             super.init()
@@ -926,8 +956,8 @@ struct ReaderPDFView: View {
     @State private var underlineStyle = ReaderPDFMark.Kind.squiggly
     @State private var markupColor: ReaderPDFAnnotationStyle.Color?
     @State private var markupColors: [ReaderPDFMark.Kind: ReaderPDFAnnotationStyle.Color] = [:]
-    @State private var customMarkupColors: [ReaderPDFMark.Kind: ReaderPDFAnnotationStyle.Color] = [:]
     #endif
+    @State private var customColors = ReaderPDFCustomColors()
     @State private var markupTool: ReaderPDFMark.Kind?
     @State private var placingNote = false
     @State private var noteStyle = ReaderPDFNoteStyle()
@@ -948,7 +978,7 @@ struct ReaderPDFView: View {
     @State private var eraserSize: CGFloat = 10
     @State private var eraserPoints: [CGPoint] = []
     #if os(iOS)
-    @State private var ipadPenStyle = ReaderPDFPenStyle(width: 2)
+    @State private var ipadPenStyle = ReaderPDFPenStyle(width: 2, color: nil)
     @State private var iPadContentTool: ReaderPDFIPadContentTool?
     @State private var showsIPadPenSettings = false
     @State private var selectedIPadShapeID: String?
@@ -1904,6 +1934,7 @@ struct ReaderPDFView: View {
                 #endif
         }
         #endif
+        .environment(customColors)
         .environment(\.readerBookToolbar, bookmarkToolbar)
         .task {
             let opening = document == nil
@@ -2314,13 +2345,13 @@ struct ReaderPDFView: View {
             annotationPanel {
                 propertyScroll {
                     placementHeader("Text") { toggleBodyTextEditing() }
-                    ReaderPDFTextProperties(style: $bodyTextStyle, bodyAlignment: $bodyTextAlignment)
+                    ReaderPDFTextProperties(style: $bodyTextStyle, textRole: .bodyText, bodyAlignment: $bodyTextAlignment)
                 }
             }
         } else if let tool = pageContentTool ?? directlySelectedPageTool {
             annotationPanel { pageContentProperties(tool) }
         } else {
-            annotationToolPanel
+            annotationToolPanel.id(styledMarkID)
         }
     }
 
@@ -2421,7 +2452,7 @@ struct ReaderPDFView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             placementHeader("Note Tool") { placingNote = false }
                             noteToolPreview
-                            toolColorChoices(selection: $noteStyle.color)
+                            toolColorChoices(role: .note, selection: $noteStyle.color)
                             Stepper("Size  \(Int(noteStyle.size)) pt", value: $noteStyle.size, in: 6...48)
                         }.padding(14)
                     }
@@ -2470,7 +2501,7 @@ struct ReaderPDFView: View {
                     .background(.quaternary, in: .rect(cornerRadius: 8))
                     .accessibilityLabel("Signature Preview")
             }
-            ReaderPDFColorChoices(title: "Color", selection: color, defaultColor: .black,
+            ReaderPDFColorChoices(role: .signature, title: "Color", selection: color, defaultColor: .black,
                                   presets: [.purple, .blue, .black])
                 .disabled(writingMarks || revisionIsBusy || !canAnnotate)
         }
@@ -2568,7 +2599,7 @@ struct ReaderPDFView: View {
             .accessibilityLabel("Note Preview")
     }
 
-    private func toolColorChoices(selection: Binding<ReaderPDFAnnotationStyle.Color?>) -> some View {
+    private func toolColorChoices(role: ReaderPDFColorChoices.Role, selection: Binding<ReaderPDFAnnotationStyle.Color?>) -> some View {
         let colors: [(LocalizedStringKey, ReaderPDFAnnotationStyle.Color)] = [
             ("Black", .init(red: 0.07, green: 0.07, blue: 0.08, alpha: 1)),
             ("Yellow", .init(red: 1, green: 0.96, blue: 0.65, alpha: 1)),
@@ -2577,25 +2608,9 @@ struct ReaderPDFView: View {
             ("Blue", .init(red: 0.19, green: 0.32, blue: 0.72, alpha: 1)),
             ("Purple", .init(red: 0.47, green: 0.23, blue: 0.62, alpha: 1))
         ]
-        return HStack {
-            ForEach(colors.indices, id: \.self) { index in
-                let (name, color) = colors[index]
-                let selected = selection.wrappedValue == color
-                Button {
-                    selection.wrappedValue = color
-                } label: {
-                    Circle().fill(Color(cgColor: color.cgColor)).frame(width: 20, height: 20)
-                        .padding(3)
-                        .background {
-                            if selected { Circle().strokeBorder(Color.accentColor, lineWidth: 1.5) }
-                        }
-                }
-                .buttonStyle(.plain)
-                .help(name)
-                .accessibilityLabel(name)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
+        return ReaderPDFColorChoices(role: role, title: "Color", selection: selection,
+                                     defaultColor: role == .note ? .yellow : .black,
+                                     presets: colors.map { $0.1.swiftUI }, presetLabels: colors.map { $0.0 })
     }
 
     private func placementProperties(_ panel: PlacementPanel) -> some View {
@@ -2675,7 +2690,7 @@ struct ReaderPDFView: View {
                 }
             }
             if let selectedSignature, selectedSignature.supportsInkColor {
-                toolColorChoices(selection: Binding(get: { selectedSignature.color }, set: { color in
+                toolColorChoices(role: .signature, selection: Binding(get: { selectedSignature.color }, set: { color in
                     if let color { changeSignatureColor(color, for: selectedSignature) }
                 }))
             }
@@ -2909,11 +2924,8 @@ struct ReaderPDFView: View {
                         }
                     }
                 let colorKey = markupColorKey(markupTool)
-                ReaderPDFColorChoices(title: "Color", selection: markupColorBinding, defaultColor: fallback,
+                ReaderPDFColorChoices(role: .markup(colorKey), title: "Color", selection: markupColorBinding, defaultColor: fallback,
                                       presets: [.yellow, .red, .orange, .green, .purple],
-                                      customColor: Binding(
-                                          get: { customMarkupColors[colorKey] },
-                                          set: { customMarkupColors[colorKey] = $0 }),
                                       swatchColor: { color in
                                           Color(cgColor: ReaderPDFAnnotations.markupToolColor(for: markupTool, selection: color))
                                       })
@@ -2974,11 +2986,11 @@ struct ReaderPDFView: View {
             .background(.quaternary, in: .rect(cornerRadius: 8))
             .accessibilityLabel("Callout Preview")
             ReaderPDFTextProperties(style: Binding(get: { textStyle }, set: changeTextStyle),
-                                    allowsRotation: false, showsPreview: false, showsBackground: false)
+                                    textRole: .calloutText, allowsRotation: false, showsPreview: false, showsBackground: false)
             let borderColor = Binding(get: { callout.wrappedValue.borderColor ?? textStyle.foreground }, set: {
                 callout.borderColor.wrappedValue = $0
             })
-            ReaderPDFColorChoices(title: "Border Color", selection: borderColor, defaultColor: .black,
+            ReaderPDFColorChoices(role: .calloutBorder, title: "Border Color", selection: borderColor, defaultColor: .black,
                                   presets: [.red, .black, .blue, .green])
             Text("Border Thickness").foregroundStyle(.secondary)
             HStack {
@@ -2986,7 +2998,7 @@ struct ReaderPDFView: View {
                 Text("\(geometry.width, format: .number) pt").monospacedDigit()
             }
             borderStyles(Binding(get: { geometry.borderLine ?? .solid }, set: { callout.borderLine.wrappedValue = $0 }))
-            ReaderPDFColorChoices(title: "Background Color",
+            ReaderPDFColorChoices(role: .calloutBackground, title: "Background Color",
                                   selection: Binding(get: { textStyle.background }, set: { color in
                                       var style = textStyle
                                       style.background = color
@@ -3143,7 +3155,7 @@ struct ReaderPDFView: View {
                 Slider(value: properties.opacity, in: 0...1).accessibilityLabel("Opacity")
                 Text(penStyle.opacity, format: .percent.precision(.fractionLength(0))).monospacedDigit()
             }
-            ReaderPDFColorChoices(title: "Color", selection: properties.color, defaultColor: .red,
+            ReaderPDFColorChoices(role: .pen, title: "Color", selection: properties.color, defaultColor: .red,
                                   presets: [.red, .black, .green, .orange, .purple])
         }
     }
@@ -3166,7 +3178,7 @@ struct ReaderPDFView: View {
     private var noteProperties: some View {
         Group {
             noteToolPreview
-            ReaderPDFColorChoices(title: "Color", selection: $noteStyle.color, defaultColor: .yellow,
+            ReaderPDFColorChoices(role: .note, title: "Color", selection: $noteStyle.color, defaultColor: .yellow,
                                   presets: [Color.yellow.opacity(0.55), Color.red.opacity(0.35),
                                             Color.orange.opacity(0.35), Color.green.opacity(0.35),
                                             Color.blue.opacity(0.35), Color.purple.opacity(0.45)])
@@ -3343,12 +3355,12 @@ struct ReaderPDFView: View {
                 Slider(value: properties.opacity, in: 0...1).accessibilityLabel("Opacity")
                 Text(shapeStyle.opacity, format: .percent.precision(.fractionLength(0))).monospacedDigit()
             }
-            ReaderPDFColorChoices(title: tool == .polyline ? "Color" : "Stroke Color",
+            ReaderPDFColorChoices(role: .stroke(tool), title: tool == .polyline ? "Color" : "Stroke Color",
                                   selection: properties.stroke, defaultColor: .red,
                                   presets: tool == .polyline ? [.red, .black, .blue, .green] : [.red, .black, .green],
                                   allowsClear: tool != .polyline)
             if closed {
-                ReaderPDFColorChoices(title: "Fill Color", selection: properties.fill, defaultColor: .clear,
+                ReaderPDFColorChoices(role: .fill(tool), title: "Fill Color", selection: properties.fill, defaultColor: .clear,
                                       presets: [.white, .gray, Color(red: 0.74, green: 1, blue: 0.74)], allowsClear: true)
             }
             if styledMarkID != nil {
@@ -5893,9 +5905,21 @@ struct ReaderPDFView: View {
     private var ipadPenSettings: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Pen Settings").font(.headline)
-            Picker("Color", selection: $drawColor) {
-                ForEach(ReaderPDFMark.Color.allCases) { Text($0.name).tag($0) }
-            }
+            ReaderPDFColorChoices(role: .pen, title: "Color", selection: Binding(
+                get: { ipadResolvedPenStyle.color },
+                set: { color in
+                    if let preset = ReaderPDFMark.Color.allCases.first(where: {
+                        ReaderPDFAnnotationStyle.Color(penColor($0).swiftUI) == color
+                    }) {
+                        drawColor = preset
+                        ipadPenStyle.color = nil
+                    } else {
+                        ipadPenStyle.color = color
+                    }
+                }
+            ), defaultColor: .blue, presets: ReaderPDFMark.Color.allCases.map { penColor($0).swiftUI },
+               presetLabels: ReaderPDFMark.Color.allCases.map { LocalizedStringKey($0.name) })
+            .environment(customColors)
             Text("Width \(Int(ipadPenStyle.width)) pt")
             Slider(value: $ipadPenStyle.width, in: 1...18, step: 1).accessibilityLabel("Pen Width")
             Text("Opacity \(Int(ipadPenStyle.opacity * 100))%")
@@ -5910,13 +5934,17 @@ struct ReaderPDFView: View {
 
     private var ipadResolvedPenStyle: ReaderPDFPenStyle {
         var style = ipadPenStyle
-        style.color = switch drawColor {
+        style.color = style.color ?? ReaderPDFAnnotationStyle.Color(penColor(drawColor).swiftUI)
+        return style
+    }
+
+    private func penColor(_ color: ReaderPDFMark.Color) -> ReaderPDFAnnotationStyle.Color {
+        switch color {
         case .black: .init(red: 0, green: 0, blue: 0, alpha: 1)
         case .blue: .init(red: 0, green: 0.48, blue: 1, alpha: 1)
         case .red: .init(red: 1, green: 0.23, blue: 0.19, alpha: 1)
         case .green: .init(red: 0.20, green: 0.78, blue: 0.35, alpha: 1)
         }
-        return style
     }
 
     private func toggleIPadEraser() {
@@ -9268,9 +9296,19 @@ struct ReaderPDFView: View {
             if location != nil { select() }
             if location != nil { annotationStyleWrite?.cancel() }
             drawingPreview = location.flatMap(transformed)
-            pdfView.previewDrawing(original, as: drawingPreview.flatMap {
-                authoredAnnotation(for: $0, on: page)
-            })
+            if handle == nil {
+                // Move the original appearance, including imported stamps and signatures.
+                let offset = drawingPreview.map { moved in
+                    let from = annotationFrame(initial.bounds, on: page)
+                    let to = annotationFrame(moved.bounds, on: page)
+                    return CGSize(width: to.minX - from.minX, height: to.minY - from.minY)
+                }
+                pdfView.previewAnnotationMove(offset == nil ? nil : original, offset: offset ?? .zero)
+            } else {
+                pdfView.previewDrawing(original, as: drawingPreview.flatMap {
+                    authoredAnnotation(for: $0, on: page)
+                })
+            }
             refreshSelectedAnnotationFrame()
             if location == nil { Task { @MainActor in flushAnnotationStyles() } }
         }, commit: { location in
@@ -11350,14 +11388,6 @@ struct ReaderPDFView: View {
         let preview = ipadShapePreview ?? mark
         let frame = annotationFrame(preview.bounds, on: page)
         return ZStack(alignment: .topLeading) {
-            if ipadShapePreview != nil,
-               let image = ReaderPDFAnnotations.annotationPreview(for: preview, on: page, authored: nil, maximumSide: 400) {
-                let footprint = annotationFrame(ReaderPDFAnnotations.drawingBounds(for: preview), on: page)
-                Image(decorative: image, scale: 1).resizable()
-                    .opacity(0.65)
-                    .frame(width: footprint.width, height: footprint.height).position(x: footprint.midX, y: footprint.midY)
-                    .allowsHitTesting(false)
-            }
             Color.clear.contentShape(.rect)
                 .overlay { Rectangle().strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
                 .frame(width: frame.width, height: frame.height)
@@ -11386,6 +11416,15 @@ struct ReaderPDFView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onChange(of: ipadShapePreview) { _, preview in
+            guard let original = renderedMarks[mark.id], original.page === page else { return }
+            pdfView.artwork.previewDrawing(original, as: preview.flatMap {
+                $0.id == mark.id ? authoredAnnotation(for: $0, on: page) : nil
+            })
+        }
+        .onDisappear {
+            if let original = renderedMarks[mark.id] { pdfView.artwork.previewDrawing(original, as: nil) }
+        }
     }
 
     private func ipadShapeHandle(_ handle: IPadShapeHandle, at point: CGPoint,
