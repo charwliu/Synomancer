@@ -7,14 +7,19 @@ import XCTest
 final class SurfaceTests: XCTestCase {
     private let content = "1 0 0 rg 8 10 40 40 re f 0 0 1 rg 48 10 40 40 re f"
 
-    @MainActor private func pixels(_ frame: ScreenFrame) async throws -> [UInt32] {
+    @MainActor private func pixels(_ frame: ScreenFrame, preferCompute: Bool = true) async throws -> [UInt32] {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
-        let engine = try ScreenCompositor(device: device)
+        let engine = try ScreenCompositor(device: device, preferCompute: preferCompute)
+        #if os(macOS)
+        if device.supportsFamily(.apple4) || device.supportsFamily(.mac2) {
+            XCTAssertEqual(engine.usesCompute, preferCompute)
+        }
+        #endif
         let w = Int(frame.size.width), h = Int(frame.size.height)
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
             width: w, height: h, mipmapped: false)
         descriptor.storageMode = .shared
-        descriptor.usage = .renderTarget
+        descriptor.usage = [.renderTarget, .shaderWrite]
         let texture = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
         let buffer = try engine.encode(frame, into: texture)
         let ok = await withCheckedContinuation { continuation in
@@ -68,6 +73,40 @@ final class SurfaceTests: XCTestCase {
                 guard pixel == expected else { return XCTFail("Mismatch at \(x), \(y)") }
             }
             previous = frame
+        }
+    }
+
+    @MainActor func testClippedSpreadAndZoomPreview() async throws {
+        let document = try PDFMetalDocument(data: fixture(content, second: "0 1 0 rg 0 0 96 80 re f"))
+        let size = CGSize(width: 113, height: 79)
+        func page(_ n: Int, _ x: Int, _ y: Int, _ w: Int, _ h: Int) -> ScreenPage {
+            let rect = CGRect(x: x, y: y, width: w, height: h)
+            let hit = rect.intersection(CGRect(origin: .zero, size: size))
+            return ScreenPage(number: n, box: .mediaBox, rotation: 0, frame: rect,
+                              visible: hit.offsetBy(dx: -rect.minX, dy: -rect.minY))
+        }
+        let pages = [page(1, -39, -5, 96, 80), page(2, 61, 3, 96, 80)]
+        let frame = try await ScreenFrame.render(pages, size: size, document: document, previous: nil)
+        let preview = frame.preview([page(1, 3, 4, 48, 40), page(2, 60, -9, 144, 120)], size: size)
+        for candidate in [frame, preview] {
+            let actual = try await pixels(candidate)
+            let reference = try await pixels(candidate, preferCompute: false)
+            for i in actual.indices {
+                let x = i % 113, y = i / 113
+                var expected: UInt32 = 0
+                if candidate.isPreview {
+                    if x >= 60 { expected = 0xff00ff00 }
+                    if (3..<51).contains(x), (4..<44).contains(y) { expected = 0xffffffff }
+                    if (7..<47).contains(x), (19..<39).contains(y) { expected = x < 27 ? 0xffff0000 : 0xff0000ff }
+                } else {
+                    if x >= 61, y >= 3 { expected = 0xff00ff00 }
+                    if x < 57, y < 75 { expected = 0xffffffff }
+                    if x < 49, (25..<65).contains(y) { expected = x < 9 ? 0xffff0000 : 0xff0000ff }
+                }
+                guard actual[i] == expected, reference[i] == expected else {
+                    return XCTFail("Mismatch at \(x), \(y), preview \(candidate.isPreview)")
+                }
+            }
         }
     }
 

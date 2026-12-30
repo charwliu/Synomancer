@@ -73,6 +73,33 @@ private final class PageSurface: PDFPlatformView {
     var postOnly = false
 
     #if os(macOS)
+    private var papers = [CALayer]()
+
+    // Keep solid sheets out of AppKit's bitmap backing store on the direct path.
+    func updatePaper(_ frames: [CGRect], shadows: Bool) {
+        guard let layer, !frames.isEmpty || !papers.isEmpty else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        while papers.count > frames.count { papers.removeLast().removeFromSuperlayer() }
+        for (index, paper) in frames.enumerated() {
+            let frame = convertToLayer(paper)
+            if index == papers.count {
+                let sheet = CALayer()
+                sheet.backgroundColor = CGColor(gray: 1, alpha: 1)
+                sheet.shadowRadius = 3
+                sheet.shadowOffset = CGSize(width: 0, height: 1)
+                layer.addSublayer(sheet)
+                papers.append(sheet)
+            }
+            let sheet = papers[index]
+            let sizeChanged = sheet.bounds.size != frame.size
+            sheet.frame = frame
+            if sizeChanged { sheet.shadowPath = CGPath(rect: sheet.bounds, transform: nil) }
+            sheet.shadowOpacity = shadows ? 0.35 : 0
+        }
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override var isFlipped: Bool { true }
     override func draw(_ dirtyRect: CGRect) {
@@ -163,7 +190,7 @@ private final class PDFScroller: UIScrollView {
         didSet { if interpolationQuality != oldValue { updateMetal(); surface.invalidate(viewport) } }
     }
     public var pageShadowsEnabled = true {
-        didSet { if pageShadowsEnabled != oldValue { surface.invalidate(viewport) } }
+        didSet { if pageShadowsEnabled != oldValue { updatePaper(); surface.invalidate(viewport) } }
     }
     public var documentView: PDFPlatformView? { canvas }
     public weak var delegate: PDFViewDelegate?
@@ -315,6 +342,8 @@ private final class PDFScroller: UIScrollView {
         postSurface.owner = self
         postSurface.postOnly = true
         #if os(macOS)
+        surface.wantsLayer = true
+        surface.layer?.masksToBounds = true
         postSurface.wantsLayer = true
         #else
         postSurface.isOpaque = false
@@ -679,7 +708,18 @@ private final class PDFScroller: UIScrollView {
         }
     }
 
+    private func updatePaper() {
+        #if os(macOS)
+        let active = metalSurface?.active ?? []
+        surface.updatePaper(visiblePages.compactMap { page in
+            guard let index = document?.index(for: page), active.contains(index + 1) else { return nil }
+            return frames[index]
+        }, shadows: pageShadowsEnabled)
+        #endif
+    }
+
     private func updateMetal() {
+        defer { updatePaper() }
         guard let window, let document, let reference = document.documentRef, supportsMetalPages,
               pageDisplayBackend == .automatic, !viewport.isEmpty, !visiblePages.isEmpty,
               interpolationQuality == .high else { metalSurface?.reset(); return }
@@ -711,6 +751,7 @@ private final class PDFScroller: UIScrollView {
             let view = PDFMetalSurface(device: device)
             view.changed = { [weak self] in
                 guard let self else { return }
+                self.updatePaper()
                 self.surface.invalidate(self.viewport)
             }
             #if os(macOS)
@@ -1323,6 +1364,9 @@ private final class PDFScroller: UIScrollView {
             guard let frame = frames[document.index(for: page)] else { continue }
             let footprint = pageShadowsEnabled ? frame.insetBy(dx: -6, dy: -6) : frame
             guard footprint.intersects(dirty) else { continue }
+            #if os(macOS)
+            if !postOnly, metalSurface?.active.contains(document.index(for: page) + 1) == true { continue }
+            #endif
             context.saveGState()
             context.clip(to: dirty)
             if !postOnly {

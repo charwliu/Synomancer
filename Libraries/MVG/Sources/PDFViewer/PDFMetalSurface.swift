@@ -53,17 +53,33 @@ struct ScreenFrame: Sendable {
 
 final class ScreenCompositor: Sendable {
     let queue: any MTLCommandQueue
-    let pipeline: any MTLRenderPipelineState
+    private enum Pipeline {
+        case render(any MTLRenderPipelineState)
+        #if os(macOS)
+        case compute(clear: any MTLComputePipelineState, composite: any MTLComputePipelineState)
+        #endif
+    }
+    private let pipeline: Pipeline
 
-    init(device: any MTLDevice) throws {
+    init(device: any MTLDevice, preferCompute: Bool = true) throws {
         guard let queue = device.makeCommandQueue(maxCommandBufferCount: 3) else { throw MVGSurfaceError.unavailable }
         self.queue = queue
         let library = try device.makeDefaultLibrary(bundle: .module)
+        #if os(macOS)
+        if preferCompute, device.supportsFamily(.apple4) || device.supportsFamily(.mac2),
+           let clear = library.makeFunction(name: "page_clear"),
+           let composite = library.makeFunction(name: "page_composite"),
+           let clearState = try? device.makeComputePipelineState(function: clear),
+           let compositeState = try? device.makeComputePipelineState(function: composite) {
+            pipeline = .compute(clear: clearState, composite: compositeState)
+            return
+        }
+        #endif
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
         descriptor.vertexFunction = library.makeFunction(name: "page_vertex")
         descriptor.fragmentFunction = library.makeFunction(name: "page_pixel")
-        pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+        pipeline = .render(try device.makeRenderPipelineState(descriptor: descriptor))
     }
 
     enum MVGSurfaceError: Error { case unavailable }
@@ -73,6 +89,69 @@ final class ScreenCompositor: Sendable {
               target.device === queue.device, target.pixelFormat == .bgra8Unorm,
               frame.size == CGSize(width: target.width, height: target.height),
               let buffer = queue.makeCommandBuffer() else { throw MVGSurfaceError.unavailable }
+        switch pipeline {
+        #if os(macOS)
+        case let .compute(clear, composite):
+            try encodeCompute(frame, into: target, buffer: buffer, clear: clear, composite: composite)
+        #endif
+        case let .render(state):
+            try encodeRender(frame, into: target, buffer: buffer, pipeline: state)
+        }
+        buffer.addCompletedHandler { _ in withExtendedLifetime(frame) {} }
+        return buffer
+    }
+
+    #if os(macOS)
+    var usesCompute: Bool {
+        if case .compute = pipeline { return true }
+        return false
+    }
+
+    private func encodeCompute(_ frame: ScreenFrame, into target: any MTLTexture,
+                               buffer: any MTLCommandBuffer, clear: any MTLComputePipelineState,
+                               composite: any MTLComputePipelineState) throws {
+        guard !target.isFramebufferOnly, target.usage.isEmpty || target.usage.contains(.shaderWrite),
+              let encoder = buffer.makeComputeCommandEncoder() else { throw MVGSurfaceError.unavailable }
+        defer { encoder.endEncoding() }
+        func dispatch(_ state: any MTLComputePipelineState, _ width: Int, _ height: Int) {
+            let w = state.threadExecutionWidth
+            let h = min(8, state.maxTotalThreadsPerThreadgroup / w)
+            encoder.dispatchThreads(MTLSize(width: width, height: height, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: w, height: h, depth: 1))
+        }
+        encoder.setComputePipelineState(clear)
+        encoder.setTexture(target, index: 0)
+        dispatch(clear, target.width, target.height)
+        encoder.setComputePipelineState(composite)
+        encoder.setTexture(target, index: 1)
+        for page in frame.pages {
+            guard let window = frame.windows[page.number] else { continue }
+            let sx = page.frame.width / window.pageSize.width
+            let sy = page.frame.height / window.pageSize.height
+            for tile in window.tiles {
+                let r = tile.region
+                let left = page.frame.minX + CGFloat(r.x) * sx
+                let top = page.frame.minY + CGFloat(r.y) * sy
+                // Both neighbours evaluate their shared boundary from the same source coordinate.
+                let right = page.frame.minX + CGFloat(r.x + r.width) * sx
+                let bottom = page.frame.minY + CGFloat(r.y + r.height) * sy
+                let x = max(0, Int(ceil(left - 0.5))), y = max(0, Int(ceil(top - 0.5)))
+                let endX = min(target.width, Int(ceil(right - 0.5)))
+                let endY = min(target.height, Int(ceil(bottom - 0.5)))
+                guard endX > x, endY > y else { continue }
+                var origin = SIMD2<UInt32>(UInt32(x), UInt32(y))
+                var rect = SIMD4<Float>(Float(left), Float(top), Float(right - left), Float(bottom - top))
+                encoder.setTexture(tile.texture, index: 0)
+                encoder.setBytes(&origin, length: MemoryLayout.size(ofValue: origin), index: 0)
+                encoder.setBytes(&rect, length: MemoryLayout.size(ofValue: rect), index: 1)
+                dispatch(composite, endX - x, endY - y)
+            }
+        }
+    }
+    #endif
+
+    private func encodeRender(_ frame: ScreenFrame, into target: any MTLTexture,
+                              buffer: any MTLCommandBuffer, pipeline: any MTLRenderPipelineState) throws {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .clear
@@ -97,8 +176,6 @@ final class ScreenCompositor: Sendable {
             }
         }
         encoder.endEncoding()
-        buffer.addCompletedHandler { _ in withExtendedLifetime(frame) {} }
-        return buffer
     }
 }
 
@@ -150,11 +227,12 @@ final class PDFMetalSurface: MTKView {
         enableSetNeedsDisplay = true
         autoResizeDrawable = false
         colorPixelFormat = .bgra8Unorm
-        framebufferOnly = true
         #if os(macOS)
+        framebufferOnly = false
         (layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         layer?.isOpaque = false
         #else
+        framebufferOnly = true
         isOpaque = false
         backgroundColor = .clear
         isUserInteractionEnabled = false
