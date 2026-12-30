@@ -21,10 +21,10 @@ import Foundation
 
     public private(set) var coverageTable = [Float]()
 
-    static func parse(_ mask: Dict, budget: inout Budget, calculatorBudget: inout Int) throws -> Self? {
+    static func parse(_ mask: ResourceDict, budget: inout Budget, calculatorBudget: inout Int) throws -> Self? {
         if !has(mask, "TR") || name(mask, "TR") == "Identity" { return nil }
         let source = stream(mask, "TR")
-        let fields = try require(dict(mask, "TR") ?? source.flatMap { CGPDFStreamGetDictionary($0) }, "mask transfer")
+        let fields = try require(dict(mask, "TR") ?? source.flatMap { resourceDictionary($0) }, "mask transfer")
         var result = try Self(fields, source: source, depth: 0, budget: &budget)
         if case .exponential(0, 1, 1) = result.body { return nil }
         // Validate every discrete input before replay. Never substitute an
@@ -36,7 +36,7 @@ import Foundation
         return result
     }
 
-    private init(_ fn: Dict, source: Stream?, depth: Int, budget: inout Budget) throws {
+    private init(_ fn: ResourceDict, source: ResourceStream?, depth: Int, budget: inout Budget) throws {
         try Task.checkCancellation()
         guard depth < 8, budget.functions > 0 else { throw PDFUnsupported("mask transfer complexity") }
         budget.functions -= 1
@@ -59,7 +59,7 @@ import Foundation
             let start = try has(fn, "C0") ? numbers(list(fn, "C0"), 1)[0] : 0
             let end = try has(fn, "C1") ? numbers(list(fn, "C1"), 1)[0] : 1
             var n: CGFloat = 0
-            guard CGPDFDictionaryGetNumber(fn, "N", &n), n > 0, n <= 1e6,
+            guard resourceNumber(fn, "N", &n), n > 0, n <= 1e6,
                   bounds[0] >= 0, pow(bounds[1], n) < 1e100 else { throw PDFUnsupported("mask transfer exponent") }
             body = .exponential(start, end, n)
         case 0:
@@ -79,19 +79,19 @@ import Foundation
             body = .sampled(bytes, size, bits, encode, decode, cubic: try PDFSampleAxis.cubic(fn))
         case 3:
             let listOfFunctions = try require(list(fn, "Functions"), "mask transfer functions")
-            let count = CGPDFArrayGetCount(listOfFunctions)
+            let count = resourceCount(listOfFunctions)
             guard count > 0, count <= budget.functions else { throw PDFUnsupported("mask transfer function count") }
             let cuts = try [bounds[0]] + numbers(list(fn, "Bounds"), count - 1) + [bounds[1]]
             let encode = try numbers(list(fn, "Encode"), 2 * count)
             var children = [Self]()
             for i in 0..<count {
                 guard cuts[i] < cuts[i + 1] else { throw PDFUnsupported("mask transfer bounds") }
-                var child: Dict?
-                var samples: Stream?
-                if CGPDFArrayGetStream(listOfFunctions, i, &samples), let samples {
-                    child = CGPDFStreamGetDictionary(samples)
+                var child: ResourceDict?
+                var samples: ResourceStream?
+                if resourceStream(listOfFunctions, i, &samples), let samples {
+                    child = resourceDictionary(samples)
                 } else {
-                    CGPDFArrayGetDictionary(listOfFunctions, i, &child)
+                    resourceDictionary(listOfFunctions, i, &child)
                 }
                 children.append(try Self(require(child, "mask transfer child"), source: samples,
                                          depth: depth + 1, budget: &budget))
@@ -140,7 +140,7 @@ struct PDFSampleAxis {
     private let fraction: Double
     private let spline: Bool
 
-    static func cubic(_ function: Dict) throws -> Bool {
+    static func cubic(_ function: ResourceDict) throws -> Bool {
         let order = try has(function, "Order") ? integer(function, "Order") : 1
         guard order == 1 || order == 3 else { throw PDFUnsupported("sample interpolation order") }
         return order == 3

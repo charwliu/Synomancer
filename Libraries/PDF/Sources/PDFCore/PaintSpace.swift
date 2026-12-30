@@ -61,12 +61,12 @@ struct PDFTint {
     }
 }
 
-func isNonmarkingSeparation(_ array: List?) -> Bool {
-    var tag: UnsafePointer<CChar>?, ink: UnsafePointer<CChar>?
-    guard let array, CGPDFArrayGetCount(array) == 4,
-          CGPDFArrayGetName(array, 0, &tag), let tag, strcmp(tag, "Separation") == 0,
-          CGPDFArrayGetName(array, 1, &ink), let ink else { return false }
-    return strcmp(ink, "None") == 0
+func isNonmarkingSeparation(_ array: ResourceList?) -> Bool {
+    var tag: String?, ink: String?
+    guard let array, resourceCount(array) == 4,
+          resourceName(array, 0, &tag), let tag, tag == "Separation",
+          resourceName(array, 1, &ink), let ink else { return false }
+    return ink == "None"
 }
 
 /// Fill and stroke have distinct color spaces in the graphics state.
@@ -132,21 +132,18 @@ enum PaintSpace {
 }
 
 extension Interpreter {
-    func indexedLookup(_ space: List) throws -> (Int, [UInt8]) {
+    func indexedLookup(_ space: ResourceList) throws -> (Int, [UInt8]) {
         var last = 0
-        guard CGPDFArrayGetCount(space) == 4,
-              CGPDFArrayGetInteger(space, 2, &last), (0...255).contains(last) else {
+        guard resourceCount(space) == 4,
+              resourceInteger(space, 2, &last), (0...255).contains(last) else {
             throw PDFUnsupported("indexed color space")
         }
-        var string: CGPDFStringRef?
-        var stream: Stream?
+        var stream: ResourceStream?
         let lookup: [UInt8]
-        if CGPDFArrayGetString(space, 3, &string), let string {
-            let length = CGPDFStringGetLength(string)
-            guard length <= 1024, let bytes = CGPDFStringGetBytePtr(string) else { throw PDFUnsupported("color palette") }
-            lookup = Array(UnsafeBufferPointer(start: bytes, count: length))
+        if let bytes = resourceBytes(space, 3, limit: 1024) {
+            lookup = Array(bytes)
         } else {
-            guard CGPDFArrayGetStream(space, 3, &stream), let stream else { throw PDFUnsupported("color palette") }
+            guard resourceStream(space, 3, &stream), let stream else { throw PDFUnsupported("color palette") }
             let table = try decoded(stream)
             guard table.count <= 1024 else { throw PDFUnsupported("color palette size") }
             lookup = Array(table)
@@ -154,15 +151,15 @@ extension Interpreter {
         return (last, lookup)
     }
 
-    private func indexedPaint(_ array: List) throws -> PaintSpace {
+    private func indexedPaint(_ array: ResourceList) throws -> PaintSpace {
         if let cached = indexedPaints[array] { return cached }
         let (last, lookup) = try indexedLookup(array)
-        var name: UnsafePointer<CChar>?
-        var nested: List?
+        var name: String?
+        var nested: ResourceList?
         let base: PaintSpace
-        if CGPDFArrayGetName(array, 1, &name), let name {
-            base = try paintSpace(String(cString: name), resources: nil)
-        } else if CGPDFArrayGetArray(array, 1, &nested), let nested {
+        if resourceName(array, 1, &name), let name {
+            base = try paintSpace(name, resources: nil)
+        } else if resourceArray(array, 1, &nested), let nested {
             base = .profile(try colorProfile(nested))
         } else { throw PDFUnsupported("indexed base") }
         guard lookup.count == (last + 1) * base.count else { throw PDFUnsupported("indexed palette size") }
@@ -171,23 +168,23 @@ extension Interpreter {
         return paint
     }
 
-    func separation(_ array: List) throws -> PDFTint {
+    func separation(_ array: ResourceList) throws -> PDFTint {
         if let cached = tintTransforms[array] { return cached }
-        var ink: UnsafePointer<CChar>?
-        guard CGPDFArrayGetCount(array) == 4, CGPDFArrayGetName(array, 1, &ink), let ink,
-              strcmp(ink, "None") != 0 else { throw PDFUnsupported("separation ink") }
-        var base: UnsafePointer<CChar>?
-        var nested: List?
+        var ink: String?
+        guard resourceCount(array) == 4, resourceName(array, 1, &ink), let ink,
+              ink != "None" else { throw PDFUnsupported("separation ink") }
+        var base: String?
+        var nested: ResourceList?
         let alternate: PaintSpace
-        if CGPDFArrayGetName(array, 2, &base), let base {
-            alternate = try paintSpace(String(cString: base), resources: nil)
-        } else if CGPDFArrayGetArray(array, 2, &nested), let nested {
+        if resourceName(array, 2, &base), let base {
+            alternate = try paintSpace(base, resources: nil)
+        } else if resourceArray(array, 2, &nested), let nested {
             alternate = .profile(try colorProfile(nested))
         } else { throw PDFUnsupported("separation alternate") }
-        var source: Stream?
-        var fields: Dict?
-        if !CGPDFArrayGetStream(array, 3, &source) { CGPDFArrayGetDictionary(array, 3, &fields) }
-        let function = try require(fields ?? source.flatMap { CGPDFStreamGetDictionary($0) }, "tint function")
+        var source: ResourceStream?
+        var fields: ResourceDict?
+        if !resourceStream(array, 3, &source) { resourceDictionary(array, 3, &fields) }
+        let function = try require(fields ?? source.flatMap { resourceDictionary($0) }, "tint function")
         let domain = try numbers(list(function, "Domain"), 2)
         guard domain == [0, 1] else { throw PDFUnsupported("tint domain") }
         let ramp = try colorRamp(domain: domain, channels: alternate.count) { stop in
@@ -198,7 +195,7 @@ extension Interpreter {
         return tint
     }
 
-    func paintSpace(_ key: String, resources: Dict?, forPainting: Bool = false) throws -> PaintSpace {
+    func paintSpace(_ key: String, resources: ResourceDict?, forPainting: Bool = false) throws -> PaintSpace {
         let table = resources.flatMap { dict($0, "ColorSpace") }
         switch table.flatMap({ name($0, key) }) ?? key {
         case "DeviceGray": return .gray
@@ -206,10 +203,10 @@ extension Interpreter {
         case "DeviceCMYK": return .profile(PDFColorProfile(CGColorSpaceCreateDeviceCMYK()))
         default:
             let array = try require(table.flatMap { list($0, key) }, "paint color space")
-            var tag: UnsafePointer<CChar>?
-            if forPainting, CGPDFArrayGetName(array, 0, &tag), let tag {
-                if strcmp(tag, "Indexed") == 0 { return try indexedPaint(array) }
-                if strcmp(tag, "Separation") == 0 {
+            var tag: String?
+            if forPainting, resourceName(array, 0, &tag), let tag {
+                if tag == "Indexed" { return try indexedPaint(array) }
+                if tag == "Separation" {
                     if isNonmarkingSeparation(array) { return .nonmarking }
                     return .separation(try separation(array))
                 }
@@ -220,21 +217,21 @@ extension Interpreter {
 
     /// A parameter dictionary can be shared by CalGray and CalRGB. Cache
     /// the complete color space array, including its family, per interpreter.
-    func colorProfile(_ array: List) throws -> PDFColorProfile {
+    func colorProfile(_ array: ResourceList) throws -> PDFColorProfile {
         if let cached = calibratedProfiles[array] { return cached }
-        var tag: UnsafePointer<CChar>?
-        guard CGPDFArrayGetCount(array) == 2, CGPDFArrayGetName(array, 0, &tag), let tag else {
+        var tag: String?
+        guard resourceCount(array) == 2, resourceName(array, 0, &tag), let tag else {
             throw PDFUnsupported("color space array")
         }
-        let family = String(cString: tag)
+        let family = tag
         if family == "ICCBased" {
-            var source: Stream?
-            guard CGPDFArrayGetStream(array, 1, &source), let source else { throw PDFUnsupported("ICC stream") }
+            var source: ResourceStream?
+            guard resourceStream(array, 1, &source), let source else { throw PDFUnsupported("ICC stream") }
             return try iccProfile(source)
         }
-        var parameters: Dict?
+        var parameters: ResourceDict?
         guard family == "CalGray" || family == "CalRGB", calibratedProfiles.count < 64,
-              CGPDFArrayGetDictionary(array, 1, &parameters), let fields = parameters else {
+              resourceDictionary(array, 1, &parameters), let fields = parameters else {
             throw PDFUnsupported("calibrated color space")
         }
         let white = try numbers(list(fields, "WhitePoint"), 3)
@@ -246,7 +243,7 @@ extension Interpreter {
         if family == "CalGray" {
             var gamma: CGFloat = 1
             if has(fields, "Gamma") {
-                guard CGPDFDictionaryGetNumber(fields, "Gamma", &gamma), gamma > 0, gamma < 1e8 else {
+                guard resourceNumber(fields, "Gamma", &gamma), gamma > 0, gamma < 1e8 else {
                     throw PDFUnsupported("CalGray gamma")
                 }
             }
@@ -265,9 +262,9 @@ extension Interpreter {
         return profile
     }
 
-    func iccProfile(_ stream: Stream) throws -> PDFColorProfile {
+    func iccProfile(_ stream: ResourceStream) throws -> PDFColorProfile {
         if let cached = profiles[stream] { return cached }
-        let fields = try require(CGPDFStreamGetDictionary(stream), "ICC profile dictionary")
+        let fields = try require(resourceDictionary(stream), "ICC profile dictionary")
         let bytes = try decoded(stream)
         profileBytes += bytes.count
         guard profiles.count < 64, profileBytes <= 16 << 20,

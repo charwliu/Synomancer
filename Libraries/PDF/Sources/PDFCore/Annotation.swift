@@ -96,13 +96,17 @@ public enum PDFLineStyle: Int, Sendable {
     }
 
     static func read(_ item: Dict) throws -> (PDFLineStyle, PDFLineStyle) {
+        try read(.borrowed(item))
+    }
+
+    static func read(_ item: ResourceDict) throws -> (PDFLineStyle, PDFLineStyle) {
         guard has(item, "LE") else { return (.none, .none) }
         let ends = try require(list(item, "LE"))
-        guard CGPDFArrayGetCount(ends) == 2 else { throw PDFUnsupported("line endings") }
+        guard resourceCount(ends) == 2 else { throw PDFUnsupported("line endings") }
         func style(_ index: Int) throws -> PDFLineStyle {
-            var raw: UnsafePointer<CChar>?
-            guard CGPDFArrayGetName(ends, index, &raw), let raw,
-                  let style = PDFLineStyle(token: "/" + String(cString: raw)) else {
+            var raw: String?
+            guard resourceName(ends, index, &raw), let raw,
+                  let style = PDFLineStyle(token: "/" + raw) else {
                 throw PDFUnsupported("line end style")
             }
             return style
@@ -1112,7 +1116,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         }
         fontColor = PDFAnnotationColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
         alignment = [.left, .center, .right][style.alignment]
-        defaultAppearance = info.source("DA", defaults: defaults).flatMap { string($0, "DA", limit: 4096) }
+        defaultAppearance = info.source("DA", defaults: defaults.map(ResourceDict.borrowed)).flatMap { string($0, "DA", limit: 4096) }
         originalWidgetText = style
         widgetFontName = font?.fontName
         widgetInk = fontColor

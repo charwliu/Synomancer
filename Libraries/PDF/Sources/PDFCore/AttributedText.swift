@@ -15,18 +15,18 @@ struct ReadingFace: Hashable, Sendable {
     var lookupScope: SIMD2<UInt64>?
     #endif
 
-    init(_ base: String?, descriptor: Dict?) {
+    init(_ base: String?, descriptor: ResourceDict?) {
         let raw = descriptor.flatMap { name($0, "FontName") } ?? base ?? ""
         let prefix = raw.utf8.prefix(6)
         let subset = prefix.count == 6 && prefix.allSatisfy { (65...90).contains($0) } && raw.dropFirst(6).first == "+"
         postScriptName = raw.utf8.count > 255 ? "" : String(raw.dropFirst(subset ? 7 : 0))
         let tag = postScriptName.lowercased()
         var weight: CGFloat = 0, angle: CGFloat = 0
-        var flags: CGPDFInteger = 0
+        var flags = 0
         if let descriptor {
-            CGPDFDictionaryGetNumber(descriptor, "FontWeight", &weight)
-            CGPDFDictionaryGetNumber(descriptor, "ItalicAngle", &angle)
-            CGPDFDictionaryGetInteger(descriptor, "Flags", &flags)
+            resourceNumber(descriptor, "FontWeight", &weight)
+            resourceNumber(descriptor, "ItalicAngle", &angle)
+            resourceInteger(descriptor, "Flags", &flags)
         }
         bold = weight >= 700 || flags & (1 << 18) != 0 || tag.contains("bold")
         italic = angle != 0 || flags & 64 != 0 || tag.contains("italic") || tag.contains("oblique")

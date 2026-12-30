@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import PDFObjectStore
 import zlib
 
 /// An immutable revision's page resources. Resolve compressed images lazily,
@@ -36,41 +35,6 @@ import zlib
               let store = try objects(), store.numberOfPages == document.numberOfPages,
               let ref = store.page(at: page.pageNumber) else { return nil }
         return ref
-    }
-
-    // Restrict direct access to unambiguous page-local resources. Nested Forms,
-    // inherited resources and predictor filters keep the existing decoder.
-    private func compressed(_ page: CGPDFPage, key: String, info: Dict, width: Int, height: Int) throws -> Data? {
-        var length = 0
-        guard page.document === document, !document.isEncrypted,
-              name(info, "Filter") == "FlateDecode", !has(info, "F"),
-              CGPDFDictionaryGetInteger(info, "Length", &length), length > 0,
-              let source = try objects(), source.numberOfPages == document.numberOfPages,
-              let pageFields = source.page(at: page.pageNumber)?.dictionary,
-              let ref = pageFields["Resources"]?["XObject"]?[key]?.reference else { return nil }
-        let objects = pageFields.store
-        let value = try objects.object(ref)
-        guard let fields = value.dictionary, fields["Subtype"]?.name == "Image",
-              fields["Width"]?.integer == width, fields["Height"]?.integer == height,
-              fields["BitsPerComponent"]?.integer == 8, fields["Filter"]?.name == "FlateDecode",
-              fields["Length"]?.integer == length else { return nil }
-        if let parameters = fields["DecodeParms"] {
-            let settings = try objects.dictionary(parameters)
-            if let predictor = settings["Predictor"], predictor.integer != 1 { return nil }
-        }
-        return try objects.encodedStream(ref, value: value)
-    }
-
-    func samples(_ page: CGPDFPage, key: String, info: Dict, width: Int, height: Int,
-                 channels: Int, output: (width: Int, height: Int), lowerTies: Bool = false) throws -> Data? {
-        let bytes: Data
-        do {
-            guard let encoded = try compressed(page, key: key, info: info, width: width, height: height) else {
-                return nil
-            }
-            bytes = encoded
-        } catch is PDFObjectError { return nil }
-        return try Self.inflate(bytes, width: width, height: height, channels: channels, output: output, lowerTies: lowerTies)
     }
 
     // Decode whole rows. Even when downsizing, consume the complete stream

@@ -19,11 +19,15 @@ public struct PDFAnnotationHatch: Equatable, Sendable {
     public var width: CGFloat { pattern == .weave ? 0.5 : 0.65 }
 
     static func read(_ item: Dict) -> Self {
+        read(.borrowed(item))
+    }
+
+    static func read(_ item: ResourceDict) -> Self {
         let legacy = name(item, "ReaddleHatchingType") ?? ""
         var hatch = Self(name(item, "SynomancerHatch").flatMap(Pattern.init(rawValue:))
                          ?? (legacy.hasPrefix("Earth-") ? .weave : .none))
         var degrees: CGFloat = 0
-        if !CGPDFDictionaryGetNumber(item, "SynomancerHatchRotation", &degrees), legacy.hasPrefix("Earth-") {
+        if !resourceNumber(item, "SynomancerHatchRotation", &degrees), legacy.hasPrefix("Earth-") {
             degrees = CGFloat(Int(legacy.dropFirst(6)) ?? 0)
         }
         if [0, 45, 90, 135].contains(degrees) { hatch.angle = Int(degrees) }

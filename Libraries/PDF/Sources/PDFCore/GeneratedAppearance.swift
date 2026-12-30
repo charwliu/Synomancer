@@ -51,7 +51,7 @@ struct GeneratedAppearance {
     }
 
     // Old editors sometimes wrote a PDF name (and escaped it twice) instead of a DA string.
-    private static func legacyAppearance(_ item: Dict) -> String? {
+    private static func legacyAppearance(_ item: ResourceDict) -> String? {
         guard let raw = name(item, "DA"), raw.utf8.count <= 4096 else { return nil }
         var value = raw
         for _ in 0..<2 where !value.contains(" Tf") {
@@ -75,7 +75,7 @@ struct GeneratedAppearance {
     }
 
     // DS describes a single default style. It is not an RC document.
-    static func freeTextStyle(_ item: Dict) throws -> (size: Double, color: [Double], font: String, alignment: Int) {
+    static func freeTextStyle(_ item: ResourceDict) throws -> (size: Double, color: [Double], font: String, alignment: Int) {
         guard !has(item, "RC") else { throw PDFUnsupported("rich text content") }
         var (size, color, font) = try textStyle(item, freeText: true)
         var alignment = try has(item, "Q") ? integer(item, "Q") : 0
@@ -118,7 +118,7 @@ struct GeneratedAppearance {
     }
 
     /// Parse a limited default appearance. Never replay a DA string as content.
-    static func textStyle(_ item: Dict, freeText: Bool = false) throws -> (size: Double, color: [Double], font: String) {
+    static func textStyle(_ item: ResourceDict, freeText: Bool = false) throws -> (size: Double, color: [Double], font: String) {
         guard has(item, "DA") else { return (12, [0], "Helvetica") }
         let spec = try require(string(item, "DA", limit: 4096) ?? (freeText ? legacyAppearance(item) : nil))
         return try defaultStyle(spec)
@@ -164,6 +164,17 @@ struct GeneratedAppearance {
          opacity override: Double? = nil, interior: PDFInteriorEdit? = nil,
          pen: PDFAnnotationStroke? = nil, shapePoints: [CGPoint]? = nil, tapered: Bool? = nil,
          widgetAppearance: WidgetAppearance? = nil) throws {
+        try self.init(.borrowed(item), replacement: replacement, checked: checked, defaults: defaults.map(ResourceDict.borrowed),
+                      choice: choice, noteIcon: noteIcon, markup: markup, ink: ink, opacity: override, interior: interior,
+                      pen: pen, shapePoints: shapePoints, tapered: tapered, widgetAppearance: widgetAppearance)
+    }
+
+    init(_ item: ResourceDict, replacement: String? = nil, checked: Bool? = nil, defaults: ResourceDict? = nil,
+         choice: PDFChoiceField? = nil, noteIcon: PDFTextAnnotationIconType? = nil,
+         markup: PDFMarkupStyle? = nil, ink: PDFInkColor? = nil,
+         opacity override: Double? = nil, interior: PDFInteriorEdit? = nil,
+         pen: PDFAnnotationStroke? = nil, shapePoints: [CGPoint]? = nil, tapered: Bool? = nil,
+         widgetAppearance: WidgetAppearance? = nil) throws {
         let original = try require(name(item, "Subtype"))
         let kind = try pen?.targetKind(original) ?? markup?.rawValue ?? original
         let originalCloud = try PDFAnnotationStroke.cloud(item, kind: kind)
@@ -183,10 +194,10 @@ struct GeneratedAppearance {
         let box = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1]).standardized
         guard !box.isEmpty else { throw PDFUnsupported("annotation rectangle") }
         var paintBox = box
-        func scalar(_ d: Dict, _ key: String, _ fallback: Double) throws -> Double {
+        func scalar(_ d: ResourceDict, _ key: String, _ fallback: Double) throws -> Double {
             guard has(d, key) else { return fallback }
-            var n: CGPDFReal = 0
-            guard CGPDFDictionaryGetNumber(d, key, &n), n.isFinite else { throw PDFUnsupported(key) }
+            var n: CGFloat = 0
+            guard resourceNumber(d, key, &n), n.isFinite else { throw PDFUnsupported(key) }
             return n
         }
         var opacity = try scalar(item, "CA", original == "Highlight" ? 0.32 : 1)
@@ -206,11 +217,11 @@ struct GeneratedAppearance {
             fillAlpha = alpha
         }
         guard (0...1).contains(fillAlpha) else { throw PDFUnsupported("annotation fill opacity") }
-        func color(_ key: String, default fallback: [Double], from source: Dict? = nil) throws -> [Double] {
+        func color(_ key: String, default fallback: [Double], from source: ResourceDict? = nil) throws -> [Double] {
             let item = source ?? item
             guard has(item, key) else { return fallback }
             let values = try require(list(item, key))
-            let count = CGPDFArrayGetCount(values)
+            let count = resourceCount(values)
             guard [0, 1, 3, 4].contains(count) else { throw PDFUnsupported("annotation color") }
             let components = try numbers(values, count)
             guard components.allSatisfy({ (0...1).contains($0) }) else { throw PDFUnsupported("annotation color") }
@@ -232,7 +243,7 @@ struct GeneratedAppearance {
         case nil: fill = try color("IC", default: [])
         }
         var width = 1.0
-        var dash: List?
+        var dash: ResourceList?
         var dashed = false
         if let pen {
             _ = try pen.validated(for: kind)
@@ -247,8 +258,8 @@ struct GeneratedAppearance {
         } else if has(item, "Border") {
             let border = try require(list(item, "Border"))
             width = try number(border, 2)
-            if CGPDFArrayGetCount(border) == 4 {
-                guard CGPDFArrayGetArray(border, 3, &dash) else { throw PDFUnsupported("border dash") }
+            if resourceCount(border) == 4 {
+                guard resourceArray(border, 3, &dash) else { throw PDFUnsupported("border dash") }
                 dashed = true
             }
         }
@@ -259,7 +270,7 @@ struct GeneratedAppearance {
         if let pen, !pen.dash.isEmpty {
             body += try AnnotationStroke(width: width, dash: pen.dash).pattern + " 0 d\n"
         } else if dashed {
-            let count = dash.map(CGPDFArrayGetCount) ?? 1
+            let count = dash.map(resourceCount) ?? 1
             guard (1...32).contains(count) else { throw PDFUnsupported("dash size") }
             let lengths = try dash.map { try numbers($0, count) } ?? [3]
             guard lengths.allSatisfy({ (0.01...10000).contains($0) }) else { throw PDFUnsupported("dash") }
@@ -283,9 +294,9 @@ struct GeneratedAppearance {
             }
         }
         var remaining = 65536
-        func points(_ array: List?, minimum: Int) throws -> [CGPoint] {
+        func points(_ array: ResourceList?, minimum: Int) throws -> [CGPoint] {
             let a = try require(array)
-            let n = CGPDFArrayGetCount(a)
+            let n = resourceCount(a)
             guard n.isMultiple(of: 2), n / 2 >= minimum, n / 2 <= remaining else { throw PDFUnsupported("point list") }
             remaining -= n / 2
             return try stride(from: 0, to: n, by: 2).map { i in
@@ -545,11 +556,11 @@ struct GeneratedAppearance {
             if let tapered { brush.tip = tapered ? .fountain : .round }
             body += brush.cap + "\n"
             let ink = try require(list(item, "InkList"))
-            let count = CGPDFArrayGetCount(ink)
+            let count = resourceCount(ink)
             guard (1...4096).contains(count) else { throw PDFUnsupported("ink strokes") }
             for i in 0..<count {
-                var line: List?
-                guard CGPDFArrayGetArray(ink, i, &line) else { throw PDFUnsupported("ink stroke") }
+                var line: ResourceList?
+                guard resourceArray(ink, i, &line) else { throw PDFUnsupported("ink stroke") }
                 var vertices = try points(line, minimum: 1)
                 if vertices.count == 1 { vertices.append(vertices[0]) }
                 if stroke { body += try brush.stroke(vertices.map(GraphicsCG.point), index: i) }

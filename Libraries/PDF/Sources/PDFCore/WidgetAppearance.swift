@@ -187,6 +187,10 @@ struct WidgetTextStyle: Equatable, Sendable {
     var alignment: Int
 
     static func read(_ info: WidgetInfo, defaults: Dict?) throws -> Self {
+        try read(info, defaults: defaults.map(ResourceDict.borrowed))
+    }
+
+    static func read(_ info: WidgetInfo, defaults: ResourceDict?) throws -> Self {
         let owner = info.source("DA", defaults: defaults)
         let spec = try owner.flatMap { item in
             try has(item, "DA") ? require(string(item, "DA", limit: 4096)) : nil

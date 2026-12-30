@@ -12,7 +12,7 @@ private struct MeshVertex {
 extension Interpreter {
     /// Decode Gouraud and patch meshes. Each vertex or patch begins at
     /// a byte boundary even when its coordinates and colors are bit-packed.
-    func meshShading(_ source: Stream, fields: Dict, type: Int, space: PaintSpace, opacity: Double) throws {
+    func meshShading(_ source: ResourceStream, fields: ResourceDict, type: Int, space: PaintSpace, opacity: Double) throws {
         let channels = space.count
         let limits: [Double]?
         if case .profile(let profile) = space { limits = profile.limits } else { limits = nil }
@@ -276,17 +276,17 @@ extension Interpreter {
         try appendPaint(.image(id, try GraphicsCG.transform(placement), true), opacity: opacity)
     }
 
-    private func meshRamp(_ fields: Dict, channels: Int) throws -> PDFColorRamp {
-        var first: Dict?
-        var source: Stream?
+    private func meshRamp(_ fields: ResourceDict, channels: Int) throws -> PDFColorRamp {
+        var first: ResourceDict?
+        var source: ResourceStream?
         if let array = list(fields, "Function") {
-            guard CGPDFArrayGetCount(array) == channels else { throw PDFUnsupported("mesh function count") }
-            if !CGPDFArrayGetStream(array, 0, &source) { CGPDFArrayGetDictionary(array, 0, &first) }
+            guard resourceCount(array) == channels else { throw PDFUnsupported("mesh function count") }
+            if !resourceStream(array, 0, &source) { resourceDictionary(array, 0, &first) }
         } else {
             source = stream(fields, "Function")
             first = dict(fields, "Function")
         }
-        let function = try require(first ?? source.flatMap { CGPDFStreamGetDictionary($0) }, "mesh function")
+        let function = try require(first ?? source.flatMap { resourceDictionary($0) }, "mesh function")
         let domain = try numbers(list(function, "Domain"), 2)
         guard domain[1] > domain[0] else { throw PDFUnsupported("mesh function domain") }
         return try colorRamp(domain: domain, channels: channels) { stop in

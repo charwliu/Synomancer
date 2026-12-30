@@ -38,13 +38,17 @@ public struct PDFPenStyle: Sendable, Equatable {
     }
 
     static func read(_ item: Dict, width: Double) throws -> Self {
+        try read(.borrowed(item), width: width)
+    }
+
+    static func read(_ item: ResourceDict, width: Double) throws -> Self {
         let tapered = (try? integer(item, "SynomancerTapered")) == 1
         guard has(item, key) else {
             guard !has(item, "AP") || has(item, "SynomancerTapered") else { throw PDFUnsupported("imported ink appearance") }
             return Self(tip: tapered ? .fountain : .round, width: width)
         }
         let array = try require(list(item, key))
-        let count = CGPDFArrayGetCount(array)
+        let count = resourceCount(array)
         guard (2...2050).contains(count),
               let raw = try Int(exactly: number(array, 0)), let tip = Tip(rawValue: raw) else {
             throw PDFUnsupported("pen tip")
@@ -59,14 +63,14 @@ public struct PDFPenStyle: Sendable, Equatable {
         var counts = [Int]()
         if count > 2 {
             let ink = try require(list(item, "InkList"))
-            guard CGPDFArrayGetCount(ink) == count - 2 else { throw PDFUnsupported("pressure strokes") }
+            guard resourceCount(ink) == count - 2 else { throw PDFUnsupported("pressure strokes") }
             var rows = [[Double]](), budget = 65536
             for index in 2..<count {
-                var row: List?, path: List?
-                guard CGPDFArrayGetArray(array, index, &row), let row,
-                      CGPDFArrayGetArray(ink, index - 2, &path), let path else { throw PDFUnsupported("pressure row") }
-                let n = CGPDFArrayGetCount(row)
-                guard n <= budget, CGPDFArrayGetCount(path) == n * 2 else { throw PDFUnsupported("pressure count") }
+                var row: ResourceList?, path: ResourceList?
+                guard resourceArray(array, index, &row), let row,
+                      resourceArray(ink, index - 2, &path), let path else { throw PDFUnsupported("pressure row") }
+                let n = resourceCount(row)
+                guard n <= budget, resourceCount(path) == n * 2 else { throw PDFUnsupported("pressure count") }
                 budget -= n
                 counts.append(n)
                 rows.append(try numbers(row, n).map(normalized))

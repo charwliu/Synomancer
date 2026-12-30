@@ -9,7 +9,7 @@ public struct PDFObjectRef {
     let value: PDFValue
     let reference: PDFObjectReference?
 
-    private let owner: PDFObjectReference?
+    let owner: PDFObjectReference?
     init(_ store: PDFObjectStore, _ item: PDFValue, owner: PDFObjectReference? = nil) throws {
         self.owner = item.reference ?? owner
         self.store = store

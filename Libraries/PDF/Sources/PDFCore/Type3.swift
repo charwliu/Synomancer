@@ -5,7 +5,7 @@ import GraphicsCoreCG
 
 /// Editing runs can outlive the page cache. Keep the owner of the resource pointers alive.
 struct Type3Font {
-    private let owner: CGPDFPage
+    private let owner: ResourcePage
     let transform: CGAffineTransform
     let glyphBounds: CGRect
     let bounds: CGRect
@@ -17,13 +17,10 @@ struct Type3Font {
         let linear = CGAffineTransform(a: t.a, b: t.b, c: t.c, d: t.d, tx: 0, ty: 0)
         return CGPoint(x: t.tx, y: t.ty).applying(linear.inverted())
     }
-    let procedures: Dict
-    let resources: Dict?
+    let procedures: ResourceDict
+    let resources: ResourceDict?
 
-    let native: PDFObjectRef?
-
-    init(_ root: Dict, page: CGPDFPage, native: PDFObjectRef? = nil) throws {
-        self.native = native
+    init(_ root: ResourceDict, page: ResourcePage) throws {
         owner = page
         transform = try matrix(numbers(list(root, "FontMatrix"), 6))
         let box = try numbers(list(root, "FontBBox"), 4)
@@ -85,7 +82,7 @@ struct Type3Font {
         let width: Double
         let metrics: [Double]
 
-        init(_ stream: Stream) throws {
+        init(_ stream: ResourceStream) throws {
             try self.init(decoded(stream))
         }
 
@@ -118,15 +115,7 @@ struct Type3Font {
 }
 
 extension PageFont {
-    func procedureBytes(_ code: Int, stream: Stream) throws -> Data {
-        if let root = type3?.native {
-            let label = try require(simpleNames?[code] ?? decodedCharacter(code).flatMap(SimpleGlyphNames.glyph))
-            return try require(root["CharProcs"]?[label]).decodedResource()
-        }
-        return try decoded(stream)
-    }
-
-    func procedure(_ code: Int) throws -> Stream {
+    func procedure(_ code: Int) throws -> ResourceStream {
         let font = try require(type3)
         let label = simpleNames?[code] ?? decodedCharacter(code).flatMap(SimpleGlyphNames.glyph)
         return try require(stream(font.procedures, require(label, "Type 3 code")), "missing Type 3 procedure")
@@ -150,7 +139,7 @@ extension Interpreter {
                 ink = cached
             } else if metricBytes < 64 << 20, procedureBounds.count < 4096 {
                 try Task.checkCancellation()
-                if let bytes = try? font.procedureBytes(code, stream: source) {
+                if let bytes = try? decoded(source) {
                     metricBytes += bytes.count
                     if let (_, v) = try? Type3Font.Body.header(bytes), v.count == 6, v[4] > v[2], v[5] > v[3] {
                         ink = CGRect(x: v[2], y: v[3], width: v[4] - v[2], height: v[5] - v[3])
@@ -163,13 +152,13 @@ extension Interpreter {
     }
 
     func drawProcedure(_ font: PageFont, _ type3: Type3Font, code: Int, transform: CGAffineTransform,
-                       resources: Dict?, depth: Int) throws {
+                       resources: ResourceDict?, depth: Int) throws {
         let stream = try font.procedure(code)
         let body: Type3Font.Body
         if let cached = procedures[stream] {
             body = cached
         } else {
-            body = try Type3Font.Body(font.procedureBytes(code, stream: stream))
+            body = try Type3Font.Body(decoded(stream))
             procedures[stream] = body
         }
         guard let width = font.widths[code],
@@ -196,8 +185,7 @@ extension Interpreter {
         state.ctm = type3.placement(transform)
         let first = commands.count
         commands.append(.save)
-        try run(body.content, type3.resources ?? resources, depth: depth + 1,
-                nativeResources: type3.resources == nil ? nativeResources : type3.native?["Resources"])
+        try run(body.content, type3.resources ?? resources, depth: depth + 1)
         commands.append(.restore)
         // Native redaction treats even recursively composed artwork as one glyph.
         if scale == nil, enclosingStencil == nil { procedureRanges[first] = commands.count }

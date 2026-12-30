@@ -31,20 +31,20 @@ public enum PDFPaintBlend: String, Sendable {
         }
     }
 
-    init(_ fields: Dict) throws {
+    init(_ fields: ResourceDict) throws {
         func mode(_ key: String) -> Self? {
             key == "Compatible" ? .normal : Self(rawValue: key)
         }
         if let modes = list(fields, "BM") {
             // PDF preference lists may start with a vendor-specific mode.
             // Only use a fallback that the author explicitly provided.
-            let count = CGPDFArrayGetCount(modes)
+            let count = resourceCount(modes)
             guard (1...65536).contains(count) else { throw PDFUnsupported("blend array length") }
             var selected: Self?
             for i in 0..<count {
-                var raw: UnsafePointer<CChar>?
-                guard CGPDFArrayGetName(modes, i, &raw), let raw else { throw PDFUnsupported("blend array") }
-                if selected == nil { selected = mode(String(cString: raw)) }
+                var raw: String?
+                guard resourceName(modes, i, &raw), let raw else { throw PDFUnsupported("blend array") }
+                if selected == nil { selected = mode(raw) }
             }
             self = try require(selected, "blend mode")
         } else {
@@ -53,11 +53,11 @@ public enum PDFPaintBlend: String, Sendable {
     }
 }
 
-private func flag(_ fields: Dict, _ key: String, default value: Bool = false) throws -> Bool {
+private func flag(_ fields: ResourceDict, _ key: String, default value: Bool = false) throws -> Bool {
     guard has(fields, key) else { return value }
-    var bit: CGPDFBoolean = 0
-    guard CGPDFDictionaryGetBoolean(fields, key, &bit) else { throw PDFUnsupported("invalid /\(key) boolean") }
-    return bit != 0
+    var bit = false
+    guard resourceBoolean(fields, key, &bit) else { throw PDFUnsupported("invalid /\(key) boolean") }
+    return bit
 }
 
 extension State {
@@ -66,7 +66,7 @@ extension State {
     // contributes nothing. Keep the actual BM for graphics state saves.
     var effectiveBlend: PDFPaintBlend { clearKnockoutBackdrop ? .normal : blend }
 
-    mutating func transparency(_ fields: Dict) throws -> Int {
+    mutating func transparency(_ fields: ResourceDict) throws -> Int {
         var count = 0
         if has(fields, "BM") {
             blend = try PDFPaintBlend(fields)
@@ -107,7 +107,7 @@ extension State {
 }
 
 extension Interpreter {
-    private func groupSpace(_ group: Dict, _ resources: Dict?) throws -> PaintSpace {
+    private func groupSpace(_ group: ResourceDict, _ resources: ResourceDict?) throws -> PaintSpace {
         if let key = name(group, "CS") { return try paintSpace(key, resources: resources) }
         return .profile(try colorProfile(require(list(group, "CS"), "group color space")))
     }
@@ -144,7 +144,7 @@ extension Interpreter {
 
     /// Non-isolated source-over groups can be flattened at unit opacity.
     /// With partial opacity isolation is equivalent only for normal blending.
-    func beginTransparency(_ container: Dict, resources: Dict?, pageGroup: Bool) throws -> TransparencyGroup? {
+    func beginTransparency(_ container: ResourceDict, resources: ResourceDict?, pageGroup: Bool) throws -> TransparencyGroup? {
         guard has(container, "Group") else { return nil }
         let group = try require(dict(container, "Group"), "group dictionary")
         guard name(group, "S") == "Transparency" else { throw PDFUnsupported("unsupported group") }
@@ -577,12 +577,12 @@ extension Interpreter {
     /// Freeze the mask in page coordinates at gs, before later cm operators.
     /// Share the page resource table and expansion budgets, but keep the
     /// group's text and procedure indices out of the document body.
-    func softMask(_ fields: Dict, _ resources: Dict?, _ depth: Int, native: PDFObjectRef?) throws -> Int? {
+    func softMask(_ fields: ResourceDict, _ resources: ResourceDict?, _ depth: Int) throws -> Int? {
         if name(fields, "SMask") == "None" || reading { return nil }
         let mask = try require(dict(fields, "SMask"), "soft mask dictionary")
-        let mode = try require(native?["S"]?.name ?? name(mask, "S"), "soft mask mode")
+        let mode = try require(name(mask, "S"), "soft mask mode")
         guard mode == "Alpha" || mode == "Luminosity",
-              let form = stream(mask, "G"), let d = CGPDFStreamGetDictionary(form),
+              let form = stream(mask, "G"), let d = resourceDictionary(form),
               name(d, "Subtype") == "Form", let group = dict(d, "Group"),
               name(group, "S") == "Transparency", maskDepth < 8 else {
             throw PDFUnsupported("soft mask group or transfer")
@@ -623,7 +623,7 @@ extension Interpreter {
             let paper = try GraphicsCG.path(CGPath(rect: pageRect, transform: nil))
             commands.append(.path(paper, try Paint(fill: background)))
         }
-        try object(form, resources, depth, native: native?["G"])
+        try object(form, resources, depth)
         let id = masks.count
         // Mask commands are detached from the parent stream. Keep each
         // composite glyph atomic in the new, zero-based command array.

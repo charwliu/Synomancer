@@ -153,8 +153,8 @@ public struct PageProgram: Sendable {
     public init(page: PDFPageRef, geometry: PageGeometry) throws {
         let snapshot = PDFReadingSnapshot(reference: page.document)
         guard snapshot.allowsCopying else { throw PDFUnsupported("copy denied") }
-        try self.init(page: snapshot.source(page.pageNumber), geometry: geometry, cache: PageFontCache(), annotations: .screen,
-                      redactionCuts: [], nativePage: page)
+        try self.init(source: .stored(page), geometry: geometry, cache: PageFontCache(), annotations: .screen,
+                      redactionCuts: [])
     }
 
     public init(page: CGPDFPage, geometry: PageGeometry) throws {
@@ -174,7 +174,18 @@ public struct PageProgram: Sendable {
     init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
          annotations: AnnotationMode, displayZoom: CGFloat? = nil, redactionCuts: [CGRect], appearancesOnly: Bool = false,
          excludingAnnotation: Int? = nil, onlyAnnotation: Int? = nil, imageSource: PageImageSource? = nil,
-         visiblePixels: CGRect? = nil, nativePage: PDFPageRef? = nil) throws {
+         visiblePixels: CGRect? = nil) throws {
+        let source = try imageSource?.nativePage(page)
+        try self.init(source: source.map(ResourcePage.stored) ?? .borrowed(page), geometry: geometry, cache: cache,
+                      pixels: pixels, annotations: annotations, displayZoom: displayZoom, redactionCuts: redactionCuts,
+                      appearancesOnly: appearancesOnly, excludingAnnotation: excludingAnnotation,
+                      onlyAnnotation: onlyAnnotation, imageSource: imageSource, visiblePixels: visiblePixels)
+    }
+
+    private init(source page: ResourcePage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
+         annotations: AnnotationMode, displayZoom: CGFloat? = nil, redactionCuts: [CGRect], appearancesOnly: Bool = false,
+         excludingAnnotation: Int? = nil, onlyAnnotation: Int? = nil, imageSource: PageImageSource? = nil,
+         visiblePixels: CGRect? = nil) throws {
         self.geometry = geometry
         let d = try require(page.dictionary)
         let hasAnnotations = annotations != .omitted && has(d, "Annots")
@@ -188,7 +199,7 @@ public struct PageProgram: Sendable {
         default: single = nil; pressed = []
         }
         if let slot = single {
-            guard let entries = list(d, "Annots"), slot >= 0, slot < CGPDFArrayGetCount(entries) else {
+            guard let entries = list(d, "Annots"), slot >= 0, slot < resourceCount(entries) else {
                 throw PDFUnsupported("annotation slot")
             }
         }
@@ -196,7 +207,7 @@ public struct PageProgram: Sendable {
         let engine = try Self.interpret(page, geometry, cache, pixels, redactionCuts: redactionCuts,
                                         printing: annotations == .print, isolateBody: hasAnnotations, displayZoom: zoom,
                                         skipBody: appearancesOnly || single != nil, imageSource: imageSource,
-                                        visiblePixels: visiblePixels, nativePage: nativePage)
+                                        visiblePixels: visiblePixels)
         omittedImageTiles = engine.omittedImageTiles
         omittedPathCount = engine.omittedPathCount
         omittedImageCount = engine.omittedImageCount
@@ -205,7 +216,7 @@ public struct PageProgram: Sendable {
         engine.visiblePage = nil
         if hasAnnotations {
             appearanceBounds = try engine.appearances(require(list(d, "Annots")), geometry, printing: annotations == .print,
-                                   defaults: page.document?.catalog.flatMap { dict($0, "AcroForm") },
+                                   defaults: page.catalog.flatMap { dict($0, "AcroForm") },
                                    displayZoom: prefix != nil || !pressed.isEmpty ? (zoom ?? 1) : (annotations == .screen || single != nil ? zoom : nil),
                                    collectBounds: appearancesOnly, pressed: pressed, prefix: prefix,
                                    excluding: excludingAnnotation, only: single ?? onlyAnnotation,
@@ -253,9 +264,21 @@ public struct PageProgram: Sendable {
                           _ pixels: CGSize?, reading: Bool = false, corrections: CorrectionIndex? = nil,
                           movement: MovementIndex? = nil, redactionCuts: [CGRect] = [],
                           printing: Bool = false, isolateBody: Bool = false, displayZoom: CGFloat? = nil, skipBody: Bool = false,
-                          imageSource: PageImageSource? = nil, visiblePixels: CGRect? = nil, nativePage: PDFPageRef? = nil) throws -> Interpreter {
+                          imageSource: PageImageSource? = nil, visiblePixels: CGRect? = nil) throws -> Interpreter {
+        let source = try imageSource?.nativePage(page)
+        return try interpret(source.map(ResourcePage.stored) ?? .borrowed(page), geometry, cache, pixels,
+                             reading: reading, corrections: corrections, movement: movement, redactionCuts: redactionCuts,
+                             printing: printing, isolateBody: isolateBody, displayZoom: displayZoom, skipBody: skipBody,
+                             imageSource: imageSource, visiblePixels: visiblePixels)
+    }
+
+    static func interpret(_ page: ResourcePage, _ geometry: PageGeometry, _ cache: PageFontCache,
+                          _ pixels: CGSize?, reading: Bool = false, corrections: CorrectionIndex? = nil,
+                          movement: MovementIndex? = nil, redactionCuts: [CGRect] = [],
+                          printing: Bool = false, isolateBody: Bool = false, displayZoom: CGFloat? = nil, skipBody: Bool = false,
+                          imageSource: PageImageSource? = nil, visiblePixels: CGRect? = nil) throws -> Interpreter {
         let d = try require(page.dictionary)
-        var parent: Dict? = d
+        var parent: ResourceDict? = d
         for _ in 0..<64 {
             guard let current = parent, !has(current, "Resources") else { break }
             parent = dict(current, "Parent")
@@ -265,7 +288,7 @@ public struct PageProgram: Sendable {
             scale: pixels.map {
                 CGSize(width: $0.width / geometry.size.width, height: $0.height / geometry.size.height)
             }, printing: printing, displayZoom: displayZoom)
-        engine.imageSource = imageSource
+        engine.allowImageReduction = imageSource != nil
         if let visiblePixels, let scale = engine.scale, !printing, scale.width > 0, scale.height > 0 {
             // Keep an antialiasing and snapping guard in device pixels.
             engine.visiblePage = visiblePixels.insetBy(dx: -2, dy: -2)
@@ -277,16 +300,15 @@ public struct PageProgram: Sendable {
         engine.movement = movement
         engine.pageRect = CGRect(origin: .zero, size: geometry.size)
         engine.state.ctm = geometry.userToPage
-        engine.nativePage = try nativePage ?? imageSource?.nativePage(page)
         if skipBody { return engine }
         var content = Data()
-        if let body = try engine.nativePage?.dictionary.pageContent() {
+        if let body = try d.storedValue?.pageContent() {
             content = body
         } else if let array = list(d, "Contents") {
-            guard CGPDFArrayGetCount(array) <= 4096 else { throw PDFUnsupported("stream count") }
-            for i in 0..<CGPDFArrayGetCount(array) {
-                var s: Stream?
-                guard CGPDFArrayGetStream(array, i, &s) else { throw PDFUnsupported("Contents") }
+            guard resourceCount(array) <= 4096 else { throw PDFUnsupported("stream count") }
+            for i in 0..<resourceCount(array) {
+                var s: ResourceStream?
+                guard resourceStream(array, i, &s) else { throw PDFUnsupported("Contents") }
                 let part = try decoded(require(s))
                 try content.appendPageStream(part)
             }
@@ -300,8 +322,7 @@ public struct PageProgram: Sendable {
         // procedure ranges. Inserting it afterwards would shift their indices.
         if isolateBody { engine.commands.append(.save) }
         let grouped = try engine.beginTransparency(d, resources: resources, pageGroup: true)
-        try engine.run(content, resources, depth: 0, windowed: engine.visiblePage != nil,
-                       nativeResources: engine.nativePage?.dictionary.inheritedResources())
+        try engine.run(content, resources, depth: 0, windowed: engine.visiblePage != nil)
         try engine.endTransparency(grouped)
         if isolateBody { engine.commands.append(.restore) }
         return engine

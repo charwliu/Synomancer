@@ -78,7 +78,7 @@ public final class PDFReadingSnapshot {
     fileprivate let cache = PageFontCache()
     var namedTargets: [Data: List]?
     var pageNumbers: [Dict: Int]?
-    private lazy var structure = document.map(ReadingStructure.init)
+    private lazy var structure = documentRef.map(ReadingStructure.init) ?? document.map(ReadingStructure.init)
     private var recent = [PDFReadingPage]()
     fileprivate let usesZoom: Bool
 
@@ -178,12 +178,12 @@ public final class PDFReadingSnapshot {
         if let displayWidth, !displayWidth.isFinite || displayWidth <= 0 { throw PDFUnsupported("layer display width") }
         guard allowsCopying else { throw PDFUnsupported("copy denied") }
         if let page = recent.first(where: { $0.number == number && $0.displayWidth == displayWidth }) { return page }
-        let page = try source(number)
+        let native = documentRef?.page(at: number)
+        let page = try native.map(ResourcePage.stored) ?? .borrowed(source(number))
         let geometry = try geometry(number)
         let index = try autoreleasepool {
             let engine = try PageProgram.interpret(page, geometry, cache, nil, reading: true,
-                                                   displayZoom: displayWidth.map { $0 / geometry.size.width },
-                                                   nativePage: documentRef?.page(at: number))
+                                                   displayZoom: displayWidth.map { $0 / geometry.size.width })
             return try PDFReadingPage(
                 number: number, size: geometry.size, identity: identity,
                 records: engine.records, spans: engine.spans, order: structure?.order(page, engine),

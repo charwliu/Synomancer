@@ -7,12 +7,10 @@ import GraphicsCoreCG
 extension Interpreter {
     /// Return the displayed clip bounds for a Form invocation.
     @discardableResult
-    func object(_ s: Stream, _ resources: Dict?, _ depth: Int, key: String? = nil, window: CGRect? = nil,
-                native: PDFObjectRef? = nil) throws -> CGRect? {
-        let d = try require(CGPDFStreamGetDictionary(s))
+    func object(_ s: ResourceStream, _ resources: ResourceDict?, _ depth: Int, key: String? = nil, window: CGRect? = nil) throws -> CGRect? {
+        let d = try require(resourceDictionary(s))
         if has(d, "OC"), try !layerVisible(require(dict(d, "OC"))) { return nil }
         let subtype = name(d, "Subtype")
-        if let native, native["Subtype"]?.name != subtype { throw PDFUnsupported("XObject subtype mismatch") }
         switch subtype {
         case "Form":
             guard !has(d, "Ref") else {
@@ -25,10 +23,10 @@ extension Interpreter {
                 needsBackdrop = backdrop
             }
             if has(d, "Matrix") {
-                let values = try native?.coordinates("Matrix", count: 6) ?? numbers(list(d, "Matrix"), 6)
+                let values = try numbers(list(d, "Matrix"), 6)
                 state.ctm = try matrix(values).concatenating(state.ctm)
             }
-            let b = try native?.coordinates("BBox", count: 4) ?? numbers(list(d, "BBox"), 4)
+            let b = try numbers(list(d, "BBox"), 4)
             let rect = CGRect(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1])
             let ordinary = window != nil && !has(d, "Group")
             if ordinary, let window, !rect.isEmpty, !rect.applying(state.ctm).intersects(window) {
@@ -43,9 +41,8 @@ extension Interpreter {
             let grouped = try beginTransparency(d, resources: local, pageGroup: false)
             commands.append(.clip(try GraphicsCG.path(CGPath(rect: rect, transform: &t)), .nonZero))
             // A local resource dictionary replaces the enclosing scope in full.
-            let scope = has(d, "Resources") ? native?["Resources"] : (resources == nil ? nil : nativeResources)
-            try run(native?.decodedResource() ?? decoded(s), local, depth: depth + 1, formStream: s,
-                    windowed: ordinary, nativeResources: scope)
+            try run(decoded(s), local, depth: depth + 1, formStream: s,
+                    windowed: ordinary)
             try endTransparency(grouped)
             commands.append(.restore)
             return rect.applying(t)
@@ -53,11 +50,11 @@ extension Interpreter {
             if reading { return nil }
             var w = try integer(d, "Width")
             var h = try integer(d, "Height")
-            var mask: CGPDFBoolean = 0
+            var mask = false
             if has(d, "ImageMask") {
-                guard CGPDFDictionaryGetBoolean(d, "ImageMask", &mask) else { throw PDFUnsupported("ImageMask flag") }
+                guard resourceBoolean(d, "ImageMask", &mask) else { throw PDFUnsupported("ImageMask flag") }
             }
-            if mask != 0 {
+            if mask {
                 // Some producers retain DeviceGray on a one-bit stencil. Its
                 // samples still select coverage, never the paint color.
                 guard !has(d, "ColorSpace") || name(d, "ColorSpace") == "DeviceGray",
@@ -66,8 +63,8 @@ extension Interpreter {
                     throw PDFUnsupported("invalid image stencil")
                 }
                 let decode = try has(d, "Decode") ? numbers(list(d, "Decode"), 2) : [0, 1]
-                var interpolate: CGPDFBoolean = 0
-                CGPDFDictionaryGetBoolean(d, "Interpolate", &interpolate)
+                var interpolate = false
+                resourceBoolean(d, "Interpolate", &interpolate)
                 let length = try reserveStencil(w, h)
                 let samples: Data
                 if let cached = maskSamples[s] {
@@ -77,7 +74,7 @@ extension Interpreter {
                     guard samples.count == length else { throw PDFUnsupported("image stencil size") }
                     maskSamples[s] = samples
                 }
-                try stencil(width: w, height: h, samples: samples, decode: decode, smooth: interpolate != 0)
+                try stencil(width: w, height: h, samples: samples, decode: decode, smooth: interpolate)
                 return nil
             }
             guard type3Stencil != true else { throw PDFUnsupported("color image in Type 3 stencil") }
@@ -101,11 +98,11 @@ extension Interpreter {
             case "DeviceGray": channels = 1
             case "DeviceCMYK": channels = 4
             default:
-                var tag: UnsafePointer<CChar>?
-                guard let space = list(d, "ColorSpace"), CGPDFArrayGetName(space, 0, &tag), let tag else {
+                var tag: String?
+                guard let space = list(d, "ColorSpace"), resourceName(space, 0, &tag), let tag else {
                     throw PDFUnsupported("image color space")
                 }
-                switch String(cString: tag) {
+                switch tag {
                 case "Separation":
                     tint = try separation(space)
                     channels = 1
@@ -129,13 +126,13 @@ extension Interpreter {
                     return lo...hi
                 }
             }
-            var interpolate: CGPDFBoolean = 0
-            CGPDFDictionaryGetBoolean(d, "Interpolate", &interpolate)
-            if imageQuality == .none { interpolate = 0 }
+            var interpolate = false
+            resourceBoolean(d, "Interpolate", &interpolate)
+            if imageQuality == .none { interpolate = false }
             // Keep native samples for semantic programs and zoomed views.
             // A high-DPI tiled page can far exceed the scene budget at its source resolution.
             var width = w, height = h
-            if let scale, interpolate != 0, w * h >= 512 * 512 {
+            if let scale, interpolate, w * h >= 512 * 512 {
                 let t = state.ctm
                 let dx = hypot(t.a * scale.width, t.b * scale.height)
                 let dy = hypot(t.c * scale.width, t.d * scale.height)
@@ -153,8 +150,8 @@ extension Interpreter {
             // soft masks, source-space keys, interpolated or rotated images.
             let filter = name(d, "Filter")
             var exact = false
-            if let scale, imageSource != nil, depth == 0, key != nil, bits == 8,
-               sourceCount >= 512 * 512, max(w, h) <= 16384, interpolate == 0,
+            if let scale, allowImageReduction, depth == 0, key != nil, bits == 8,
+               sourceCount >= 512 * 512, max(w, h) <= 16384, !interpolate,
                filter == "FlateDecode" || filter == "DCTDecode",
                !has(d, "Mask"), !has(d, "SMask"), profile == nil, indexed == nil, tint == nil,
                channels == 1 || channels == 3 {
@@ -172,7 +169,7 @@ extension Interpreter {
             }
             let compact = sourceCount > 16 << 20 && !exact
             if compact {
-                guard let scale, bits == 8, channels <= 3, interpolate == 0,
+                guard let scale, bits == 8, channels <= 3, !interpolate,
                       name(d, "Filter") == "FlateDecode", !has(d, "Mask"), !has(d, "SMask") else {
                     throw PDFUnsupported("oversized image")
                 }
@@ -189,7 +186,7 @@ extension Interpreter {
             let soft = has(d, "SMask")
             let maskStream = try soft ? require(stream(d, "SMask"), "image soft mask") : stream(d, "Mask")
             if soft, channels == 4, profile == nil, let maskStream,
-               let info = CGPDFStreamGetDictionary(maskStream), has(info, "Matte") {
+               let info = resourceDictionary(maskStream), has(info, "Matte") {
                 profile = PDFColorProfile(CGColorSpaceCreateDeviceCMYK())
             }
             let coverage = try maskStream.map {
@@ -203,13 +200,13 @@ extension Interpreter {
             if let coverage { sourcePixels += coverage.width * coverage.height }
             guard width * height * 4 <= (64 << 20) - imageBytes else { throw PDFUnsupported("image budget") }
             sourcePixels += w * h
-            var format = CGPDFDataFormat.raw
+            var format = ImagePayloadFormat.raw
             var direct: Data?
-            if depth == 0, let key, bits == 8, sourceCount >= 256 * 256 {
-                direct = try imageSource?.samples(page, key: key, info: d, width: w, height: h, channels: channels,
-                                                  output: compact || exact ? (width, height) : (w, h), lowerTies: exact)
+            if bits == 8, sourceCount >= 256 * 256 {
+                direct = try s.flateSamples(width: w, height: h, channels: channels,
+                                            output: compact || exact ? (width, height) : (w, h), lowerTies: exact)
             }
-            var decodedSamples = direct.map { $0 as CFData } ?? CGPDFStreamCopyData(s, &format)
+            var decodedSamples: CFData? = try (direct ?? s.imagePayload(format: &format)) as CFData
             if direct != nil, compact || exact {
                 w = width
                 h = height
@@ -252,11 +249,11 @@ extension Interpreter {
                 let data = try require(decodedSamples) as Data
                 var params = dict(d, "DecodeParms")
                 if let entries = list(d, "DecodeParms"), let filters = list(d, "Filter") {
-                    let count = CGPDFArrayGetCount(filters)
-                    guard count > 0, CGPDFArrayGetCount(entries) == count else {
+                    let count = resourceCount(filters)
+                    guard count > 0, resourceCount(entries) == count else {
                         throw PDFUnsupported("JPEG filter parameters")
                     }
-                    CGPDFArrayGetDictionary(entries, count - 1, &params)
+                    resourceDictionary(entries, count - 1, &params)
                 }
                 let transform = try params.flatMap { try has($0, "ColorTransform") ? integer($0, "ColorTransform") : nil }
                 let decoded = data.withUnsafeBytes {
@@ -296,7 +293,7 @@ extension Interpreter {
                       let image = CGImage(width: w, height: h, bitsPerComponent: 8,
                           bitsPerPixel: 8 * channels, bytesPerRow: w * channels, space: profile.space,
                           bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider,
-                          decode: nil, shouldInterpolate: interpolate != 0, intent: intent)
+                          decode: nil, shouldInterpolate: interpolate, intent: intent)
                 else { throw PDFUnsupported("ICC image samples") }
                 try PDFDeviceRaster.convertToSRGB(image, intent: intent, into: &rgba)
                 if let (raster, raw, key) = keyed {
@@ -337,7 +334,7 @@ extension Interpreter {
                 }
             }
             if let coverage {
-                try coverage.apply(to: &rgba, width: w, height: h, smooth: interpolate != 0)
+                try coverage.apply(to: &rgba, width: w, height: h, smooth: interpolate)
             }
             if width != gridWidth || height != gridHeight {
                 var reduced = [UInt8](repeating: 0, count: width * height * 4)
@@ -364,7 +361,7 @@ extension Interpreter {
                 if soft { softKnockoutImages.insert(id) }
                 else if has(d, "Mask") { hardKnockoutImages.insert(id) }
             }
-            try appendPaint(.image(id, try GraphicsCG.transform(t), interpolate == 0), opacity: color.components.w)
+            try appendPaint(.image(id, try GraphicsCG.transform(t), !interpolate), opacity: color.components.w)
         default: throw PDFUnsupported("XObject subtype")
         }
         return nil
@@ -374,28 +371,25 @@ extension Interpreter {
 extension Interpreter {
     /// Map a static normal appearance's transformed BBox into the annotation Rect.
     /// A page-level clip or color must not leak into the annotation layer.
-    func appearances(_ annotations: List, _ geometry: PageGeometry, printing: Bool, defaults: Dict?,
+    func appearances(_ annotations: ResourceList, _ geometry: PageGeometry, printing: Bool, defaults: ResourceDict?,
                      displayZoom: CGFloat?, collectBounds: Bool, pressed: Set<Int> = [], prefix: Int? = nil,
                      excluding: Int?, only: Int?, explicitDraw: Bool) throws -> [Int: CGRect] {
         var bounds = [Int: CGRect]()
         previewingAppearance = !printing && displayZoom != nil
         defer { previewingAppearance = false }
         let viewport = displayZoom.map { (geometry, $0) }
-        guard CGPDFArrayGetCount(annotations) <= 4096 else { throw PDFUnsupported("annotation count") }
-        let count = CGPDFArrayGetCount(annotations)
+        guard resourceCount(annotations) <= 4096 else { throw PDFUnsupported("annotation count") }
+        let count = resourceCount(annotations)
         if let prefix, !(0...count).contains(prefix) { throw PDFUnsupported("annotation prefix") }
-        let records = nativePage?.dictionary["Annots"]
-        if let records, records.value.array?.count != count { throw PDFUnsupported("annotation count mismatch") }
         for i in 0..<(prefix ?? count) where i != excluding && (only == nil || only == i) {
-            var item: Dict?
-            guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
-            let record = records?[i]
-            let mode = pressed.contains(i) && !printing ? (record?["H"]?.name ?? name(item, "H")) : nil
+            var item: ResourceDict?
+            guard resourceDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
+            let mode = pressed.contains(i) && !printing ? name(item, "H") : nil
             let highlighted = pressed.contains(i) && !printing && mode != "N"
             let invert = mode == "I" || mode == "O"
-            let down = highlighted && !invert ? annotationStream(item, key: "D", native: record) : nil
+            let down = highlighted && !invert ? annotationStream(item, key: "D") : nil
             let appearance = try annotationAppearance(item, printing: printing, defaults: defaults,
-                                                     layers: layers, viewport: viewport, down: down, native: record,
+                                                     layers: layers, viewport: viewport, down: down,
                                                      explicitDraw: explicitDraw, footprint: { rect in
                 if collectBounds { bounds[i] = rect.applying(geometry.userToPage) }
             })
@@ -424,18 +418,18 @@ extension Interpreter {
             let firstCommand = commands.count
             state = State()
             switch appearance {
-            case .form(let stream, let stateName, let transform):
+            case .form(let stream, _, let transform):
                 // Older library snapshots retained the weave metadata but
                 // dropped both the uncolored Pattern space and its tile.
                 if name(item, "SynomancerHatch") == "weave" {
                     var angle: CGFloat = 0
                     if !has(item, "SynomancerHatchRotation") ||
-                        CGPDFDictionaryGetNumber(item, "SynomancerHatchRotation", &angle) && angle.isFinite {
+                        resourceNumber(item, "SynomancerHatchRotation", &angle) && angle.isFinite {
                         state.weaveAngle = angle.truncatingRemainder(dividingBy: 360) * .pi / 180
                     }
                 }
                 state.ctm = transform.concatenating(geometry.userToPage)
-                try object(stream, nil, 0, native: record?.appearance(down: down != nil, state: stateName))
+                try object(stream, nil, 0)
             case .generated(let drawing, let transform):
                 var t = transform.concatenating(geometry.userToPage)
                 state.ctm = t
@@ -448,7 +442,7 @@ extension Interpreter {
             }
             if previewingAppearance, name(item, "Subtype") == "Highlight",
                let points = list(item, "QuadPoints") {
-                joinHighlightRects(from: firstCommand, coordinateCount: CGPDFArrayGetCount(points))
+                joinHighlightRects(from: firstCommand, coordinateCount: resourceCount(points))
             }
         }
         return bounds
@@ -456,43 +450,30 @@ extension Interpreter {
 }
 
 enum AnnotationAppearance {
-    case form(Stream, String?, CGAffineTransform)
+    case form(ResourceStream, String?, CGAffineTransform)
     case generated(GeneratedAppearance, CGAffineTransform)
 }
 
 func normalAnnotationStream(_ item: Dict) -> (stream: Stream, state: String?)? {
-    annotationStream(item, key: "N")
+    guard let selected = annotationStream(.borrowed(item), key: "N"),
+          let stream = selected.stream.borrowedValue else { return nil }
+    return (stream, selected.state)
 }
 
-private func annotationStream(_ item: Dict, key entry: String, native: PDFObjectRef? = nil) -> (stream: Stream, state: String?)? {
+private func annotationStream(_ item: ResourceDict, key entry: String) -> (stream: ResourceStream, state: String?)? {
     guard let ap = dict(item, "AP") else { return nil }
     if let normal = stream(ap, entry) { return (normal, nil) }
-    guard let states = dict(ap, entry), let key = native?["AS"]?.name ?? name(item, "AS"),
+    guard let states = dict(ap, entry), let key = name(item, "AS"),
           let normal = stream(states, key) else { return nil }
     return (normal, key)
 }
 
-extension PDFObjectRef {
-    func appearance(down: Bool, state: String?) throws -> PDFObjectRef {
-        let entry = try require(self["AP"]?[down ? "D" : "N"], "appearance entry")
-        let form: PDFObjectRef
-        if let state {
-            guard self["AS"]?.name == state else { throw PDFUnsupported("appearance state") }
-            form = try require(entry[state], "appearance state stream")
-        } else {
-            form = entry
-        }
-        guard form.reference != nil, form["Subtype"]?.name == "Form" else { throw PDFUnsupported("appearance Form") }
-        return form
-    }
-}
-
-func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
+func annotationAppearance(_ item: ResourceDict, printing: Bool, defaults: ResourceDict?,
                           layers: PageLayers, viewport: (PageGeometry, CGFloat)? = nil,
-                          down: (stream: Stream, state: String?)? = nil, native: PDFObjectRef? = nil,
+                          down: (stream: ResourceStream, state: String?)? = nil,
                           explicitDraw: Bool = false,
                           footprint: (CGRect) -> Void = { _ in }) throws -> AnnotationAppearance? {
-    let flags = try native?["F"]?.integer ?? (has(item, "F") ? integer(item, "F") : 0)
+    let flags = has(item, "F") ? try integer(item, "F") : 0
     if printing {
         guard flags & 6 == 4 else { return nil }
     } else if flags & (explicitDraw ? 3 : 0x22) != 0 { return nil }
@@ -503,7 +484,7 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
     if name(item, "Subtype") == "Link", !has(item, "AP") {
         if let style = dict(item, "BS") {
             var width: CGFloat = 0
-            if CGPDFDictionaryGetNumber(style, "W", &width), width == 0 { return nil }
+            if resourceNumber(style, "W", &width), width == 0 { return nil }
         } else if !has(item, "BS"), let border = list(item, "Border"), try number(border, 2) == 0 {
             return nil
         }
@@ -511,8 +492,8 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
     // A transparent link with an empty appearance dictionary is hit-only.
     // Do not suppress a supplied appearance or synthesize a border.
     if viewport != nil, name(item, "Subtype") == "Link",
-       let ap = dict(item, "AP"), CGPDFDictionaryGetCount(ap) == 0,
-       let color = list(item, "C"), CGPDFArrayGetCount(color) == 0 { return nil }
+       let ap = dict(item, "AP"), resourceCount(ap) == 0,
+       let color = list(item, "C"), resourceCount(color) == 0 { return nil }
     guard flags & 0x100 == 0, flags & 0x18 == 0 || viewport != nil, !has(item, "BM") else {
         throw PDFUnsupported("annotation visibility or blending")
     }
@@ -542,16 +523,15 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
     // when constructing the missing normal appearance.
     // Buttons often store one normal appearance per export state.
     // Never guess the selected state or execute a widget action.
-    guard let (normal, stateName) = down ?? annotationStream(item, key: "N", native: native), let d = CGPDFStreamGetDictionary(normal),
+    guard let (normal, stateName) = down ?? annotationStream(item, key: "N"), let d = resourceDictionary(normal),
         name(d, "Subtype") == "Form"
     else { throw PDFUnsupported("annotation appearance") }
     guard try layers.allows(d) else { return nil }
-    let form = try native?.appearance(down: down != nil, state: stateName)
-    let values = try native?.coordinates("Rect", count: 4) ?? numbers(list(item, "Rect"), 4)
-    let box = try form?.coordinates("BBox", count: 4) ?? numbers(list(d, "BBox"), 4)
+    let values = try numbers(list(item, "Rect"), 4)
+    let box = try numbers(list(d, "BBox"), 4)
     let rect = CGRect(x: values[0], y: values[1], width: values[2] - values[0], height: values[3] - values[1])
         .standardized
-    let t = has(d, "Matrix") ? try matrix(form?.coordinates("Matrix", count: 6) ?? numbers(list(d, "Matrix"), 6)) : .identity
+    let t = has(d, "Matrix") ? try matrix(numbers(list(d, "Matrix"), 6)) : .identity
     let mapped = CGRect(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1]).applying(t)
     guard !rect.isEmpty, !mapped.isEmpty else { throw PDFUnsupported("appearance bounds") }
     let transform = CGAffineTransform(translationX: rect.minX, y: rect.minY)
@@ -563,14 +543,14 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
 }
 
 extension Interpreter {
-    func indexedImageSpace(_ space: List, intent: CGColorRenderingIntent) throws -> Operand {
+    func indexedImageSpace(_ space: ResourceList, intent: CGColorRenderingIntent) throws -> Operand {
         let (last, lookup) = try indexedLookup(space)
-        var base: UnsafePointer<CChar>?
-        if CGPDFArrayGetName(space, 1, &base), let base {
-            return .array([.name("Indexed"), .name(String(cString: base)), .value(Double(last)), .bytes(lookup)])
+        var base: String?
+        if resourceName(space, 1, &base), let base {
+            return .array([.name("Indexed"), .name(base), .value(Double(last)), .bytes(lookup)])
         }
-        var array: List?
-        guard CGPDFArrayGetArray(space, 1, &array), let array else { throw PDFUnsupported("indexed base") }
+        var array: ResourceList?
+        guard resourceArray(space, 1, &array), let array else { throw PDFUnsupported("indexed base") }
         return try colorProfile(array).indexedPalette(last: last, bytes: lookup, intent: intent)
     }
 }

@@ -18,7 +18,11 @@
 
 计算表单以对象号和代次核对字段、子控件、计算顺序与页面位置。公式可来自字符串或解码后不超过 4096 字节的流。两种读取入口共用 PDFCatalogCore 的公式和依赖校验器。只允许已验证的字段事务，保存重开后重新核对计划和字段值。计算校验失败时保持只读。
 
-仍有 CGPDF 调用的路径包括解释器借用的页面、资源字典和流句柄，部分字体编码与图像、可选内容、缺失外观生成、特殊加密兼容读取、其他动作检查和打印。需要系统句柄的内部调用方通过 `PDFRendering` SPI 访问 `renderingDocument` 和 `renderingPage`。仅兼容路径能打开时，自研引用可能为空。
+[解释器资源](Sources/PDFCore/Resource.swift) 在页面入口选择来源。以 PDFPageRef 创建 PageProgram 或从具备原生引用的 PDFReadingSnapshot 读取文本时，页面、字典、数组、流和可选内容均来自 PDFObjectStore。直接对象用所属修订、所在间接对象和字节范围区分。读取标记结构时，按页面、Form 流引用和 MCID 匹配，保留角色映射、段落和替代文本。无效的结构树整体弃用。页面编译过程中不混用两套资源来源。
+
+字体编码差异、横竖字宽、索引色表和软蒙版沿用同一套资源访问。图像先解密并按顺序移除传输过滤器，末端 DCT 和 JPX 交给 GraphicsCore 解码。符合条件的 Flate 图像逐行采样，嵌套图像直接使用已解析的流。缺失 AP 时，批注生成器从同一修订读取笔迹、边框、颜色、文本和控件继承属性。原生路径尚未实现 CCITT 和 JBIG2 专用解码。
+
+显式传入 CGPDFPage 的兼容入口仍可借用系统句柄。PDFRenderer 通过 PageImageSource 匹配修订后优先使用自研页面。特殊加密兼容读取、部分编辑与动作检查、打印和存量宿主适配仍使用 CGPDF。需要系统句柄的内部调用方通过 `PDFRendering` SPI 访问 `renderingDocument` 和 `renderingPage`。仅兼容路径能打开时，自研引用可能为空。
 
 本目标不要求替换或卸载系统框架、同名模块、二进制或 Objective-C 运行时兼容，也不要求重写 CGPDF、移除全部旧宿主代码或复刻阅读器交互。下文 P0 至 P4 和冻结接口记录原引擎演进方案，保留其历史含义。当前工作按本节排序。绘制质量、内存和宿主迁移分开跟踪。
 
@@ -527,7 +531,7 @@ Metal 预览先批量绘制第一个自定义批注之前的内容，之后按�
 
 ## 独立 PDF 引擎与 MVG 绘制
 
-**状态**　宿主通过 PDFViewer 打开、搜索、选择、批注和编辑 PDF，PDFRenderer 使用 MVG 绘制，PDFCore 仍使用 CGPDF 读取页面对象。PDF 包的源码和单元测试均可脱离 PDFKit 编译。旧版视图布局、翻页缓冲和结构化选区的 [PDFKit 对照适配器](../../Tests/PDFKitAdapters) 只由独立测试脚本编入对照程序。[独立回归](../../Tests/run-pdf-independent.sh) 检查源码导入，[宿主检查](../../Tests/check-pdf-host.sh) 验证实际编译的文件和应用二进制。下文保留原分阶段设计。
+**状态**　宿主通过 PDFViewer 打开、搜索、选择、批注和编辑 PDF，PDFRenderer 使用 MVG 绘制，PDFCore 的自研页面入口使用 PDFObjectStore，兼容入口保留 CGPDF 支持。PDF 包的源码和单元测试均可脱离 PDFKit 编译。旧版视图布局、翻页缓冲和结构化选区的 [PDFKit 对照适配器](../../Tests/PDFKitAdapters) 只由独立测试脚本编入对照程序。[独立回归](../../Tests/run-pdf-independent.sh) 检查源码导入，[宿主检查](../../Tests/check-pdf-host.sh) 验证实际编译的文件和应用二进制。下文保留原分阶段设计。
 
 ### 产品边界与组装
 
@@ -1368,7 +1372,7 @@ PDFMetalDocument 解析文档后异步创建设备和队列，首个页面可以
 
 普通 JPEG 图像对象和内联图像共用 GraphicsCore 的 `ImageDecoder.jpegSamples`。图像对象在解码时校验尺寸、位深和分量数，按 DCT 过滤器的 `ColorTransform` 读取样本。随后沿用原始样本的 PDF 处理流程，应用 `Decode`、色彩配置和蒙版。RGB 和灰度 JPEG 也支持反向映射。
 
-[JPEG 2000 图像](Sources/PDFCore/XObject.swift) 支持不透明图像对象和独立的 DeviceGray 软蒙版。`/JPXDecode` 可以是单一名称，也可以是滤镜数组的最后一项。CGPDF 解开前置传输编码后，PDFCore 将压缩数据交给 OpenJPEG，无需 ImageIO。位深取自码流，不应用 PDF 的 `/Decode` 数组。省略 `/ColorSpace` 时使用图像内嵌的 RGB、灰度或 CMYK 色彩空间。解码前核对像素尺寸和图像预算。GraphicsCore 的 OpenJPEG 适配层处理 JP2 和 J2K。若 PDF 指定色彩空间，返回归一化的八位分量供 PDF 使用，否则根据内嵌色彩空间生成 sRGB。暂不支持内嵌透明度、颜色键、索引调色板或带 Matte 的 JPEG 2000 图像。
+[JPEG 2000 图像](Sources/PDFCore/XObject.swift) 支持不透明图像对象和独立的 DeviceGray 软蒙版。`/JPXDecode` 可以是单一名称，也可以是滤镜数组的最后一项。PDFCore 解开前置传输编码后，将压缩数据交给 OpenJPEG，无需 ImageIO。位深取自码流，不应用 PDF 的 `/Decode` 数组。省略 `/ColorSpace` 时使用图像内嵌的 RGB、灰度或 CMYK 色彩空间。解码前核对像素尺寸和图像预算。GraphicsCore 的 OpenJPEG 适配层处理 JP2 和 J2K。若 PDF 指定色彩空间，返回归一化的八位分量供 PDF 使用，否则根据内嵌色彩空间生成 sRGB。暂不支持内嵌透明度、颜色键、索引调色板或带 Matte 的 JPEG 2000 图像。
 
 每个文档使用独立队列，以一个 1×1 空字形和清屏预热计算与渲染。进程内分别缓存最近设备的字形和矢量管线，按设备对象身份匹配，文档不会共享页内容、图集或输出纹理。MVG 自有的 PDF sRGB 矢量输出直接写入 BGRA 纹理，外部目标保留原来的转换流程。无蒙版的 PDF 原始图像为不透明 RGBA，JPEG 解码已预乘，上传时都可以跳过逐像素预乘和临时缓冲。
 

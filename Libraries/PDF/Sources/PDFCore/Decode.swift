@@ -55,21 +55,21 @@ func numbers(_ a: List?, _ count: Int) throws -> [Double] {
     guard let a, CGPDFArrayGetCount(a) == count else { throw PDFUnsupported("array length") }
     return try (0..<count).map { try number(a, $0) }
 }
-// CGPDF removes preceding transport filters and leaves the JPEG 2000
+// The stream reader removes preceding transport filters and leaves the JPEG 2000
 // payload compressed. Detect it before interpreting BitsPerComponent or Decode.
 enum PDFJPX {
-    static func applies(to dictionary: Dict) -> Bool {
+    static func applies(to dictionary: ResourceDict) -> Bool {
         if let filter = name(dictionary, "Filter") { return filter == "JPXDecode" }
         guard let filters = list(dictionary, "Filter") else { return false }
-        let count = CGPDFArrayGetCount(filters)
-        var last: UnsafePointer<CChar>?
-        guard count > 0, CGPDFArrayGetName(filters, count - 1, &last), let last else { return false }
-        return String(cString: last) == "JPXDecode"
+        let count = resourceCount(filters)
+        var last: String?
+        guard count > 0, resourceName(filters, count - 1, &last), let last else { return false }
+        return last == "JPXDecode"
     }
 
-    static func samples(_ data: Data, format: CGPDFDataFormat, dictionary: Dict,
+    static func samples(_ data: Data, format: ImagePayloadFormat, dictionary: ResourceDict,
                         width: Int, height: Int, components: Int?) throws -> Data {
-        guard format == .JPEG2000,
+        guard format == .jpeg2000,
               try !has(dictionary, "SMaskInData") || integer(dictionary, "SMaskInData") == 0,
               let bytes = ImageDecoder.jpeg2000Samples(data, width: width, height: height, components: components)
         else { throw PDFUnsupported("JPEG 2000 dimensions, color or alpha") }

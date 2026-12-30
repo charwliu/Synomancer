@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import PDFObjectStore
 @_spi(PDFStructure) import PDFCatalogCore
 
 public struct PDFTaggedRun: Sendable {
@@ -26,14 +27,102 @@ struct ReadingStructure {
         }
     }
 
+    private struct StoredKey: Hashable {
+        let page: PDFObjectReference
+        let stream: PDFObjectReference?
+        let mcid: Int
+    }
+    private var stored = [StoredKey: Entry]()
+
+    init(_ document: PDFDocumentRef) {
+        guard let root = document.catalog["StructTreeRoot"], let children = root["K"] else { return }
+        let roles = root["RoleMap"]
+        let paragraphs: Set<String> = [
+            "P", "H", "H1", "H2", "H3", "H4", "H5", "H6", "Title", "Caption", "BlockQuote", "LBody", "TD", "TH"
+        ]
+        var remaining = 100_000, bytes = 8 << 20, nextParagraph = 0
+        var alternative: (group: Int, text: String)?
+        func allocate() -> Int {
+            defer { nextParagraph += 1 }
+            return nextParagraph
+        }
+        func record(_ id: Int, page: PDFObjectReference?, stream: PDFObjectReference?, paragraph: Int?) -> Bool {
+            guard let page, id >= 0 else { return false }
+            let key = StoredKey(page: page, stream: stream, mcid: id)
+            guard stored[key] == nil else { return false }
+            stored[key] = (stored.count, paragraph ?? allocate(), alternative)
+            return true
+        }
+        func visit(_ node: PDFObjectRef, page: PDFObjectReference?, paragraph: Int?, depth: Int) -> Bool {
+            remaining -= 1
+            guard remaining >= 0, depth < 64 else { return false }
+            if let id = node.integer { return record(id, page: page, stream: nil, paragraph: paragraph) }
+            if let items = node.value.array {
+                guard items.count <= remaining else { return false }
+                for i in items.indices {
+                    guard let child = node[i], visit(child, page: page, paragraph: paragraph, depth: depth + 1) else { return false }
+                }
+                return true
+            }
+            guard let fields = node.value.dictionary else { return node.value.raw == Data("null".utf8) }
+            let owner = node["Pg"]?.reference ?? page
+            switch node["Type"]?.name {
+            case "OBJR": return true
+            case "MCR":
+                let stream = node["Stm"]
+                guard let id = node["MCID"]?.integer, fields["Stm"] == nil || stream?.value.isStream == true else { return false }
+                return record(id, page: owner, stream: stream?.reference, paragraph: paragraph)
+            default: break
+            }
+            var role = node["S"]?.name ?? ""
+            var seen = Set<String>()
+            while let mapped = roles?[role]?.name {
+                guard seen.count < 64, seen.insert(role).inserted else { return false }
+                role = mapped
+            }
+            let previous = alternative
+            defer { alternative = previous }
+            if previous == nil {
+                for key in ["ActualText", "Alt"] {
+                    guard let data = try? node[key]?.stringBytes(limit: min(bytes, 1 << 20)),
+                          let text = try? PageSpan.decodePDFString(data) else { continue }
+                    bytes -= data.count
+                    alternative = (stored.count, text)
+                    break
+                }
+            }
+            let group = paragraphs.contains(role) ? allocate() : paragraph
+            guard fields["K"] != nil else { return true }
+            guard let kids = node["K"] else { return false }
+            return visit(kids, page: owner, paragraph: group, depth: depth + 1)
+        }
+        // An incomplete tree must never reorder just a prefix of the page.
+        if !visit(children, page: nil, paragraph: nil, depth: 1) { stored.removeAll() }
+    }
+
     func order(_ page: CGPDFPage, _ engine: Interpreter) -> Order? {
-        guard !references.isEmpty, let id = page.dictionary?.rawValue else { return nil }
+        order(.borrowed(page), engine)
+    }
+
+    func order(_ page: ResourcePage, _ engine: Interpreter) -> Order? {
+        guard !references.isEmpty || !stored.isEmpty else { return nil }
         var order = Order()
         var seen = Set<Int>()
         for (i, span) in engine.spans.enumerated() where !span.glyphRange.isEmpty || engine.spanImages[i] != nil {
             guard let mcid = span.mcid else { continue }
-            let key = PDFStructureOrder.Key(page: id, stream: engine.spanStreams[i], mcid: mcid)
-            guard let entry = references[key] else { continue }
+            let entry: Entry
+            switch page {
+            case .borrowed(let page):
+                guard let id = page.dictionary?.rawValue else { return nil }
+                let key = PDFStructureOrder.Key(page: id, stream: engine.spanStreams[i]?.borrowedValue, mcid: mcid)
+                guard let found = references[key] else { continue }
+                entry = found
+            case .stored(let page):
+                guard let id = page.dictionary.reference else { return nil }
+                let key = StoredKey(page: id, stream: engine.spanStreams[i]?.storedValue?.reference, mcid: mcid)
+                guard let found = stored[key] else { continue }
+                entry = found
+            }
             // Reused Forms cannot be assigned a unique location in the structure tree.
             guard seen.insert(entry.rank).inserted else { return nil }
             if span.glyphRange.isEmpty {

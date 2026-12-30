@@ -43,7 +43,7 @@ extension Interpreter {
         let fields = pattern.fields
         var transform = pattern.base
         if has(fields, "Matrix") {
-            let values = try pattern.native?.coordinates("Matrix", count: 6) ?? numbers(list(fields, "Matrix"), 6)
+            let values = try numbers(list(fields, "Matrix"), 6)
             transform = try matrix(values).concatenating(transform)
         }
         state.fillPattern = nil
@@ -52,7 +52,7 @@ extension Interpreter {
         case 2:
             guard !has(fields, "ExtGState") else { throw PDFUnsupported("shading pattern graphics state") }
             let source = stream(fields, "Shading")
-            let shading = try require(dict(fields, "Shading") ?? source.flatMap { CGPDFStreamGetDictionary($0) }, "pattern shading")
+            let shading = try require(dict(fields, "Shading") ?? source.flatMap { resourceDictionary($0) }, "pattern shading")
             try shade(shading, source: source, resources: pattern.resources)
         case 1:
             guard try integer(fields, "PaintType") == 1, let source = pattern.source,
@@ -61,14 +61,14 @@ extension Interpreter {
                 throw PDFUnsupported("colored tiling pattern")
             }
             let local = try require(dict(fields, "Resources"), "tile resources")
-            let b = try pattern.native?.coordinates("BBox", count: 4) ?? numbers(list(fields, "BBox"), 4)
+            let b = try numbers(list(fields, "BBox"), 4)
             let box = CGRect(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1]).standardized
             let visible = bounds.intersection(pageRect)
             guard !visible.isEmpty, !box.isEmpty else { return }
             let area = visible.applying(transform.inverted())
             func indices(_ key: String, _ low: CGFloat, _ high: CGFloat) throws -> (Range<Int>, CGFloat) {
                 var step: CGFloat = 0
-                guard CGPDFDictionaryGetNumber(fields, key, &step), step.isFinite, step != 0,
+                guard resourceNumber(fields, key, &step), step.isFinite, step != 0,
                       let first = Int(exactly: floor(low / abs(step)) + 1),
                       let end = Int(exactly: ceil(high / abs(step))),
                       first <= end, !end.subtractingReportingOverflow(first).overflow, end - first <= 4096 else {
@@ -80,8 +80,7 @@ extension Interpreter {
             let (ys, dy) = try indices("YStep", area.minY - box.maxY, area.maxY - box.minY)
             guard xs.count * ys.count <= 4096 - tileCount else { throw PDFUnsupported("tile budget") }
             tileCount += xs.count * ys.count
-            let data = try pattern.native?.decodedResource() ?? decoded(source)
-            let scope = pattern.native?["Resources"]
+            let data = try decoded(source)
             let initial = state
             for y in ys {
                 for x in xs {
@@ -91,7 +90,7 @@ extension Interpreter {
                     state.ctm = t
                     commands.append(.save)
                     commands.append(.clip(try GraphicsCG.path(CGPath(rect: box, transform: &t)), .nonZero))
-                    try run(data, local, depth: depth + 1, formStream: source, nativeResources: scope)
+                    try run(data, local, depth: depth + 1, formStream: source)
                     commands.append(.restore)
                 }
             }
@@ -101,7 +100,7 @@ extension Interpreter {
 
     /// Keep coordinates in shading space so a nonuniform cm turns circles
     /// into ellipses and transforms the normal of an axial ramp correctly.
-    func shade(_ fields: Dict, source: Stream?, resources: Dict?) throws {
+    func shade(_ fields: ResourceDict, source: ResourceStream?, resources: ResourceDict?) throws {
         let type = try integer(fields, "ShadingType")
         guard (1...7).contains(type), case .solid(let fill) = state.fill else {
             throw PDFUnsupported("shading type")
@@ -124,11 +123,11 @@ extension Interpreter {
         let coords = try numbers(list(fields, "Coords"), type == 2 ? 4 : 6)
         let domain = try has(fields, "Domain") ? numbers(list(fields, "Domain"), 2) : [0, 1]
         guard domain[0] < domain[1] else { throw PDFUnsupported("shading domain") }
-        var before: CGPDFBoolean = 0, after: CGPDFBoolean = 0
+        var before = false, after = false
         if has(fields, "Extend") {
             let flags = try require(list(fields, "Extend"))
-            guard CGPDFArrayGetCount(flags) == 2, CGPDFArrayGetBoolean(flags, 0, &before),
-                  CGPDFArrayGetBoolean(flags, 1, &after) else { throw PDFUnsupported("shading extend") }
+            guard resourceCount(flags) == 2, resourceBoolean(flags, 0, &before),
+                  resourceBoolean(flags, 1, &after) else { throw PDFUnsupported("shading extend") }
         }
         let t = state.ctm
         let determinant = t.a * t.d - t.b * t.c
@@ -150,12 +149,12 @@ extension Interpreter {
             let length = hypot(b.x - a.x, b.y - a.y)
             guard length > 0 else { throw PDFUnsupported("zero-length shading") }
             geometry = .linear(start: a, end: b)
-            if before == 0 || after == 0 {
+            if !before || !after {
                 let axis = CGAffineTransform(a: (b.x - a.x) / length, b: (b.y - a.y) / length,
                                              c: (a.y - b.y) / length, d: (b.x - a.x) / length, tx: a.x, ty: a.y)
                 let box = bounds.applying(axis.inverted())
-                let lo = before == 0 ? max(0, box.minX) : box.minX
-                let hi = after == 0 ? min(length, box.maxX) : box.maxX
+                let lo = !before ? max(0, box.minX) : box.minX
+                let hi = !after ? min(length, box.maxX) : box.maxX
                 guard lo < hi else { return }
                 var matrix = axis
                 let strip = CGRect(x: lo, y: box.minY, width: hi - lo, height: box.height)
@@ -169,7 +168,7 @@ extension Interpreter {
                 // The later of two admissible roots wins. Swapping endpoints
                 // here would change the visible color where circles overlap.
                 guard start != end, r0 > 0 || r1 > 0 else { return }
-                try sweptCircles(coords, bounds: bounds, before: before != 0, after: after != 0,
+                try sweptCircles(coords, bounds: bounds, before: before, after: after,
                                  stops: stops, opacity: fill.components.w)
                 return
             }
@@ -184,8 +183,8 @@ extension Interpreter {
                 CGPath(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
                                          width: 2 * radius, height: 2 * radius), transform: nil)
             }
-            if after == 0 { path = path.intersection(disk(end, r1)) }
-            if before == 0 && r0 > 0 { path = path.subtracting(disk(start, r0)) }
+            if !after { path = path.intersection(disk(end, r1)) }
+            if !before && r0 > 0 { path = path.subtracting(disk(start, r0)) }
         }
         guard !path.isEmpty else { return }
         let gradient = Gradient(geometry: geometry, stops: stops, interpolation: .sRGB,
@@ -195,7 +194,7 @@ extension Interpreter {
         try appendPaint(.path(elements, Paint(fill: .gradient(gradient))))
     }
 
-    private func shadingColors(_ fields: Dict, domain: [Double], space: PaintSpace, alpha: Double) throws -> [ColorStop] {
+    private func shadingColors(_ fields: ResourceDict, domain: [Double], space: PaintSpace, alpha: Double) throws -> [ColorStop] {
         var stops = [ColorStop]()
         func stop(_ offset: Double, _ values: [Double]) throws {
             shadingStops += 1
@@ -237,13 +236,13 @@ extension Interpreter {
         return stops
     }
 
-    func shadingComponents(_ fields: Dict, domain: [Double], channels: Int,
+    func shadingComponents(_ fields: ResourceDict, domain: [Double], channels: Int,
                            stop: (Double, [Double]) throws -> Void) throws {
         if let functions = list(fields, "Function") {
             try channelShading(functions, domain: domain, channels: channels, stop: stop)
         } else {
             let source = stream(fields, "Function")
-            let fields = try require(dict(fields, "Function") ?? source.flatMap { CGPDFStreamGetDictionary($0) },
+            let fields = try require(dict(fields, "Function") ?? source.flatMap { resourceDictionary($0) },
                                      "shading function")
             try shadingFunction(fields, source: source, domain: domain, channels: channels, stop: stop)
         }
@@ -251,19 +250,19 @@ extension Interpreter {
 
     /// Merge in the source color space, before ICC conversion. At a stitching
     /// boundary emit the left and right limits together across all channels.
-    private func channelShading(_ functions: List, domain: [Double], channels: Int,
+    private func channelShading(_ functions: ResourceList, domain: [Double], channels: Int,
                                 stop: (Double, [Double]) throws -> Void) throws {
-        guard CGPDFArrayGetCount(functions) == channels else { throw PDFUnsupported("shading channel count") }
+        guard resourceCount(functions) == channels else { throw PDFUnsupported("shading channel count") }
         typealias Sample = (offset: Double, value: Double)
         var ramps = [[Sample]]()
         var offsets = Set<Double>()
         for index in 0..<channels {
-            var source: Stream?
-            var fields: Dict?
-            if CGPDFArrayGetStream(functions, index, &source), let source {
-                fields = CGPDFStreamGetDictionary(source)
+            var source: ResourceStream?
+            var fields: ResourceDict?
+            if resourceStream(functions, index, &source), let source {
+                fields = resourceDictionary(source)
             } else {
-                CGPDFArrayGetDictionary(functions, index, &fields)
+                resourceDictionary(functions, index, &fields)
             }
             var ramp = [Sample]()
             try shadingFunction(require(fields, "shading channel"), source: source, domain: domain, channels: 1) { t, v in
@@ -305,7 +304,7 @@ extension Interpreter {
         }
     }
 
-    func shadingFunction(_ fn: Dict, source: Stream?, domain: [Double], channels: Int,
+    func shadingFunction(_ fn: ResourceDict, source: ResourceStream?, domain: [Double], channels: Int,
                          stop: (Double, [Double]) throws -> Void) throws {
         if source == nil {
             var budget = 1024
@@ -328,13 +327,13 @@ extension Interpreter {
         enum Body {
             case power([Double], [Double], Double)
             case stitch([RampFunction], [Double])
-            case sampled(Stream)
+            case sampled(ResourceStream)
         }
         let bounds: [Double]
         let limits: [Double]
         let body: Body
 
-        init(_ fn: Dict, source: Stream? = nil, limits outer: [Double], depth: Int = 0, budget: inout Int) throws {
+        init(_ fn: ResourceDict, source: ResourceStream? = nil, limits outer: [Double], depth: Int = 0, budget: inout Int) throws {
             try Task.checkCancellation()
             budget -= 1
             guard depth < 12, budget >= 0 else { throw PDFUnsupported("shading function depth or count") }
@@ -362,7 +361,7 @@ extension Interpreter {
             switch type {
             case 2:
                 var n: CGFloat = 0
-                guard CGPDFDictionaryGetNumber(fn, "N", &n), n > 0, n.isFinite,
+                guard resourceNumber(fn, "N", &n), n > 0, n.isFinite,
                       input[0] >= 0 || n.rounded() == n else { throw PDFUnsupported("exponential shading function") }
                 let a = try has(fn, "C0") ? numbers(list(fn, "C0"), channels) : [0.0]
                 let b = try has(fn, "C1") ? numbers(list(fn, "C1"), channels) : [1.0]
@@ -371,18 +370,18 @@ extension Interpreter {
                 body = .power(a, b, n)
             case 3:
                 let parts = try require(list(fn, "Functions"))
-                let count = CGPDFArrayGetCount(parts)
+                let count = resourceCount(parts)
                 guard (1...256).contains(count) else { throw PDFUnsupported("shading function count") }
                 let cuts = try [input[0]] + numbers(list(fn, "Bounds"), count - 1) + [input[1]]
                 let encode = try numbers(list(fn, "Encode"), count * 2)
                 var children = [RampFunction]()
                 for i in 0..<count {
-                    var part: Dict?
-                    var stream: Stream?
-                    if CGPDFArrayGetStream(parts, i, &stream), let stream {
-                        part = CGPDFStreamGetDictionary(stream)
+                    var part: ResourceDict?
+                    var stream: ResourceStream?
+                    if resourceStream(parts, i, &stream), let stream {
+                        part = resourceDictionary(stream)
                     } else {
-                        CGPDFArrayGetDictionary(parts, i, &part)
+                        resourceDictionary(parts, i, &part)
                     }
                     guard cuts[i] < cuts[i + 1], let part else { throw PDFUnsupported("stitching function") }
                     children.append(try RampFunction(part, source: stream, limits: range, depth: depth + 1, budget: &budget))
@@ -462,7 +461,7 @@ extension Interpreter {
         }
     }
 
-    private func calculatorShading(_ fn: Dict, _ data: Stream, domain: [Double], channels: Int,
+    private func calculatorShading(_ fn: ResourceDict, _ data: ResourceStream, domain: [Double], channels: Int,
                                    stop: (Double, [Double]) throws -> Void) throws {
         let input = try numbers(list(fn, "Domain"), 2)
         let limits = try numbers(list(fn, "Range"), 2 * channels)
@@ -516,9 +515,9 @@ extension Interpreter {
         return result.sorted()
     }
 
-    private static func sampledShading(_ data: Stream, domain: [Double], channels: Int,
+    private static func sampledShading(_ data: ResourceStream, domain: [Double], channels: Int,
                                        clippedTo parent: [Double]? = nil, stop: (Double, [Double]) throws -> Void) throws {
-        let fn = try require(CGPDFStreamGetDictionary(data))
+        let fn = try require(resourceDictionary(data))
         let bits = try integer(fn, "BitsPerSample")
         let input = try numbers(list(fn, "Domain"), 2)
         let declared = try numbers(list(fn, "Range"), channels * 2)

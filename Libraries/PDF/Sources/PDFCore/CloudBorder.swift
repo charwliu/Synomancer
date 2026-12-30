@@ -93,6 +93,10 @@ import GraphicsCore
 
 extension PDFAnnotationStroke {
     static func cloud(_ item: Dict, kind: String) throws -> CGFloat? {
+        try cloud(.borrowed(item), kind: kind)
+    }
+
+    static func cloud(_ item: ResourceDict, kind: String) throws -> CGFloat? {
         guard has(item, "BE") else { return nil }
         let effect = try require(dict(item, "BE"))
         let style = name(effect, "S") ?? "S"
@@ -101,7 +105,7 @@ extension PDFAnnotationStroke {
             throw PDFUnsupported("border effect")
         }
         var amount: CGFloat = 0
-        guard !has(effect, "I") || CGPDFDictionaryGetNumber(effect, "I", &amount),
+        guard !has(effect, "I") || resourceNumber(effect, "I", &amount),
               (0...2).contains(amount) else { throw PDFUnsupported("cloud intensity") }
         return amount
     }

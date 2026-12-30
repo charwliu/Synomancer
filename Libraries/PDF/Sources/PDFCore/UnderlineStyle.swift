@@ -17,6 +17,10 @@ public struct PDFUnderlineStyle: Equatable, Sendable {
     static let key = "SynomancerUnderlineStyle"
 
     static func read(_ item: Dict) throws -> Self? {
+        try read(.borrowed(item))
+    }
+
+    static func read(_ item: ResourceDict) throws -> Self? {
         guard has(item, key) else { return nil }
         let v = try numbers(list(item, key), 3)
         let style = Self(amplitude: v[0], wavelength: v[1], lineWidth: v[2])

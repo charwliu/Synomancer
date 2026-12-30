@@ -138,11 +138,15 @@ public final class PDFBorder: NSObject, NSCopying, NSSecureCoding {
     }
 
     static func read(_ item: Dict) throws -> PDFBorder? {
+        try read(.borrowed(item))
+    }
+
+    static func read(_ item: ResourceDict) throws -> PDFBorder? {
         let border = PDFBorder()
-        var dash: List?
+        var dash: ResourceList?
         if has(item, "BS") {
             let fields = try require(dict(item, "BS"))
-            if has(fields, "W"), !CGPDFDictionaryGetNumber(fields, "W", &border.lineWidth) {
+            if has(fields, "W"), !resourceNumber(fields, "W", &border.lineWidth) {
                 throw PDFUnsupported("border width")
             }
             switch name(fields, "S") ?? "S" {
@@ -154,15 +158,15 @@ public final class PDFBorder: NSObject, NSCopying, NSSecureCoding {
             }
         } else if has(item, "Border") {
             let values = try require(list(item, "Border"))
-            let count = CGPDFArrayGetCount(values)
+            let count = resourceCount(values)
             guard (3...4).contains(count), try number(values, 0) == 0, try number(values, 1) == 0 else {
                 throw PDFUnsupported("rounded annotation border")
             }
             border.lineWidth = try number(values, 2)
-            if count == 4, !CGPDFArrayGetArray(values, 3, &dash) { throw PDFUnsupported("border dash") }
+            if count == 4, !resourceArray(values, 3, &dash) { throw PDFUnsupported("border dash") }
         } else { return nil }
         if let dash {
-            let count = CGPDFArrayGetCount(dash)
+            let count = resourceCount(dash)
             guard (1...32).contains(count) else { throw PDFUnsupported("border dash count") }
             border.dashPattern = try numbers(dash, count)
         }
@@ -224,13 +228,21 @@ public struct PDFAnnotationStroke: Equatable, Sendable {
     // /BS /W must be zero for a fill-only shape. Retain the tool width
     // separately so recoloring or unhiding it does not change the scallops.
     static func toolWidth(_ item: Dict, width: CGFloat) -> CGFloat {
+        toolWidth(.borrowed(item), width: width)
+    }
+
+    static func toolWidth(_ item: ResourceDict, width: CGFloat) -> CGFloat {
         var saved: CGFloat = 0
-        if width == 0, CGPDFDictionaryGetNumber(item, "SynomancerStrokeWidth", &saved),
+        if width == 0, resourceNumber(item, "SynomancerStrokeWidth", &saved),
            (0.01...100).contains(saved) { return saved }
         return width
     }
 
     static func read(_ item: Dict, kind: String) throws -> Self {
+        try read(.borrowed(item), kind: kind)
+    }
+
+    static func read(_ item: ResourceDict, kind: String) throws -> Self {
         guard supports(kind) else { throw PDFUnsupported("annotation stroke type") }
         let border = try PDFBorder.read(item) ?? PDFBorder()
         let style = try border.validated(allowZero: Self.isClosed(kind))
@@ -239,7 +251,7 @@ public struct PDFAnnotationStroke: Equatable, Sendable {
         if isClosed(kind) {
             pen.hatch = .read(item)
             pen.boxShape = BoxShape(rawValue: kind)
-            pen.hidden = style.width == 0 || list(item, "C").map { CGPDFArrayGetCount($0) == 0 } == true
+            pen.hidden = style.width == 0 || list(item, "C").map { resourceCount($0) == 0 } == true
             pen.width = toolWidth(item, width: style.width)
         }
         pen.cloudIntensity = try cloud(item, kind: kind)

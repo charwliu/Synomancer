@@ -4,48 +4,6 @@ import os
 import GraphicsCore
 @_spi(PDFText) import GraphicsCoreHB
 
-private enum WidthArray {
-    case stored(PDFObjectRef, Int)
-    case borrowed(List)
-
-    static func read(_ source: PDFObjectRef?, _ legacy: Dict, _ key: String) throws -> Self? {
-        if let source {
-            guard source.value.dictionary?[key] != nil else { return nil }
-            let array = try require(source[key], key)
-            return .stored(array, try require(array.value.array?.count, key))
-        }
-        return list(legacy, key).map(Self.borrowed)
-    }
-
-    var count: Int {
-        switch self {
-        case .stored(_, let count): count
-        case .borrowed(let list): CGPDFArrayGetCount(list)
-        }
-    }
-
-    func array(_ index: Int) -> Self? {
-        switch self {
-        case .stored(let items, _):
-            guard let value = items[index], let count = value.value.array?.count else { return nil }
-            return .stored(value, count)
-        case .borrowed(let items):
-            var array: List?
-            guard CGPDFArrayGetArray(items, index, &array) else { return nil }
-            return array.map(Self.borrowed)
-        }
-    }
-
-    func scalar(_ index: Int) throws -> Double {
-        switch self {
-        case .stored(let items, _):
-            guard let n = items[index]?.number, abs(n) < 1e8 else { throw PDFUnsupported("font width") }
-            return n
-        case .borrowed(let items): return try number(items, index)
-        }
-    }
-}
-
 final class PageFont {
     let source: (fonts: HBFonts, face: FontID)?
     let darkened: HBFonts?
@@ -128,20 +86,15 @@ final class PageFont {
 
     private(set) var hasNamedOutlines = false
 
-    init(_ root: Dict, page: CGPDFPage, metricsOnly: Bool = false, native: PDFObjectRef? = nil) throws {
-        let subtype = native?["Subtype"]?.name ?? name(root, "Subtype")
-        let nativeFont = subtype == "Type0" ? native?["DescendantFonts"]?[0] : native
-        let descriptorRef = nativeFont?["FontDescriptor"]
+    init(_ root: ResourceDict, page: ResourcePage, metricsOnly: Bool = false) throws {
+        let subtype = name(root, "Subtype")
         simple = subtype == "TrueType" || subtype == "Type1" || subtype == "Type3"
         // Simple font codes outside FirstChar...LastChar use MissingWidth
         // (zero when omitted). DW and its 1000-unit default are CID-only.
         if simple, subtype != "Type3" {
             var missing: CGFloat = 0
-            if let descriptorRef, descriptorRef.value.dictionary?["MissingWidth"] != nil {
-                missing = try require(descriptorRef["MissingWidth"]?.number, "MissingWidth")
-                guard abs(missing) < 1e8 else { throw PDFUnsupported("MissingWidth") }
-            } else if let descriptor = dict(root, "FontDescriptor"), has(descriptor, "MissingWidth") {
-                guard CGPDFDictionaryGetNumber(descriptor, "MissingWidth", &missing), abs(missing) < 1e8 else {
+            if let descriptor = dict(root, "FontDescriptor"), has(descriptor, "MissingWidth") {
+                guard resourceNumber(descriptor, "MissingWidth", &missing), abs(missing) < 1e8 else {
                     throw PDFUnsupported("MissingWidth")
                 }
             }
@@ -152,7 +105,7 @@ final class PageFont {
         let mappedType1 = subtype == "Type1" && has(root, "Widths") && stream(root, "ToUnicode") != nil
             && dict(root, "FontDescriptor").map { has($0, "FontFile") || has($0, "FontFile3") } == true
         let file3 = dict(root, "FontDescriptor").flatMap { stream($0, "FontFile3") }
-        let format = file3.flatMap { CGPDFStreamGetDictionary($0) }.flatMap { name($0, "Subtype") }
+        let format = file3.flatMap { resourceDictionary($0) }.flatMap { name($0, "Subtype") }
         let compact = !metricsOnly && subtype == "Type1" && (format == "Type1C" || format == "OpenType")
         let descriptorForSimple = simple ? dict(root, "FontDescriptor") : nil
         let external = descriptorForSimple.map {
@@ -207,12 +160,12 @@ final class PageFont {
             darkFace = nil
             byteCount = 0
             if has(root, "Widths") {
-                let first = try native?["FirstChar"]?.integer ?? integer(root, "FirstChar")
-                let values = try require(WidthArray.read(native, root, "Widths"))
-                let count = values.count
+                let first = try integer(root, "FirstChar")
+                let values = try require(list(root, "Widths"))
+                let count = resourceCount(values)
                 guard (0...255).contains(first), (1...(256 - first)).contains(count) else { throw PDFUnsupported("simple widths") }
-                if !standard, try (native?["LastChar"]?.integer ?? integer(root, "LastChar")) != first + count - 1 { throw PDFUnsupported("external widths") }
-                for i in 0..<values.count { widths[first + i] = try values.scalar(i) }
+                if !standard, try (integer(root, "LastChar")) != first + count - 1 { throw PDFUnsupported("external widths") }
+                for i in 0..<resourceCount(values) { widths[first + i] = try number(values, i) }
             } else {
                 for code in 0...255 where code >= 32 || simpleNames?[code] != nil {
                     guard let scalar = decodedCharacter(code)?.unicodeScalars.first,
@@ -222,7 +175,7 @@ final class PageFont {
             }
             return
         }
-        let font: Dict
+        let font: ResourceDict
         var symbolic = false
         var builtIn = false
         var namedEncoding = false
@@ -230,7 +183,7 @@ final class PageFont {
             font = root
             if subtype == "Type3" {
                 guard has(root, "Encoding") else { throw PDFUnsupported("Type 3 encoding") }
-                type3 = try Type3Font(root, page: page, native: native)
+                type3 = try Type3Font(root, page: page)
             }
             hasNamedOutlines = compact || type3 != nil
             if hasNamedOutlines || name(root, "Encoding") == "MacExpertEncoding"
@@ -240,7 +193,7 @@ final class PageFont {
             if subtype == "TrueType" {
                 var flags = 0
                 if let descriptor = descriptorForSimple {
-                    CGPDFDictionaryGetInteger(descriptor, "Flags", &flags)
+                    resourceInteger(descriptor, "Flags", &flags)
                 }
                 symbolic = flags & 0x24 == 4
                 builtIn = !has(root, "Encoding")
@@ -259,12 +212,12 @@ final class PageFont {
                 guard mappedType1 else { throw PDFUnsupported("simple font encoding") }
                 mappedOnly = true
             }
-            let first = try native?["FirstChar"]?.integer ?? integer(root, "FirstChar")
-            let a = try require(WidthArray.read(native, root, "Widths"))
-            guard (0...255).contains(first), (1...(256 - first)).contains(a.count) else { throw PDFUnsupported("Widths") }
-            for i in 0..<a.count { widths[first + i] = try a.scalar(i) }
+            let first = try integer(root, "FirstChar")
+            let a = try require(list(root, "Widths"))
+            guard (0...255).contains(first), (1...(256 - first)).contains(resourceCount(a)) else { throw PDFUnsupported("Widths") }
+            for i in 0..<resourceCount(a) { widths[first + i] = try number(a, i) }
             if let type3 {
-                guard try (native?["LastChar"]?.integer ?? integer(root, "LastChar")) == first + a.count - 1 else {
+                guard try (integer(root, "LastChar")) == first + resourceCount(a) - 1 else {
                     throw PDFUnsupported("Type 3 widths")
                 }
                 source = nil
@@ -277,9 +230,9 @@ final class PageFont {
                 return
             }
         } else {
-            var descendant: Dict?
+            var descendant: ResourceDict?
             guard name(root, "Subtype") == "Type0",
-                let a = list(root, "DescendantFonts"), CGPDFArrayGetDictionary(a, 0, &descendant)
+                let a = list(root, "DescendantFonts"), resourceDictionary(a, 0, &descendant)
             else { throw PDFUnsupported("font subtype or CMap") }
             font = try require(descendant)
             switch name(root, "Encoding") {
@@ -291,7 +244,7 @@ final class PageFont {
                     mapping = try PredefinedCMap.encoding(key)
                 } else {
                     let encoding = try require(stream(root, "Encoding"), "font encoding CMap")
-                    mapping = try CIDEncoding(layers: native?["Encoding"].map(CMapLayer.resolve) ?? CMapLayer.resolve(encoding))
+                    mapping = try CIDEncoding(layers: CMapLayer.resolve(encoding))
                 }
                 cidEncoding = mapping
                 if mapping.inherited, let info = dict(font, "CIDSystemInfo") {
@@ -310,26 +263,26 @@ final class PageFont {
                 cidCollection = ordering
             }
             var dw: CGFloat = 1000
-            if let width = nativeFont?["DW"]?.number { defaultWidth = width }
-            else if CGPDFDictionaryGetNumber(font, "DW", &dw) { defaultWidth = dw }
-            if let w = try WidthArray.read(nativeFont, font, "W") {
+            if resourceNumber(font, "DW", &dw) { defaultWidth = dw }
+            if let w = list(font, "W") {
                 var i = 0
                 var entries = 0
-                while i < w.count {
-                    let start = try require(Int(exactly: w.scalar(i)))
+                while i < resourceCount(w) {
+                    let start = try require(Int(exactly: number(w, i)))
                     i += 1
-                    guard (0...65535).contains(start), i < w.count else { throw PDFUnsupported("W") }
-                    if let array = w.array(i) {
-                        let count = array.count
+                    guard (0...65535).contains(start), i < resourceCount(w) else { throw PDFUnsupported("W") }
+                    var array: ResourceList?
+                    if resourceArray(w, i, &array), let array {
+                        let count = resourceCount(array)
                         entries += count
                         guard count + start <= 65536, entries <= 65536 else { throw PDFUnsupported("W length") }
-                        for j in 0..<count { widths[start + j] = try array.scalar(j) }
+                        for j in 0..<count { widths[start + j] = try number(array, j) }
                     } else {
-                        let end = try require(Int(exactly: w.scalar(i)))
+                        let end = try require(Int(exactly: number(w, i)))
                         i += 1
                         entries += end - start + 1
                         guard end >= start, end <= 65535, entries <= 65536 else { throw PDFUnsupported("W range") }
-                        let width = try w.scalar(i)
+                        let width = try number(w, i)
                         for code in start...end { widths[code] = width }
                     }
                     i += 1
@@ -341,20 +294,15 @@ final class PageFont {
         func descriptorMetrics() throws -> FontMetrics {
             var ascent: CGFloat = 0
             var descent: CGFloat = 0
-            if let descriptorRef {
-                ascent = descriptorRef["Ascent"]?.number ?? 0
-                descent = descriptorRef["Descent"]?.number ?? 0
-            } else {
-                CGPDFDictionaryGetNumber(descriptor, "Ascent", &ascent)
-                CGPDFDictionaryGetNumber(descriptor, "Descent", &descent)
-            }
+            resourceNumber(descriptor, "Ascent", &ascent)
+            resourceNumber(descriptor, "Descent", &descent)
             return try FontMetrics(
                 unitsPerEm: 1000, ascent: max(0, ascent / 1000), descent: max(0, -descent / 1000), leading: 0,
                 capHeight: nil, xHeight: nil)
         }
         let mappingCost = (cidEncoding?.mappingCost ?? 0) + (verticalMetrics?.cost ?? 0)
         let classic = mappedType1 && !compact && !metricsOnly && !has(root, "Encoding")
-            ? stream(descriptor, "FontFile").flatMap { try? ClassicType1($0, native: descriptorRef?["FontFile"]) } : nil
+            ? stream(descriptor, "FontFile").flatMap { try? ClassicType1($0) } : nil
         if (mappedType1 && !compact && classic == nil) || (subtype == "TrueType" && metricsOnly) {
             source = nil
             darkened = nil
@@ -384,12 +332,12 @@ final class PageFont {
             builtInGlyphs = classic.glyphs
         } else if compact || name(font, "Subtype") == "CIDFontType0" {
             let file = try require(stream(descriptor, "FontFile3"), "embedded CFF")
-            let fields = try require(CGPDFStreamGetDictionary(file))
+            let fields = try require(resourceDictionary(file))
             let type = name(fields, "Subtype")
             guard type == "OpenType" || type == (simple ? "Type1C" : "CIDFontType0C") else {
                 throw PDFUnsupported("CFF stream subtype")
             }
-            let data = try descriptorRef?["FontFile3"]?.decodedResource() ?? decoded(file)
+            let data = try decoded(file)
             let container = type == "OpenType" ? data : nil
             var cff = try container.map { try CIDFont.openType($0) } ?? CIDFont(data: data)
             if let container, cff.data.first == 2 {
@@ -410,9 +358,9 @@ final class PageFont {
             }
         } else {
             guard simple || name(font, "Subtype") == "CIDFontType2" else { throw PDFUnsupported("CID font format") }
-            if let openType = stream(descriptor, "FontFile3"), let fields = CGPDFStreamGetDictionary(openType),
+            if let openType = stream(descriptor, "FontFile3"), let fields = resourceDictionary(openType),
                name(fields, "Subtype") == "OpenType" {
-                bytes = try descriptorRef?["FontFile3"]?.decodedResource() ?? decoded(openType)
+                bytes = try decoded(openType)
                 if bytes.starts(with: "OTTO".utf8) {
                     var cff = try CIDFont.openType(bytes, indexed: true)
                     cff2 = cff.data.first == 2
@@ -426,13 +374,13 @@ final class PageFont {
                     throw PDFUnsupported("OpenType without TrueType outlines")
                 }
             } else {
-                bytes = try descriptorRef?["FontFile2"]?.trueTypeBytes()
-                    ?? decoded(require(stream(descriptor, "FontFile2"), "embedded TrueType"))
+                let file = try require(stream(descriptor, "FontFile2"), "embedded TrueType")
+                bytes = try file.storedValue?.trueTypeBytes() ?? decoded(file)
             }
         }
         if !simple, cff2 || indexedCount != nil || name(font, "Subtype") == "CIDFontType2" {
             if let s = stream(font, "CIDToGIDMap") {
-                let m = try nativeFont?["CIDToGIDMap"]?.decodedResource() ?? decoded(s)
+                let m = try decoded(s)
                 guard m.count <= 131072, m.count % 2 == 0 else { throw PDFUnsupported("CIDToGIDMap length") }
                 // A dense CID map already is a big-endian lookup table.
                 cidMap = m
@@ -805,11 +753,10 @@ final class WindowCID {
     }
 }
 
-/// Owned by a single document actor. CGPDF dictionary identities must never
-/// escape to a different document or outlive their backing page resources.
+/// Scope cached fonts to the source revision and keep each backing page alive.
 @_spi(PDFRendering) public final class PageFontCache {
-    private var entries = [Dict: (PageFont, CGPDFPage)]()
-    private var recency = [Dict]()
+    private var entries = [ResourceDict: (PageFont, ResourcePage)]()
+    private var recency = [ResourceDict]()
     private var bytes = 0
     public init() {}
 
@@ -825,7 +772,7 @@ final class WindowCID {
     }
     #endif
 
-    func load(_ d: Dict, page: CGPDFPage, native: PDFObjectRef? = nil) throws -> PageFont {
+    func load(_ d: ResourceDict, page: ResourcePage) throws -> PageFont {
         if let entry = entries[d] {
             recency.removeAll { $0 == d }
             recency.append(d)
@@ -833,7 +780,7 @@ final class WindowCID {
         }
         let entry: PageFont
         do {
-            entry = try PageFont(d, page: page, native: native)
+            entry = try PageFont(d, page: page)
         } catch {
             // An unsupported embedded outline must not hide a valid OCR layer.
             // A metrics-only face still rejects every visible drawing operation.
@@ -847,15 +794,15 @@ final class WindowCID {
                       let descriptor = dict(d, "FontDescriptor"),
                       stream(descriptor, "FontFile3") != nil else { throw error }
             case "Type0":
-                var descendant: Dict?
-                guard let list = list(d, "DescendantFonts"), CGPDFArrayGetDictionary(list, 0, &descendant),
+                var descendant: ResourceDict?
+                guard let list = list(d, "DescendantFonts"), resourceDictionary(list, 0, &descendant),
                       let descendant, let descriptor = dict(descendant, "FontDescriptor"),
                       stream(descriptor, "FontFile2") != nil || stream(descriptor, "FontFile3") != nil,
                       stream(d, "ToUnicode") != nil || name(d, "ToUnicode").flatMap(UnicodeMap.collection(for:)) != nil
                 else { throw error }
             default: throw error
             }
-            entry = try PageFont(d, page: page, metricsOnly: true, native: native)
+            entry = try PageFont(d, page: page, metricsOnly: true)
         }
         // Small embedded subsets should not flush the book's body fonts.
         // Evict only the oldest faces needed to admit this one.
@@ -892,5 +839,17 @@ struct PageOutlines: FontResources {
             throw PDFUnsupported("missing PDF bitmap glyph")
         }
         return try strike.source.fonts.bitmap(glyph, in: strike.source.face, pixelsPerEm: pixelsPerEm)
+    }
+}
+
+extension PageFont {
+    convenience init(_ font: Dict, page: CGPDFPage) throws {
+        try self.init(.borrowed(font), page: .borrowed(page))
+    }
+}
+
+extension PageFontCache {
+    func load(_ font: Dict, page: CGPDFPage) throws -> PageFont {
+        try load(.borrowed(font), page: .borrowed(page))
     }
 }

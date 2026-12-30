@@ -68,7 +68,7 @@ extension Interpreter {
 
     /// Use row stride or a self-terminating filter to consume the precise
     /// payload length, even when its bytes spell an operator or whitespace.
-    func inlineImage(_ lexer: inout Lexer, resources: Dict?, paint: Bool,
+    func inlineImage(_ lexer: inout Lexer, resources: ResourceDict?, paint: Bool,
                      skipImage: () -> Bool) throws -> Bool {
         var width = 0, height = 0
         var filters = [String]()
@@ -135,11 +135,11 @@ extension Interpreter {
             let colors = resources.flatMap { dict($0, "ColorSpace") }
             var resolved = try require(space)
             if case .name(let key) = resolved, let colors, let array = list(colors, key) {
-                var tag: UnsafePointer<CChar>?
-                guard CGPDFArrayGetName(array, 0, &tag), let tag else { throw PDFUnsupported("inline color space") }
-                if strcmp(tag, "Indexed") == 0 {
+                var tag: String?
+                guard resourceName(array, 0, &tag), let tag else { throw PDFUnsupported("inline color space") }
+                if tag == "Indexed" {
                     resolved = try indexedImageSpace(array, intent: intent)
-                } else if strcmp(tag, "Separation") == 0 {
+                } else if tag == "Separation" {
                     nonmarking = isNonmarkingSeparation(array)
                     if !nonmarking { tint = try separation(array) }
                     resolved = .name("DeviceGray")
@@ -230,7 +230,7 @@ struct PDFDeviceRaster {
     let decode: [Double]
     var jpegComponents: Int? { bits == 8 && palette == nil ? channels : nil }
 
-    init(width: Int, bits: Int, space: Operand, decode: [Double]?, resources: Dict?) throws {
+    init(width: Int, bits: Int, space: Operand, decode: [Double]?, resources: ResourceDict?) throws {
         guard [1, 2, 4, 8, 16].contains(bits) else { throw PDFUnsupported("inline image depth") }
         self.bits = bits
         func components(_ token: Operand) throws -> Int {
@@ -444,27 +444,27 @@ struct PDFImageCoverage {
     private let matte: [Double]?
     let sourceMatte: [Double]?
 
-    init(_ stream: Stream, soft: Bool, parentSpace: String?, profile: PDFColorProfile?,
+    init(_ stream: ResourceStream, soft: Bool, parentSpace: String?, profile: PDFColorProfile?,
          width w: Int, height h: Int, budget: Int) throws {
-        let info = try require(CGPDFStreamGetDictionary(stream))
+        let info = try require(resourceDictionary(stream))
         width = try integer(info, "Width")
         height = try integer(info, "Height")
         guard width > 0, height > 0, width <= min(budget, 16 << 20) / height,
               name(info, "Subtype") == "Image", !["Mask", "SMask", "OC"].contains(where: { has(info, $0) })
         else { throw PDFUnsupported("image mask dictionary") }
-        var stencil: CGPDFBoolean = 0, interpolate: CGPDFBoolean = 0
-        guard !has(info, "ImageMask") || CGPDFDictionaryGetBoolean(info, "ImageMask", &stencil),
-              !has(info, "Interpolate") || CGPDFDictionaryGetBoolean(info, "Interpolate", &interpolate)
+        var stencil = false, interpolate = false
+        guard !has(info, "ImageMask") || resourceBoolean(info, "ImageMask", &stencil),
+              !has(info, "Interpolate") || resourceBoolean(info, "Interpolate", &interpolate)
         else { throw PDFUnsupported("image mask flags") }
-        smooth = interpolate != 0
+        smooth = interpolate
         let jpx = soft && PDFJPX.applies(to: info)
         var range = try !jpx && has(info, "Decode") ? numbers(list(info, "Decode"), 2) : [0, 1]
         let depth: Int
         if soft {
-            guard stencil == 0, name(info, "ColorSpace") == "DeviceGray" else { throw PDFUnsupported("soft mask color") }
+            guard !stencil, name(info, "ColorSpace") == "DeviceGray" else { throw PDFUnsupported("soft mask color") }
             depth = try jpx ? 8 : integer(info, "BitsPerComponent")
         } else {
-            guard stencil != 0, !has(info, "ColorSpace"), range == [0, 1] || range == [1, 0],
+            guard stencil, !has(info, "ColorSpace"), range == [0, 1] || range == [1, 0],
                   try !has(info, "BitsPerComponent") || integer(info, "BitsPerComponent") == 1
             else { throw PDFUnsupported("explicit image mask") }
             depth = 1
@@ -489,8 +489,8 @@ struct PDFImageCoverage {
             matte = nil
         }
         plane = try PDFDeviceRaster(width: width, bits: depth, space: .name("DeviceGray"), decode: range, resources: nil)
-        var format = CGPDFDataFormat.raw
-        let data = try require(CGPDFStreamCopyData(stream, &format), "mask stream filter") as Data
+        var format = ImagePayloadFormat.raw
+        let data = try stream.imagePayload(format: &format)
         guard data.count <= 32 << 20 else { throw PDFUnsupported("oversized image mask") }
         if jpx {
             bytes = try PDFJPX.samples(data, format: format, dictionary: info,

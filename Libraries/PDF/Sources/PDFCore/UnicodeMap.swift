@@ -133,16 +133,16 @@ struct UnicodeMap {
 }
 
 extension PageFont {
-    func loadUnicode(_ root: Dict, native: PDFObjectRef? = nil) throws {
+    func loadUnicode(_ root: ResourceDict) throws {
         guard unicode == nil else { return }
         if has(root, "ToUnicode") {
             let layers: [CMapLayer]
-            if let key = native?["ToUnicode"]?.name ?? name(root, "ToUnicode") {
+            if let key = name(root, "ToUnicode") {
                 // A directly named table has no local overrides. Reuse the
                 // inherited-map path so edits embed a self-contained stream.
                 layers = [CMapLayer(bytes: Data(), writingMode: nil, parentName: key, hasParentStream: false)]
             } else {
-                layers = try native?["ToUnicode"].map(CMapLayer.resolve) ?? CMapLayer.resolve(require(stream(root, "ToUnicode")))
+                layers = try CMapLayer.resolve(require(stream(root, "ToUnicode")))
             }
             let map = try UnicodeMap(layers: layers, width: simple ? 1 : cidEncoding == nil ? 2 : 0)
             if let collection = cidCollection, cidEncoding?.sourceEncoding == nil {

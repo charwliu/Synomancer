@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import PDFObjectStore
 
 /// Resolve the PDF stream references locally, base first. A PostScript usecmap
 /// operand may repeat the base name declared by the stream dictionary.
@@ -31,44 +30,18 @@ struct CMapLayer {
         }
     }
 
-    static func resolve(_ root: PDFObjectRef) throws -> [Self] {
-        var current = root
-        var layers = [Self]()
-        var seen = Set<PDFObjectReference>()
-        var remaining = 4 << 20
-        while true {
-            guard layers.count < 8, let id = current.reference, seen.insert(id).inserted else {
-                throw PDFUnsupported("cyclic or deep CMap inheritance")
-            }
-            let bytes = try current.decodedResource(limit: remaining)
-            remaining -= bytes.count
-            if let child = layers.indices.last, layers[child].parentName == nil {
-                layers[child].parentName = try declaredName(bytes)
-            }
-            let fields = try require(current.value.dictionary)
-            let mode = fields["WMode"] == nil ? nil : try require(current["WMode"]?.integer)
-            guard mode == nil || mode == 0 || mode == 1 else { throw PDFUnsupported("CMap writing mode") }
-            let base = fields["UseCMap"] == nil ? nil : try require(current["UseCMap"], "invalid UseCMap")
-            let parent = base?.name ?? base?["CMapName"]?.name
-            let inherited = base != nil && base?.name == nil
-            layers.append(Self(bytes: bytes, writingMode: mode, parentName: parent, hasParentStream: inherited))
-            guard inherited, let base else { return layers.reversed() }
-            current = base
-        }
-    }
-
-    static func resolve(_ stream: Stream) throws -> [Self] {
+    static func resolve(_ stream: ResourceStream) throws -> [Self] {
         var current = stream
         var layers = [Self]()
-        var seen = Set<Stream>()
+        var seen = Set<ResourceStream>()
         var remaining = 4 << 20
         while true {
             try Task.checkCancellation()
             guard layers.count < 8, seen.insert(current).inserted,
-                  let fields = CGPDFStreamGetDictionary(current) else {
+                  let fields = resourceDictionary(current) else {
                 throw PDFUnsupported("cyclic or deep CMap inheritance")
             }
-            let bytes = try decoded(current)
+            let bytes = try decoded(current, limit: remaining)
             remaining -= bytes.count
             guard remaining >= 0 else { throw PDFUnsupported("inherited CMap byte limit") }
             if let child = layers.indices.last, layers[child].parentName == nil {
@@ -77,7 +50,7 @@ struct CMapLayer {
             let mode = try has(fields, "WMode") ? integer(fields, "WMode") : nil
             guard mode == nil || mode == 0 || mode == 1 else { throw PDFUnsupported("CMap writing mode") }
             let base = PDFCore.stream(fields, "UseCMap")
-            let baseName = name(fields, "UseCMap") ?? base.flatMap { CGPDFStreamGetDictionary($0) }
+            let baseName = name(fields, "UseCMap") ?? base.flatMap { resourceDictionary($0) }
                 .flatMap { name($0, "CMapName") }
             guard !has(fields, "UseCMap") || base != nil || baseName != nil else {
                 throw PDFUnsupported("invalid UseCMap")

@@ -4,7 +4,7 @@ import Foundation
 /// A Type 1 shading maps a rectangular two-input function through Matrix
 /// into shading space. BBox is in shading space, outside that mapping.
 extension Interpreter {
-    func functionShading(_ fields: Dict, space: PaintSpace, opacity: Double) throws {
+    func functionShading(_ fields: ResourceDict, space: PaintSpace, opacity: Double) throws {
         let channels = space.count
         guard [1, 3, 4].contains(channels) else { throw PDFUnsupported("function shading channels") }
         let domain = try has(fields, "Domain") ? numbers(list(fields, "Domain"), 4) : [0, 1, 0, 1]
@@ -27,10 +27,10 @@ extension Interpreter {
         var functions = [SurfaceFunction]()
         var remaining = 16 << 20
         if let array = list(fields, "Function") {
-            guard CGPDFArrayGetCount(array) == channels else { throw PDFUnsupported("function shading array") }
+            guard resourceCount(array) == channels else { throw PDFUnsupported("function shading array") }
             for i in 0..<channels {
-                var source: Stream?
-                guard CGPDFArrayGetStream(array, i, &source), let source else {
+                var source: ResourceStream?
+                guard resourceStream(array, i, &source), let source else {
                     throw PDFUnsupported("function shading component")
                 }
                 functions.append(try SurfaceFunction(source, channels: 1, remaining: &remaining))
@@ -92,8 +92,8 @@ private struct SurfaceFunction {
     let limits: [Double]
     let body: Body
 
-    init(_ source: Stream, channels: Int, remaining: inout Int) throws {
-        let fn = try require(CGPDFStreamGetDictionary(source))
+    init(_ source: ResourceStream, channels: Int, remaining: inout Int) throws {
+        let fn = try require(resourceDictionary(source))
         input = try functionArea(numbers(list(fn, "Domain"), 4))
         limits = try numbers(list(fn, "Range"), 2 * channels)
         for i in 0..<channels where limits[2 * i] > limits[2 * i + 1] {

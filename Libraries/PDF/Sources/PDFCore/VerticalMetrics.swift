@@ -10,27 +10,27 @@ struct VerticalMetrics {
     private let defaultY, defaultAdvance: Double
     private var overrides = [Int: Entry]()
 
-    init(_ descendant: Dict) throws {
+    init(_ descendant: ResourceDict) throws {
         let defaults = try has(descendant, "DW2") ? numbers(list(descendant, "DW2"), 2) : [880, -1000]
         defaultY = defaults[0]
         defaultAdvance = defaults[1]
         guard has(descendant, "W2") else { return }
         let widths = try require(list(descendant, "W2"), "W2 array")
         var index = 0
-        func entry(_ values: List, _ i: Int) throws -> Entry {
+        func entry(_ values: ResourceList, _ i: Int) throws -> Entry {
             try Entry(advance: number(values, i), x: number(values, i + 1), y: number(values, i + 2))
         }
         func insert(_ cid: Int, _ metric: Entry) throws {
             guard overrides.updateValue(metric, forKey: cid) == nil else { throw PDFUnsupported("duplicate W2 CID") }
         }
-        while index < CGPDFArrayGetCount(widths) {
+        while index < resourceCount(widths) {
             try Task.checkCancellation()
             let first = try require(Int(exactly: number(widths, index)))
             index += 1
-            guard (0...65535).contains(first), index < CGPDFArrayGetCount(widths) else { throw PDFUnsupported("W2 CID") }
-            var values: List?
-            if CGPDFArrayGetArray(widths, index, &values), let values {
-                let count = CGPDFArrayGetCount(values)
+            guard (0...65535).contains(first), index < resourceCount(widths) else { throw PDFUnsupported("W2 CID") }
+            var values: ResourceList?
+            if resourceArray(widths, index, &values), let values {
+                let count = resourceCount(values)
                 guard count > 0, count.isMultiple(of: 3), count / 3 <= 65536 - first else {
                     throw PDFUnsupported("W2 triples")
                 }

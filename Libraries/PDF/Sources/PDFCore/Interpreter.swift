@@ -10,11 +10,10 @@ struct FontResource: Hashable {
 }
 
 struct StreamPattern {
-    let fields: Dict
-    let source: Stream?
-    let resources: Dict?
+    let fields: ResourceDict
+    let source: ResourceStream?
+    let resources: ResourceDict?
     let base: CGAffineTransform
-    let native: PDFObjectRef?
 }
 
 enum PatternFill {
@@ -69,7 +68,7 @@ struct State {
     // MVG uses the page's default output functions throughout. Accept only
     // resets and identity transfers. A version 2 key supersedes its legacy
     // counterpart even if the latter contains a custom function.
-    private func deviceDefaults(_ d: Dict, stencil: Bool) throws -> Int {
+    private func deviceDefaults(_ d: ResourceDict, stencil: Bool) throws -> Int {
         var count = 0
         for (legacy, modern) in [("BG", "BG2"), ("UCR", "UCR2"), ("TR", "TR2")] {
             let old = has(d, legacy), new = has(d, modern)
@@ -80,11 +79,11 @@ struct State {
             if new, name(d, key) == "Default" { continue }
             if legacy == "TR" {
                 if name(d, key) == "Identity" { continue }
-                if let functions = list(d, key), CGPDFArrayGetCount(functions) == 4 {
+                if let functions = list(d, key), resourceCount(functions) == 4 {
                     for i in 0..<4 {
-                        var value: UnsafePointer<CChar>?
-                        guard CGPDFArrayGetName(functions, i, &value), let value,
-                              strcmp(value, "Identity") == 0 else { throw PDFUnsupported(key) }
+                        var value: String?
+                        guard resourceName(functions, i, &value), let value,
+                              value == "Identity" else { throw PDFUnsupported(key) }
                     }
                     continue
                 }
@@ -98,22 +97,22 @@ struct State {
         return count
     }
 
-    mutating func applyGraphicsState(_ d: Dict, stencil: Bool) throws -> (Dict, Double)? {
+    mutating func applyGraphicsState(_ d: ResourceDict, stencil: Bool) throws -> (ResourceDict, Double)? {
         var keys = name(d, "Type") == "ExtGState" ? 1 : 0
         keys += try transparency(d)
         keys += try deviceDefaults(d, stencil: stencil)
         for key in ["LW", "LC", "LJ", "ML", "FL", "SM"] where has(d, key) {
             var n: CGFloat = 0
-            guard CGPDFDictionaryGetNumber(d, key, &n), abs(n) < 1e8 else { throw PDFUnsupported(key) }
+            guard resourceNumber(d, key, &n), abs(n) < 1e8 else { throw PDFUnsupported(key) }
             try lineParameter(key, n)
             keys += 1
         }
         if has(d, "D") {
             let pair = try require(list(d, "D"), "dash array")
-            var lengths: List?
-            guard CGPDFArrayGetCount(pair) == 2, CGPDFArrayGetArray(pair, 0, &lengths),
-                  let lengths, CGPDFArrayGetCount(lengths) <= 65536 else { throw PDFUnsupported("dash array") }
-            try setDash(numbers(lengths, CGPDFArrayGetCount(lengths)), phase: number(pair, 1))
+            var lengths: ResourceList?
+            guard resourceCount(pair) == 2, resourceArray(pair, 0, &lengths),
+                  let lengths, resourceCount(lengths) <= 65536 else { throw PDFUnsupported("dash array") }
+            try setDash(numbers(lengths, resourceCount(lengths)), phase: number(pair, 1))
             keys += 1
         }
         if has(d, "RI") {
@@ -121,18 +120,18 @@ struct State {
             keys += 1
         }
         if has(d, "SA") {
-            var enabled: CGPDFBoolean = 0
-            guard CGPDFDictionaryGetBoolean(d, "SA", &enabled) else {
+            var enabled = false
+            guard resourceBoolean(d, "SA", &enabled) else {
                 throw PDFUnsupported("automatic stroke adjustment")
             }
-            adjustStroke = enabled != 0
+            adjustStroke = enabled
             keys += 1
         }
-        var selected: (Dict, Double)?
+        var selected: (ResourceDict, Double)?
         if has(d, "Font") {
             let pair = try require(list(d, "Font"), "graphics state font")
-            var font: Dict?
-            guard CGPDFArrayGetCount(pair) == 2, CGPDFArrayGetDictionary(pair, 0, &font), let font else {
+            var font: ResourceDict?
+            guard resourceCount(pair) == 2, resourceDictionary(pair, 0, &font), let font else {
                 throw PDFUnsupported("graphics state font")
             }
             selected = (font, try number(pair, 1))
@@ -140,7 +139,7 @@ struct State {
         }
         for key in ["CA", "ca"] where has(d, key) {
             var alpha: CGFloat = 0
-            guard CGPDFDictionaryGetNumber(d, key, &alpha), case .solid(let color) = key == "CA" ? stroke : fill else {
+            guard resourceNumber(d, key, &alpha), case .solid(let color) = key == "CA" ? stroke : fill else {
                 throw PDFUnsupported("alpha")
             }
             let v = color.components
@@ -148,7 +147,7 @@ struct State {
             if key == "CA" { stroke = brush } else { fill = brush }
             keys += 1
         }
-        guard CGPDFDictionaryGetCount(d) == keys else { throw PDFUnsupported("ExtGState") }
+        guard resourceCount(d) == keys else { throw PDFUnsupported("ExtGState") }
         return selected
     }
     var width = 1.0, miter = 10.0, dash = [Double](), phase = 0.0
@@ -182,12 +181,12 @@ final class Interpreter {
     var masks = [PDFSoftMask]()
     var transferBudget = PDFMaskTransfer.Budget()
     var maskDepth = 0
-    var maskSamples = [Stream: Data]()
+    var maskSamples = [ResourceStream: Data]()
     var stencilImages = [StencilImage: ImageID]()
-    var procedureBounds = [Stream: CGRect]()
+    var procedureBounds = [ResourceStream: CGRect]()
     var metricBytes = 0
-    var procedures = [Stream: Type3Font.Body]()
-    var activeProcedures = Set<Stream>()
+    var procedures = [ResourceStream: Type3Font.Body]()
+    var activeProcedures = Set<ResourceStream>()
     var type3Stencil: Bool?
     // Count every decoded glyph even when a CharProc hides its local text.
     private var expandedGlyphs = 0
@@ -205,7 +204,7 @@ final class Interpreter {
     var glyphCount: Int { reading ? records.count : glyphs.count }
     var glyphs = [PageGlyph]()
     var spans = [PageSpan]()
-    var spanStreams = [Int: Stream]()
+    var spanStreams = [Int: ResourceStream]()
     var spanImages = [Int: CGRect]()
     var imageAreas = [ReadingImageArea]()
     private var enclosingImageSpan: Int?
@@ -216,11 +215,11 @@ final class Interpreter {
     var strikes = [StrikeKey: Strike]()
     var strikeImages = [StrikePixels: ImageID]()
     let scope = SIMD2<UInt64>(.random(in: 0 ... .max), .random(in: 0 ... .max))
-    var fonts = [Dict: PageFont]()
-    var profiles = [Stream: PDFColorProfile]()
-    var tintTransforms = [List: PDFTint]()
-    var indexedPaints = [List: PaintSpace]()
-    var calibratedProfiles = [List: PDFColorProfile]()
+    var fonts = [ResourceDict: PageFont]()
+    var profiles = [ResourceStream: PDFColorProfile]()
+    var tintTransforms = [ResourceList: PDFTint]()
+    var indexedPaints = [ResourceList: PaintSpace]()
+    var calibratedProfiles = [ResourceList: PDFColorProfile]()
     var profileBytes = 0
     var outlines = PageOutlines()
     var batches = [FontID: OutlineBatch]()
@@ -261,15 +260,13 @@ final class Interpreter {
             box.minY > visiblePage.maxY || box.maxY < visiblePage.minY
     }
 
-    var imageSource: PageImageSource?
+    var allowImageReduction = false
     let cache: PageFontCache
-    let page: CGPDFPage
-    var nativePage: PDFPageRef?
-    private(set) var nativeResources: PDFObjectRef?
+    let page: ResourcePage
     let scale: CGSize?
     private let greekingThreshold: CGFloat
     let imageQuality: CGInterpolationQuality
-    init(cache: PageFontCache, page: CGPDFPage, scale: CGSize?, printing: Bool = false, displayZoom: CGFloat? = nil) {
+    init(cache: PageFontCache, page: ResourcePage, scale: CGSize?, printing: Bool = false, displayZoom: CGFloat? = nil) {
         greekingThreshold = printing || scale == nil ? 0 : PDFPageDrawing.greekingThreshold
         imageQuality = printing || scale == nil ? .default : PDFPageDrawing.imageQuality
         layers = PageLayers(page, printing: printing, displayZoom: displayZoom)
@@ -285,11 +282,8 @@ final class Interpreter {
     private var otherOperators = 200_000
     var tileCount = 0, ordinal = 0, segments = 0, imageBytes = 0, sourcePixels = 0, fontBytes = 0, contentBytes = 0
 
-    func run(_ data: Data, _ resources: Dict?, depth: Int, formStream: Stream? = nil, generated: Bool = false,
-             windowed: Bool = false, nativeResources: PDFObjectRef? = nil) throws {
-        let enclosing = self.nativeResources
-        self.nativeResources = nativeResources
-        defer { self.nativeResources = enclosing }
+    func run(_ data: Data, _ resources: ResourceDict?, depth: Int, formStream: ResourceStream? = nil, generated: Bool = false,
+             windowed: Bool = false) throws {
         contentBytes += data.count
         guard contentBytes <= 64 << 20 else { throw PDFUnsupported("expanded Form budget") }
         guard depth <= 16 else { throw PDFUnsupported("Form depth") }
@@ -298,13 +292,11 @@ final class Interpreter {
         }
     }
 
-    private func selectFont(_ d: Dict, size: Double, resource: FontResource) throws {
+    private func selectFont(_ d: ResourceDict, size: Double, resource: FontResource) throws {
         if fonts[d] == nil {
             guard fonts.count < 64 else { throw PDFUnsupported("font budget") }
-            let entry = nativeResources?[resource.kind.rawValue]?[resource.name]
-            let native = resource.kind == .font ? entry : entry?["Font"]?[0]
-            let loaded = try cache.load(d, page: page, native: native)
-            if reading { try loaded.loadUnicode(d, native: native) }
+            let loaded = try cache.load(d, page: page)
+            if reading { try loaded.loadUnicode(d) }
             fontBytes += loaded.byteCount
             guard fontBytes <= 64 << 20 else { throw PDFUnsupported("font byte budget") }
             fonts[d] = loaded
@@ -314,7 +306,7 @@ final class Interpreter {
         state.size = size
     }
 
-    private func interpret(_ bytes: UnsafeRawBufferPointer, _ resources: Dict?, depth: Int, formStream: Stream?, generated: Bool,
+    private func interpret(_ bytes: UnsafeRawBufferPointer, _ resources: ResourceDict?, depth: Int, formStream: ResourceStream?, generated: Bool,
                            windowed: Bool) throws {
         // Only the page and ordinary Form invocations share the page window.
         // Pattern cells, Type 3 procedures and mask lists can be replayed elsewhere.
@@ -337,7 +329,7 @@ final class Interpreter {
         var textClip: CGMutablePath?
         var clipGlyphs = [TextClipGlyph]()
         var marked = [(span: Int, suppressed: Int)]()
-        if reading, let formStream, let info = CGPDFStreamGetDictionary(formStream),
+        if reading, let formStream, let info = resourceDictionary(formStream),
            let box = list(info, "BBox") {
             let b = try numbers(box, 4)
             let rect = CGRect(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1])
@@ -770,9 +762,9 @@ final class Interpreter {
                             break
                         }
                         let source = stream(table, key)
-                        let fields = try require(dict(table, key) ?? source.flatMap { CGPDFStreamGetDictionary($0) }, "pattern")
+                        let fields = try require(dict(table, key) ?? source.flatMap { resourceDictionary($0) }, "pattern")
                         state.fillPattern = .selected(StreamPattern(fields: fields, source: source, resources: resources,
-                            base: patternBase, native: nativeResources?["Pattern"]?[key]))
+                            base: patternBase))
                         break
                     }
                     let space = stroking ? state.strokeSpace : state.fillSpace
@@ -958,11 +950,7 @@ final class Interpreter {
                             let props = try require(dict(require(dict(require(resources), "Properties")), key))
                             if has(props, "MCID") { mcid = try integer(props, "MCID") }
                             if has(props, "ActualText") {
-                                var string: CGPDFStringRef?
-                                guard CGPDFDictionaryGetString(props, "ActualText", &string), let string,
-                                    let bytes = CGPDFStringGetBytePtr(string)
-                                else { throw PDFUnsupported("ActualText") }
-                                actual = Data(bytes: bytes, count: CGPDFStringGetLength(string))
+                                actual = try require(resourceBytes(props, "ActualText", limit: 1 << 20), "ActualText")
                             }
                         default: throw PDFUnsupported("BDC properties")
                         }
@@ -1024,7 +1012,7 @@ final class Interpreter {
                     let table = try require(dict(require(resources), "Shading"))
                     let key = try args[0].key()
                     let source = stream(table, key)
-                    let fields = try require(dict(table, key) ?? source.flatMap { CGPDFStreamGetDictionary($0) },
+                    let fields = try require(dict(table, key) ?? source.flatMap { resourceDictionary($0) },
                                              "shading resource")
                     if !reading { try shade(fields, source: source, resources: resources) }
                 case "ID", "EI", "d0", "d1":
@@ -1064,8 +1052,7 @@ final class Interpreter {
                         try selectFont(font, size: size, resource: FontResource(kind: .graphicsState, name: resource))
                     }
                     if has(fields, "SMask") {
-                        let mask = try softMask(fields, resources, depth,
-                            native: nativeResources?["ExtGState"]?[resource]?["SMask"])
+                        let mask = try softMask(fields, resources, depth)
                         state.softMask = mask
                     }
                 case "Do":
@@ -1074,23 +1061,22 @@ final class Interpreter {
                     let table = try require(dict(require(resources), "XObject"))
                     let key = try args[0].key()
                     let resource = try require(stream(table, key))
-                    let info = try require(CGPDFStreamGetDictionary(resource))
+                    let info = try require(resourceDictionary(resource))
                     if has(info, "OC"), try !layerVisible(require(dict(info, "OC"))) { break }
                     if name(info, "Subtype") == "Image" {
-                        var mask: CGPDFBoolean = 0
-                        if CGPDFDictionaryGetBoolean(info, "ImageMask", &mask), mask != 0 {
+                        var mask = false
+                        if resourceBoolean(info, "ImageMask", &mask), mask {
                             if state.fillPattern != nil { throw PDFUnsupported("pattern stencil") }
                             if !state.fillSpace.marks { break }
                         } else if isNonmarkingSeparation(list(info, "ColorSpace")) { break }
-                        if let window, mask == 0, case .solid = state.fill, outsideImage(window) { break }
+                        if let window, !mask, case .solid = state.fill, outsideImage(window) { break }
                         recordImage()
                         if depth == 0 { corrections?.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm)) }
                     }
                     let enclosing = enclosingImageSpan
                     if reading { enclosingImageSpan = imageSpan() }
                     defer { enclosingImageSpan = enclosing }
-                    let form = try object(resource, resources, depth, key: key, window: window,
-                                          native: nativeResources?["XObject"]?[key])
+                    let form = try object(resource, resources, depth, key: key, window: window)
                     if depth == 0, let movement {
                         let bounds = form ?? CGRect(x: 0, y: 0, width: 1, height: 1).applying(state.ctm)
                         movement.add(bytes: start..<lexer.i, glyphs: firstGlyph..<glyphCount,

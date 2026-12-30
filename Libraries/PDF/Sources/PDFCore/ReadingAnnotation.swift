@@ -196,31 +196,37 @@ func string(_ d: Dict, _ key: String, limit: Int = 1 << 20) -> String? {
     return value as String
 }
 
-/// The dictionaries are borrowed from the current CGPDFDocument only.
 struct WidgetInfo {
     let metadataReadOnly: Bool
     let field: PDFReadingField
     let flags: Int
-    let hierarchy: [Dict]
+    let hierarchy: [ResourceDict]
     let maximumLength: Int
     let defaultString: String?
 
-    func source(_ key: String, defaults: Dict?) -> Dict? {
+    func source(_ key: String, defaults: ResourceDict?) -> ResourceDict? {
         hierarchy.first { has($0, key) } ?? defaults
     }
 
-    init(_ item: Dict) throws {
-        var chain = [Dict]()
-        var node: Dict? = item
+    init(_ item: Dict) throws { try self.init(.borrowed(item)) }
+
+    init(_ item: ResourceDict) throws {
+        var chain = [ResourceDict]()
+        var node: ResourceDict? = item
         while let current = node {
             guard chain.count < 64, !chain.contains(current) else { throw PDFUnsupported("field hierarchy") }
             chain.append(current)
             node = try has(current, "Parent") ? require(dict(current, "Parent")) : nil
         }
-        try self.init(chain: chain.map(FieldNode.borrowed), hierarchy: chain)
+        try self.init(chain: chain.map {
+            switch $0 {
+            case .stored(let node): FieldNode.native(node)
+            case .borrowed(let d): FieldNode.borrowed(d)
+            }
+        }, hierarchy: chain)
     }
 
-    init(chain: [FieldNode], hierarchy: [Dict] = []) throws {
+    init(chain: [FieldNode], hierarchy: [ResourceDict] = []) throws {
         self.hierarchy = hierarchy
         let item = try require(chain.first, "field")
         func owner(_ key: String) -> FieldNode? { chain.first { $0.contains(key) } }

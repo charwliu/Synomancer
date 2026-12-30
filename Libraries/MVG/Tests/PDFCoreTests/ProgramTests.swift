@@ -95,6 +95,30 @@ func program(_ data: Data) throws -> PageProgram {
 }
 
 final class ProgramTests: XCTestCase {
+    func testStoredImageDifferencesAndGeneratedAppearances() throws {
+        let source = fixture("q 20 0 0 20 10 20 cm /Im Do Q BT /Custom 8 Tf 20 50 Td (A) Tj ET",
+            annotation: """
+                /Resources << /XObject << /Im 8 0 R >> /Font << /Custom 10 0 R >> >>
+                /Annots [11 0 R 12 0 R]
+                """, rgb: true, catalog: "/AcroForm << /Fields [12 0 R] /DA (/Helv 8 Tf 0 g) >>",
+            extraObjects: [
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /Z] >> >>",
+                "<< /Subtype /Ink /Rect [10 10 50 40] /InkList [[12 12 20 35 48 12]] /C [1 0 0] /BS << /W 2 >> >>",
+                "<< /Subtype /Widget /FT /Tx /T (Input) /V (abc) /Rect [12 40 72 60] >>"
+            ])
+        let snapshot = try PDFReadingSnapshot(data: source)
+        let page = try XCTUnwrap(snapshot.documentRef?.page(at: 1))
+        XCTAssertEqual(try snapshot.text(1).text, "Z")
+        XCTAssertNil(snapshot.rendered)
+        let program = try PageProgram(page: page, geometry: PageGeometry(page))
+        XCTAssertTrue(program.commands.contains { if case .image = $0 { return true }; return false })
+        let baseline = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: source as CFData)!)?.page(at: 1))
+        let reference = try PageProgram(page: baseline, geometry: PageGeometry(baseline))
+        XCTAssertEqual(program.commands.count, reference.commands.count)
+        XCTAssertEqual(program.glyphs.count, reference.glyphs.count)
+        XCTAssertGreaterThan(program.commands.filter { if case .path = $0 { return true }; return false }.count, 1)
+    }
+
     func testStoredNestedResourcesAndStateAppearance() throws {
         func stream(_ body: String, _ fields: String) -> String {
             "<< \(fields) /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
@@ -118,6 +142,7 @@ final class ProgramTests: XCTestCase {
         let page = try XCTUnwrap(snapshot.documentRef?.page(at: 1))
         let text = try snapshot.text(1).text
         XCTAssertEqual(text.filter { !$0.isWhitespace }.sorted(), ["A", "Z"])
+        XCTAssertNil(snapshot.rendered)
         let program = try PageProgram(page: page, geometry: PageGeometry(page))
         XCTAssertEqual(program.commands.filter { if case .path = $0 { return true }; return false }.count, 1)
     }
@@ -4684,7 +4709,10 @@ final class ProgramTests: XCTestCase {
             var data = fixture("20 0 0 12 16 22 cm /Fm Do", extraObjects: [object])
             data.replaceSubrange(try XCTUnwrap(data.range(of: Data("/Fm 5 0 R /Im".utf8))), with: Data("/Fm 10 0 R/Im".utf8))
             data.replaceSubrange(try XCTUnwrap(data.range(of: Data(token.utf8))), with: image)
-            let page = try program(data)
+            let ref = try XCTUnwrap(PDFDocumentRef(data: data).page(at: 1))
+            let page = try PageProgram(page: ref, geometry: PageGeometry(ref))
+            let legacy = try program(data)
+            XCTAssertEqual(page.resources.images.values.first?.bytes, legacy.resources.images.values.first?.bytes)
             return try XCTUnwrap(page.resources.images.values.first).bytes
         }
         let expected: [UInt8] = [255, 0, 0, 255, 0, 255, 0, 255]
@@ -9439,6 +9467,7 @@ final class ProgramTests: XCTestCase {
             ])
         let snapshot = try PDFReadingSnapshot(data: source)
         let page = try snapshot.text(1)
+        XCTAssertNil(snapshot.rendered)
         let runs = try XCTUnwrap(page.taggedRuns)
         XCTAssertEqual(runs.map { (page.text as NSString).substring(with: NSRange($0.range)) }, ["Form", "Page"])
         XCTAssertEqual(Set(runs.map(\.paragraph)).count, 1)

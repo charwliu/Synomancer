@@ -88,23 +88,21 @@ final class PageImageSourceTests: XCTestCase {
         let document = try openReadingSource(data, password: nil)
         let source = PageImageSource(document: document, data: data)
         let page = try XCTUnwrap(document.page(at: 1))
-        let resources = try XCTUnwrap(dict(try XCTUnwrap(page.dictionary), "Resources"))
-        let table = try XCTUnwrap(dict(resources, "XObject"))
-        let info = try XCTUnwrap(CGPDFStreamGetDictionary(try XCTUnwrap(stream(table, "M"))))
         let cancelled = Task { @MainActor in
             withUnsafeCurrentTask { $0?.cancel() }
             do {
-                _ = try source.samples(page, key: "M", info: info, width: 512, height: 512,
-                                       channels: 1, output: (512, 512))
+                _ = try source.nativePage(page)
                 XCTFail("Expected cancellation during the first lookup")
             } catch is CancellationError {}
         }
         try await cancelled.value
-        XCTAssertEqual(try source.samples(page, key: "M", info: info, width: 512, height: 512,
-                                          channels: 1, output: (512, 512)), raw)
+        let stored = try XCTUnwrap(source.nativePage(page))
+        let imageRef = try XCTUnwrap(stored.dictionary["Resources"]?["XObject"]?["M"])
+        let samples = try ResourceStream.stored(imageRef).flateSamples(width: 512, height: 512,
+            channels: 1, output: (512, 512), lowerTies: false)
+        XCTAssertEqual(samples, raw)
         let other = try openReadingSource(data, password: nil)
-        XCTAssertNil(try source.samples(try XCTUnwrap(other.page(at: 1)), key: "M", info: info,
-                                        width: 512, height: 512, channels: 1, output: (512, 512)))
+        XCTAssertNil(try source.nativePage(try XCTUnwrap(other.page(at: 1))))
     }
 }
 

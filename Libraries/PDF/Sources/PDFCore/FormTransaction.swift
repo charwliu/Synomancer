@@ -210,7 +210,7 @@ struct FormReset {
             change = .setText(index: target.index, value: text)
         } else if field.type == "Ch" {
             let choice = try require(field.choice)
-            let defaults = try PDFChoiceField(flags: info.flags, valueKey: "DV") { info.source($0, defaults: nil) }
+            let defaults = try PDFChoiceField(flags: info.flags, valueKey: "DV") { info.source($0, defaults: nil)?.borrowedValue }
             guard choice.indices != defaults.indices || choice.customText != defaults.customText else { return nil }
             if let text = defaults.customText { change = .setText(index: target.index, value: text) }
             else { change = .setChoice(index: target.index, indices: defaults.indices) }

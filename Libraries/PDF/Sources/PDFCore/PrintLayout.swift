@@ -125,7 +125,7 @@ func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<In
         for i in 0..<count {
             var item: Dict?
             guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
-            guard let appearance = try annotationAppearance(item, printing: printing, defaults: defaults,
+            guard let appearance = try annotationAppearance(.borrowed(item), printing: printing, defaults: defaults.map(ResourceDict.borrowed),
                                                             layers: layers, viewport: viewport) else { continue }
             visible.append((i, appearance))
         }
@@ -149,7 +149,7 @@ func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<In
                 let form = try require(normal.reference)
                 guard try store.dictionary(normal)["Subtype"]?.name == "Form" else { throw PDFUnsupported("print form") }
                 if burnIn, fields["Subtype"]?.name == "Stamp" {
-                    forms.append((try stampForExport(form, stream: stream, store: store), transform))
+                    forms.append((try stampForExport(form, stream: require(stream.borrowedValue), store: store), transform))
                 } else {
                     forms.append((form, transform))
                 }

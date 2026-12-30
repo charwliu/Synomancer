@@ -46,6 +46,16 @@ extension PDFObjectRef {
     }
 
     private func decodedResource(limit: Int, budget: inout Int) throws -> Data {
+        var format = ImagePayloadFormat.raw
+        return try decodeStream(limit: limit, budget: &budget, image: false, format: &format)
+    }
+
+    func imagePayload(format: inout ImagePayloadFormat) throws -> Data {
+        var budget = 128 << 20
+        return try decodeStream(limit: 64 << 20, budget: &budget, image: true, format: &format)
+    }
+
+    private func decodeStream(limit: Int, budget: inout Int, image: Bool, format: inout ImagePayloadFormat) throws -> Data {
         try Task.checkCancellation()
         let ref = try require(reference, "indirect stream")
         let (payload, fields) = try store.streamPayload(ref, value: value)
@@ -60,6 +70,13 @@ extension PDFObjectRef {
             }
             for (i, key) in names.enumerated() {
                 let name = try require(store.resolve(key).name, "content filter")
+                // Only terminal image codecs may consume compressed samples.
+                // Decode their transport filters first, leaving ColorTransform
+                // and the image dictionary for the raster decoder.
+                if image, i == names.count - 1, ["DCTDecode", "DCT", "JPXDecode"].contains(name) {
+                    format = name == "JPXDecode" ? .jpeg2000 : .jpegEncoded
+                    break
+                }
                 var values = [String: Operand]()
                 if !params.isEmpty {
                     let item = try store.resolve(params[i])
@@ -95,17 +112,6 @@ extension PDFObjectRef {
         return bytes
     }
 
-    func inheritedResources() throws -> PDFObjectRef? {
-        var node = self
-        var seen = Set<PDFObjectReference>()
-        for _ in 0..<64 {
-            if let ref = node.reference, !seen.insert(ref).inserted { break }
-            if let resources = node["Resources"] { return resources }
-            guard let parent = node["Parent"] else { return nil }
-            node = parent
-        }
-        throw PDFUnsupported("page resource ancestry")
-    }
 }
 
 extension Data {

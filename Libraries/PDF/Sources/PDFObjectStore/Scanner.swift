@@ -26,7 +26,15 @@ package struct PDFValue: Sendable {
         case scalar
     }
 
-    let range: Range<Int>
+    // Inspect the token after the dictionary without allocating the stream.
+    // encodedStream validates its length, location and terminators on access.
+    package var isStream: Bool {
+        guard dictionary != nil else { return false }
+        var scanner = PDFScanner(bytes: bytes, cursor: range.upperBound)
+        return (try? scanner.token()) == "stream"
+    }
+
+    package let range: Range<Int>
     package let kind: Kind
 }
 

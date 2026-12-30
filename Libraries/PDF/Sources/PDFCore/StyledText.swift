@@ -229,7 +229,7 @@ struct StyledText {
                 let insets = try numbers(list(entry, "RD"), 4)
                 guard insets.allSatisfy({ $0 == 0 }) else { throw PDFUnsupported("text margins") }
             }
-            let info = try GeneratedAppearance.freeTextStyle(entry)
+            let info = try GeneratedAppearance.freeTextStyle(.borrowed(entry))
             alignment = info.alignment
             font = info.font
             let legacy = has(entry, "SynomancerText")

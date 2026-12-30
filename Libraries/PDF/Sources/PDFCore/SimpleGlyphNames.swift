@@ -11,7 +11,7 @@ struct SimpleGlyphNames {
         differences[code] ?? (base == "MacExpertEncoding" ? CFFExpert.macNames[code] : nil)
     }
 
-    init(_ font: Dict) throws {
+    init(_ font: ResourceDict) throws {
         let encoding = dict(font, "Encoding")
         base = encoding.flatMap { name($0, "BaseEncoding") } ?? name(font, "Encoding")
         if let base, !["StandardEncoding", "WinAnsiEncoding", "MacRomanEncoding", "MacExpertEncoding"].contains(base) {
@@ -24,20 +24,20 @@ struct SimpleGlyphNames {
         guard !has(encoding, "BaseEncoding") || base != nil else { throw PDFUnsupported("simple font base encoding") }
         guard has(encoding, "Differences") else { return }
         let items = try require(list(encoding, "Differences"))
-        guard CGPDFArrayGetCount(items) <= 512 else { throw PDFUnsupported("simple font Differences size") }
+        guard resourceCount(items) <= 512 else { throw PDFUnsupported("simple font Differences size") }
         var code = -1
-        for i in 0..<CGPDFArrayGetCount(items) {
+        for i in 0..<resourceCount(items) {
             var number = 0
-            var raw: UnsafePointer<CChar>?
-            if CGPDFArrayGetInteger(items, i, &number) {
+            var raw: String?
+            if resourceInteger(items, i, &number) {
                 guard (0...255).contains(number) else { throw PDFUnsupported("simple font Differences code") }
                 code = number
             } else {
                 guard (0...255).contains(code), differences[code] == nil,
-                      CGPDFArrayGetName(items, i, &raw), let raw, strlen(raw) <= 255 else {
+                      resourceName(items, i, &raw), let raw, raw.utf8.count <= 255 else {
                     throw PDFUnsupported("simple font Differences name")
                 }
-                differences[code] = String(cString: raw)
+                differences[code] = raw
                 code += 1
             }
         }
