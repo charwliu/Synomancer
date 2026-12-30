@@ -2234,6 +2234,48 @@ extension ResvgSuiteTests {
                 }
             }
         }
+        // The axial probes above miss the steep slopes along the diagonal.
+        // Integrate a circular segment exactly over a unit pixel in quadrant I.
+        func disk(_ x: Double, _ y: Double) -> Double {
+            let left = abs(x) - 0.5, bottom = abs(y) - 0.5
+            func edge(_ t: Double) -> Double { sqrt(max(0, 1600 - t * t)) }
+            func integral(_ t: Double) -> Double { 0.5 * (t * edge(t) + 1600 * asin(t / 40)) }
+            let a = min(left + 1, max(left, edge(bottom + 1)))
+            let b = min(left + 1, max(left, edge(bottom)))
+            return 5 * (a - left + integral(b) - integral(a) - bottom * (b - a))
+        }
+        var diagonalPeak = [0, 0, 0, 0], samples = 0
+        for i in -38..<38 {
+            for j in -38..<38 {
+                let x = Double(i) + 0.5, y = Double(j) + 0.5
+                guard (1369..<1764).contains(x * x + y * y) else { continue }
+                var nx = 0.0, ny = 0.0
+                for d in [-1.0, 0.0, 1.0] {
+                    let weight = d == 0 ? 0.5 : 0.25
+                    nx += weight * (disk(x - 1, y + d) - disk(x + 1, y + d))
+                    ny += weight * (disk(x + d, y - 1) - disk(x + d, y + 1))
+                }
+                let cosine = max(0, (nx + sqrt(3.0)) / (2 * sqrt(1 + nx * nx + ny * ny)))
+                // The 3px black arrow shaft starts outside the disk and
+                // crosses its back edge. The arrowhead lies inside r=37.
+                let light = min(1, 100 * pow(cosine, 10))
+                let shaft = x < 0 ? min(1, max(0, 2 - abs(y))) : 0
+                let expected = Int((255 * (1 - shaft) * light).rounded())
+                let alpha = Int((255 * (shaft + (1 - shaft) * light)).rounded())
+                for (index, axis) in axes.enumerated() {
+                    let px = 80 + 120 * index + Int(floor(Double(axis.0) * x - Double(axis.1) * y))
+                    let py = 200 + Int(floor(Double(axis.1) * x + Double(axis.0) * y))
+                    let k = 4 * (480 * py + px)
+                    for c in 0..<4 {
+                        diagonalPeak[c] = max(diagonalPeak[c], abs(Int(pixels[k + c]) - (c == 3 ? alpha : expected)))
+                    }
+                    samples += 1
+                }
+            }
+        }
+        print("W3C diagonal lighting RGBA peak=\(diagonalPeak) samples=\(samples)")
+        XCTAssertEqual(samples, 3424)
+        XCTAssertLessThanOrEqual(diagonalPeak.max()!, 1)
         print("W3C distant lighting RGBA peak=\(peak)")
         XCTAssertEqual(peak, [0, 0, 0, 0])
     }
@@ -2894,6 +2936,33 @@ extension ResvgSuiteTests {
             return true
         }
         switch name {
+        case "masking-path-11-b.svg", "struct-frag-03-t.svg":
+            guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
+            // Check the threshold-crossing pixels against the actual disk,
+            // including the checker behind the blue luminance mask.
+            let mask = name == "masking-path-11-b.svg"
+            let points = mask ? [(211, 138), (268, 138), (198, 151), (198, 208)] : [(416, 64), (236, 244)]
+            let radius = mask ? 50.0 : 90.0
+            for (x, y) in points {
+                let cx = mask ? 240 : (x < 240 ? 150 : 330)
+                let cy = mask ? 180 : (x < 240 ? 270 : 90)
+                let left = abs(Double(x - cx) + 0.5) - 0.5
+                var area = 0.0
+                for sample in 0..<1024 {
+                    let t = Double(y - cy) + (Double(sample) + 0.5) / 1024
+                    area += min(1, max(0, sqrt(radius * radius - t * t) - left)) / 1024
+                }
+                let alpha = UInt8((255 * area).rounded())
+                let expected: [UInt8]
+                if mask {
+                    let white = (2 * (x - 140) + 1) / 25 % 2 == (2 * (y - 80) + 1) / 25 % 2
+                    expected = white ? [255 - alpha, 255 - alpha, 255, 255] : [0, 0, alpha, 255]
+                } else {
+                    expected = [alpha, UInt8((215 * area).rounded()), 0, alpha]
+                }
+                let k = offset(x, y)
+                XCTAssertEqual(Array(rgba[k..<(k + 4)]), expected, "\(name) (\(x),\(y))")
+            }
         case "coords-viewattr-03-b.svg":
             guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
             // Each 200-unit viewBox maps to 100 px. Include a clear margin
@@ -4262,6 +4331,9 @@ extension ResvgSuiteTests {
             if name == "filters-morph-01-f.svg" {
                 regions += [(73, 153, 31), (327, 151, 31)]
                 for x in [135, 390] { regions += [(x, 59, 44), (x, 199, 44)] }
+            }
+            if name == "filters-light-02-f.svg" {
+                regions += [(31, 147, 439), (37, 162, 438)]
             }
             if name == "filters-turb-01-f.svg" {
                 regions += [(17, 16, 419), (19, 173, 413)]

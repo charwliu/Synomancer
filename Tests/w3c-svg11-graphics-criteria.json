@@ -57,10 +57,10 @@
   },
   "filters-light-02-f.svg": {
     "category": "lighting",
-    "review": "四个方向的光照对照通过，但高光与白底混合后看不清弧线，保留人工复核。",
+    "review": "四向光轴采样完全一致，斜向圆边 3424 点与双精度 RGBA 对照峰值相差一级。白色高光在白底上仍难辨，保留人工复核。",
     "verdict": "pending",
     "reviewedRGBA": [
-      "43bf2be8d34851e8166e903d54d021290e505ba7f28f8bde3adce9dd4027ccb3"
+      "2442f784f5c903922da1cb9a509df434e0c8765aff1648618b40fa47df411cad"
     ]
   },
   "filters-morph-01-f.svg": {
@@ -76,7 +76,7 @@
     "review": "六种输入均显示。两块蓝色画刷面板边缘模糊，背后虚线矩形保持清晰，独立卷积核对预乘 RGBA，原 PNG 阈值通过。",
     "verdict": "match",
     "reviewedRGBA": [
-      "e5b0cfa84dfc373a430a58715a4d8a28f15fb258274e7a7a85d164d06a5d94e9"
+      "8c2d9d4b3b41d05f2388f95dcbe7d1652744db35c97e58e481f960ea27c12b5e"
     ]
   },
   "filters-turb-01-f.svg": {
@@ -108,7 +108,7 @@
     "review": "左右两种裁剪顺序的 68032 个内部像素与独立几何和棋盘 RGBA 对照一致。黑色轮廓可见，整页无残留红色，框外无蓝色。保留固定 PNG 差异。",
     "verdict": "pass",
     "reviewedRGBA": [
-      "e5745e3e2844c7f7f17b61a976104b9ab057efb16f99899a3b7c0878dafafe0c"
+      "f60aba7d4ae50303aa5559540d8094b04c0d794dc28ec4c089c285b5b5fc5d09"
     ]
   },
   "painting-marker-03-f.svg": {
@@ -300,7 +300,7 @@
     "review": "四对外链图形均显示，副本向左下偏移并保留半透明。",
     "verdict": "pass",
     "reviewedRGBA": [
-      "ec46867a3996ac26f17be7e26710c1d3ea30abc0d3d595fd9df5967ec6a05d2d"
+      "04361536c29a5c5088c4190907c5c134462ba6f2e2ec1c99743fd47d5f94d7af"
     ]
   },
   "styling-css-04-f.svg": {

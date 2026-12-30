@@ -466,6 +466,10 @@ extension RasterPlan {
                 // conversion loses color amplified by the final sRGB transfer.
                 straightInputs.insert(index - 1)
                 requireInput(index - 1)
+            // A specular gain above unity amplifies input coverage rounding
+            // in the Sobel slopes. Preserve alpha before computing normals.
+            case .lighting(let light, _) where light.exponent != nil && light.constant > 1:
+                requireInput(index - 1)
             case .gaussian, .morphology, .lighting:
                 if preciseInputs.contains(index) { requireInput(index - 1) }
             case .convolve(let info, _) where info.bias < 0 && !info.preserveAlpha:

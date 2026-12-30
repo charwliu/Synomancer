@@ -551,7 +551,30 @@ private extension VectorPath {
         guard from == start else { return 0 }
         if longChords { return 0x0002_0000 } // STYLE_FLAGS_OVAL_FILL
         if circularCoverage && smallCircle { return 0x0040_0000 } // STYLE_FLAGS_SMALL_CIRCLE
-        if circularCoverage { return 0x0010_0000 } // STYLE_FLAGS_ROUNDED_CORNERS
+        if circularCoverage {
+            // The handle test above is local to each cubic. Only project
+            // quarters sharing one center and winding onto a true circle.
+            if case .cubic(_, _, let opposite) = commands[2] {
+                let center = start + (opposite - start) * 0.5
+                let radius2 = squaredSpan(start - center)
+                var previous = start
+                var winding: Float = 0
+                for command in commands[1...4] {
+                    guard case .cubic(let a, let b, let end) = command else { return 0 }
+                    let u = previous - center, v = end - center
+                    let turn = u.x * v.y - u.y * v.x
+                    guard radius2 > 0, turn != 0, winding == 0 || turn.sign == winding.sign,
+                          squaredSpan((a - previous) - v * 0.55228475) <= radius2 * 1e-8,
+                          squaredSpan((end - b) + u * 0.55228475) <= radius2 * 1e-8 else {
+                        return 0x0010_0000 // STYLE_FLAGS_ROUNDED_CORNERS
+                    }
+                    winding = turn
+                    previous = end
+                }
+                return 0x0080_0000 // STYLE_FLAGS_CIRCLE_FILL
+            }
+            return 0x0010_0000
+        }
         return 0
     }
 

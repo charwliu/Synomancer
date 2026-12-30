@@ -1365,7 +1365,12 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
             // Halving a cubic quarters the second-difference bound.
             // Use the same count in every dyadic interval and evaluate in
             // the parent basis so adjacent intervals share exact endpoints.
-            float required = sqrt(factor * m);
+            bool circle = (style_flags & STYLE_FLAGS_CIRCLE_FILL) != 0u;
+            float2 chord = d - a;
+            float turn = (b.x - a.x) * chord.y - (b.y - a.y) * chord.x;
+            float2 center = 0.5f * (a + d + copysign(1.0f, turn) * float2(-chord.y, chord.x));
+            // Bound the chord error to 1/2048 px for circular fills.
+            float required = sqrt((circle ? 1536.0f : factor) * m);
             uint pieces = 1u;
             while (required > 100.0f && pieces < 65536u) {
                 required *= 0.5f;
@@ -1378,6 +1383,13 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
             for (uint i = 1; i <= n; ++i) {
                 float t = float(i) / float(n), u = 1.0f - t;
                 float2 p = u * u * (u * a + 3.0f * t * b) + t * t * (3.0f * u * c + t * d);
+                if (circle) {
+                    float angle = t * M_PI_2_F;
+                    float2 radial = cos(angle) * (a - center) + sin(angle) * (d - center);
+                    // Equalize sector and triangle area to second order:
+                    // sqrt(theta / sin(theta)) = 1 + theta^2/12 + O(theta^4).
+                    p = center + radial * (1.0f + (M_PI_F * M_PI_F / 48.0f) / (float(n) * float(n)));
+                }
                 float2 next = origin + (i == n ? d : rint(p * 4096.0f) / 4096.0f);
                 write_line(first + i - 1u, path_ix, prev, next, config, lines, bbox);
                 prev = next;
