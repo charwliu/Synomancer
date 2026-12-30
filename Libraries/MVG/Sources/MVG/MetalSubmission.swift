@@ -14,6 +14,7 @@ final class PreparedWork: Sendable {
 
 extension PreparedScene {
     package var pdfWindowBytes: Int { work.lease.bytes }
+    package var isDirectPDFText: Bool { work.plan.textPass != nil }
 }
 
 /// Only pipeline lookup and synchronous CPU encoding need serialization.

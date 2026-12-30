@@ -100,6 +100,36 @@ public actor PDFMetalDocument {
     // a page for backtracking, but do not pin obsolete zooms or revisions.
     private var windows = [Window]()
     private var windowLimit = 32 << 20
+
+    // When switching to strips, save at most the last fitted text spread.
+    // Direct text owns only the prepared atlas data, no images or recording.
+    // Never keep an output texture or displace a scrolling window for it.
+    private var fittedSpread = [Window]()
+    private func saveFittedSpread() {
+        guard windows.last?.compactFullPage == true else { return }
+        fittedSpread.removeAll(keepingCapacity: true)
+        for item in windows.reversed().prefix(2) {
+            guard item.compactFullPage, item.work.isDirectPDFText,
+                  item.work.pdfWindowBytes <= 5 << 19,
+                  let bytes = item.bytes, bytes <= windowLimit else { break }
+            fittedSpread.append(item)
+        }
+        windows.removeLast(fittedSpread.count)
+    }
+
+    private func trimSpread() {
+        guard !fittedSpread.isEmpty else { return }
+        var remaining = windowLimit
+        for item in windows { remaining -= item.bytes ?? windowLimit }
+        for (i, item) in fittedSpread.enumerated() {
+            remaining -= item.work.pdfWindowBytes
+            if remaining < 0 {
+                fittedSpread.removeSubrange(i...)
+                break
+            }
+        }
+    }
+
     // Only keys survive eviction. A short reversal can justify one or
     // two extra fitted pages, while a scan of new pages stays at two.
     private var recentFits = [Key]()
@@ -118,12 +148,15 @@ public actor PDFMetalDocument {
     }
 
     private func remember(_ item: Window) {
+        defer { trimSpread() }
+        fittedSpread.removeAll { $0.key.page == item.key.page && $0.key != item.key }
         windows.removeAll {
             $0.bytes == nil || ($0.key.page == item.key.page &&
                 ($0.key != item.key || $0.work.request.region == item.work.request.region))
         }
         guard let bytes = item.bytes, bytes <= windowLimit else {
             // The active request still benefits from exact repeats.
+            fittedSpread.removeAll()
             windows = [item]
             return
         }
@@ -282,6 +315,17 @@ public actor PDFMetalDocument {
             return hit.work
         }
 
+        if rect == bounds {
+            if let index = fittedSpread.firstIndex(where: { $0.key == key }) {
+                let hit = fittedSpread.remove(at: index)
+                remember(hit)
+                return hit.work
+            }
+            fittedSpread.removeAll()
+        } else if coverage == rect {
+            saveFittedSpread()
+        }
+
         let scene: CompiledScene
         let sceneBytes: Int?
         if let hit = windows.last(where: { $0.key == key && $0.scene != nil && $0.coverage.contains(window) }),
@@ -336,6 +380,7 @@ public actor PDFMetalDocument {
         try Task.checkCancellation()
         windows.removeAll()
         recentFits.removeAll()
+        fittedSpread.removeAll()
         try await driverTask.value.releasePageResources()
     }
 

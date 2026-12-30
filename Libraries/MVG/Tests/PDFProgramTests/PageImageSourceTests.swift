@@ -554,6 +554,42 @@ extension PageImageSourceTests {
             }
         }
         XCTAssertEqual(limited.reuseCounters.compiled, 6)
+
+        // Fill all four scrolling slots between fitting and revisiting a
+        // spread. Never pass previous textures to the renderer.
+        for limit in [32, 8] {
+            let book = try PDFMetalDocument(viewerData: data, password: nil, windowLimit: limit << 20)
+            let bounds = CGRect(origin: .zero, size: size)
+            for page in [5, 6] {
+                _ = try await book.renderViewport(page: page, box: .mediaBox, rotation: 0,
+                                                  pixels: size, visible: bounds)
+            }
+            for y in [0, 384, 0] {
+                for page in [1, 2] {
+                    let strip = CGRect(x: 0, y: y, width: 1024, height: 384)
+                    _ = try await book.renderViewport(page: page, box: .mediaBox, rotation: 0,
+                                                      pixels: size, visible: strip)
+                }
+            }
+            for page in [6, 5] {
+                let revisit = MVGFrameTrace()
+                let view = try await MVGFrameTrace.$current.withValue(revisit) {
+                    try await book.renderViewport(page: page, box: .mediaBox, rotation: 0,
+                                                  pixels: size, visible: bounds)
+                }
+                XCTAssertEqual(revisit.reuseCounters.compiled, limit == 32 ? 0 : 1)
+                if limit == 32 { XCTAssertEqual(revisit.computedGlyphs, 0) }
+                let tile = try XCTUnwrap(view.tiles.first)
+                let full = try await control.render(page: page, box: .mediaBox, pixels: size)
+                var a = [UInt32](repeating: 0, count: 1024 * 1024)
+                var b = a
+                let area = MTLRegionMake2D(0, 0, 1024, 1024)
+                tile.texture.getBytes(&a, bytesPerRow: 4096, from: area, mipmapLevel: 0)
+                full.texture.getBytes(&b, bytesPerRow: 4096, from: area, mipmapLevel: 0)
+                XCTAssertTrue(b.contains { $0 != UInt32.max })
+                XCTAssertNil(a.indices.first { a[$0] != b[$0] })
+            }
+        }
     }
 
     @MainActor func testChineseCIDWindow() async throws {
