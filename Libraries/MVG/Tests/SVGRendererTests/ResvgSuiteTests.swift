@@ -2361,14 +2361,30 @@ extension ResvgSuiteTests {
             var peak = 0, checked = 0
             for y in 0..<128 {
                 for x in 0..<128 {
-                    if top == 15 {
-                        if y < 97 {
-                            let k = 4 * ((y + 15) * 480 + x + 15)
-                            let texel = checker(x, y)
-                            for c in 0..<4 { peak = max(peak, abs(Int(pixels[k+c]) - Int(texel[c]))) }
+                    let i = 4 * (y * 128 + x)
+                    // Validate the visible source panels above the captions.
+                    // The left and middle panels in row two start at 158, not 200.
+                    if y < 97 {
+                        let row = (top == 15 ? 15 : 158) + y
+                        let left = 4 * (row * 480 + 15 + x)
+                        let middle = 4 * (row * 480 + 158 + x)
+                        let texel = checker(x, y)
+                        for c in 0..<4 {
+                            XCTAssertEqual(pixels[left + c], UInt8(texel[c]))
+                            let value = Double(map.bytes[i + c]) / 255
+                            let encoded = value <= 0.0031308 ? 12.92 * value : 1.055 * pow(value, 1 / 2.4) - 0.055
+                            XCTAssertEqual(pixels[middle + c], UInt8((255 * encoded).rounded()))
                         }
                     }
-                    let i = 4 * (y * 128 + x)
+                    if top == 15 {
+                        // Derive the inverse rotation on the PNG's integer lattice.
+                        // Its two channels truncate the normalized offsets to bytes.
+                        let dx = Double(x - 64), dy = Double(y - 64)
+                        let du = (cos(angle) - 1) * dx + sin(angle) * dy
+                        let dv = (cos(angle) - 1) * dy - sin(angle) * dx
+                        XCTAssertEqual(map.bytes[i], UInt8(floor(255 * (0.5 + du / 64))))
+                        XCTAssertEqual(map.bytes[i + 1], UInt8(floor(255 * (0.5 + dv / 64))))
+                    }
                     let u = Double(x) + 64 * (Double(map.bytes[i]) / 255 - 0.5)
                     let v = Double(y) + 64 * (Double(map.bytes[i+1]) / 255 - 0.5)
                     let a = Int(floor(u)), b = Int(floor(v))
@@ -2389,6 +2405,26 @@ extension ResvgSuiteTests {
                         peak = max(peak, abs(Int(pixels[j+c]) - Int(expected[c].rounded())))
                     }
                     checked += 1
+                }
+            }
+            if name == "sphere" {
+                // Decode the four central RG pairs independently of the sampler.
+                // In pixel-center coordinates the 8px checks meet at 63.5.
+                let codes = [(129, 129), (127, 129), (129, 127), (128, 128)]
+                for (index, pair) in codes.enumerated() {
+                    let x = 63 + index % 2, y = 63 + index / 2
+                    let i = 4 * (y * 128 + x)
+                    XCTAssertEqual(Int(map.bytes[i]), pair.0)
+                    XCTAssertEqual(Int(map.bytes[i + 1]), pair.1)
+                    // Each component is the signed distance from the crossing
+                    // in units of 1/510 px. Clip the two linear ramps at ±0.5.
+                    func ramp(_ p: Int, _ code: Int) -> Int {
+                        min(255, max(-255, (2 * p - 127) * 255 + 64 * (2 * code - 255)))
+                    }
+                    let product = ramp(x, pair.0) * ramp(y, pair.1)
+                    let gray = UInt8((255 * 255 + product + 255) / 510)
+                    let j = 4 * ((200 + y) * 480 + 301 + x)
+                    XCTAssertTrue(pixels[j..<(j + 4)].elementsEqual([gray, gray, gray, 255]))
                 }
             }
             print("W3C displacement \(name) checked=\(checked) peak=\(peak)")
@@ -4047,6 +4083,9 @@ extension ResvgSuiteTests {
             default: replay = nil
             }
             var regions = name == "pservers-grad-08-b.svg" ? [(13, 23, 441), (13, 165, 441)] : [replay].compactMap { $0 }
+            if name == "filters-displace-01-f.svg" {
+                for top in [15, 200] { regions += [(301, top, 128), (301, top + 38, 128)] }
+            }
             if name == "painting-render-01-b.svg" { regions += [(35, 61, 312), (35, 141, 312)] }
             if name == "pservers-grad-11-b.svg" { regions += [(5, 167, 469), (5, 211, 469)] }
             for (left, top, width) in regions {

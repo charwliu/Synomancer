@@ -85,7 +85,9 @@ class W3CEvidenceTests(unittest.TestCase):
         from collections import Counter
         notes = json.loads(Path(__file__).with_name("w3c-svg11-graphics-criteria.json").read_text())
         self.assertEqual(Counter(note["verdict"] for note in notes.values()),
-                         {"match": 3, "pass": 24, "pending": 12})
+                         {"match": 3, "pass": 25, "pending": 11})
+        self.assertEqual(notes["filters-displace-01-f.svg"]["verdict"], "pass")
+        self.assertNotIn("filters-displace-01-f.svg", RUNNER["REQUESTED_MATCHES"])
         self.assertEqual(notes["painting-render-01-b.svg"]["verdict"], "pass")
         self.assertNotIn("painting-render-01-b.svg", RUNNER["REQUESTED_MATCHES"])
         self.assertEqual(notes["pservers-grad-11-b.svg"]["verdict"], "pass")
