@@ -151,7 +151,17 @@ kernel void draw_leaf(uint3 local_id [[thread_position_in_threadgroup]],
                 float2 dxy = p1 - p0;
                 float2 axis = dxy / dot(dxy, dxy);
                 float2 line_xy = float2(dot(inv.matrx.xy, axis), dot(inv.matrx.zw, axis));
-                float line_c = dot(inv.translate - p0, axis);
+                // Axis-aligned projections need only one origin coordinate.
+                // Store it unscaled so a large translation cancels before
+                // multiplication, even for very narrow stop transitions.
+                float line_c;
+                if (line_xy.y == 0.0f) {
+                    line_c = transform_apply(transform, p0).x;
+                } else if (line_xy.x == 0.0f) {
+                    line_c = transform_apply(transform, p0).y;
+                } else {
+                    line_c = dot(inv.translate - p0, axis);
+                }
                 info[di + 1u] = as_type<uint>(line_xy.x);
                 info[di + 2u] = as_type<uint>(line_xy.y);
                 info[di + 3u] = as_type<uint>(line_c);

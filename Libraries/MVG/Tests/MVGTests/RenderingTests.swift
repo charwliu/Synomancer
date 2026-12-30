@@ -137,21 +137,50 @@ extension RenderingTests {
         }
     }
 
+    func testLinearGradientAtDistantDeviceOrigin() throws {
+        // At the middle pixel, the narrow transition is exactly 2/3 complete.
+        let clear = RGBA(1, 1, 1, 0)
+        let gradient = Gradient([.init(0, clear), .init(0.499, clear),
+                                 .init(0.5005, .white), .init(1, .white)])
+        let renderer = try VectorRenderer()
+        for vertical in [false, true] {
+            var scene = Scene()
+            for d: Float in [0, 8131] {
+                scene.fill(.rect(0, 0, 21, 21),
+                           with: .linear(gradient, from: .zero, to: vertical ? Point(0, 21) : Point(21, 0)),
+                           transform: .translation(vertical ? 0 : d, vertical ? d : 0))
+            }
+            let image = try renderer.render(scene, width: vertical ? 21 : 8152, height: vertical ? 8152 : 21)
+            for i in 0..<21 {
+                let expected: UInt32 = i < 10 ? 0 : (i == 10 ? 0xaaaa_aaaa : 0xffff_ffff)
+                for d in [0, 8131] {
+                    XCTAssertEqual(pixel(image, vertical ? 10 : i+d, vertical ? i+d : 10), expected)
+                }
+            }
+        }
+    }
+
     func testConcentricGradientAtDistantDeviceOrigin() throws {
         let gradient = Gradient([.init(0, .black), .init(1, .white)])
         var scene = Scene()
-        for dx: Float in [0, 8192] {
+        #if os(macOS)
+        let offset = 8192
+        #else
+        // Leave room for the whole second disk on 8192-wide simulator textures.
+        let offset = 8160
+        #endif
+        for dx: Float in [0, Float(offset)] {
             scene.fill(.rect(0, 0, 32, 32),
                        with: .radial(gradient, center: Point(16, 16), radius: 15),
                        transform: .translation(dx, 0))
         }
-        let image = try VectorRenderer().render(scene, width: 8224, height: 32)
+        let image = try VectorRenderer().render(scene, width: offset + 32, height: 32)
         for y in 0..<32 {
             for x in 0..<32 {
                 let t = min(1, hypot(Double(x) - 15.5, Double(y) - 15.5) / 15)
                 let gray = UInt32((255 * t).rounded())
                 let expected = 0xff00_0000 | gray * 0x010101
-                for dx in [0, 8192] {
+                for dx in [0, offset] {
                     XCTAssertEqual(pixel(image, x + dx, y), expected, "x=\(x + dx) y=\(y)")
                 }
             }

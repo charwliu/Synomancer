@@ -401,7 +401,14 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             CmdLinGrad lin = read_lin_grad(cmd_ix, ptcl, info);
             for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
                 float2 center = xy + float2(config.grid_x, config.grid_y) + float2(float(i) + 0.5f, 0.5f);
-                float my_d = fma(lin.line_x, center.x, fma(lin.line_y, center.y, lin.line_c));
+                float my_d;
+                if (lin.line_y == 0.0f) {
+                    my_d = (center.x - lin.line_c) * lin.line_x;
+                } else if (lin.line_x == 0.0f) {
+                    my_d = (center.y - lin.line_c) * lin.line_y;
+                } else {
+                    my_d = fma(lin.line_x, center.x, fma(lin.line_y, center.y, lin.line_c));
+                }
                 float t = extend_mode_normalized(my_d, lin.extend_mode);
                 float4 fg_rgba = ramp_sample(gradients, scene + config.knot_base, lin.index, t, wide);
                 float4 fg_i = fg_rgba * area[i];

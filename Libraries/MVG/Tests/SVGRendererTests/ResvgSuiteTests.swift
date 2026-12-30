@@ -2243,6 +2243,35 @@ extension ResvgSuiteTests {
             return SIMD4(value, value, value, 255)
         }
         let angle = 20 * Double.pi / 180
+        // Clip the independently rotated 64px square to the pixel and use
+        // its signed polygon area, without passing through either renderer.
+        let square = [SIMD2<Double>(-32, -32), SIMD2(32, -32), SIMD2(32, 32), SIMD2(-32, 32)].map { p in
+            SIMD2(p.x * cos(angle) - p.y * sin(angle), p.y * cos(angle) + p.x * sin(angle))
+        }
+        func blueCoverage(_ x: Int, _ y: Int) -> Double {
+            let origin = SIMD2(Double(x - 64), Double(y - 64))
+            var polygon = square.map { $0 - origin }
+            for axis in 0...1 {
+                for edge in [0.0, 1.0] {
+                    guard var previous = polygon.last else { return 0 }
+                    var clipped = [SIMD2<Double>]()
+                    for point in polygon {
+                        let a = previous[axis] - edge, b = point[axis] - edge
+                        if a * b < 0 { clipped.append(previous + (point - previous) * (a / (a - b))) }
+                        if edge == 0 ? b >= 0 : b <= 0 { clipped.append(point) }
+                        previous = point
+                    }
+                    polygon = clipped
+                }
+            }
+            guard var previous = polygon.last else { return 0 }
+            var twiceArea = 0.0
+            for point in polygon {
+                twiceArea += previous.x * point.y - previous.y * point.x
+                previous = point
+            }
+            return abs(twiceArea) / 2
+        }
         for (name, top) in [("rotate20", 15), ("sphere", 200)] {
             let data = try XCTUnwrap(resources["images/\(name).png"]?.bytes)
             let id = try ImageID(scope: .zero, key: name, revision: 1)
@@ -2257,10 +2286,6 @@ extension ResvgSuiteTests {
                             let texel = checker(x, y)
                             for c in 0..<4 { peak = max(peak, abs(Int(pixels[k+c]) - Int(texel[c]))) }
                         }
-                        // The top result includes an independent rotated blue square.
-                        let dx = Double(x) - 63.5, dy = Double(y) - 63.5
-                        if abs(dx*cos(angle) + dy*sin(angle)) < 33 &&
-                           abs(dy*cos(angle) - dx*sin(angle)) < 33 { continue }
                     }
                     let i = 4 * (y * 128 + x)
                     let u = Double(x) + 64 * (Double(map.bytes[i]) / 255 - 0.5)
@@ -2269,7 +2294,15 @@ extension ResvgSuiteTests {
                     let fx = u - floor(u), fy = v - floor(v)
                     let upper = checker(a, b) * (1 - fx) + checker(a+1, b) * fx
                     let lower = checker(a, b+1) * (1 - fx) + checker(a+1, b+1) * fx
-                    let expected = upper * (1 - fy) + lower * fy
+                    var expected = upper * (1 - fy) + lower * fy
+                    if top == 15 {
+                        let opacity = blueCoverage(x, y) * 0.5
+                        expected = expected * (1 - opacity) + SIMD4<Double>(0, 0, 255, 255) * opacity
+                    } else if (63...64).contains(x), (63...64).contains(y) {
+                        // The four central samples must straddle both checker boundaries.
+                        XCTAssertEqual(u < 63.5, x == 63)
+                        XCTAssertEqual(v < 63.5, y == 63)
+                    }
                     let j = 4 * ((top + y) * 480 + 301 + x)
                     for c in 0..<4 {
                         peak = max(peak, abs(Int(pixels[j+c]) - Int(expected[c].rounded())))
