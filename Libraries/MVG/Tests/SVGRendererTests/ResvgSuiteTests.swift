@@ -2547,6 +2547,38 @@ extension ResvgSuiteTests {
         }
     }
 
+    // Keep the official sample unchanged. Compare CSS kerning on both
+    // the yellow label and the clip against the SVG 1.1 numeric override.
+    private func checkClipKerning(_ data: Data, original: [UInt8], reference: CGContext,
+                                  resources: [String: SVGResource], text: SVGHarfBuzzProvider,
+                                  renderer: MVGRenderer) async throws {
+        let source = String(decoding: data, as: UTF8.self)
+        let face = #"font-family="Impact""#
+        XCTAssertEqual(source.components(separatedBy: face).count, 3)
+        func render(_ attribute: String) async throws -> [UInt8] {
+            let xml = source.replacingOccurrences(of: face, with: face + " " + attribute)
+            let scene = try SVGDocument(data: Data(xml.utf8), source: "svg/masking-path-04-b.svg",
+                                        limits: SVGLimits(), defaultSVG11: true)
+                .scene(viewport: .init(width: 480, height: 360), resources: resources, text: text, preferredLanguages: ["en"])
+            var stage = ""
+            return try await metalPixels(scene, width: 480, height: 360, renderer: renderer, stage: &stage)
+        }
+        let control = try await render(#"kerning="0""#)
+        let disabled = try await render(#"style="font-kerning:none""#)
+        let png = reference.data!.assumingMemoryBound(to: UInt8.self)
+        for rows in [20..<160, 170..<300] {
+            var normalError = 0, disabledError = 0, changed = 0, peak = 0
+            for i in (rows.lowerBound * 480 * 4)..<(rows.upperBound * 480 * 4) {
+                normalError += abs(Int(original[i]) - Int(png[i]))
+                disabledError += abs(Int(disabled[i]) - Int(png[i]))
+                if original[i] != control[i] { changed += 1 }
+                peak = max(peak, abs(Int(control[i]) - Int(disabled[i])))
+            }
+            print("W3C Impact rows=\(rows) original=\(normalError) disabled=\(disabledError) changed=\(changed) peak=\(peak)")
+            XCTAssertEqual(peak, 0, "Impact rows \(rows)")
+        }
+    }
+
     private func checkW3CClipImage(_ pixels: [UInt8], resources: [String: SVGResource]) throws {
         let data = try XCTUnwrap(resources["images/bluesquidj.png"]?.bytes)
         let source = try XCTUnwrap(ImageDecoder.decode(data, maxSize: 410)?.pixels)
@@ -2554,6 +2586,30 @@ extension ResvgSuiteTests {
         guard bytes.count == 410 * 160 * 4, pixels.count == 480 * 360 * 4 else {
             return XCTFail("Unexpected clip image dimensions")
         }
+        // The lower clip is the same glyph coverage translated by (-10,140).
+        // Use its alpha to reconstruct the yellow overlay on the resampled
+        // upper image and the premultiplied 1:1 image inside the clip.
+        var topPeak = 0, bottomPeak = 0
+        for y in 10..<140 {
+            let (row, r) = (16 * y + 1).quotientAndRemainder(dividingBy: 14)
+            for x in 0..<410 {
+                let top = ((20 + y) * 480 + 30 + x) * 4
+                let bottom = ((160 + y) * 480 + 20 + x) * 4
+                let a = Int(pixels[bottom + 3])
+                for c in 0..<4 {
+                    let index = (row * 410 + x) * 4 + c
+                    let sample = (14 - r) * Int(bytes[index]) + r * Int(bytes[index + 410 * 4])
+                    let yellow = c == 2 ? 0 : 255
+                    let overlay = (sample * (255 - a) + 14 * yellow * a + 1785) / 3570
+                    let clipped = (Int(bytes[((y - 10) * 410 + x) * 4 + c]) * a + 127) / 255
+                    topPeak = max(topPeak, abs(Int(pixels[top + c]) - overlay))
+                    bottomPeak = max(bottomPeak, abs(Int(pixels[bottom + c]) - clipped))
+                }
+            }
+        }
+        print("W3C translated clip overlay=\(topPeak) clip=\(bottomPeak)")
+        XCTAssertLessThanOrEqual(topPeak, 1)
+        XCTAssertLessThanOrEqual(bottomPeak, 1)
         // Exclude the yellow lettering. At 160:140 the source coordinate
         // relative to texel centers is (y + 1/2) * 8/7 - 1/2.
         for y in 0..<140 where y < 28 || y >= 122 {
@@ -4436,7 +4492,11 @@ extension ResvgSuiteTests {
             if name == "filters-turb-01-f.svg" { checkW3CTurbulenceOctaves(bytes) }
             if name == "filters-turb-02-f.svg" { checkW3CTurbulenceSeeds(bytes) }
             if name == "filters-morph-01-f.svg" { checkW3CMorphology(bytes) }
-            if name == "masking-path-04-b.svg" { try checkW3CClipImage(bytes, resources: resources) }
+            if name == "masking-path-04-b.svg" {
+                try checkW3CClipImage(bytes, resources: resources)
+                try await checkClipKerning(data, original: bytes, reference: reference, resources: resources,
+                                           text: text, renderer: renderer)
+            }
             if name == "filters-displace-01-f.svg" {
                 try checkW3CDisplacement(bytes, resources: resources)
             }

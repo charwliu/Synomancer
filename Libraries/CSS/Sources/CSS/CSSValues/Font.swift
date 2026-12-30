@@ -27,7 +27,7 @@ extension CSSSyntax {
     static let fontInitial = ["font-size": "medium", "font-family": "serif", "font-style": "normal",
         "font-weight": "normal", "font-stretch": "normal", "font-variant": "normal", "line-height": "normal",
         "font-feature-settings": "normal", "font-variation-settings": "normal", "font-variant-ligatures": "normal",
-        "font-size-adjust": "none"]
+        "font-kerning": "auto", "font-size-adjust": "none"]
     /// @brief `font-stretch` 关键字到字宽比例系数的映射表。
     static let widths = ["ultra-condensed": 0.5, "extra-condensed": 0.625, "condensed": 0.75,
         "semi-condensed": 0.875, "normal": 1, "semi-expanded": 1.125, "expanded": 1.25,
@@ -203,6 +203,12 @@ extension CSSComputedStyle {
         if local("font-variant-ligatures") != nil {
             // Reset inherited ligature switches before applying explicit OpenType overrides.
             for tag in CSSSyntax.ligatureTags.values.joined() { features[tag] = nil }
+        }
+        // Apply inherited kerning before the per-tag OpenType overrides.
+        if let value = self["font-kerning"]?.tokens.lowercased(), ["auto", "normal", "none"].contains(value) {
+            for tag in ["kern", "vkrn"] {
+                features[tag] = value == "auto" ? nil : (value == "none" ? 0 : 1)
+            }
         }
         for property in ["font-variant-ligatures", "font-feature-settings"] {
             guard let value = self[property]?.tokens else { continue }

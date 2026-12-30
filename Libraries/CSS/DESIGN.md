@@ -224,3 +224,7 @@ CSSSheet.imports 的 byteOffset 仅指原样式表 UTF-8 字节位置。它和�
 SVG 配置支持 CSS2 的 28 个系统颜色关键字。静态输出使用固定的浅色 sRGB 调色板，避免依赖 UI 线程、设备外观和动态系统色。级联先允许系统色参与 fill 与 stroke 的候选竞争，再在变量替换后将有效颜色转换为六位 RGB。URL 仅转换备用色，保留片段引用。color、stop-color、flood-color 和 lighting-color 共用此规则。自定义属性原值、字体名、XHTML 配置和通用绝对颜色解析器保持不变。
 
 测试按线性化 sRGB 相对亮度核算九组界面文字和底色的对比度，包含高亮文字在普通三维控件表面的组合。4.5 的下限用于调色板可读性检查，与 W3C 整图像素验收独立。
+
+### SVG 文字的字偶距开关
+
+`font-kerning` 可继承，`font` 简写重置为 `auto`。SVG 级联忽略非法关键字，变量替换后再次检查。计算字体请求时同时处理横排 `kern` 和竖排 `vkrn`，`none` 关闭，`normal` 开启，`auto` 交由塑形器默认策略。随后应用 `font-feature-settings` 的逐标签覆盖。SVG 旧式数值 `kerning` 仍由排版层处理，避免叠加原生字偶距。

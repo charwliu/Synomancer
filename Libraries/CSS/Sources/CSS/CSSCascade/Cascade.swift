@@ -325,7 +325,7 @@ private enum Properties {
     /// @brief 默认从父元素继承的 CSS 属性名称集合。
     static let inherited: Set<String> = [
         "color", "font-family", "font-style", "font-size", "font-weight", "font-stretch", "font-variant",
-        "font-feature-settings", "font-variation-settings", "font-variant-ligatures", "font-size-adjust",
+        "font-feature-settings", "font-variation-settings", "font-variant-ligatures", "font-kerning", "font-size-adjust",
         "text-underline-offset", "line-height", "letter-spacing", "kerning", "word-spacing",
         "text-align", "text-indent", "text-transform", "white-space", "direction", "writing-mode", "glyph-orientation-vertical", "visibility",
         "list-style-type", "list-style-image", "list-style-position", "cursor", "pointer-events", "image-rendering",
@@ -412,6 +412,9 @@ private enum Properties {
             let keyword = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return !CSSSyntax.wide(keyword) &&
                 !["auto", "optimizespeed", "optimizequality", "smooth", "high-quality", "crisp-edges", "pixelated"].contains(keyword)
+        case "font-kerning":
+            let keyword = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return !CSSSyntax.wide(keyword) && !["auto", "normal", "none"].contains(keyword)
         case "font-variant-ligatures", "font-feature-settings":
             let tokens = value.trimmingCharacters(in: .whitespacesAndNewlines)
             return !CSSSyntax.wide(tokens) && CSSSyntax.fontFeatures(tokens, property: name) == nil

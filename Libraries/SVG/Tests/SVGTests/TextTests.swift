@@ -1401,6 +1401,30 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(runs.map { $0.runToUser.tx + $0.glyphs[0].position.x }, [30, 46, 26, 50, 28, 48])
     }
 
+    func testFontKerningCascade() throws {
+        let drawing = try scene("""
+        <g font-family="Pairs" font-size="40" font-kerning="none">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Pairs" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H200V0Z"/>
+              <glyph unicode="B" d="M0 0V500H200V0Z"/>
+              <hkern u1="A" u2="B" k="100"/>
+            </font>
+          </defs>
+          <text y="30">AB</text>
+          <text y="60"><tspan font-kerning="normal">AB</tspan></text>
+          <text y="90" style="font-kerning:auto">AB</text>
+          <text y="120" style="font-kerning:none; font-kerning:bad">AB</text>
+          <text y="150" style="font-feature-settings:'kern' 1">AB</text>
+          <text y="180" kerning="0" font-kerning="normal">AB</text>
+          <text y="210">A<tspan fill="red">B</tspan></text>
+        </g>
+        """)
+        let runs = layouts(drawing).flatMap(\.text.runs)
+        XCTAssertEqual(runs.map { $0.glyphs[0].advance.x },
+                       [20, 20, 16, 20, 16, 20, 20, 20, 16, 20, 20, 20, 20, 20])
+    }
+
     func testOutlineKerningSelectors() throws {
         let drawing = try scene("""
         <g font-family="Pairs" font-size="40" text-anchor="middle" fill="blue" fill-opacity=".5">
