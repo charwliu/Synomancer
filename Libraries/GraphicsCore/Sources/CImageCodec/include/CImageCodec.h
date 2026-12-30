@@ -39,3 +39,10 @@ uint8_t *gc_pdf_jpx(const uint8_t *data, size_t n, int width, int height, int co
 // Returns malloc-owned JPEG bytes or NULL on failure.
 uint8_t *gc_encode_rgb_jpeg(const uint8_t *samples, size_t count, int width, int height,
                             int quality, size_t *length);
+
+// Managed profile with a lazily created transform per PDF rendering intent.
+// The caller serializes access to each instance.
+typedef struct GCColorProfile GCColorProfile;
+GCColorProfile *gc_profile_open(const uint8_t *icc, size_t length, int channels);
+void gc_profile_close(GCColorProfile *profile);
+int gc_profile_rgb(GCColorProfile *profile, int intent, const uint8_t *input, size_t count, uint8_t *output);

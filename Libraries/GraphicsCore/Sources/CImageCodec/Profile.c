@@ -183,3 +183,52 @@ int gc_is_linear_png(const uint8_t *p, size_t n) {
         !memcmp(p, "\x89PNG\r\n\x1a\n", 8) && !memcmp(p + 12, "IHDR", 4) &&
         p[24] == 8 && (p[25] == 2 || p[25] == 6) && png_profile(NULL, 0, p, n);
 }
+
+struct GCColorProfile {
+    cmsContext context;
+    cmsHPROFILE source;
+    cmsHTRANSFORM transforms[4];
+    cmsUInt32Number format;
+};
+
+void gc_profile_close(GCColorProfile *p) {
+    if (!p) return;
+    for (int i = 0; i < 4; ++i) {
+        if (p->transforms[i]) cmsDeleteTransform(p->transforms[i]);
+    }
+    if (p->source) cmsCloseProfile(p->source);
+    if (p->context) cmsDeleteContext(p->context);
+    free(p);
+}
+
+GCColorProfile *gc_profile_open(const uint8_t *icc, size_t length, int channels) {
+    if (!icc || length < 128 || length > (16u << 20)) return NULL;
+    GCColorProfile *p = calloc(1, sizeof(*p));
+    if (!p) return NULL;
+    p->context = cmsCreateContext(NULL, NULL);
+    if (p->context) p->source = cmsOpenProfileFromMemTHR(p->context, icc, (cmsUInt32Number)length);
+    if (p->source) {
+        cmsColorSpaceSignature model = cmsGetColorSpace(p->source);
+        if (channels == 1 && model == cmsSigGrayData) p->format = TYPE_GRAY_8;
+        if (channels == 3 && model == cmsSigRgbData) p->format = TYPE_RGB_8;
+        if (channels == 4 && model == cmsSigCmykData) p->format = TYPE_CMYK_8;
+    }
+    if (p->format) return p;
+    gc_profile_close(p);
+    return NULL;
+}
+
+int gc_profile_rgb(GCColorProfile *p, int intent, const uint8_t *input, size_t count, uint8_t *output) {
+    if (!p || !input || !output || count > UINT32_MAX / 4 || intent < 0 || intent > 3) return 0;
+    if (!p->transforms[intent]) {
+        cmsHPROFILE rgb = cmsCreate_sRGBProfileTHR(p->context);
+        if (!rgb) return 0;
+        p->transforms[intent] = cmsCreateTransformTHR(p->context, p->source, p->format,
+            rgb, TYPE_RGBA_8, (cmsUInt32Number)intent, cmsFLAGS_NOCACHE | cmsFLAGS_NOOPTIMIZE);
+        cmsCloseProfile(rgb);
+        if (!p->transforms[intent]) return 0;
+    }
+    cmsDoTransform(p->transforms[intent], input, output, (cmsUInt32Number)count);
+    for (size_t i = 0; i < count; ++i) output[4*i+3] = 255;
+    return 1;
+}

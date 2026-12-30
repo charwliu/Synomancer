@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import GraphicsCore
 import PDFObjectStore
 
 /// Embed only retained outlines and their Unicode clusters. No source font
@@ -15,7 +16,7 @@ final class OutputFont {
         self.base = base
     }
 
-    func code(glyph: UInt16, text: String, advance: Double, path: () throws -> CGPath?,
+    func code(glyph: UInt16, text: String, advance: Double, path: () throws -> [PathElement2D]?,
               writer: PDFObjectStore.Writer) throws -> Int? {
         let unicode = text.utf16.map { String(format: "%04X", $0) }.joined()
         let outline = try path()
@@ -30,7 +31,7 @@ final class OutputFont {
         let key = "\(glyph):\(unicode):\(commands)"
         if let code = codes[key] { return code }
         guard entries.count < 255 else { return nil }
-        if let outline, !outline.isEmpty { box = box.union(outline.boundingBoxOfPath) }
+        if let outline, !outline.isEmpty { box = box.union(try PDFContour(outline).boundingBox) }
         entries.append((width, try writer.stream(Data(commands.utf8)), unicode))
         codes[key] = entries.count
         return entries.count
@@ -71,6 +72,13 @@ final class OutputFont {
 extension PDFOutputPage {
     @_spi(PDFRendering) public func glyph(_ glyph: UInt16, text: String, font: String, size: Double,
         matrix: CGAffineTransform, advance: Double, outline: () throws -> CGPath?) throws {
+        try writeGlyph(glyph, text: text, font: font, size: size, matrix: matrix, advance: advance) {
+            try outline().map { try PDFGeometry.path($0) }
+        }
+    }
+
+    func writeGlyph(_ glyph: UInt16, text: String, font: String, size: Double,
+                    matrix: CGAffineTransform, advance: Double, outline: () throws -> [PathElement2D]?) throws {
         guard !font.isEmpty, !text.isEmpty, size > 0 else { throw PDFUnsupported("output glyph") }
         var subset = fonts.last { $0.base == font }
         var code = try subset?.code(glyph: glyph, text: text, advance: advance, path: outline, writer: writer)

@@ -34,11 +34,11 @@ extension Interpreter {
                 omittedImageTiles = nil
                 return rect.applying(state.ctm)
             }
-            var t = state.ctm
+            let t = state.ctm
             commands.append(.save)
             let local = dict(d, "Resources") ?? resources
             let grouped = try beginTransparency(d, resources: local, pageGroup: false)
-            commands.append(.clip(try PDFGeometry.path(CGPath(rect: rect, transform: &t)), .nonZero))
+            commands.append(.clip(try PDFContour(rect: rect).transformed(t).elements, .nonZero))
             // A local resource dictionary replaces the enclosing scope in full.
             try run(decoded(s), local, depth: depth + 1, formStream: s,
                     windowed: ordinary)
@@ -188,7 +188,7 @@ extension Interpreter {
             let maskStream = try soft ? require(stream(d, "SMask"), "image soft mask") : stream(d, "Mask")
             if soft, channels == 4, profile == nil, let maskStream,
                let info = resourceDictionary(maskStream), has(info, "Matte") {
-                profile = PDFColorProfile(CGColorSpaceCreateDeviceCMYK())
+                profile = PDFColorProfile(RasterProfile.deviceCMYK)
             }
             let coverage = try maskStream.map {
                 try PDFImageCoverage($0, soft: soft, parentSpace: name(d, "ColorSpace"), profile: profile,
@@ -268,7 +268,7 @@ extension Interpreter {
             }
             imageBytes += width * height * 4
             let expand = profile == nil && (bits != 8 || channels == 4 || indexed != nil || tint != nil || colorKey != nil)
-            var rgba = expand ? [] : [UInt8](repeating: 255, count: w * h * 4)
+            var rgba = expand || profile != nil ? [] : [UInt8](repeating: 255, count: w * h * 4)
             if expand {
                 let samples = try require(decodedSamples)
                 let space: Operand = try tint != nil ? .name("DeviceGray") : indexed ?? .name(require(name(d, "ColorSpace")))
@@ -290,13 +290,7 @@ extension Interpreter {
                 if remap {
                     bytes = try raster.profileSamples(bytes, width: w, height: h, profile: profile, coverage: coverage)
                 }
-                guard let provider = CGDataProvider(data: bytes as CFData),
-                      let image = CGImage(width: w, height: h, bitsPerComponent: 8,
-                          bitsPerPixel: 8 * channels, bytesPerRow: w * channels, space: profile.space,
-                          bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider,
-                          decode: nil, shouldInterpolate: interpolate, intent: intent)
-                else { throw PDFUnsupported("ICC image samples") }
-                try PDFDeviceRaster.convertToSRGB(image, intent: intent, into: &rgba)
+                rgba = try profile.space.rgba(bytes, intent: intent)
                 if let (raster, raw, key) = keyed {
                     try raster.applyKey(key, data: raw, width: w, height: h, to: &rgba)
                 }
@@ -399,14 +393,14 @@ extension Interpreter {
                try !has(item, "F") || integer(item, "F") & (explicitDraw ? 3 : 35) == 0 {
                 let values = try numbers(list(item, "Rect"), 4)
                 let rect = CGRect(x: values[0], y: values[1], width: values[2] - values[0], height: values[3] - values[1])
-                let shape = CGMutablePath()
-                shape.addRect(rect.standardized, transform: geometry.userToPage)
+                let shape = PDFContour()
+                shape.addRect(rect.standardized)
                 if mode == "O" {
                     let inner = rect.standardized.insetBy(dx: 1, dy: 1)
-                    if !inner.isEmpty { shape.addRect(inner, transform: geometry.userToPage) }
+                    if !inner.isEmpty { shape.addRect(inner) }
                 }
                 let color = try invert ? SRGBA(1, 1, 1, 1) : SRGBA(0.15, 0.35, 0.8, 0.25)
-                feedback = try .path(PDFGeometry.path(shape), Paint(fill: .solid(color), rule: .evenOdd))
+                feedback = try .path(shape.transformed(geometry.userToPage).elements, Paint(fill: .solid(color), rule: .evenOdd))
             }
             defer {
                 if let feedback {
@@ -432,12 +426,12 @@ extension Interpreter {
                 state.ctm = transform.concatenating(geometry.userToPage)
                 try object(stream, nil, 0)
             case .generated(let drawing, let transform):
-                var t = transform.concatenating(geometry.userToPage)
+                let t = transform.concatenating(geometry.userToPage)
                 state.ctm = t
                 state.fill = .solid(try SRGBA(0, 0, 0, drawing.fillAlpha))
                 state.stroke = .solid(try SRGBA(0, 0, 0, drawing.alpha))
                 commands.append(.save)
-                commands.append(.clip(try PDFGeometry.path(CGPath(rect: drawing.rect, transform: &t)), .nonZero))
+                commands.append(.clip(try PDFContour(rect: drawing.rect).transformed(t).elements, .nonZero))
                 try run(drawing.operations, nil, depth: 1, generated: true)
                 commands.append(.restore)
             }
@@ -538,7 +532,7 @@ func annotationAppearance(_ item: ResourceDict, printing: Bool, defaults: Resour
 }
 
 extension Interpreter {
-    func indexedImageSpace(_ space: ResourceList, intent: CGColorRenderingIntent) throws -> Operand {
+    func indexedImageSpace(_ space: ResourceList, intent: RasterProfile.Intent) throws -> Operand {
         let (last, lookup) = try indexedLookup(space)
         var base: String?
         if resourceName(space, 1, &base), let base {

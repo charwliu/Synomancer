@@ -1,9 +1,9 @@
 import CoreGraphics
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 
 extension Gradient {
     /// Half-plane or nested disk containing all parameters up to a stitch.
-    func maskPrefix(_ offset: Double, in bounds: CGRect) throws -> CGPath {
+    func maskPrefix(_ offset: Double, in bounds: CGRect) throws -> PDFContour {
         var transform = try PDFGeometry.transform(toUser)
         switch geometry {
         case .linear(let start, let end):
@@ -14,15 +14,13 @@ extension Gradient {
                                           d: dx / length, tx: start.x, ty: start.y).concatenating(transform)
             let box = bounds.applying(transform.inverted()).insetBy(dx: -1, dy: -1)
             let limit = min(box.maxX, length * offset)
-            guard limit > box.minX else { return CGMutablePath() }
-            return CGPath(rect: CGRect(x: box.minX, y: box.minY, width: limit - box.minX, height: box.height),
-                          transform: &transform)
+            guard limit > box.minX else { return PDFContour() }
+            return try PDFContour(rect: CGRect(x: box.minX, y: box.minY, width: limit - box.minX, height: box.height)).transformed(transform)
         case .radial(let end, let outer, let start, let inner):
             let radius = inner + (outer - inner) * offset
             let x = start.x + (end.x - start.x) * offset
             let y = start.y + (end.y - start.y) * offset
-            return CGPath(ellipseIn: CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius),
-                          transform: &transform)
+            return try PDFContour.disk(x: x, y: y, radius: radius).transformed(transform)
         case .sweep: throw PDFUnsupported("sweep mask shading")
         }
     }
@@ -31,11 +29,11 @@ extension Gradient {
     /// the ramp. Keep only those intervals, including their interpolated edges.
     /// Fill gaps from the new endpoints so the PDF cannot reveal hidden stops
     /// even if its clipping operators are subsequently removed.
-    func retainingColors(in path: CGPath, rule: CGPathFillRule, budget: inout Int) throws -> Gradient {
-        var inverse = try PDFGeometry.transform(toUser).inverted()
-        let local = try require(path.copy(using: &inverse))
+    func retainingColors(in path: PDFContour, rule: FillRule, budget: inout Int) throws -> Gradient {
+        let inverse = try PDFGeometry.transform(toUser).inverted()
+        let local = try path.transformed(inverse)
         var intervals = [ClosedRange<Double>]()
-        let components = local.componentsSeparated(using: rule)
+        let components = try local.components(rule)
         guard !components.isEmpty, components.count <= 4096 else { throw PDFUnsupported("shading components") }
         for component in components {
             try Task.checkCancellation()
@@ -43,9 +41,9 @@ extension Gradient {
             case .linear(let a, let b):
                 let dx = b.x - a.x, dy = b.y - a.y
                 let length = hypot(dx, dy)
-                var axis = CGAffineTransform(a: dx / length, b: dy / length, c: -dy / length,
+                let axis = CGAffineTransform(a: dx / length, b: dy / length, c: -dy / length,
                                              d: dx / length, tx: a.x, ty: a.y).inverted()
-                let box = try require(component.copy(using: &axis)).boundingBoxOfPath
+                let box = try component.transformed(axis).boundingBoxOfPath
                 guard box.minX.isFinite, box.maxX.isFinite else { throw PDFUnsupported("shading projection") }
                 intervals.append(max(0, min(1, box.minX / length))...max(0, min(1, box.maxX / length)))
             case .radial(let end, let outer, let start, let inner):
@@ -99,31 +97,32 @@ extension Gradient {
     /// PDFCore accepts strictly nested circles. As the parameter increases
     /// their disks grow monotonically, even when their centers move. Find the
     /// first disk touching this component and the first enclosing it.
-    private func radialInterval(_ path: CGPath, _ a: Point2D, _ r0: Double, _ b: Point2D, _ r1: Double,
+    private func radialInterval(_ path: PDFContour, _ a: Point2D, _ r0: Double, _ b: Point2D, _ r1: Double,
                                 _ budget: inout Int) throws -> ClosedRange<Double> {
-        var scale = CGAffineTransform(scaleX: 1 / r1, y: 1 / r1)
-        let normalized = try require(path.copy(using: &scale))
+        let scale = CGAffineTransform(scaleX: 1 / r1, y: 1 / r1)
+        let normalized = try path.transformed(scale)
         let start = SIMD2(a.x / r1, a.y / r1), delta = SIMD2((b.x - a.x) / r1, (b.y - a.y) / r1)
         let inner = r0 / r1
         var edges = [(SIMD2<Double>, SIMD2<Double>)]()
         var first = SIMD2<Double>.zero, last = first
-        var invalid = false
-        normalized.flattened(threshold: 0.000001).applyWithBlock { item in
-            guard edges.count < 100_000 else { invalid = true; return }
-            let element = item.pointee
-            switch element.type {
-            case .moveToPoint, .addLineToPoint:
-                let p = SIMD2(Double(element.points[0].x), Double(element.points[0].y))
-                if element.type == .moveToPoint { first = p } else { edges.append((last, p)) }
-                last = p
-            case .closeSubpath: edges.append((last, first))
-            default: invalid = true
+        for item in normalized.elements {
+            guard edges.count < 100_000 else { throw PDFUnsupported("radial shading complexity") }
+            switch item {
+            case .move(let p): first = SIMD2(p.x, p.y); last = first
+            case .line(let p):
+                let next = SIMD2(p.x, p.y)
+                edges.append((last, next))
+                last = next
+            case .close: edges.append((last, first))
+            default: throw PDFUnsupported("radial shading edge")
             }
         }
+        let inside = try PathMeasure(normalized.elements, tolerance: 0.000001)
+            .contains(Point2D(x: start.x, y: start.y), rule: .nonZero)
         budget -= edges.count * 64
-        guard !invalid, !edges.isEmpty, budget >= 0 else { throw PDFUnsupported("radial shading complexity") }
+        guard !edges.isEmpty, budget >= 0 else { throw PDFUnsupported("radial shading complexity") }
         func boundary(enclosing: Bool) -> Double {
-            if !enclosing && normalized.contains(CGPoint(x: start.x, y: start.y)) { return 0 }
+            if !enclosing && inside { return 0 }
             var lo = 0.0, hi = 1.0
             for _ in 0..<32 {
                 let t = (lo + hi) * 0.5

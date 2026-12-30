@@ -1,3 +1,4 @@
+@_spi(Rendering) import GraphicsCore
 import CoreGraphics
 import Foundation
 
@@ -83,12 +84,15 @@ public struct PDFSnapshotDrawing: Sendable {
             } else if !heads.isEmpty {
                 // Apply alpha once, including the joints between the shaft and its heads.
                 let center = border ?? path
-                let shaft = dashes.isEmpty ? center : center.copy(dashingWithPhase: 0, lengths: dashes.map { CGFloat($0) })
-                func expand(_ line: CGPath) -> CGPath {
-                    line.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 1)
+                let style = try StrokeStyle(width: width, join: .round, startCap: .round, endCap: .round,
+                                            miterLimit: 1, dash: dashes)
+                let shaft = try style.dashedPath(PDFGeometry.path(center))
+                var arrow = try PathBoolean.combine(style.strokeOutline(shaft))
+                for head in heads {
+                    let elements = try PDFGeometry.path(head)
+                    let tip = try PathBoolean.combine(elements, style.strokeOutline(elements))
+                    arrow = try PathBoolean.combine(arrow, tip)
                 }
-                var arrow = expand(shaft)
-                for head in heads { arrow = arrow.union(head.union(expand(head))) }
                 guard !arrow.isEmpty else { throw PDFUnsupported("empty arrow") }
                 output += try Self.encode(arrow) + "f\n"
             } else {
@@ -106,44 +110,11 @@ public struct PDFSnapshotDrawing: Sendable {
     }
 
     static func encode(_ path: CGPath) throws -> String {
-        var output = ""
-        var cursor = CGPoint.zero
-        var first = CGPoint.zero
-        var failure: Error?
-        var remaining = 100_000
-        path.applyWithBlock { raw in
-            guard failure == nil else { return }
-            do {
-                remaining -= 1
-                guard remaining >= 0 else { throw PDFUnsupported("drawing path budget") }
-                if remaining.isMultiple(of: 256) { try Task.checkCancellation() }
-                let points = raw.pointee.points
-                switch raw.pointee.type {
-                case .moveToPoint:
-                    first = points[0]
-                    cursor = first
-                    output += try pointString(cursor) + " m "
-                case .addLineToPoint:
-                    cursor = points[0]
-                    output += try pointString(cursor) + " l "
-                case .addQuadCurveToPoint:
-                    let control = points[0], end = points[1]
-                    func handle(_ p: CGPoint) -> CGPoint {
-                        CGPoint(x: (p.x + 2 * control.x) / 3, y: (p.y + 2 * control.y) / 3)
-                    }
-                    output += try "\(pointString(handle(cursor))) \(pointString(handle(end))) \(pointString(end)) c "
-                    cursor = end
-                case .addCurveToPoint:
-                    output += try "\(pointString(points[0])) \(pointString(points[1])) \(pointString(points[2])) c "
-                    cursor = points[2]
-                case .closeSubpath:
-                    output += "h "
-                    cursor = first
-                @unknown default: throw PDFUnsupported("drawing path")
-                }
-            } catch { failure = error }
-        }
-        if let failure { throw failure }
-        return output
+        try encode(PDFGeometry.path(path))
+    }
+
+    static func encode(_ elements: [PathElement2D]) throws -> String {
+        guard elements.count <= 100_000 else { throw PDFUnsupported("drawing path budget") }
+        return try outputPath(elements, number: numberString, separator: " ")
     }
 }

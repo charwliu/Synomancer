@@ -1,23 +1,16 @@
 import CoreGraphics
 import Foundation
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 
-func strokePath(_ path: CGPath, _ pen: StrokeStyle, _ space: PDFStrokeSpace?) throws -> CGPath {
-    guard pen.startCap == pen.endCap else { throw PDFUnsupported("asymmetric stroke") }
-    var forward = try space.map { try PDFGeometry.transform($0.userToPage) } ?? .identity
-    var inverse = forward.inverted()
-    let local = try require(path.copy(using: &inverse))
-    let dashed = pen.dash.isEmpty ? local : local.copy(
-        dashingWithPhase: pen.phase, lengths: pen.dash.map { CGFloat($0) })
-    // For a hairline this outline is used only for conservative hit
-    // testing. The output PDF retains a device-dependent zero width.
-    let hairline = space?.hairline == true
-    let center = hairline ? try require(dashed.copy(using: &forward)) : dashed
-    let stroke = center.copy(strokingWithWidth: pen.width,
-        lineCap: pen.startCap == .round ? .round : pen.startCap == .square ? .square : .butt,
-        lineJoin: pen.join == .round ? .round : pen.join == .miter ? .miter : .bevel,
-        miterLimit: pen.miterLimit)
-    return try hairline || space == nil ? stroke : require(stroke.copy(using: &forward))
+func strokePath(_ path: PDFContour, _ pen: StrokeStyle, _ space: PDFStrokeSpace?) throws -> PDFContour {
+    let local = try space.map { try Geometry64.apply(Geometry64.inverse($0.userToPage), to: path.elements) } ?? path.elements
+    let dashed = try pen.dashedPath(local)
+    if let space, space.hairline {
+        // Keep the device hairline in the output. Only its hit test needs an outline.
+        return try PDFContour(pen.strokeOutline(Geometry64.apply(space.userToPage, to: dashed)))
+    }
+    let outline = try pen.strokeOutline(dashed)
+    return try PDFContour(space.map { try Geometry64.apply($0.userToPage, to: outline) } ?? outline)
 }
 
 extension PageProgram {
@@ -48,24 +41,24 @@ extension PageProgram {
             }
             output.setFillColor(try PDFGeometry.color(color))
         }
-        func draw(_ path: CGPath, rule: FillRule, gradient: Gradient? = nil) throws {
+        func draw(_ path: PDFContour, rule: FillRule, gradient: Gradient? = nil) throws {
             let clip = try require(clips.last)
             let retained = try clip.intersect(path, rule: rule, budget: &budget)
             guard !retained.isEmpty else { return }
-            output.addPath(retained)
+            try output.appendContour(retained)
             let fillRule: CGPathFillRule = clip.contour == nil && rule == .evenOdd ? .evenOdd : .winding
             if let gradient {
                 output.saveGState()
                 defer { output.restoreGState() }
                 output.clip(using: fillRule)
-                let clean = try gradient.retainingColors(in: retained, rule: fillRule, budget: &budget)
+                let clean = try gradient.retainingColors(in: retained, rule: fillRule == .evenOdd ? .evenOdd : .nonZero, budget: &budget)
                 if let bitmap = output.bitmapTarget { try clean.writeShading(to: bitmap) }
                 else { try require(output as? PDFOutputPage).shade(clean) }
             } else {
                 output.fillPath(using: fillRule)
             }
         }
-        func emit(_ path: CGPath, brush: Brush, rule: FillRule, clip: CGRect) throws {
+        func emit(_ path: PDFContour, brush: Brush, rule: FillRule, clip: CGRect) throws {
             let bounds = path.boundingBoxOfPath
             guard clip.intersects(bounds) else { return }
             let cuts = try hits(bounds)
@@ -103,19 +96,18 @@ extension PageProgram {
                 if clips.last?.contour == nil && gradient == nil {
                     output.fill(pieces)
                 } else {
-                    let regions = CGMutablePath()
-                    regions.addRects(pieces)
+                    let regions = PDFContour()
+                    pieces.forEach(regions.addRect)
                     try draw(regions, rule: .nonZero, gradient: gradient)
                 }
             } else {
-                let parts = CGMutablePath()
-                var count = 0
-                path.applyWithBlock { _ in count += 1 }
+                let parts = PDFContour()
+                let count = path.elements.count
                 for piece in pieces {
                     budget -= count
                     guard budget >= 0 else { throw PDFUnsupported("redaction path complexity") }
-                    let part = path.intersection(CGPath(rect: piece, transform: nil),
-                                                 using: rule == .evenOdd ? .evenOdd : .winding)
+                    let part = try path.intersection(PDFContour(rect: piece),
+                                                 using: rule)
                     guard !part.isEmpty else { continue }
                     // Only emit geometry in the retained region. Allow for
                     // rounding well within the extra 0.01 point mask margin.
@@ -127,20 +119,20 @@ extension PageProgram {
                 if !parts.isEmpty { try draw(parts, rule: .evenOdd, gradient: gradient) }
             }
         }
-        func outlinePath(_ glyph: PositionedGlyph, in run: GlyphRun) throws -> CGPath {
+        func outlinePath(_ glyph: PositionedGlyph, in run: GlyphRun) throws -> PDFContour {
             guard let fonts = resources.fonts, let outline = try fonts.outline(glyph.id, in: run.font),
                   let t = glyph.transform else { throw PDFUnsupported("redaction glyph") }
-            var matrix = CGAffineTransform(a: t.a, b: t.b, c: t.c, d: t.d,
+            let matrix = Affine2D(a: t.a, b: t.b, c: t.c, d: t.d,
                                            tx: glyph.position.x, ty: glyph.position.y)
-            return try require(PDFGeometry.path(outline).copy(using: &matrix))
+            return try PDFContour(Geometry64.apply(matrix, to: outline))
         }
-        func hairline(_ path: CGPath, _ paint: Paint, _ space: PDFStrokeSpace, trimmed: Bool = false) throws {
+        func hairline(_ path: PDFContour, _ paint: Paint, _ space: PDFStrokeSpace, trimmed: Bool = false) throws {
             guard clips.last?.contour == nil else { throw PDFUnsupported("complex hairline clip") }
             guard case .solid(let color) = paint.stroke, let pen = paint.style else {
                 throw PDFUnsupported("hairline paint")
             }
             let forward = try trimmed ? CGAffineTransform.identity : PDFGeometry.transform(space.userToPage)
-            var inverse = forward.inverted()
+            let inverse = forward.inverted()
             output.saveGState()
             defer { output.restoreGState() }
             output.concatenate(forward)
@@ -150,11 +142,11 @@ extension PageProgram {
             output.setLineJoin(pen.join == .round ? .round : pen.join == .miter ? .miter : .bevel)
             output.setMiterLimit(pen.miterLimit)
             if !trimmed { output.setLineDash(phase: pen.phase, lengths: pen.dash.map { CGFloat($0) }) }
-            output.addPath(try require(path.copy(using: &inverse)))
+            try output.appendContour(path.transformed(inverse))
             output.strokePath()
         }
         func glyphPaths(_ glyph: PositionedGlyph, _ run: GlyphRun, _ paint: Paint,
-                        _ space: PDFStrokeSpace?) throws -> (CGPath, CGPath?, CGRect) {
+                        _ space: PDFStrokeSpace?) throws -> (PDFContour, PDFContour?, CGRect) {
             let path = try outlinePath(glyph, in: run)
             let stroke = try paint.style.map { try strokePath(path, $0, space) }
             return (path, stroke, path.boundingBoxOfPath.union(stroke?.boundingBoxOfPath ?? .null))
@@ -168,7 +160,7 @@ extension PageProgram {
                 switch drawing {
                 case .transformedStroke: throw PDFUnsupported("nested stroke space")
                 case .path(let elements, let paint):
-                    let path = try PDFGeometry.path(elements)
+                    let path = try PDFContour(elements)
                     var box = path.boundingBoxOfPath
                     if let pen = paint.style {
                         box = try box.union(strokePath(path, pen, space).boundingBoxOfPath)
@@ -194,7 +186,7 @@ extension PageProgram {
             case .beginSoftMask, .endSoftMask: throw PDFUnsupported("native soft mask redaction")
             case .save, .restore, .clip, .beginTransparency, .endTransparency: throw PDFUnsupported("unexpected clipping state")
             case .path(let elements, let paint):
-                let path = try PDFGeometry.path(elements)
+                let path = try PDFContour(elements)
                 if let brush = paint.fill { try emit(path, brush: brush, rule: paint.rule, clip: clip) }
                 if let brush = paint.stroke, let pen = paint.style {
                     if let space, space.hairline {
@@ -287,7 +279,7 @@ extension PageProgram {
                 output.saveGState()
                 if !clip.contains(bounds) { output.clip(to: clip) }
                 if let shape {
-                    output.addPath(shape)
+                    try output.appendContour(shape)
                     output.clip(using: .winding)
                 }
                 output.concatenate(t)
@@ -302,12 +294,9 @@ extension PageProgram {
                     try page.paintSamples(rgb, alpha: alpha, width: image.width, height: image.height,
                                           interpolate: !nearest, in: unit)
                 } else {
-                    let provider = try require(CGDataProvider(data: Data(bytes) as CFData))
-                    let clean = try require(CGImage(width: image.width, height: image.height, bitsPerComponent: 8,
-                        bitsPerPixel: 32, bytesPerRow: image.rowBytes, space: try require(CGColorSpace(name: CGColorSpace.sRGB)),
-                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                        provider: provider, decode: nil, shouldInterpolate: !nearest, intent: .defaultIntent))
-                    try output.paintImage(clean, in: unit)
+                    let pixels = try require(RasterPixels(width: image.width, height: image.height,
+                                                          bytesPerRow: image.rowBytes, bytes: Data(bytes)))
+                    try require(output.bitmapTarget).paintPixels(pixels, in: unit, interpolate: !nearest)
                 }
                 output.restoreGState()
             }
@@ -322,7 +311,7 @@ extension PageProgram {
                 case .close:
                     var box = CGRect.zero
                     guard rectangles.count < 256,
-                          try PDFGeometry.path(Array(elements[start...index])).isRect(&box),
+                          try PDFContour(Array(elements[start...index])).isRect(&box),
                           !rectangles.contains(where: { !$0.intersection(box).isEmpty }) else { return nil }
                     rectangles.append(box)
                     start = index + 1
@@ -395,7 +384,7 @@ extension PageProgram {
                         if next.rectangles.isEmpty { continue }
                         if let ramp = region.ramp {
                             let visible = try require(next.contour)
-                            let clean = try ramp.retainingColors(in: visible, rule: .winding, budget: &budget)
+                            let clean = try ramp.retainingColors(in: visible, rule: .nonZero, budget: &budget)
                             output.saveGState()
                             defer { output.restoreGState() }
                             if let output = output.bitmapTarget {
@@ -459,7 +448,7 @@ extension PageProgram {
                         }
                         guard next.rectangles.count <= 256 else { throw PDFUnsupported("redaction clip count") }
                     } else {
-                        try next.constrain(PDFGeometry.path(elements), rule: rule, budget: &budget)
+                        try next.constrain(PDFContour(elements), rule: rule, budget: &budget)
                     }
                     clips[clips.count - 1] = next
                 default:

@@ -1,4 +1,3 @@
-import Accelerate
 import CoreGraphics
 import Foundation
 import GraphicsCore
@@ -313,13 +312,8 @@ extension Interpreter {
 
     /// Convert interpolated source components in bounded batches. The fourth
     /// slot holds K for CMYK, so those pixels have separate coverage.
-    func convertMesh(_ pixels: inout [UInt8], coverage: [UInt8], profile: CGColorSpace) throws {
+    func convertMesh(_ pixels: inout [UInt8], coverage: [UInt8], profile: RasterProfile) throws {
         let channels = profile.numberOfComponents
-        guard let rgb = CGColorSpace(name: CGColorSpace.sRGB),
-              var target = vImage_CGImageFormat(bitsPerComponent: 8, bitsPerPixel: 32, colorSpace: rgb,
-                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue))
-        else { throw PDFUnsupported("mesh conversion target") }
-        target.renderingIntent = state.intent
         for start in stride(from: 0, to: pixels.count / 4, by: 8192) {
             try Task.checkCancellation()
             let count = min(8192, pixels.count / 4 - start)
@@ -327,17 +321,7 @@ extension Interpreter {
             for i in 0..<count {
                 for c in 0..<channels { samples[i * channels + c] = pixels[4 * (start + i) + c] }
             }
-            guard let provider = CGDataProvider(data: samples as CFData),
-                  let input = CGImage(width: count, height: 1, bitsPerComponent: 8, bitsPerPixel: channels * 8,
-                    bytesPerRow: count * channels, space: profile, bitmapInfo: [], provider: provider,
-                    decode: nil, shouldInterpolate: false, intent: state.intent)
-            else { throw PDFUnsupported("mesh color samples") }
-            var rgba = [UInt8](repeating: 0, count: count * 4)
-            try rgba.withUnsafeMutableBytes { ptr in
-                var buffer = vImage_Buffer(data: ptr.baseAddress, height: 1, width: vImagePixelCount(count), rowBytes: count * 4)
-                guard vImageBuffer_InitWithCGImage(&buffer, &target, nil, input, vImage_Flags(kvImageNoAllocate)) == kvImageNoError
-                else { throw PDFUnsupported("mesh color conversion") }
-            }
+            let rgba = try profile.rgba(samples, intent: state.intent)
             for i in 0..<count {
                 let offset = (start + i) * 4
                 guard (channels == 4 ? coverage[start + i] : pixels[offset + 3]) != 0 else { continue }

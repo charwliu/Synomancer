@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import GraphicsCore
+@_spi(PDFRendering) import GraphicsCore
 
 extension Interpreter {
     // Match ReaderPDFAnnotations.drawPattern's 24-point weave with
@@ -17,21 +17,21 @@ extension Interpreter {
         let ys = Int(floor(area.minY / 24))..<Int(ceil(area.maxY / 24))
         guard xs.count * ys.count <= 4096 - tileCount else { throw PDFUnsupported("tile budget") }
         tileCount += xs.count * ys.count
-        let bands = CGMutablePath()
+        let bands = PDFContour()
         for y in ys {
             try Task.checkCancellation()
             for x in xs {
                 let t = base.translatedBy(x: Double(x * 24), y: Double(y * 24))
                 for i in 0..<4 {
                     let offset = 1.85 + Double(i) * 2.6
-                    bands.addRect(CGRect(x: offset, y: 0, width: 0.5, height: 12), transform: t)
-                    bands.addRect(CGRect(x: 12 + offset, y: 12, width: 0.5, height: 12), transform: t)
-                    bands.addRect(CGRect(x: 12, y: offset, width: 12, height: 0.5), transform: t)
-                    bands.addRect(CGRect(x: 0, y: 12 + offset, width: 12, height: 0.5), transform: t)
+                    bands.addPath(try PDFContour(rect: CGRect(x: offset, y: 0, width: 0.5, height: 12)).transformed(t))
+                    bands.addPath(try PDFContour(rect: CGRect(x: 12 + offset, y: 12, width: 0.5, height: 12)).transformed(t))
+                    bands.addPath(try PDFContour(rect: CGRect(x: 12, y: offset, width: 12, height: 0.5)).transformed(t))
+                    bands.addPath(try PDFContour(rect: CGRect(x: 0, y: 12 + offset, width: 12, height: 0.5)).transformed(t))
                 }
             }
         }
-        if !bands.isEmpty { try appendPaint(.path(PDFGeometry.path(bands), Paint(fill: state.fill))) }
+        if !bands.isEmpty { try appendPaint(.path(bands.elements, Paint(fill: state.fill))) }
     }
 
     // Pattern space is anchored to the enclosing page or Form, independent
@@ -85,10 +85,10 @@ extension Interpreter {
                 for x in xs {
                     try Task.checkCancellation()
                     state = initial
-                    var t = transform.translatedBy(x: Double(x) * dx, y: Double(y) * dy)
+                    let t = transform.translatedBy(x: Double(x) * dx, y: Double(y) * dy)
                     state.ctm = t
                     commands.append(.save)
-                    commands.append(.clip(try PDFGeometry.path(CGPath(rect: box, transform: &t)), .nonZero))
+                    commands.append(.clip(try PDFContour(rect: box).transformed(t).elements, .nonZero))
                     try run(data, local, depth: depth + 1, formStream: source)
                     commands.append(.restore)
                 }
@@ -142,7 +142,7 @@ extension Interpreter {
         }
         var stops = try shadingColors(fields, domain: domain, space: space, alpha: fill.components.w)
         let geometry: Gradient.Geometry
-        var path = CGPath(rect: bounds, transform: nil)
+        var path = PDFContour(rect: bounds)
         if type == 2 {
             let a = Point2D(x: coords[0], y: coords[1]), b = Point2D(x: coords[2], y: coords[3])
             let length = hypot(b.x - a.x, b.y - a.y)
@@ -155,9 +155,8 @@ extension Interpreter {
                 let lo = !before ? max(0, box.minX) : box.minX
                 let hi = !after ? min(length, box.maxX) : box.maxX
                 guard lo < hi else { return }
-                var matrix = axis
                 let strip = CGRect(x: lo, y: box.minY, width: hi - lo, height: box.height)
-                path = path.intersection(CGPath(rect: strip, transform: &matrix))
+                path = try path.intersection(PDFContour(rect: strip).transformed(axis))
             }
         } else {
             var start = Point2D(x: coords[0], y: coords[1]), end = Point2D(x: coords[3], y: coords[4])
@@ -178,18 +177,13 @@ extension Interpreter {
                 stops = try stops.reversed().map { try ColorStop(offset: 1 - $0.offset, color: $0.color) }
             }
             geometry = .radial(center: end, radius: r1, focus: start, focalRadius: r0)
-            func disk(_ center: Point2D, _ radius: Double) -> CGPath {
-                CGPath(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
-                                         width: 2 * radius, height: 2 * radius), transform: nil)
-            }
-            if !after { path = path.intersection(disk(end, r1)) }
-            if !before && r0 > 0 { path = path.subtracting(disk(start, r0)) }
+            if !after { path = try path.intersection(.disk(x: end.x, y: end.y, radius: r1)) }
+            if !before && r0 > 0 { path = try path.subtracting(.disk(x: start.x, y: start.y, radius: r0)) }
         }
         guard !path.isEmpty else { return }
         let gradient = Gradient(geometry: geometry, stops: stops, interpolation: .sRGB,
                                 spread: .pad, toUser: try PDFGeometry.transform(t))
-        var matrix = t
-        let elements = try PDFGeometry.path(require(path.copy(using: &matrix)))
+        let elements = try path.transformed(t).elements
         try appendPaint(.path(elements, Paint(fill: .gradient(gradient))))
     }
 
@@ -608,17 +602,18 @@ extension Gradient {
     /// The caller has already intersected the painted geometry with the
     /// retained region. Rebuild the ramp from colors, without source objects.
     func writeShading(to context: CGContext) throws {
-        let alpha = try require(stops.first).color.channels.w
-        let colors = try stops.map { stop -> CGColor in
-            let v = stop.color.channels
-            guard v.w == alpha else { throw PDFUnsupported("variable shading opacity") }
-            return try PDFGeometry.color(SRGBA(v.x, v.y, v.z))
-        }
-        let space = try require(CGColorSpace(name: CGColorSpace.sRGB))
-        let ramp = try require(CGGradient(colorsSpace: space, colors: colors as CFArray,
-                                          locations: stops.map { CGFloat($0.offset) }))
-        context.setAlpha(alpha)
-        try drawRamp(ramp, in: context)
+        let ctm = context.ctm
+        let box = context.boundingBoxOfClipPath.applying(ctm).integral
+            .intersection(CGRect(x: 0, y: 0, width: context.width, height: context.height))
+        guard !box.isEmpty else { return }
+        guard box.width <= 4096, box.height <= 4096 else { throw PDFUnsupported("print ramp dimensions") }
+        let grid = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: box.minX, ty: box.maxY)
+        let map = try Geometry64.compose(Geometry64.inverse(PDFGeometry.transform(ctm)), grid)
+        let pixels = try raster(width: Int(box.width), height: Int(box.height), pixelsToUser: map)
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.concatenate(ctm.inverted())
+        try context.paintPixels(pixels, in: box, interpolate: false)
     }
 
     /// The restricted print path may only produce pixels. Build a DeviceGray
@@ -635,39 +630,12 @@ extension Gradient {
         let width = Int(box.width), height = Int(box.height)
         pixels -= width * height
         guard pixels >= 0 else { throw PDFUnsupported("print mask pixel budget") }
-        let gray = CGColorSpaceCreateDeviceGray()
-        let mask = try require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-            bytesPerRow: 0, space: gray, bitmapInfo: CGImageAlphaInfo.none.rawValue), "print mask bitmap")
-        // These are coverage values. CGColor(gray:alpha:) would convert
-        // generic gray to device gray and change the mask's opacity.
-        var samples = [Double]()
-        samples.reserveCapacity(2 * stops.count)
-        for stop in stops {
-            let v = stop.color.channels
-            samples.append((0.30 * v.x + 0.59 * v.y + 0.11 * v.z) * v.w * opacity)
-            samples.append(1)
-        }
-        let ramp = try require(CGGradient(colorSpace: gray, colorComponents: samples.map { CGFloat($0) },
-                                          locations: stops.map { CGFloat($0.offset) }, count: stops.count))
-        // The destination already flips page coordinates. The clip image
-        // receives that same flip when drawn into the page-space rectangle.
-        mask.translateBy(x: -box.minX, y: -box.minY)
-        mask.concatenate(scale)
-        try drawRamp(ramp, in: mask)
-        output.clip(to: box.applying(scale.inverted()), mask: try require(mask.makeImage(), "print mask"))
-    }
-
-    private func drawRamp(_ ramp: CGGradient, in context: CGContext) throws {
-        context.concatenate(try PDFGeometry.transform(toUser))
-        let options: CGGradientDrawingOptions = [.drawsBeforeStartLocation, .drawsAfterEndLocation]
-        switch geometry {
-        case .linear(let a, let b):
-            context.drawLinearGradient(ramp, start: CGPoint(x: a.x, y: a.y),
-                                        end: CGPoint(x: b.x, y: b.y), options: options)
-        case .radial(let b, let r1, let a, let r0):
-            context.drawRadialGradient(ramp, startCenter: CGPoint(x: a.x, y: a.y), startRadius: r0,
-                                        endCenter: CGPoint(x: b.x, y: b.y), endRadius: r1, options: options)
-        case .sweep: throw PDFUnsupported("sweep shading")
-        }
+        let grid = Affine2D(a: 1 / sx, b: 0, c: 0, d: -1 / sy, tx: box.minX / sx, ty: box.maxY / sy)
+        let coverage = try raster(width: width, height: height, pixelsToUser: grid, luminosity: opacity)
+        let provider = try require(CGDataProvider(data: coverage.bytes as CFData))
+        let mask = try require(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8,
+            bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: [], provider: provider,
+            decode: nil, shouldInterpolate: false, intent: .defaultIntent), "print mask")
+        output.clip(to: box.applying(scale.inverted()), mask: mask)
     }
 }

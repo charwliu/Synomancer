@@ -1,3 +1,4 @@
+@_spi(Rendering) import GraphicsCore
 import CoreGraphics
 import Foundation
 import PDFObjectStore
@@ -53,8 +54,8 @@ public struct PDFVectorStamp: Sendable, Equatable {
             let factor = try numberString(scale)
             output += try "q \(factor) 0 0 \(factor) \(numberString(x)) \(numberString(y)) cm\n\(line.paths)Q\n"
         }
-        func border(_ path: CGPath, fill: String, stroke: Double) throws {
-            output += try "q \(fill) rg \(numberString(stroke)) w \(PDFSnapshotDrawing.encode(path))B Q\n"
+        func border(_ path: PathBuffer2D, fill: String, stroke: Double) throws {
+            output += try "q \(fill) rg \(numberString(stroke)) w \(PDFSnapshotDrawing.encode(path.elements))B Q\n"
         }
         switch name {
         case "Signature":
@@ -79,7 +80,7 @@ public struct PDFVectorStamp: Sendable, Equatable {
             let frame = bounds.insetBy(dx: line, dy: line)
             let tip = min(frame.width * 0.24, frame.height * 0.62)
             let corner = min(frame.width * 0.16, frame.height * 0.23)
-            let path = CGMutablePath()
+            let path = PathBuffer2D()
             path.move(to: CGPoint(x: frame.minX, y: frame.midY))
             path.addLine(to: CGPoint(x: frame.minX + tip, y: frame.maxY))
             path.addLine(to: CGPoint(x: frame.maxX - corner, y: frame.maxY))
@@ -100,7 +101,9 @@ public struct PDFVectorStamp: Sendable, Equatable {
             let line = min(revised ? 3.3 : 4.5, width / 6)
             let frame = bounds.insetBy(dx: line, dy: line)
             let r = min(frame.width, frame.height) * (revised ? 0.17 : 0.18)
-            try border(CGPath(roundedRect: frame, cornerWidth: r, cornerHeight: r, transform: nil),
+            let outline = PathBuffer2D()
+            outline.rectangle(try PDFGeometry.rect(frame), radius: r)
+            try border(outline,
                        fill: revised ? "0.78 0.82 0.91" : "0.97 0.97 0.96", stroke: line)
             let area = frame.insetBy(dx: frame.width * (revised ? 0.09 : 0.06), dy: revised ? frame.height * 0.1 : 0)
             if let detail {

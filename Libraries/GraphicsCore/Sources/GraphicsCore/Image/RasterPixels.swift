@@ -89,3 +89,35 @@ extension RasterPixels {
         return Data(bytesNoCopy: bytes, count: length, deallocator: .free)
     }
 }
+
+extension RasterPixels {
+    /// Pack a top-down RGBX tile and replace every pixel touched by a mask.
+    /// Masks and the tile origin use the same global pixel grid.
+    public static func opaqueRGB(width: Int, height: Int, rgbx: UnsafeRawBufferPointer,
+                                 stride: Int, origin: Point2D, masks: [Rect2D], gray: UInt8) throws -> [UInt8] {
+        guard width > 0, height > 0, stride > 0, width <= stride / 4, height <= rgbx.count / stride,
+              origin.x.isFinite, origin.y.isFinite else { throw GraphicsValueError.outOfRange }
+        var rgb = [UInt8](repeating: 0, count: width * height * 3)
+        for y in 0..<height {
+            try Task.checkCancellation()
+            for x in 0..<width {
+                let src = y * stride + x * 4, dst = (y * width + x) * 3
+                for c in 0..<3 { rgb[dst + c] = rgbx[src + c] }
+            }
+        }
+        for mask in masks {
+            try Task.checkCancellation()
+            let x = mask.origin.x - origin.x, y = mask.origin.y - origin.y
+            let endX = x + mask.size.width, endY = y + mask.size.height
+            guard x.isFinite, y.isFinite, endX.isFinite, endY.isFinite, endX >= x, endY >= y
+            else { throw GraphicsValueError.outOfRange }
+            guard endX > x, endY > y, endX > 0, endY > 0, x < Double(width), y < Double(height) else { continue }
+            let left = Int(max(0, floor(x))), right = Int(min(Double(width), ceil(endX)))
+            for row in Int(max(0, floor(y)))..<Int(min(Double(height), ceil(endY))) {
+                let offset = row * width
+                for i in (offset + left) * 3..<(offset + right) * 3 { rgb[i] = gray }
+            }
+        }
+        return rgb
+    }
+}

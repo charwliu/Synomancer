@@ -1,3 +1,4 @@
+@_spi(Rendering) import GraphicsCore
 import CoreGraphics
 import struct GraphicsCore.Rect2D
 import Foundation
@@ -20,13 +21,11 @@ public struct PDFInkColor: Sendable, Equatable {
     static func fromComponents(_ components: [Double]) throws -> Self {
         let count = components.count
         guard [1, 3, 4].contains(count) else { throw PDFUnsupported("shape color components") }
-        var values = components.map { CGFloat($0) }
+        var values = components.map { Double($0) }
         guard values.allSatisfy({ (0...1).contains($0) }) else { throw PDFUnsupported("shape color range") }
         if count == 1 { values = Array(repeating: values[0], count: 3) }
         if count == 4 {
-            let color = try require(CGColor(colorSpace: CGColorSpaceCreateDeviceCMYK(), components: values + [1]))
-            let rgb = try require(CGColorSpace(name: CGColorSpace.sRGB))
-            values = try require(color.converted(to: rgb, intent: .defaultIntent, options: nil)?.components)
+            values = try RasterProfile.deviceCMYK.rgb(values, intent: .relativeColorimetric)
         }
         return Self(red: values[0], green: values[1], blue: values[2])
     }
@@ -425,8 +424,9 @@ struct AnnotationWriter {
                 shape = try ellipsePath(bounds)
             } else if let radius = snapshot?.cornerRadius, radius > 0 {
                 extra += try " /SynomancerCornerRadius " + numberString(radius)
-                shape = try PDFSnapshotDrawing.encode(CGPath(roundedRect: bounds, cornerWidth: radius,
-                                                               cornerHeight: radius, transform: nil))
+                let contour = PathBuffer2D()
+                contour.rectangle(try PDFGeometry.rect(bounds), radius: radius)
+                shape = try PDFSnapshotDrawing.encode(contour.elements)
             } else {
                 shape = try "\(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re"
             }

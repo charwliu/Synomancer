@@ -152,9 +152,9 @@ extension Interpreter {
             let space = try groupSpace(group, resources)
             switch space {
             case .gray where maskDepth > 0: break
-            case .profile(let profile) where maskDepth > 0 && profile.space.model == .monochrome: break
+            case .profile(let profile) where maskDepth > 0 && profile.space.numberOfComponents == 1: break
             case .rgb: break
-            case .profile(let profile) where profile.space.model == .rgb: break
+            case .profile(let profile) where profile.space.numberOfComponents == 3: break
             default: throw PDFUnsupported("group blending color space")
             }
         }
@@ -352,7 +352,7 @@ extension Interpreter {
     // Only lower text to paths in mixed-opacity groups. The reading and
     // correction interpreters still use the original codes and advances.
     private func knockoutText(_ run: GlyphRun, budget: inout Int) throws -> [PathElement2D] {
-        let path = CGMutablePath()
+        var path = [PathElement2D]()
         for glyph in run.glyphs {
             try Task.checkCancellation()
             guard let outline = outlines.paths[run.font]?[glyph.id], let t = glyph.transform else {
@@ -360,19 +360,19 @@ extension Interpreter {
             }
             budget -= outline.count
             guard budget >= 0 else { throw PDFUnsupported("knockout text complexity") }
-            let transform = CGAffineTransform(a: t.a, b: t.b, c: t.c, d: t.d,
+            let transform = Affine2D(a: t.a, b: t.b, c: t.c, d: t.d,
                                               tx: glyph.position.x, ty: glyph.position.y)
-            path.addPath(try PDFGeometry.path(outline), transform: transform)
+            path += try Geometry64.apply(transform, to: outline)
         }
-        return try PDFGeometry.path(path)
+        return path
     }
 
     // Soft masks modulate opacity over the entire image. A hard mask
     // instead excludes cells from the shape, even at zero group opacity.
-    private func knockoutImage(_ id: ImageID, _ placement: Affine2D, nearest: Bool, budget: inout Int) throws -> CGPath {
-        var t = try PDFGeometry.transform(placement)
+    private func knockoutImage(_ id: ImageID, _ placement: Affine2D, nearest: Bool, budget: inout Int) throws -> PDFContour {
+        let t = try PDFGeometry.transform(placement)
         guard hardKnockoutImages.contains(id) else {
-            return CGPath(rect: CGRect(x: 0, y: 0, width: 1, height: 1), transform: &t)
+            return try PDFContour(rect: CGRect(x: 0, y: 0, width: 1, height: 1)).transformed(t)
         }
         guard let index = Int(id.key), images.indices.contains(index) else {
             throw PDFUnsupported("knockout image resource")
@@ -389,11 +389,11 @@ extension Interpreter {
                     guard image.bytes[i] == first else { throw PDFUnsupported("interpolated knockout mask") }
                 }
             }
-            if first == 0 { return CGMutablePath() }
+            if first == 0 { return PDFContour() }
             guard first == 255 else { throw PDFUnsupported("fractional knockout mask") }
-            return CGPath(rect: CGRect(x: 0, y: 0, width: 1, height: 1), transform: &t)
+            return try PDFContour(rect: CGRect(x: 0, y: 0, width: 1, height: 1)).transformed(t)
         }
-        let cells = CGMutablePath()
+        let cells = PDFContour()
         let width = Double(image.width), height = Double(image.height)
         let grid = CGAffineTransform(scaleX: 1 / width, y: 1 / height).concatenating(t)
         for row in 0..<image.height {
@@ -407,12 +407,12 @@ extension Interpreter {
                 } else if let left = start {
                     budget -= 5
                     guard budget >= 0 else { throw PDFUnsupported("knockout mask complexity") }
-                    cells.addRect(CGRect(x: left, y: row, width: x - left, height: 1), transform: grid)
+                    cells.addRect(CGRect(x: left, y: row, width: x - left, height: 1))
                     start = nil
                 }
             }
         }
-        return cells.normalized(using: .winding)
+        return try cells.normalized(using: .nonZero).transformed(grid)
     }
 
     // A translucent fill removes earlier paint even at alpha zero. Collect
@@ -421,18 +421,18 @@ extension Interpreter {
     private func resolveKnockoutFills(start: Int, externalOpacity: Double = 1) throws {
         var clip = RedactionClip(pageRect)
         var stack = [RedactionClip]()
-        var shapes = [Int: CGPath]()
+        var shapes = [Int: PDFContour]()
         var masked = false
         var groups = [Int]()
         var budget = 500_000
-        func charge(_ path: CGPath) throws {
-            path.applyWithBlock { _ in budget -= 1 }
+        func charge(_ path: PDFContour) throws {
+            budget -= path.elements.count
             guard budget >= 0 else { throw PDFUnsupported("knockout path complexity") }
         }
-        func shape(_ path: [PathElement2D], _ rule: FillRule) throws -> CGPath {
+        func shape(_ path: [PathElement2D], _ rule: FillRule) throws -> PDFContour {
             budget -= path.count
             guard budget >= 0 else { throw PDFUnsupported("knockout path complexity") }
-            return try PDFGeometry.path(path).normalized(using: rule == .evenOdd ? .evenOdd : .winding)
+            return try PDFContour(path).normalized(using: rule)
         }
         for i in start..<commands.count {
             try Task.checkCancellation()
@@ -462,12 +462,12 @@ extension Interpreter {
             case .save: stack.append(clip)
             case .restore: clip = try require(stack.popLast(), "knockout clip")
             case .clip(let path, let rule):
-                let boundary: CGPath
+                let boundary: PDFContour
                 if !redactionCuts.isEmpty, let glyphs = textClips[i] {
                     boundary = try TextClipGlyph.retainedPath(glyphs, cuts: redactionCuts, budget: &budget,
                                                              stroke: strokePath)
                 } else {
-                    boundary = try PDFGeometry.path(path)
+                    boundary = try PDFContour(path)
                 }
                 try clip.constrain(boundary, rule: rule, budget: &budget)
             case .image(let id, let placement, let nearest):
@@ -492,7 +492,7 @@ extension Interpreter {
             default: throw PDFUnsupported("mixed knockout objects")
             }
         }
-        func record(_ ink: CGPath, at index: Int) throws {
+        func record(_ ink: PDFContour, at index: Int) throws {
             let clipped = try clip.intersect(ink, rule: .nonZero, budget: &budget)
             try charge(clipped)
             // Defer the union until the reverse walk has passed every
@@ -500,24 +500,24 @@ extension Interpreter {
             let owner = groups.first ?? index
             shapes[owner] = try adding(clipped, to: shapes[owner])
         }
-        func adding(_ ink: CGPath, to previous: CGPath?) throws -> CGPath {
+        func adding(_ ink: PDFContour, to previous: PDFContour?) throws -> PDFContour {
             guard let previous else { return ink }
             if ink.isEmpty { return previous }
             try charge(previous)
-            let union = previous.union(ink)
+            let union = try previous.union(ink)
             try charge(union)
             return union
         }
-        var covered: CGPath?
+        var covered: PDFContour?
         for i in (start..<commands.count).reversed() {
             try Task.checkCancellation()
             if let covered, case .path(let path, let paint) = commands[i] {
                 let original = try shape(path, paint.rule)
                 if original.boundingBox.intersects(covered.boundingBox) {
                     try charge(covered)
-                    let remaining = original.subtracting(covered)
+                    let remaining = try original.subtracting(covered)
                     try charge(remaining)
-                    commands[i] = .path(try PDFGeometry.path(remaining), try Paint(fill: paint.fill))
+                    commands[i] = .path(remaining.elements, try Paint(fill: paint.fill))
                 }
             }
             if let covered, case .image(_, let placement, _) = commands[i] {
@@ -529,7 +529,7 @@ extension Interpreter {
                     try charge(covered)
                     let remaining = try shape(path, rule).subtracting(covered)
                     try charge(remaining)
-                    commands[i - 1] = .clip(try PDFGeometry.path(remaining), .nonZero)
+                    commands[i - 1] = .clip(remaining.elements, .nonZero)
                 }
             }
             if let ink = shapes[i], !ink.isEmpty {
@@ -551,7 +551,7 @@ extension Interpreter {
             // Reserve a private clip before other command indices escape.
             // Native redaction uses the same clip to discard hidden samples.
             commands.append(.save)
-            commands.append(.clip(try PDFGeometry.path(CGPath(rect: pageRect, transform: nil)), .nonZero))
+            commands.append(.clip(PDFContour(rect: pageRect).elements, .nonZero))
             commands.append(command)
             commands.append(.restore)
         } else {
@@ -618,7 +618,7 @@ extension Interpreter {
         type3Stencil = nil
         // BC covers the entire mask, including space outside the form BBox.
         if let background {
-            let paper = try PDFGeometry.path(CGPath(rect: pageRect, transform: nil))
+            let paper = PDFContour(rect: pageRect).elements
             commands.append(.path(paper, try Paint(fill: background)))
         }
         try object(form, resources, depth)

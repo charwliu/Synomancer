@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 
 struct FontResource: Hashable {
     enum Kind: String { case font = "Font", graphicsState = "ExtGState" }
@@ -24,7 +24,7 @@ struct State {
     var fillPattern: PatternFill?
     var ctm = CGAffineTransform.identity
     var readingClip = CGRect.infinite
-    var intent = CGColorRenderingIntent.relativeColorimetric
+    var intent = RasterProfile.Intent.relativeColorimetric
     var fillSpace = PaintSpace.gray, strokeSpace = PaintSpace.gray
     var fill = Brush.solid(try! SRGBA(0, 0, 0))
     var stroke = Brush.solid(try! SRGBA(0, 0, 0))
@@ -246,9 +246,9 @@ final class Interpreter {
 
     // Page paths already include the CTM. Use control bounds (no flattening)
     // and a conservative projection of the pen, including joins and caps.
-    private func outsideWindow(_ path: CGPath, stroke: Bool) -> Bool {
+    private func outsideWindow(_ path: PathBuffer2D, stroke: Bool) throws -> Bool {
         guard let visiblePage, !path.isEmpty else { return false }
-        var box = path.boundingBox
+        var box = try path.boundingBoxOfPath
         if stroke {
             guard state.width > 0, !state.adjustStroke else { return false }
             let t = state.ctm
@@ -317,7 +317,7 @@ final class Interpreter {
         var lexer = Lexer(data: bytes)
         var args = [Operand]()
         var stack = [State]()
-        var path = CGMutablePath()
+        var path = PathBuffer2D()
         var pendingPathUnits = 0
         var clip: FillRule?
         var text = CGAffineTransform.identity
@@ -325,7 +325,7 @@ final class Interpreter {
         var inside = false
         // All clipping glyphs in one text object form a single nonzero
         // path. Intersect with the graphics clip only at ET.
-        var textClip: CGMutablePath?
+        var textClip: PathBuffer2D?
         var clipGlyphs = [TextClipGlyph]()
         var marked = [(span: Int, suppressed: Int)]()
         if reading, let formStream, let info = resourceDictionary(formStream),
@@ -504,7 +504,7 @@ final class Interpreter {
                             if let cached = inkBounds[face]?[id] {
                                 bounds = cached
                             } else {
-                                bounds = try PDFGeometry.path(outline).boundingBox
+                                bounds = try PDFContour(outline).boundingBox
                                 inkBounds[face, default: [:]][id] = bounds
                             }
                             if !bounds.applying(t).intersects(inkWindow) {
@@ -523,7 +523,7 @@ final class Interpreter {
                             if let cached = inkBounds[face]?[id] {
                                 box = cached
                             } else {
-                                box = try PDFGeometry.path(outline).boundingBox
+                                box = try PDFContour(outline).boundingBox
                                 inkBounds[face, default: [:]][id] = box
                             }
                             func corner(_ x: Double, _ y: Double) -> Point2D {
@@ -561,11 +561,10 @@ final class Interpreter {
                                 }
                             }
                             if visible, state.strokesText, let contour = bitmap.contour, !contour.isEmpty {
-                                var matrix = t
-                                let path = try require(PDFGeometry.path(contour).copy(using: &matrix))
+                                let path = try Geometry64.apply(PDFGeometry.transform(t), to: contour)
                                 let pen = try strokeStyle()
                                 let paint = try Paint(fill: nil, stroke: state.stroke, style: pen.style)
-                                try appendDrawing(.path(PDFGeometry.path(path), paint), space: pen.space)
+                                try appendDrawing(.path(path, paint), space: pen.space)
                             }
                             // Redact fill and stroke together, including their transparency groups.
                             if commands.count > first, scale == nil, type3Stencil == nil {
@@ -573,18 +572,16 @@ final class Interpreter {
                             }
                         }
                         if clips, let outline = clipOutline {
-                            if textClip == nil { textClip = CGMutablePath() }
+                            if textClip == nil { textClip = PathBuffer2D() }
                             if !outline.isEmpty {
-                                let path = try PDFGeometry.path(outline)
-                                textClip?.addPath(path, transform: t)
+                                let glyph = try Geometry64.apply(PDFGeometry.transform(t), to: outline)
+                                textClip?.append(contentsOf: glyph)
                                 // A clip is a union of glyphs, not a single character.
                                 // Only semantic replay needs the individual outlines.
                                 if scale == nil {
-                                    var transform = t
-                                    let glyph = try require(path.copy(using: &transform))
                                     let pen = visible && state.strokesText ? try strokeStyle() : nil
                                     clipGlyphs.append(TextClipGlyph(bitmapBounds: bitmapBounds,
-                                                                    path: try PDFGeometry.path(glyph),
+                                                                    path: glyph,
                                                                     pen: pen?.style, space: pen?.space))
                                 }
                             }
@@ -596,8 +593,7 @@ final class Interpreter {
                             if state.insideKnockout, !redactionCuts.isEmpty, let outline {
                                 knockoutCutBudget -= redactionCuts.count
                                 guard knockoutCutBudget >= 0 else { throw PDFUnsupported("knockout cut budget") }
-                                var placement = t
-                                let path = try require(PDFGeometry.path(outline).copy(using: &placement))
+                                let path = try PDFContour(outline).transformed(t)
                                 var bounds = path.boundingBoxOfPath
                                 if state.strokesText {
                                     let pen = try strokeStyle()
@@ -773,7 +769,7 @@ final class Interpreter {
                     switch op {
                     case "g", "G": space = .gray
                     case "rg", "RG": space = .rgb
-                    default: space = .profile(PDFColorProfile(CGColorSpaceCreateDeviceCMYK()))
+                    default: space = .profile(PDFColorProfile(RasterProfile.deviceCMYK))
                     }
                     try state.setPaint(space, values: nums(space.count), stroking: op == op.uppercased())
                 case "m": path.move(to: point(try nums(2), 0))
@@ -804,7 +800,7 @@ final class Interpreter {
                         // W* n must still record a clip, even for an empty path.
                         pathUnits += pendingPathUnits
                         pendingPathUnits = 0
-                        if !path.isEmpty { path = CGMutablePath() }
+                        if !path.isEmpty { path = PathBuffer2D() }
                         break
                     }
                     pendingPathUnits = 0
@@ -812,13 +808,13 @@ final class Interpreter {
                     let stroke = state.strokeSpace.marks && !op.lowercased().hasPrefix("f")
                     let fill = state.fillSpace.marks && op.lowercased() != "s"
                     // W/W* must survive even when the corresponding paint is outside.
-                    if window != nil, clip == nil, outsideWindow(path, stroke: stroke) {
+                    if window != nil, clip == nil, try outsideWindow(path, stroke: stroke) {
                         omittedPathCount += 1
                         omittedImageTiles = nil
-                        path = CGMutablePath()
+                        path = PathBuffer2D()
                         break
                     }
-                    let elements = try PDFGeometry.path(path)
+                    let elements = path.elements
                     if hiddenAt == nil, op != "n", !elements.isEmpty, fill || stroke {
                         let pen = stroke ? try strokeStyle() : nil
                         let rule: FillRule = op.hasSuffix("*") ? .evenOdd : .nonZero
@@ -855,10 +851,10 @@ final class Interpreter {
                         }
                     }
                     if let clip {
-                        if reading { state.readingClip = state.readingClip.intersection(path.boundingBoxOfPath) }
+                        if reading { state.readingClip = try state.readingClip.intersection(path.boundingBoxOfPath) }
                         commands.append(.clip(elements, clip))
                     }
-                    path = CGMutablePath()
+                    path = PathBuffer2D()
                     clip = nil
                 case "BT":
                     try arity(0)
@@ -875,7 +871,7 @@ final class Interpreter {
                             textClips[commands.count] = clipGlyphs
                             clipGlyphs = []
                         }
-                        commands.append(.clip(try PDFGeometry.path(accumulated), .nonZero))
+                        commands.append(.clip(accumulated.elements, .nonZero))
                         textClip = nil
                     }
                 case "Tf":

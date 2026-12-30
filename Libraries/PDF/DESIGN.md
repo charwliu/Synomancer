@@ -32,6 +32,10 @@ OCR、内容写入和批注读取使用 PDFObjectStore 的同一修订。PDFRend
 
 PDFCore 原生模型和计算的浮点标量使用 Double。PDFKit 签名兼容和系统绘制适配边界保留必要的 CGFloat 转换。写入选项仍接受系统权限值。正文、图片、涂黑和受保护打印均由 PDFObjectStore.Writer 写入新文档。正文由 PDFShapedText 调用 GraphicsCoreHB 排版，以字形簇为单位嵌入轮廓和 Unicode 映射。图片使用无损采样和独立软蒙版。编辑时只合入新增资源与内容。涂黑只接收裁切、清理后的绘制指令，不导入原文件对象，直接生成细线、插值和渐变蒙版。受保护打印按权限栅格化后逐页写入文件，普通打印保留矢量对象。位图合成和系统打印界面仍使用系统适配。独立回归同时检查 PDFCore、PDFCatalogCore、PDFLabelCore 的目标文件和宿主源码。系统 PDF 解析仅用于 Tests/PDFKitAdapters 等对照测试。
 
+PDFCore 的解释器和写入端用 GraphicsCore.PathBuffer2D 记录子路径。描边和虚线展开由 StrokeStyle 处理。PathBoolean 按扫描带处理非零绕数和奇偶规则，裁切时将曲线离散为折线，按写入精度合并交点。涂黑先求保留区域，再输出清理后的几何和样本。几何运算失败时停止输出。位图涂黑按全页像素网格向外取整，相邻分块共用同一遮挡范围，导出时忽略 RGBX 的填充字节。受保护打印的渐变颜色和灰度遮罩直接在目标像素网格采样。
+
+RasterProfile 在 GraphicsCore 内通过 Little CMS 按渲染意图转换 ICC 数据。设备 CMYK 在 macOS 使用可读取的 Generic CMYK 配置，配置不可用时使用减色模型近似。CalGray 和 CalRGB 使用伽马、黑白点和矩阵转换到 sRGB。公开 PDFKit 兼容接口和宿主绘制回调仍接收平台类型。现有解释器、页面矩形和变换仍有 CGRect、CGPoint 和 CGAffineTransform，系统打印与旧位图回调仍通过 CGContext 接收绘制结果。
+
 PDF 包和独立 MVG 构建使用 SwiftPM 6.1，关闭 GraphicsCore 的 AppleFontAccess。即使 EPUB 同时启用该选项，PDF 仍从 HBSystemFonts.pdf 读取字体文件，支持 TTC 和多语言回退。仅由系统注册且无可读字体文件的字体可能由其他字体替代。正文、批注预览和精确涂黑共用 HB 字形定位。Geometry64 处理仿射变换，RasterPixels 和 ImageDecoder 处理透明度、行跨度和 JPEG 解码。PDFGeometry 只在 PDFRendering SPI 暴露系统几何转换，公开 PDFKit 兼容签名保留平台类型。
 
 PDFCatalogCore 依赖 PDFCore，并重新导出批注、表单与检查结果类型。PDFCatalogSource 的 documentRef、cover 和批注回调分别使用 PDFDocumentRef、PDFPageRef 和 PDFObjectRef。目录和书库共用同一份修订，锁定文件没有页面引用，已认证的加密文件仍禁止目录导入批注和封面。页码树由 PDFDocumentRef 解析，PDFLabelCore 负责编号规则与合并。

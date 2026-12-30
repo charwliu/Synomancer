@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import GraphicsCore
 
 /// A new document with no source objects or text layer. Page numbers start at one. Both input rectangles
 /// and output masks are in their respective PDF files' bottom-left user spaces.
@@ -105,6 +106,7 @@ public struct PDFRedactedCopy: Sendable {
                 let transform = geometry.userToPage.concatenating(
                     CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: paper.height))
                 var masks = [CGRect]()
+                var pixelMasks = [Rect2D]()
                 for rect in regions[number] ?? [] {
                     guard [rect.minX, rect.minY, rect.maxX, rect.maxY].allSatisfy({ $0.isFinite && abs($0) <= 1e7 }),
                           !rect.isEmpty else { throw PDFUnsupported("redaction bounds") }
@@ -112,7 +114,10 @@ public struct PDFRedactedCopy: Sendable {
                     guard !clipped.isEmpty else { throw PDFUnsupported("redaction outside crop") }
                     // Include every touched pixel and one extra pixel on each side.
                     let pixels = clipped.applying(transform).applying(CGAffineTransform(scaleX: sx, y: sy))
-                    let mask = pixels.integral.insetBy(dx: -1, dy: -1)
+                    let expanded = pixels.integral.insetBy(dx: -1, dy: -1)
+                    pixelMasks.append(.init(origin: .init(x: expanded.minX, y: Double(height) - expanded.maxY),
+                                            size: .init(width: expanded.width, height: expanded.height)))
+                    let mask = expanded
                         .applying(CGAffineTransform(scaleX: 1 / sx, y: 1 / sy)).intersection(paper)
                     guard !mask.isEmpty else { throw PDFUnsupported("empty redaction") }
                     masks.append(mask)
@@ -143,11 +148,14 @@ public struct PDFRedactedCopy: Sendable {
                                 bitmap.clip(to: geometry.userBounds)
                                 try renderBody(page, bitmap)
                                 bitmap.restoreGState()
-                                bitmap.setShouldAntialias(false)
-                                bitmap.setBlendMode(.copy)
-                                bitmap.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
-                                for mask in masks where mask.intersects(tile) { bitmap.fill(mask) }
-                                try output.paintImage(try require(bitmap.makeImage()), in: tile)
+                                // The callback uses bottom-left page coordinates. RGBX rows start at the top.
+                                bitmap.flush()
+                                let bytes = UnsafeRawBufferPointer(start: try require(bitmap.data), count: bitmap.bytesPerRow * h)
+                                let rgb = try RasterPixels.opaqueRGB(width: w, height: h, rgbx: bytes,
+                                    stride: bitmap.bytesPerRow, origin: .init(x: Double(x), y: Double(height - y - h)),
+                                    masks: pixelMasks, gray: style == .blackout ? 0 : 255)
+                                // Preserve display resampling so high-DPI tiles can be decoded at viewport scale.
+                                try output.paintSamples(rgb, alpha: nil, width: w, height: h, interpolate: true, in: tile)
                             }
                             guard canvas.byteCount < 512 << 20 else { throw PDFUnsupported("redaction output size") }
                         }

@@ -7,21 +7,19 @@ struct HairlineRedaction {
     let clip: CGRect
     let masks: [CGRect]
 
-    func retained(_ path: CGPath, pen: StrokeStyle, space: PDFStrokeSpace,
-                  budget: inout Int) throws -> CGPath {
-        let center: CGPath
+    func retained(_ path: PDFContour, pen: StrokeStyle, space: PDFStrokeSpace,
+                  budget: inout Int) throws -> PDFContour {
+        let center: PDFContour
         if pen.dash.isEmpty {
             center = path
         } else {
             // Match MVG's user-space dash subdivision before removing any
             // portion of the line. Every surviving run is then solid.
-            var forward = try PDFGeometry.transform(space.userToPage)
-            var inverse = forward.inverted()
-            let local = try require(path.copy(using: &inverse))
-            let dashed = try pen.dashedPath(PDFGeometry.path(local))
-            center = try require(PDFGeometry.path(dashed).copy(using: &forward))
+            let local = try Geometry64.apply(Geometry64.inverse(space.userToPage), to: path.elements)
+            center = try PDFContour(Geometry64.apply(space.userToPage, to: pen.dashedPath(local)))
         }
-        let result = CGMutablePath()
+        var result = [PathElement2D]()
+        func point2(_ p: CGPoint) -> Point2D { Point2D(x: p.x, y: p.y) }
         var start = CGPoint.zero, current = CGPoint.zero
         var connected = false, intact = true
         var count = 0
@@ -59,8 +57,8 @@ struct HairlineRedaction {
             let end = visible.upperBound
             func emit(to limit: Double) {
                 guard cursor < limit else { return }
-                if !connected || cursor > 0 { result.move(to: point(cursor)) }
-                result.addLine(to: point(limit))
+                if !connected || cursor > 0 { result.append(.move(point2(point(cursor)))) }
+                result.append(.line(point2(point(limit))))
                 connected = true
             }
             for cut in masks.compactMap(interval).sorted(by: { $0.lowerBound < $1.lowerBound }) {
@@ -102,15 +100,15 @@ struct HairlineRedaction {
                 return
             }
             if inside(clip) && masks.allSatisfy(outside) {
-                if !connected { result.move(to: points[0]) }
+                if !connected { result.append(.move(point2(points[0]))) }
                 if closing && intact {
-                    result.closeSubpath()
+                    result.append(.close)
                 } else if points.count == 2 {
-                    result.addLine(to: points[1])
+                    result.append(.line(point2(points[1])))
                 } else if points.count == 3 {
-                    result.addQuadCurve(to: points[2], control: points[1])
+                    result.append(.quad(point2(points[1]), point2(points[2])))
                 } else {
-                    result.addCurve(to: points[3], control1: points[1], control2: points[2])
+                    result.append(.cubic(point2(points[1]), point2(points[2]), point2(points[3])))
                 }
                 connected = true
                 return
@@ -141,7 +139,7 @@ struct HairlineRedaction {
             try append(right.reversed(), depth: depth + 1)
         }
 
-        for element in try PDFGeometry.path(center) {
+        for element in center.elements {
             switch element {
             case .move(let point):
                 start = try PDFGeometry.point(point)
@@ -166,6 +164,6 @@ struct HairlineRedaction {
                 connected = false
             }
         }
-        return result
+        return try PDFContour(result)
     }
 }

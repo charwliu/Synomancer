@@ -50,15 +50,15 @@ import GraphicsCore
         }
 
         public func path() throws -> CGPath {
-            let result = CGMutablePath()
+            var result = [PathElement2D]()
             let flip = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 0)
             for run in line.blob.runs {
                 for glyph in run.glyphs {
                     try Task.checkCancellation()
-                    result.addPath(try PDFGeometry.path(outline(glyph, run: run, into: flip)))
+                    result += try outline(glyph, run: run, into: flip)
                 }
             }
-            return result
+            return try PDFGeometry.path(result)
         }
 
         public func write(to page: PDFOutputPage, at matrix: CGAffineTransform) throws {
@@ -76,11 +76,11 @@ import GraphicsCore
                 let offset = CGAffineTransform(translationX: base.x, y: -base.y)
                 let width = glyphs.reduce(0.0) { $0 + $1.advance.x }
                 let name = try fonts.pdfName(run.font)
-                try page.glyph(try require(UInt16(exactly: first.id.value)), text: source, font: name,
+                try page.writeGlyph(try require(UInt16(exactly: first.id.value)), text: source, font: name,
                                size: run.fontSize, matrix: offset.concatenating(matrix), advance: width * factor) {
-                    let result = CGMutablePath()
+                    var result = [PathElement2D]()
                     for glyph in glyphs {
-                        result.addPath(try PDFGeometry.path(outline(glyph, run: run, into: normalize)))
+                        result += try outline(glyph, run: run, into: normalize)
                     }
                     return result
                 }

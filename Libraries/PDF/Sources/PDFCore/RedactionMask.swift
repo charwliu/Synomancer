@@ -5,20 +5,20 @@ import GraphicsCore
 /// No mask stream, source font or unpainted mask outline goes into the copy.
 struct RedactionMask {
     struct Region {
-        let path: CGPath
+        let path: PDFContour
         let opacity: Double
         var ramp: Gradient? = nil
     }
 
     struct Resolved {
         let regions: [Region]
-        let excluded: CGPath
+        let excluded: PDFContour
     }
 
     // A black mark in a luminosity group contributes zero light but can
     // still cover the entire backdrop. Retain alpha until the group closes.
     private struct Patch {
-        let path: CGPath
+        let path: PDFContour
         let rgb: SIMD3<Double> // premultiplied
         let alpha: Double
     }
@@ -26,36 +26,35 @@ struct RedactionMask {
     private struct Layer {
         let parent: [Patch]
         let parentRamps: [Region]
-        let clip: CGPath
+        let clip: PDFContour
         let opacity: Double
         let mask: Resolved?
         let blend: PDFPaintBlend
     }
 
     private var regions = [Patch]()
-    private var clip: CGPath
+    private var clip: PDFContour
     private var budget: Int
     private let luminosity: Bool
     private var needsRGB = false
     private var ramps = [Region]()
 
     init(paper: CGRect, luminosity: Bool, budget: Int) {
-        clip = CGPath(rect: paper, transform: nil)
+        clip = PDFContour(rect: paper)
         self.luminosity = luminosity
         self.budget = budget
     }
 
-    private mutating func charge(_ path: CGPath) throws {
-        var count = 0
-        path.applyWithBlock { _ in count += 1 }
+    private mutating func charge(_ path: PDFContour) throws {
+        let count = path.elements.count
         budget -= count + 1
         guard budget >= 0, count <= 250_000 else { throw PDFUnsupported("soft mask geometry budget") }
     }
 
-    private mutating func paint(_ path: CGPath, _ brush: Brush, rule: FillRule) throws {
+    private mutating func paint(_ path: PDFContour, _ brush: Brush, rule: FillRule) throws {
         try charge(path)
         try charge(clip)
-        let ink = path.normalized(using: rule == .evenOdd ? .evenOdd : .winding).intersection(clip)
+        let ink = try path.intersection(clip, using: rule)
         guard !ink.isEmpty else { return }
         switch brush {
         case .solid(let color):
@@ -69,7 +68,7 @@ struct RedactionMask {
 
     /// The interpreter already applied BBox and Extend to the shading path.
     /// Preserve coverage analytically, without copying any source color stops.
-    private mutating func paintShading(_ gradient: Gradient, in ink: CGPath) throws {
+    private mutating func paintShading(_ gradient: Gradient, in ink: PDFContour) throws {
         let stops = gradient.stops
         budget -= stops.count
         guard budget >= 0, let first = stops.first, first.offset == 0, stops.last?.offset == 1,
@@ -104,8 +103,8 @@ struct RedactionMask {
             let prefix = try gradient.maskPrefix(left.offset, in: remaining.boundingBoxOfPath)
             try charge(remaining)
             try charge(prefix)
-            let band = remaining.intersection(prefix)
-            remaining = remaining.subtracting(prefix)
+            let band = try remaining.intersection(prefix)
+            remaining = try remaining.subtracting(prefix)
             try composite(band, rgb: a * alpha, alpha: alpha)
             if remaining.isEmpty { return }
         }
@@ -136,13 +135,13 @@ struct RedactionMask {
             let light = useLuma ? 30 * Int(bytes[i]) + 59 * Int(bytes[i + 1]) + 11 * Int(bytes[i + 2]) : 100 * alpha
             return alpha << 24 | light
         }
-        var paths = [Int: CGMutablePath]()
+        var paths = [Int: PDFContour]()
         var open = [Run: Int]()
         var count = 0
         func close(_ run: Run, from start: Int, to end: Int) throws {
             count += 1
             guard count <= 50_000 else { throw PDFUnsupported("soft mask image complexity") }
-            let path = paths[run.sample] ?? CGMutablePath()
+            let path = paths[run.sample] ?? PDFContour()
             path.addRect(CGRect(x: run.start, y: start, width: run.end - run.start, height: end - start))
             paths[run.sample] = path
             guard paths.count <= 256 else { throw PDFUnsupported("soft mask image levels") }
@@ -166,12 +165,12 @@ struct RedactionMask {
             open = current
         }
         for (run, start) in open { try close(run, from: start, to: height) }
-        var matrix = try PDFGeometry.transform(placement).scaledBy(x: 1 / Double(width), y: 1 / Double(height))
+        let matrix = try PDFGeometry.transform(placement).scaledBy(x: 1 / Double(width), y: 1 / Double(height))
         for key in paths.keys.sorted() {
-            let path = try require(paths[key]?.copy(using: &matrix))
+            let path = try require(paths[key]).transformed(matrix)
             try charge(clip)
             try charge(path)
-            let ink = path.normalized(using: .winding).intersection(clip)
+            let ink = try path.intersection(clip)
             let rgb = color
                 ? SIMD3(Double((key >> 16) & 255), Double((key >> 8) & 255), Double(key & 255)) / 255
                 : SIMD3(repeating: Double(key & 65535) / 25500)
@@ -179,13 +178,13 @@ struct RedactionMask {
         }
     }
 
-    private mutating func composite(_ ink: CGPath, rgb: SIMD3<Double>, alpha: Double,
+    private mutating func composite(_ ink: PDFContour, rgb: SIMD3<Double>, alpha: Double,
                                     blend: PDFPaintBlend = .normal) throws {
         guard alpha > 0, !ink.isEmpty else { return }
         guard ramps.isEmpty else { throw PDFUnsupported("paint over mask ramp") }
         var next = [Patch]()
         var fresh = ink
-        func add(_ shape: CGPath, _ value: SIMD3<Double>, _ opacity: Double) throws {
+        func add(_ shape: PDFContour, _ value: SIMD3<Double>, _ opacity: Double) throws {
             guard opacity > 0, !shape.isEmpty else { return }
             try charge(shape)
             guard next.count < 256 else { throw PDFUnsupported("soft mask regions") }
@@ -209,7 +208,7 @@ struct RedactionMask {
                     result += (mixed - source) * (alpha * region.alpha)
                 }
                 try add(region.path.intersection(ink), result, alpha + (1 - alpha) * region.alpha)
-                fresh = fresh.subtracting(region.path)
+                fresh = try fresh.subtracting(region.path)
             }
         }
         try add(fresh, rgb, alpha)
@@ -217,14 +216,14 @@ struct RedactionMask {
         regions = next
     }
 
-    private mutating func scale(_ region: Region, by factor: Double, inside bounds: CGPath?) throws {
+    private mutating func scale(_ region: Region, by factor: Double, inside bounds: PDFContour?) throws {
         guard factor > 0 else { return }
         try Task.checkCancellation()
         var path = region.path
         if let bounds {
             try charge(bounds)
             try charge(path)
-            path = path.intersection(bounds)
+            path = try path.intersection(bounds)
         }
         guard !path.isEmpty else { return }
         try charge(path)
@@ -279,7 +278,7 @@ struct RedactionMask {
                 for area in mask.regions {
                     try charge(patch.path)
                     try charge(area.path)
-                    let shape = patch.path.intersection(area.path)
+                    let shape = try patch.path.intersection(area.path)
                     try composite(shape, rgb: patch.rgb * area.opacity, alpha: patch.alpha * area.opacity)
                 }
             } else {
@@ -290,8 +289,8 @@ struct RedactionMask {
     }
 
     mutating func resolve(_ mask: PDFSoftMask, cuts: [CGRect], nested: [Int: Resolved], resources: ResourceTable,
-                          stroke: (CGPath, StrokeStyle, PDFStrokeSpace?) throws -> CGPath,
-                          glyph: (PositionedGlyph, GlyphRun, Paint, PDFStrokeSpace?) throws -> (CGPath, CGPath?, CGRect),
+                          stroke: (PDFContour, StrokeStyle, PDFStrokeSpace?) throws -> PDFContour,
+                          glyph: (PositionedGlyph, GlyphRun, Paint, PDFStrokeSpace?) throws -> (PDFContour, PDFContour?, CGRect),
                           procedureBounds: (ArraySlice<PageCommand>) throws -> CGRect)
         throws -> (mask: Resolved, remaining: Int) {
         // Alpha masks are independent of blend color. Preserve coalescing
@@ -300,9 +299,9 @@ struct RedactionMask {
             if case .beginTransparency(_, let mode) = $0 { return mode != .normal }
             return false
         }
-        var stack = [CGPath]()
+        var stack = [PDFContour]()
         var layers = [Layer]()
-        let excluded = CGMutablePath()
+        let excluded = PDFContour()
         var index = 0
         while index < mask.commands.count {
             try Task.checkCancellation()
@@ -345,18 +344,18 @@ struct RedactionMask {
             case .endTransparency, .endSoftMask:
                 try finish(require(layers.popLast()))
             case .clip(let path, let rule):
-                let shape: CGPath
+                let shape: PDFContour
                 if let glyphs = mask.textClips[current] {
                     shape = try TextClipGlyph.retainedPath(glyphs, cuts: cuts, budget: &budget,
                                                            excluded: excluded, stroke: stroke)
                 } else {
-                    shape = try PDFGeometry.path(path)
+                    shape = try PDFContour(path)
                 }
                 try charge(shape)
                 try charge(clip)
-                clip = clip.intersection(shape.normalized(using: rule == .evenOdd ? .evenOdd : .winding))
+                clip = try shape.intersection(clip, using: rule)
             case .path(let elements, let paint):
-                let path = try PDFGeometry.path(elements)
+                let path = try PDFContour(elements)
                 if let fill = paint.fill { try self.paint(path, fill, rule: paint.rule) }
                 if let brush = paint.stroke, let pen = paint.style {
                     try self.paint(stroke(path, pen, space), brush, rule: .nonZero)
@@ -387,7 +386,7 @@ struct RedactionMask {
         }
         // Merge equal coverage before replay to avoid seams where two
         // adjacent opaque shapes meet and to keep the copy compact.
-        var combined = [Double: CGPath]()
+        var combined = [Double: PDFContour]()
         // A transfer can make untouched pixels visible, including outside
         // the Form BBox. Resolve the complement before removing redactions.
         if let outside = try mask.transfer?.evaluate(0, budget: &budget), outside > 0 {
@@ -395,7 +394,7 @@ struct RedactionMask {
             for path in regions.map(\.path) + ramps.map(\.path) {
                 try charge(remaining)
                 try charge(path)
-                remaining = remaining.subtracting(path)
+                remaining = try remaining.subtracting(path)
             }
             if !remaining.isEmpty { combined[outside] = remaining }
         }
@@ -405,7 +404,7 @@ struct RedactionMask {
             guard opacity > 0 else { continue }
             if let old = combined[opacity] {
                 try charge(old)
-                combined[opacity] = old.union(region.path)
+                combined[opacity] = try old.union(region.path)
             } else {
                 combined[opacity] = region.path
             }
@@ -417,7 +416,7 @@ struct RedactionMask {
             if (luminosity || mask.transfer != nil) && !excluded.isEmpty {
                 try charge(path)
                 try charge(excluded)
-                path = path.subtracting(excluded)
+                path = try path.subtracting(excluded)
             }
             // Drop completely redacted mask levels before creating PDF
             // transparency groups, including their numeric opacity values.
@@ -425,14 +424,14 @@ struct RedactionMask {
             guard budget >= 0 else { throw PDFUnsupported("soft mask cut budget") }
             for cut in cuts where path.boundingBoxOfPath.intersects(cut) {
                 try charge(path)
-                path = path.subtracting(CGPath(rect: cut, transform: nil))
+                path = try path.subtracting(PDFContour(rect: cut))
             }
             guard !path.isEmpty else { continue }
             // Flat patches already include the transfer. Nested masks may
             // also contribute constant regions alongside a varying ramp.
             if index < ramps.count, let transfer = mask.transfer {
                 if let ramp = area.ramp {
-                    let visible = try ramp.retainingColors(in: path, rule: .winding, budget: &budget)
+                    let visible = try ramp.retainingColors(in: path, rule: .nonZero, budget: &budget)
                     let gray = try transformed(visible, opacity: area.opacity, transfer: transfer)
                     result.append(Region(path: path, opacity: 1, ramp: gray))
                 } else {

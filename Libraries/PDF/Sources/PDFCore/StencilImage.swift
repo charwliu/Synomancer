@@ -1,4 +1,3 @@
-import Accelerate
 import CoreGraphics
 import Foundation
 @_spi(PDFRendering) import GraphicsCore
@@ -209,7 +208,7 @@ extension PDFColorProfile {
 
     // Convert only the lookup table. Decode and color keys still act on
     // the packed indices, never on the converted RGB components.
-    func indexedPalette(last: Int, bytes: [UInt8], intent: CGColorRenderingIntent) throws -> Operand {
+    func indexedPalette(last: Int, bytes: [UInt8], intent: RasterProfile.Intent) throws -> Operand {
         guard (0...255).contains(last), bytes.count == (last + 1) * space.numberOfComponents else {
             throw PDFUnsupported("profile palette size")
         }
@@ -266,31 +265,9 @@ struct PDFDeviceRaster {
     }
 
     func convert(_ data: Data, width: Int, height: Int, profile: PDFColorProfile,
-                 intent: CGColorRenderingIntent) throws -> [UInt8] {
+                 intent: RasterProfile.Intent) throws -> [UInt8] {
         let samples = try profileSamples(data, width: width, height: height, profile: profile, coverage: nil)
-        guard let provider = CGDataProvider(data: samples as CFData),
-              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: channels * 8,
-                  bytesPerRow: width * channels, space: profile.space, bitmapInfo: CGBitmapInfo(rawValue: 0),
-                  provider: provider, decode: nil, shouldInterpolate: false, intent: intent)
-        else { throw PDFUnsupported("profile raster format") }
-        var rgba = [UInt8](repeating: 0, count: width * height * 4)
-        try Self.convertToSRGB(image, intent: intent, into: &rgba)
-        return rgba
-    }
-
-    static func convertToSRGB(_ image: CGImage, intent: CGColorRenderingIntent, into rgba: inout [UInt8]) throws {
-        let width = image.width, height = image.height
-        guard rgba.count == width * height * 4, let rgb = CGColorSpace(name: CGColorSpace.sRGB),
-              var target = vImage_CGImageFormat(bitsPerComponent: 8, bitsPerPixel: 32, colorSpace: rgb,
-                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue))
-        else { throw PDFUnsupported("profile raster format") }
-        target.renderingIntent = intent
-        try rgba.withUnsafeMutableBytes { ptr in
-            var buffer = vImage_Buffer(data: ptr.baseAddress, height: vImagePixelCount(height),
-                                       width: vImagePixelCount(width), rowBytes: width * 4)
-            guard vImageBuffer_InitWithCGImage(&buffer, &target, nil, image, vImage_Flags(kvImageNoAllocate))
-                    == kvImageNoError else { throw PDFUnsupported("profile raster conversion") }
-        }
+        return try profile.space.rgba(samples, intent: intent)
     }
 
     /// Rows are byte-aligned. Color keys compare the original integers,
@@ -303,8 +280,8 @@ struct PDFDeviceRaster {
 
     /// Decode the original single component before evaluating the tint.
     /// Batch the alternate profile conversion rather than converting one
-    /// CGColor per pixel, and keep 16-bit source codes until after lookup.
-    private func tinted(_ data: Data, width: Int, height: Int, intent: CGColorRenderingIntent,
+    /// color object per pixel, and keep 16-bit source codes until after lookup.
+    private func tinted(_ data: Data, width: Int, height: Int, intent: RasterProfile.Intent,
                         tint: PDFTint) throws -> [UInt8] {
         guard channels == 1, palette == nil else { throw PDFUnsupported("tint raster layout") }
         let maximum = Double((1 << bits) - 1)
@@ -333,7 +310,7 @@ struct PDFDeviceRaster {
         return try output.expand(samples, width: width, height: height, intent: intent)
     }
 
-    func expand(_ data: Data, width: Int, height: Int, intent: CGColorRenderingIntent,
+    func expand(_ data: Data, width: Int, height: Int, intent: RasterProfile.Intent,
                 colorKey: [ClosedRange<Int>]? = nil, tint: PDFTint? = nil) throws -> [UInt8] {
         guard data.count == rowBytes * height else { throw PDFUnsupported("image sample length") }
         if let tint {
@@ -370,14 +347,7 @@ struct PDFDeviceRaster {
         if channels == 4 {
             // The fourth channel is black ink. Convert after Decode and indexed
             // lookup, before applying page opacity or image soft masks.
-            let ink = Data(rgba) as CFData
-            guard let provider = CGDataProvider(data: ink),
-                  let input = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
-                    bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceCMYK(),
-                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider,
-                    decode: nil, shouldInterpolate: false, intent: intent)
-            else { throw PDFUnsupported("CMYK image format") }
-            try Self.convertToSRGB(input, intent: intent, into: &rgba)
+            rgba = try RasterProfile.deviceCMYK.rgba(Data(rgba), intent: intent)
         }
         if let colorKey { try applyKey(colorKey, data: data, width: width, height: height, to: &rgba) }
         return rgba

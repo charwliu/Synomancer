@@ -1,8 +1,7 @@
-import CoreGraphics
 import Foundation
 import GraphicsCore
 
-func renderingIntent(_ name: String) -> CGColorRenderingIntent {
+func renderingIntent(_ name: String) -> RasterProfile.Intent {
     switch name {
     case "AbsoluteColorimetric": .absoluteColorimetric
     case "Perceptual": .perceptual
@@ -14,11 +13,11 @@ func renderingIntent(_ name: String) -> CGColorRenderingIntent {
 /// ICCBased component limits are also the default Decode array for images.
 /// Keep the PDF limits with their stream, independent of any shared ICC bytes.
 struct PDFColorProfile {
-    let space: CGColorSpace
+    let space: RasterProfile
     let limits: [Double]?
     let calibrated: Bool
 
-    init(_ space: CGColorSpace, limits: [Double]? = nil, calibrated: Bool = false) {
+    init(_ space: RasterProfile, limits: [Double]? = nil, calibrated: Bool = false) {
         self.space = space
         self.limits = limits
         self.calibrated = calibrated
@@ -89,7 +88,7 @@ enum PaintSpace {
         }
     }
 
-    func brush(_ values: [Double], alpha: Double, intent: CGColorRenderingIntent) throws -> Brush {
+    func brush(_ values: [Double], alpha: Double, intent: RasterProfile.Intent) throws -> Brush {
         guard values.count == count, values.allSatisfy({ $0.isFinite }) else {
             throw PDFUnsupported("color components")
         }
@@ -119,12 +118,7 @@ enum PaintSpace {
         case .profile(let profile):
             guard v.allSatisfy({ (0...1).contains($0) }) else { throw PDFUnsupported("color components") }
             let values = v.indices.map { profile.clipped(v[$0], channel: $0) }
-            guard let srgb = CGColorSpace(name: CGColorSpace.sRGB),
-                  let color = CGColor(colorSpace: profile.space, components: values.map { CGFloat($0) } + [1]),
-                  let converted = color.converted(to: srgb, intent: intent, options: nil),
-                  let components = converted.components, components.count == 4 else {
-                throw PDFUnsupported("color conversion")
-            }
+            let components = try profile.space.rgb(values, intent: intent)
             return .solid(try SRGBA(components[0], components[1], components[2], alpha))
         }
     }
@@ -200,7 +194,7 @@ extension Interpreter {
         switch table.flatMap({ name($0, key) }) ?? key {
         case "DeviceGray": return .gray
         case "DeviceRGB": return .rgb
-        case "DeviceCMYK": return .profile(PDFColorProfile(CGColorSpaceCreateDeviceCMYK()))
+        case "DeviceCMYK": return .profile(PDFColorProfile(RasterProfile.deviceCMYK))
         default:
             let array = try require(table.flatMap { list($0, key) }, "paint color space")
             var tag: String?
@@ -239,7 +233,7 @@ extension Interpreter {
         guard white[0] > 0, white[1] == 1, white[2] > 0, black.allSatisfy({ $0 >= 0 }) else {
             throw PDFUnsupported("calibrated color points")
         }
-        let space: CGColorSpace?
+        let space: RasterProfile?
         if family == "CalGray" {
             var gamma: Double = 1
             if has(fields, "Gamma") {
@@ -247,15 +241,12 @@ extension Interpreter {
                     throw PDFUnsupported("CalGray gamma")
                 }
             }
-            space = CGColorSpace(calibratedGrayWhitePoint: white.map { CGFloat($0) },
-                                 blackPoint: black.map { CGFloat($0) }, gamma: gamma)
+            space = RasterProfile(white: white, black: black, gamma: [gamma])
         } else {
             let gamma = try has(fields, "Gamma") ? numbers(list(fields, "Gamma"), 3) : [1, 1, 1]
             let matrix = try has(fields, "Matrix") ? numbers(list(fields, "Matrix"), 9) : [1, 0, 0, 0, 1, 0, 0, 0, 1]
             guard gamma.allSatisfy({ $0 > 0 }) else { throw PDFUnsupported("CalRGB gamma") }
-            space = CGColorSpace(calibratedRGBWhitePoint: white.map { CGFloat($0) },
-                                 blackPoint: black.map { CGFloat($0) }, gamma: gamma.map { CGFloat($0) },
-                                 matrix: matrix.map { CGFloat($0) })
+            space = RasterProfile(white: white, black: black, gamma: gamma, matrix: matrix)
         }
         let profile = PDFColorProfile(try require(space, "calibrated profile"), calibrated: true)
         calibratedProfiles[array] = profile
@@ -268,9 +259,7 @@ extension Interpreter {
         let bytes = try decoded(stream)
         profileBytes += bytes.count
         guard profiles.count < 64, profileBytes <= 16 << 20,
-              let space = CGColorSpace(iccData: bytes as CFData),
-              [.monochrome, .rgb, .cmyk].contains(space.model),
-              try integer(fields, "N") == space.numberOfComponents else {
+              let space = RasterProfile(iccData: bytes, channels: try integer(fields, "N")) else {
             throw PDFUnsupported("ICC color space")
         }
         let count = space.numberOfComponents

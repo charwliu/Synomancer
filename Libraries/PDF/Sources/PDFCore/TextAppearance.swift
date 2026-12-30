@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 @_spi(PDFText) import GraphicsCoreHB
 import PDFObjectStore
 
@@ -23,7 +23,7 @@ struct TextAppearance {
             paths = ""
             return
         }
-        let ink = measure ? CGMutablePath() : nil
+        let ink = measure ? PathBuffer2D() : nil
         let fonts = try HBSystemFonts.pdf.fonts(for: text, families: families)
         let input = try TextIndexMap(text).range(0..<text.utf8.count, in: .utf8)
         var pointSize = requested
@@ -109,7 +109,7 @@ struct TextAppearance {
             }
         }
         paths = stream
-        inkBounds = ink?.boundingBoxOfPath ?? .null
+        inkBounds = try ink?.boundingBoxOfPath ?? .null
     }
 }
 

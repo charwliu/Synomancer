@@ -1,4 +1,4 @@
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 import CoreGraphics
 import Foundation
 import PDFObjectStore
@@ -43,6 +43,18 @@ import PDFObjectStore
     func beginTransparencyLayer(auxiliaryInfo: CFDictionary?)
     func endTransparencyLayer()
     func paintImage(_ image: CGImage, in rect: CGRect) throws
+}
+
+extension CGContext {
+    func paintPixels(_ pixels: RasterPixels, in box: CGRect, interpolate: Bool) throws {
+        guard pixels.space == .sRGB, !pixels.isMask else { throw PDFUnsupported("print pixel format") }
+        let provider = try require(CGDataProvider(data: pixels.bytes as CFData))
+        let image = try require(CGImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8,
+            bitsPerPixel: 32, bytesPerRow: pixels.bytesPerRow, space: try require(CGColorSpace(name: CGColorSpace.sRGB)),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: interpolate, intent: .defaultIntent))
+        draw(image, in: box)
+    }
 }
 
 @_spi(PDFRendering) extension CGContext: PDFPaintTarget {
@@ -117,7 +129,7 @@ import PDFObjectStore
     private var groups = [(parent: Frame, opacity: Double?, blend: PDFPaintBlend?)]()
     private var state = State()
     private var stack = [State]()
-    private var current = CGMutablePath()
+    private var current = PathBuffer2D()
     private var failure: Error?
     private var states = [String: String]()
     var fonts = [OutputFont]()
@@ -157,10 +169,12 @@ import PDFObjectStore
         state.transform = t.concatenating(ctm)
         emit("\(n(t.a)) \(n(t.b)) \(n(t.c)) \(n(t.d)) \(n(t.tx)) \(n(t.ty)) cm")
     }
-    public var path: CGPath? { current.copy() }
+    public var path: CGPath? { try? PDFGeometry.path(current.elements) }
     public var isPathEmpty: Bool { current.isEmpty }
-    public var boundingBoxOfPath: CGRect { current.boundingBoxOfPath }
-    public func beginPath() { current = CGMutablePath() }
+    public var boundingBoxOfPath: CGRect {
+        do { return try current.boundingBoxOfPath } catch { failure = error; return .null }
+    }
+    public func beginPath() { current = PathBuffer2D() }
     public func closePath() { current.closeSubpath() }
     public func move(to point: CGPoint) { current.move(to: point) }
     public func addLine(to point: CGPoint) { current.addLine(to: point) }
@@ -168,15 +182,23 @@ import PDFObjectStore
         current.addCurve(to: end, control1: control1, control2: control2)
     }
     public func addRect(_ rect: CGRect) { current.addRect(rect) }
-    public func addPath(_ path: CGPath) { current.addPath(path) }
+    func appendElements(_ elements: [PathElement2D]) { current.append(contentsOf: elements) }
+    public func addPath(_ path: CGPath) {
+        do { appendElements(try PDFGeometry.path(path)) } catch { failure = error }
+    }
     public func replacePathWithStrokedPath() {
-        let stroke = current.copy(strokingWithWidth: state.width, lineCap: state.cap, lineJoin: state.join, miterLimit: state.miter)
-        beginPath()
-        addPath(stroke)
+        do {
+            let cap: LineCap = state.cap == .round ? .round : state.cap == .square ? .square : .butt
+            let join: LineJoin = state.join == .round ? .round : state.join == .bevel ? .bevel : .miter
+            let pen = try StrokeStyle(width: state.width, join: join, startCap: cap, endCap: cap, miterLimit: state.miter)
+            let outline = try pen.strokeOutline(current.elements)
+            beginPath()
+            appendElements(outline)
+        } catch { failure = error }
     }
     private func paint(_ op: String) {
         if !current.isEmpty, !op.hasPrefix("W") { frame.painted = true }
-        do { emit(try outputPath(current) + op) } catch { failure = error }
+        do { emit(try outputPath(current.elements) + op) } catch { failure = error }
         beginPath()
     }
     public func drawPath(using mode: CGPathDrawingMode) {
@@ -307,28 +329,33 @@ func outputNumber(_ value: Double) throws -> String {
     return token
 }
 
-func outputPath(_ path: CGPath) throws -> String {
-    var body = "", last = CGPoint.zero, start = CGPoint.zero
-    var failure: Error?
-    func point(_ p: CGPoint) throws -> String { try "\(outputNumber(p.x)) \(outputNumber(p.y)) " }
-    path.applyWithBlock { element in
-        let p = element.pointee.points
-        do {
-            switch element.pointee.type {
-            case .moveToPoint: start = p[0]; last = start; body += try point(last) + "m\n"
-            case .addLineToPoint: last = p[0]; body += try point(last) + "l\n"
-            case .addQuadCurveToPoint:
-                func control(_ v: CGPoint) -> CGPoint { CGPoint(x: (v.x + 2*p[0].x)/3, y: (v.y + 2*p[0].y)/3) }
-                body += try point(control(last)) + point(control(p[1])) + point(p[1]) + "c\n"
-                last = p[1]
-            case .addCurveToPoint:
-                body += try point(p[0]) + point(p[1]) + point(p[2]) + "c\n"
-                last = p[2]
-            case .closeSubpath: last = start; body += "h\n"
-            @unknown default: failure = PDFUnsupported("output path")
-            }
-        } catch { failure = error }
+func outputPath(_ path: [PathElement2D], number: (Double) throws -> String = outputNumber,
+                separator: String = "\n") throws -> String {
+    var body = ""
+    var last = Point2D(x: 0, y: 0), start = last
+    func point(_ p: Point2D) throws -> String { try "\(number(p.x)) \(number(p.y)) " }
+    for (i, element) in path.enumerated() {
+        if i.isMultiple(of: 256) { try Task.checkCancellation() }
+        switch element {
+        case .move(let p):
+            start = p
+            last = p
+            body += try point(p) + "m"
+        case .line(let p):
+            last = p
+            body += try point(p) + "l"
+        case .quad(let c, let p):
+            func handle(_ v: Point2D) -> Point2D { Point2D(x: (v.x + 2*c.x)/3, y: (v.y + 2*c.y)/3) }
+            body += try point(handle(last)) + point(handle(p)) + point(p) + "c"
+            last = p
+        case .cubic(let a, let b, let p):
+            body += try point(a) + point(b) + point(p) + "c"
+            last = p
+        case .close:
+            last = start
+            body += "h"
+        }
+        body += separator
     }
-    if let failure { throw failure }
     return body
 }

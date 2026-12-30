@@ -102,7 +102,7 @@ private extension GlyphImage {
         var peak = 0
         for i in stride(from: 3, to: bytes.count, by: 4) { peak = max(peak, Int(bytes[i])) }
         guard peak > 0 else { return [] }
-        let runs = CGMutablePath()
+        let runs = PDFContour()
         var count = 0
         for y in 0..<height {
             try Task.checkCancellation()
@@ -116,8 +116,8 @@ private extension GlyphImage {
                 runs.addRect(CGRect(x: start, y: y, width: x - start, height: 1))
             }
         }
-        var matrix = CGAffineTransform(a: emBounds.size.width / Double(width), b: 0,
+        let matrix = Affine2D(a: emBounds.size.width / Double(width), b: 0,
             c: 0, d: emBounds.size.height / Double(height), tx: emBounds.origin.x, ty: emBounds.origin.y)
-        return try PDFGeometry.path(require(runs.normalized(using: .winding).copy(using: &matrix)))
+        return try Geometry64.apply(matrix, to: runs.normalized(using: .nonZero).elements)
     }
 }

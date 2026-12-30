@@ -1,3 +1,4 @@
+@_spi(Rendering) import GraphicsCore
 import CoreGraphics
 import Foundation
 
@@ -16,7 +17,7 @@ extension PDFPageRef {
             var depth = 0
             var cluster: Int?
             var sawText = false
-            var path = CGMutablePath()
+            var path = PathBuffer2D()
             var glyphs = [CGPath]()
             var points = 250_000
             while let token = try lexer.next() {
@@ -47,7 +48,7 @@ extension PDFPageRef {
                        case .value(let id) = props["MCID"], Int(exactly: id) != nil { cluster = depth }
                 case "EMC":
                     guard depth > 0 else { return [] }
-                    if depth == cluster { cluster = nil; sawText = false; path = CGMutablePath() }
+                    if depth == cluster { cluster = nil; sawText = false; path = PathBuffer2D() }
                     depth -= 1
                 case "Tj", "TJ":
                     if depth == cluster { sawText = invisible }
@@ -61,10 +62,10 @@ extension PDFPageRef {
                     else if !path.isEmpty { path.addLine(to: point) }
                 case "h": if !path.isEmpty { path.closeSubpath() }
                 case "f":
-                    if sawText, depth == cluster, !path.isEmpty { glyphs.append(path) }
+                    if sawText, depth == cluster, !path.isEmpty { glyphs.append(try PDFGeometry.path(path.elements)) }
                     sawText = false
-                    path = CGMutablePath()
-                case "n": path = CGMutablePath()
+                    path = PathBuffer2D()
+                case "n": path = PathBuffer2D()
                 default: break
                 }
             }
