@@ -16,7 +16,7 @@ struct PDFCryptFilters {
     init(_ fields: PDFDictionary, revision: Int, metadata: Bool) throws {
         let pub = fields["Filter"]?.name == "Adobe.PubSec"
         let definitions = fields["CF"]?.dictionary
-        let metadataValue = pub ? definitions?.values.first?.dictionary?["EncryptMetadata"] : nil
+        let metadataValue = pub ? definitions?[fields["StmF"]?.name ?? ""]?.dictionary?["EncryptMetadata"] : nil
         switch metadataValue?.raw {
         case nil: self.metadata = metadata
         case Data("true".utf8): self.metadata = true
@@ -144,7 +144,7 @@ extension PDFObjectStore {
         }
         let type = try fields["Type"].map(resolved)?.name
         let method = try opening.filters.stream(type: type, explicit: explicit)
-        let payload = try opening.decrypt(bytes, at: ref, method: method)
+        let payload = try opening.decrypt(bytes, at: ref, method: method, stream: true, type: type, explicit: explicit)
         if opening.filters.attachmentName != nil, type == "EmbeddedFile" {
             try validateAttachment(payload, fields: fields)
         }

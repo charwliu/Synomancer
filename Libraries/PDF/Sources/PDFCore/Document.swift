@@ -320,7 +320,7 @@ public final class PDFDocument: NSObject, NSCopying {
         if let mode = PDFProtection.specialMode(bytes) {
             source = bytes
             securityMode = mode
-            if mode != .certificate {
+            if mode == .embeddedCertificate || mode == .embeddedPassword {
                 guard let preview = try? PDFProtection.preview(bytes),
                       let snapshot = try? PDFReadingSnapshot(data: preview) else { return nil }
                 reader = snapshot
@@ -380,17 +380,30 @@ public final class PDFDocument: NSObject, NSCopying {
     }
 
     @discardableResult public func unlock(withIdentity identity: SecIdentity) -> Bool {
-        var certificate: SecCertificate?
-        var key: SecKey?
-        guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess,
-              SecIdentityCopyPrivateKey(identity, &key) == errSecSuccess,
-              let certificate, let key else { return false }
-        return unlock(withCertificate: certificate, privateKey: key)
+        unlock(withIdentities: [identity])
+    }
+
+    @discardableResult public func unlock(withIdentities identities: [SecIdentity]) -> Bool {
+        guard (1...16).contains(identities.count) else { return false }
+        var credentials = [(SecCertificate, SecKey)]()
+        for identity in identities {
+            var certificate: SecCertificate?
+            var key: SecKey?
+            guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess,
+                  SecIdentityCopyPrivateKey(identity, &key) == errSecSuccess,
+                  let certificate, let key else { return false }
+            credentials.append((certificate, key))
+        }
+        return unlock(credentials)
     }
 
     @discardableResult public func unlock(withCertificate certificate: SecCertificate, privateKey: SecKey) -> Bool {
+        unlock([(certificate, privateKey)])
+    }
+
+    private func unlock(_ credentials: [(SecCertificate, SecKey)]) -> Bool {
         guard securityMode == .certificate || securityMode == .embeddedCertificate,
-              protection == nil, let session = try? PDFProtection.open(source, certificate: certificate, privateKey: privateKey)
+              protection == nil, let session = try? PDFProtection.open(source, credentials: credentials)
         else { return false }
         return install(session)
     }
@@ -420,7 +433,7 @@ public final class PDFDocument: NSObject, NSCopying {
     @discardableResult public func unlock(withPassword password: String) -> Bool {
         guard isEncrypted, protection == nil else { return !isLocked }
         if let securityMode {
-            guard securityMode == .embeddedPassword, !password.utf8.contains(0),
+            guard securityMode == .embeddedPassword || securityMode == .authenticatedPassword, !password.utf8.contains(0),
                   let session = try? PDFProtection.openForEditing(source, ownerPassword: PDFCredential(password))
             else { return false }
             return install(session)

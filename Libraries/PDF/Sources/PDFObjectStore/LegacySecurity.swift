@@ -15,7 +15,7 @@ struct LegacySecurity {
 
     private static func digest(_ data: Data) -> Data { Data(Insecure.MD5.hash(data: data)) }
 
-    private static func rc4(_ input: Data, key: Data) throws -> Data {
+    static func rc4(_ input: Data, key: Data) throws -> Data {
         if input.isEmpty { return Data() }
         var output = Data(count: input.count)
         var count = 0

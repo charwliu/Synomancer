@@ -9,6 +9,16 @@ package struct PDFProtection {
     private let key: Data
     static var preview: Self { return Self(key: Data(), user: (Data(), Data()), owner: (Data(), Data()), permissions: 0) }
     private var revision = 6
+    var mac: PDFMAC?
+    package var hasMAC: Bool { mac != nil }
+
+    package func requiringMAC() throws -> Self {
+        guard recipient == nil, revision == 6, !attachmentsOnly, !readOnly else { throw PDFObjectError.unsupported }
+        var result = self
+        result.permissions &= ~4096
+        if mac == nil { result.mac = try PDFMAC(key: key, salt: Self.random(32)) }
+        return result
+    }
     let recipient: PublicKeySecurity?
     package var isPublicKey: Bool { recipient != nil }
     var attachmentName: String?
@@ -62,7 +72,7 @@ package struct PDFProtection {
         return Data(text.utf8)
     }
 
-    private static func cipher(_ data: Data, key: Data, iv: Data, decrypt: Bool = false,
+    static func cipher(_ data: Data, key: Data, iv: Data, decrypt: Bool = false,
                                padding: Bool = false) throws -> Data {
         var result = Data(count: data.count + kCCBlockSizeAES128)
         var length = 0
@@ -153,6 +163,10 @@ package struct PDFProtection {
             fields.append(Data(" /\(name) ".utf8))
             fields.appendHexString(value)
         }
+        if let mac {
+            fields.append(Data(" /KDFSalt ".utf8))
+            fields.appendHexString(mac.salt)
+        }
         fields.append(Data(" >>".utf8))
         return fields
     }
@@ -163,6 +177,7 @@ package struct PDFProtection {
         guard fields["Filter"]?.name == "Standard", let revision = fields["R"]?.integer,
               let p = fields["P"]?.integer, let flags = Int32(exactly: p)
         else { throw PDFObjectError.unsupported }
+        guard revision != 6 || flags & 4096 != 0 || fields["KDFSalt"] != nil else { throw PDFObjectError.protectedDocument }
         let metadata: Bool
         switch fields["EncryptMetadata"]?.raw {
         case nil, Data("true".utf8): metadata = true
@@ -197,7 +212,7 @@ package struct PDFProtection {
         }
         let owner = try matches(o, binding: u)
         if !owner {
-            guard filters.attachmentName != nil, try matches(u, binding: Data()) else {
+            guard filters.attachmentName != nil || fields["KDFSalt"] != nil, try matches(u, binding: Data()) else {
                 throw PDFObjectError.protectedDocument
             }
         }
@@ -206,6 +221,10 @@ package struct PDFProtection {
         let perms = try cipher(bytes("Perms", 16), key: key, iv: zero, decrypt: true)
         guard perms.starts(with: permissionBlock(flags, metadata: metadata)) else { throw PDFObjectError.protectedDocument }
         var result = try Self(key: key, user: (u, bytes("UE", 32)), owner: (o, bytes("OE", 32)), permissions: flags)
+        if let salt = fields["KDFSalt"] {
+            guard revision == 6, filters.attachmentName == nil else { throw PDFObjectError.unsupported }
+            result.mac = try PDFMAC(key: key, salt: salt.stringBytes())
+        }
         result.revision = revision
         result.readOnly = !owner
         if filters.attachmentName != nil { result.attachmentName = "StdCF" }
@@ -221,10 +240,10 @@ package struct PDFProtection {
         try Self.openAES(input, key: key)
     }
 
-    func encrypt(_ input: Data, at ref: PDFObjectReference, type: String? = nil) throws -> Data {
+    func encrypt(_ input: Data, at ref: PDFObjectReference, stream: Bool = false, type: String? = nil) throws -> Data {
         if attachmentsOnly && type != "EmbeddedFile" { return input }
         if type == "Metadata", recipient?.metadata == false { return input }
-        let key = try recipient?.objectKey(ref) ?? self.key
+        let key = try recipient?.objectKey(ref, stream: stream, type: type) ?? self.key
         let iv = try Self.random(16)
         return try iv + Self.cipher(input, key: key, iv: iv, padding: true)
     }
@@ -236,10 +255,13 @@ struct PDFOpening {
     let legacy: LegacySecurity?
     var preview = false
 
-    func decrypt(_ input: Data, at ref: PDFObjectReference, method: PDFCryptFilters.Method) throws -> Data {
+    func decrypt(_ input: Data, at ref: PDFObjectReference, method: PDFCryptFilters.Method,
+                 stream: Bool = false, type: String? = nil, explicit: String? = nil) throws -> Data {
         if preview && method != .identity { throw PDFObjectError.protectedDocument }
         if method != .identity, let recipient = output.recipient {
-            return try PDFProtection.openAES(input, key: recipient.objectKey(ref))
+            let key = try recipient.objectKey(ref, stream: stream, type: type, explicit: explicit)
+            if method == .rc4 { return try LegacySecurity.rc4(input, key: key) }
+            return try PDFProtection.openAES(input, key: key)
         }
         switch method {
         case .identity: return input

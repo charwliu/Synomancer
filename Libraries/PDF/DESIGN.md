@@ -914,9 +914,23 @@ func saveReview(_ document: PDFDocument, identity: SecIdentity, to url: URL) -> 
 ```
 
 - `/EFOpen` 支持一个独立的附件过滤器，正文的 `/StmF` 和 `/StrF` 均为 `/Identity`。此时 `isLocked` 为假，`areEmbeddedFilesLocked` 为真。预览只提供公开页面，嵌入文件流为空。认证失败不替换预览，认证成功后重新绑定原页面对象。标准 R4 至 R6 的 `unlock(withPassword:)` 可用用户密码读取附件，再用所有者密码编辑。保存时保持正文公开并为附件写回 `/Crypt` 和 `/EFF`，R4 密码附件升级为 R6。若嵌入文件声明了 `/Params/Size`，对原始数据或单层 Flate 解码后的数据校验长度及可选的 `/CheckSum`，最大 64 MiB。校验失败时保留原预览，禁止编辑。已登录用户的只读副本始终导出原始受保护字节。
-- [公钥处理器](Sources/PDFObjectStore/PublicKeySecurity.swift) 通过有效 trailer 识别 `/Adobe.PubSec`，不依赖系统是否报告已加密。支持 `/adbe.pkcs7.s5`、一个直接的 AESV2 或 AESV3 过滤器、多个收件人和仅保护附件的文档。除身份接口外，也提供 `unlock(withCertificate:privateKey:)`。[CMS 读取器](Sources/PDFObjectStore/RecipientEnvelope.swift) 支持 DER EnvelopedData、以签发者和序列号标识的 RSA KeyTrans、PKCS#1 v1.5 或 OAEP（SHA-256/384/512，MGF1 使用同一摘要且标签为空），内容加密为 AES-CBC。
-- 整份公钥文档只有拥有全部操作及更改加密权限的收件人进入编辑模式。其他收件人按权限只读。编辑保存沿用原始 CMS 收件人列表及其顺序和权限，重新加密可达对象。禁止通过写入选项替换收件人、改为密码保护或修改证书权限。暂不支持创建收件人列表、多个独立密钥过滤器、ECDH、旧公钥子过滤器、需要 PDF MAC 验证的文件以及签名文档编辑。
-- [独立验证](../../Tests/pdf-recipient-fixtures.py) 使用装有 pyHanko 0.38.2 的 Python，运行 `PDF_RECIPIENT_PYTHON=/path/to/python python3 Scripts/build.py pdf`。依赖只用于测试。脚本先用 qpdf 检查按对象加密的 R4 附件输入，在临时目录生成两个收件人和一个未授权身份，调用 [Swift 客户端](../../Tests/PDFRecipientCheck.swift) 修改副本，再用 pyHanko 分别读取两位收件人的新批注和附件。未设置该环境变量时仅运行原有 PDF 回归。
+- [公钥处理器](Sources/PDFObjectStore/PublicKeySecurity.swift) 通过有效 trailer 识别 `/Adobe.PubSec`。按 [ISO 32000-2 §7.6.5 勘误](https://pdf-issues.pdfa.org/32000-2-2020/clause07.html) 区分不带过滤器的 `adbe.pkcs7.s3/s4` 和带过滤器的 `s5`。V1/V2 旧文件只读入 RC4，编辑后复用原始 CMS 授权信封并升级为 s5 AES-256。旧 CMS 内容算法仍限 AES-CBC。
+- [CMS](Sources/PDFObjectStore/CMS.swift) 处理以签发者和序列号寻址的 DER EnvelopedData。RSA 接受 PKCS#1 v1.5 和 OAEP（SHA-256/384/512，MGF1 同摘要、空标签）。新增 RSA 收件人使用至少 2048 位的公钥和 OAEP SHA-256。ECDH 支持 P-256、P-384、P-521 的临时公钥、X9.63 SHA-2、AES Key Wrap。证书信任、用途和有效期由调用者核验。
+- `unlock(withCertificate:privateKey:)` 和 `unlock(withIdentity:)` 可传单个身份。`unlock(withIdentities:)` 接受 1 至 16 个身份。s5 的 `/StrF`、`/StmF`、`/EFF` 按名称分别选用 AESV2 或 AESV3 密钥。必须一次解开所有默认过滤器，正文权限取交集。仅全部操作和更改加密均获准时可编辑。保留每个过滤器原有的 CMS 顺序和权限。额外的非默认命名过滤器、把显式流改派给其他密钥、混用独立 EFOpen 与 DocOpen 均拒绝。
+- [PDF MAC](Sources/PDFObjectStore/PDFMAC.swift) 支持独立 `/AuthCode /Standalone` 的 SHA-256 规范 DER 配置。解锁前验证完整 ByteRange、密钥包、内容、属性与 HMAC，保存时在最终 xref 和文件长度确定后签发新令牌。适用于 R6 密码和单密钥 AESV3 公钥。修改密码及权限保留认证。密码新建可传 `.requiresMACOption: true`。签名内嵌 MAC、其他摘要和签名文档编辑未支持。
+
+收件人选项沿用 PDFKit 的 `write(to:withOptions:)` 和 `dataRepresentation(options:)`。选项名及多身份解锁是 PDFCore 扩展。它们只影响导出副本。
+
+```swift
+let manager = PDFEncryptionRecipient(certificate: ownerCertificate)
+let reviewer = PDFEncryptionRecipient(certificate: reviewerCertificate,
+                                      permissions: .allowsContentCopying)
+let options: [PDFDocumentWriteOption: Any] = [.recipientsOption: [manager, reviewer]]
+let saved = document.write(to: url, withOptions: options)
+```
+
+- `.recipientsOption` 新建或整表替换，生成新种子和 MAC，未列入的旧收件人不能打开新文件。省略权限表示管理员，显式权限掩码只授予读取端权限。至少保留一位管理员。`.additionalRecipientsOption` 追加并保留旧信封，沿用原 MAC 策略。两者都重加密可达对象，不改源文件。只允许对单密钥整份公钥文档调整名单，不合并多个过滤器的授权范围。禁止与密码选项混用。
+- [独立验证](../../Tests/pdf-recipient-fixtures.py) 使用装有 pyHanko 0.38.2 的 Python，运行 `PDF_RECIPIENT_PYTHON=/path/to/python python3 Scripts/build.py pdf`。脚本在临时目录生成测试证书，通过 [Swift 客户端](../../Tests/PDFRecipientCheck.swift) 交叉验证旧子过滤器、独立密钥、名单变更、附件字节、密码轮换、MAC 损坏及样书编辑重开。s3 由 V1 无过滤器样例改写子过滤器名。未设置该环境变量时仅运行原有 PDF 回归。
 
 组页后的保存和烧录导出会同步发送 `PDFDocumentDidBeginWrite`、每页配对的 `PDFDocumentDidBeginPageWrite` 与 `PDFDocumentDidEndPageWrite`、最后的 `PDFDocumentDidEndWrite`。通知对象为原文档，逐页通知的 `PDFDocumentPageIndexKey` 从 0 开始。组页时页面树已提前构建，通知覆盖对输出快照的逐页校验。烧录时通知覆盖逐页处理批注。单纯增量保存和内部 `serialized()` 快照不发进度通知。回调中对同一文档递归保存会失败。结束通知只表示页面处理结束，文件写入是否成功仍以 `write` 返回值为准。
 

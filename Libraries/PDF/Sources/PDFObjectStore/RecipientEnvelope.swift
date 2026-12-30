@@ -1,9 +1,9 @@
 import Foundation
 import Security
 
-/// Bounded DER reader for CMS EnvelopedData with issuer-and-serial KeyTrans
+/// Bounded DER reader for CMS EnvelopedData with issuer-and-serial KeyTrans and KeyAgree
 /// recipients. No indefinite lengths, recursive BER, or keychain search.
-private struct DER {
+struct DER {
     var bytes: Data
 
     mutating func take(_ tag: UInt8) throws -> Data {
@@ -61,8 +61,7 @@ private struct DER {
 }
 
 struct PDFRecipient {
-    private let issuer: Data
-    private let serial: Data
+    let id: Data
     private let key: SecKey
 
     init(certificate: SecCertificate, privateKey: SecKey) throws {
@@ -70,13 +69,7 @@ struct PDFRecipient {
               let expected = SecKeyCopyExternalRepresentation(certKey, nil),
               let supplied = SecKeyCopyExternalRepresentation(publicKey, nil), CFEqual(expected, supplied)
         else { throw PDFObjectError.protectedDocument }
-        var der = DER(bytes: SecCertificateCopyData(certificate) as Data)
-        var certificateSequence = try der.sequence()
-        var tbs = try certificateSequence.sequence()
-        if tbs.bytes.first == 0xa0 { _ = try tbs.take(0xa0) }
-        serial = try tbs.take(2)
-        _ = try tbs.take(0x30)
-        issuer = try tbs.take(0x30)
+        id = try DER.identifier(certificate)
         key = privateKey
     }
 
@@ -87,26 +80,34 @@ struct PDFRecipient {
         var content = try info.sequence(0xa0)
         var body = try content.sequence()
         guard der.bytes.isEmpty, info.bytes.isEmpty, content.bytes.isEmpty else { throw PDFObjectError.invalid }
-        try body.expect(2, [0])
+        guard [Data([0]), Data([2])].contains(try body.take(2)) else { throw PDFObjectError.invalid }
         var recipients = try body.sequence(0x31)
-        var match: (Data, SecKeyAlgorithm)?
+        var match: Data?
         var count = 0
         while !recipients.bytes.isEmpty {
             count += 1
             guard count <= 256 else { throw PDFObjectError.limit }
+            if recipients.bytes.first == 161 {
+                var entry = try recipients.sequence(161)
+                if let value = try Agreement.open(&entry, id: id, key: key) {
+                    guard match == nil else { throw PDFObjectError.invalid }
+                    match = value
+                }
+                continue
+            }
             var entry = try recipients.sequence()
             try entry.expect(2, [0])
-            var identifier = try entry.sequence()
-            let name = try identifier.take(0x30), number = try identifier.take(2)
-            guard identifier.bytes.isEmpty else { throw PDFObjectError.invalid }
-            guard name == issuer, number == serial else { continue }
+            guard try DER.seq(entry.take(48)) == id else { continue }
             var transport = try entry.sequence()
             let algorithm = try transport.keyTransport()
-            guard transport.bytes.isEmpty, match == nil else { throw PDFObjectError.invalid }
-            match = (try entry.take(4), algorithm)
-            guard entry.bytes.isEmpty else { throw PDFObjectError.invalid }
+            let wrapped = try entry.take(4)
+            guard transport.bytes.isEmpty, entry.bytes.isEmpty, match == nil,
+                  wrapped.count == SecKeyGetBlockSize(key), SecKeyIsAlgorithmSupported(key, .decrypt, algorithm),
+                  let secret = SecKeyCreateDecryptedData(key, algorithm, wrapped as CFData, nil)
+            else { throw PDFObjectError.protectedDocument }
+            match = secret as Data
         }
-        guard let (wrappedKey, transport) = match else { return nil }
+        guard let secret = match else { return nil }
         var encrypted = try body.sequence()
         try encrypted.expect(6, [42, 134, 72, 134, 247, 13, 1, 7, 1])
         var algorithm = try encrypted.sequence()
@@ -117,10 +118,7 @@ struct PDFRecipient {
         }
         let iv = try algorithm.take(4), payload = try encrypted.take(0x80)
         guard iv.count == 16, payload.count == 32, algorithm.bytes.isEmpty, encrypted.bytes.isEmpty,
-              body.bytes.isEmpty, wrappedKey.count == SecKeyGetBlockSize(key),
-              SecKeyIsAlgorithmSupported(key, .decrypt, transport),
-              let secret = SecKeyCreateDecryptedData(key, transport, wrappedKey as CFData, nil) as Data?,
-              secret.count == length else { throw PDFObjectError.protectedDocument }
+              body.bytes.isEmpty, secret.count == length else { throw PDFObjectError.protectedDocument }
         return try PDFProtection.openAES(Data(iv) + payload, key: secret)
     }
 }

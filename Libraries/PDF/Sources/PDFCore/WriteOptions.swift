@@ -1,9 +1,34 @@
 import CoreGraphics
 import Foundation
 import PDFObjectStore
+import Security
+
+/// A certificate and its document permissions. With no explicit mask the
+/// recipient can also manage encryption. A mask always grants reader access only.
+public struct PDFEncryptionRecipient {
+    public let certificate: SecCertificate
+    public let permissions: PDFAccessPermissions?
+
+    public init(certificate: SecCertificate, permissions: PDFAccessPermissions? = nil) {
+        self.certificate = certificate
+        self.permissions = permissions
+    }
+}
+
+extension PDFDocumentWriteOption {
+    /// Require standalone authentication on an AES-256 R6 password export.
+    public static let requiresMACOption = Self(rawValue: "PDFCoreRequiresMAC")
+    /// Create or replace the complete list, rotating the encryption material.
+    public static let recipientsOption = Self(rawValue: "PDFCoreRecipients")
+    /// Retain all existing CMS envelopes and append additional recipients.
+    public static let additionalRecipientsOption = Self(rawValue: "PDFCoreAdditionalRecipients")
+}
 
 struct PDFWriteOptions {
     var burn = false
+    private var recipients: [PDFEncryptionRecipient]?
+    private var append = false
+    private var requireMAC = false
     private var user: String?
     private var owner: String?
     private var permissions: UInt?
@@ -15,6 +40,14 @@ struct PDFWriteOptions {
                   seen.insert(name).inserted else { throw PDFUnsupported("document write option") }
             let option = PDFDocumentWriteOption(rawValue: name)
             switch option {
+            case .requiresMACOption:
+                guard let flag = value as? Bool, flag else { throw PDFUnsupported("MAC option") }
+                requireMAC = true
+            case .recipientsOption, .additionalRecipientsOption:
+                guard recipients == nil, let list = value as? [PDFEncryptionRecipient],
+                      (1...128).contains(list.count) else { throw PDFUnsupported("recipients") }
+                recipients = list
+                append = option == .additionalRecipientsOption
             case .userPasswordOption, .ownerPasswordOption:
                 guard let text = value as? String else { throw PDFUnsupported("password option") }
                 if option == .userPasswordOption { user = text } else { owner = text }
@@ -37,12 +70,30 @@ struct PDFWriteOptions {
     }
 
     func protection(reusing current: PDFProtection?) throws -> PDFProtection? {
-        if user == nil && owner == nil && permissions == nil { return current }
+        if let recipients {
+            guard user == nil, owner == nil, permissions == nil, !requireMAC else { throw PDFUnsupported("mixed protection") }
+            let entries = try recipients.map { item -> (SecCertificate, Int32) in
+                guard let mask = item.permissions?.rawValue else { return (item.certificate, -1) }
+                guard mask <= 255 else { throw PDFUnsupported("recipient permissions") }
+                return (item.certificate, Self.flags(mask) | 1)
+            }
+            return try PDFProtection.publicKey(entries, current: current, append: append)
+        }
+        if user == nil && owner == nil && permissions == nil {
+            guard requireMAC else { return current }
+            guard let current else { throw PDFUnsupported("MAC requires encryption") }
+            return try current.requiringMAC()
+        }
         guard current?.isPublicKey != true else { throw PDFUnsupported("recipient policy change") }
+        let flags = Self.flags(permissions ?? 0xff)
+        let result = try passwordProtection(current, flags: flags)
+        return try requireMAC || current?.hasMAC == true ? result.requiringMAC() : result
+    }
+
+    private static func flags(_ mask: UInt) -> Int32 {
         // The SDK's compact bits differ from Table 22 in ISO 32000-2.
         // High-quality printing requires both print bits. Other rights are
         // independent, in particular filling forms does not allow comments.
-        let mask = permissions ?? 0xff
         var flags = Int32(-3904)
         let grants: [(PDFAccessPermissions, Int32)] = [
             (.allowsLowQualityPrinting, 4), (.allowsHighQualityPrinting, 4 | 2048),
@@ -51,6 +102,11 @@ struct PDFWriteOptions {
             (.allowsCommenting, 32), (.allowsFormFieldEntry, 256)
         ]
         for (permission, value) in grants where mask & permission.rawValue != 0 { flags |= value }
+        return flags
+    }
+
+    private func passwordProtection(_ current: PDFProtection?, flags: Int32) throws -> PDFProtection {
+        var flags = flags
         if user == nil && owner == nil {
             guard let current else { throw PDFUnsupported("permissions without password") }
             return current.withPermissions(flags)

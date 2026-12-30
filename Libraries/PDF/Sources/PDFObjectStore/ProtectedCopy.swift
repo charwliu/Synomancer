@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 extension PDFProtection {
-    package enum Mode { case certificate, embeddedPassword, embeddedCertificate }
+    package enum Mode { case certificate, authenticatedPassword, embeddedPassword, embeddedCertificate }
 
     package static func specialMode(_ data: Data) -> Mode? {
         // CGPDF can report Adobe.PubSec as unencrypted. Use the effective
@@ -13,6 +13,10 @@ extension PDFProtection {
         guard let encryption = index.trailer["Encrypt"] else { return nil }
         guard let fields = try? index.dictionary(encryption) else { return .certificate }
         let certificate = fields["Filter"]?.name == "Adobe.PubSec"
+        if !certificate && (index.trailer["AuthCode"] != nil || fields["KDFSalt"] != nil ||
+            (fields["R"]?.integer == 6 && (fields["P"]?.integer ?? 0) & 4096 == 0)) {
+            return .authenticatedPassword
+        }
         if (try? PDFCryptFilters.attachmentFilter(fields)) != nil {
             return certificate ? .embeddedCertificate : .embeddedPassword
         }
@@ -24,9 +28,10 @@ extension PDFProtection {
         return try ProtectedCopy(store: store, protection: store.prepare(recipient: nil)).write()
     }
 
-    package static func open(_ data: Data, certificate: SecCertificate, privateKey: SecKey) throws -> (Self, Data) {
+    package static func open(_ data: Data, credentials: [(SecCertificate, SecKey)]) throws -> (Self, Data) {
         let store = try PDFObjectStore(data, permissionsOnly: true)
-        let security = try store.prepare(recipient: PDFRecipient(certificate: certificate, privateKey: privateKey))
+        guard (1...16).contains(credentials.count) else { throw PDFObjectError.limit }
+        let security = try store.prepare(recipient: credentials.map { try PDFRecipient(certificate: $0, privateKey: $1) })
         return try security.session(store)
     }
 
@@ -36,8 +41,11 @@ extension PDFProtection {
         if readOnly {
             // Bind all page, copy and print APIs to the recipient's permissions.
             // Keep the original ciphertext as the sole exportable revision.
-            let view = try Self(userBytes: Data(), ownerBytes: Self.random(32), permissions: permissions & ~3)
+            let view = try Self(userBytes: Data(), ownerBytes: Self.random(32), permissions: (permissions & ~3) | 4096)
             return (self, try view.seal(clear))
+        }
+        if let recipient, recipient.legacy {
+            return (try Self(recipient: recipient.upgraded()), clear)
         }
         return (self, clear)
     }
@@ -166,7 +174,7 @@ private final class ProtectedCopy {
                     if type == "EmbeddedFile", let name = protection.attachmentName {
                         try store.insertCrypt(name, fields: &fields)
                     }
-                    result = try protection.encrypt(bytes, at: outputRef, type: type)
+                    result = try protection.encrypt(bytes, at: outputRef, stream: true, type: type)
                 } else if store.opening?.preview == true && type == "EmbeddedFile" {
                     // No attachment data or filter parameters in the page preview.
                     fields = fields.filter { ["Type", "Length"].contains($0.key) }
@@ -207,10 +215,12 @@ private final class ProtectedCopy {
             output.append(Data(String(format: "%010d 00000 n \n", offset).utf8))
         }
         trailer["Size"] = Data(String(size).utf8)
+        if !opening, protection.mac != nil { trailer["AuthCode"] = PDFMAC.placeholder }
         output.append(Data("trailer\n".utf8))
         output.append(try PDFObjectStore.encode([:], replacing: trailer))
         output.append(Data("\nstartxref\n\(start)\n%%EOF\n".utf8))
         guard output.count <= 1 << 30 else { throw PDFObjectError.limit }
+        if !opening { try protection.mac?.sign(&output, trailer: start) }
         return output
     }
 }
