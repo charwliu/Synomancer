@@ -980,3 +980,46 @@ extension SVGTests {
         }
     }
 }
+
+extension SVGTests {
+    func testPathBearingGeometryAndTangents() throws {
+        let rectangle: [PathElement2D] = [
+            .move(.init(x: 20, y: 150)), .line(.init(x: 20, y: 30)),
+            .line(.init(x: 160, y: 30)), .line(.init(x: 160, y: 150)), .close
+        ]
+        for d in ["M20 150 B-90 h120 B0 h140 B90 h120z", "M20 150 b-90 h120 b90 h140 b90 h120z"] {
+            XCTAssertEqual(try SVGDocument.pathData(d), rectangle)
+        }
+        let cases = [
+            ("M1 2 B450 m3 4 l5 6 v7 H9 V10", "M1 2 M5 5 L11 10 L18 10 H9 V10"),
+            ("M0 0 B90 c1 2 3 4 5 6 q1 2 3 4", "M0 0 C2 1 4 3 6 5 Q8 6 10 8"),
+            ("M0 0 B90 a12 8 15 0 1 10 4", "M0 0 A12 8 105 0 1 4 10"),
+            ("M0 0 V10 b0 h8", "M0 0 V10 V18"),
+            ("M0 0 C4 2 4 8 4 8 b-90 h6", "M0 0 C4 2 4 8 4 8 H10"),
+            ("M0 0 Q4 0 4 6 b0 h2", "M0 0 Q4 0 4 6 V8"),
+            ("M1 1 V9 z b0 h3", "M1 1 V9 z V-2"),
+            ("M1 1 B90 180 b-45,-45 h4", "M1 1 V5")
+        ]
+        for (d, expected) in cases {
+            XCTAssertEqual(try SVGDocument.pathData(d), try SVGDocument.pathData(expected), d)
+        }
+        let diagonal = try SVGDocument.pathData("M0 0 B45 h10")
+        guard case .line(let end) = diagonal.last else { return XCTFail() }
+        XCTAssertEqual(end.x, sqrt(50), accuracy: 1e-12)
+        XCTAssertEqual(end.y, sqrt(50), accuracy: 1e-12)
+    }
+
+    func testPathBearingRecoveryAndBudget() throws {
+        for d in ["B90 M1 1", "M1 1 b", "M1 1 B1e999", "M1 1 B,90"] {
+            XCTAssertThrowsError(try SVGDocument.pathData(d), d)
+        }
+        let doc = try document("<svg><path d='M1 2 H5 B90 h4 b'/></svg>")
+        XCTAssertEqual(doc.recovery.truncatedPaths, 1)
+        XCTAssertEqual(paths(try doc.scene()).first?.elements.last, .line(.init(x: 5, y: 6)))
+        let bytes = Data("<svg><path d='M1 2 B1 2 3 4'/></svg>".utf8)
+        XCTAssertThrowsError(try SVGDocument(data: bytes, source: "bearing.svg",
+                                             limits: SVGLimits(inputBytes: bytes.count, pathElements: 4))) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("Unexpected error: \($0)") }
+        }
+    }
+}

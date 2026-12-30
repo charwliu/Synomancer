@@ -4956,3 +4956,43 @@ extension ResvgSuiteTests {
         }
     }
 }
+
+extension ResvgSuiteTests {
+    func testBearingPathPixels() async throws {
+        let renderer = try MVGRenderer()
+        let paths = [
+            "M8 32 B-90 h24 B0 h32 B90 h24z",
+            "M8 32 b-90 h24 b90 h32 b90 h24z",
+            "M4 32 B0 m4 0 v-24 h32 b0 v24z"
+        ]
+        for d in paths {
+            for stroke in [false, true] {
+                let paint = stroke ? "fill='none' stroke='blue' stroke-width='2' stroke-opacity='.6'"
+                                   : "fill='lime' fill-opacity='.8'"
+                let xml = """
+                <svg xmlns="http://www.w3.org/2000/svg" width="48" height="40">
+                  <path id="box" d="\(d)" \(paint)/>
+                </svg>
+                """
+                let scene = try SVGDocument(data: Data(xml.utf8), source: "bearing.svg", limits: SVGLimits()).scene()
+                XCTAssertEqual(scene.hitTest(.init(x: 20, y: 20))?.instance.node, stroke ? nil : "box", d)
+                XCTAssertNil(scene.hitTest(.init(x: 42, y: 20)), d)
+                var stage = "record"
+                let pixels = try await metalPixels(scene, width: 48, height: 40, renderer: renderer, stage: &stage)
+                // A two-pixel miter stroke covers the outer box minus the inset box.
+                for y in 0..<40 {
+                    var row = [UInt8]()
+                    for x in 0..<48 {
+                        let outer = (7..<41).contains(x) && (7..<33).contains(y)
+                        let inner = (9..<39).contains(x) && (9..<31).contains(y)
+                        let fill = (8..<40).contains(x) && (8..<32).contains(y)
+                        if stroke && outer && !inner { row += [0, 0, 153, 153] }
+                        else if !stroke && fill { row += [0, 204, 0, 204] }
+                        else { row += [0, 0, 0, 0] }
+                    }
+                    XCTAssertEqual(Array(pixels[(y * 192)..<((y + 1) * 192)]), row, "\(d), row \(y)")
+                }
+            }
+        }
+    }
+}

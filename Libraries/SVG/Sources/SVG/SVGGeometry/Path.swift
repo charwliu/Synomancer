@@ -248,6 +248,36 @@ struct SVGPathParser {
         return path
     }
 
+    // SVG Paths §4.9. A bearing changes relative coordinates without
+    // creating a segment or marker vertex. Keep quarter turns exact.
+    private struct Bearing {
+        let degrees: Double
+        let c, s: Double
+
+        init(_ angle: Double = 0) {
+            degrees = angle.truncatingRemainder(dividingBy: 360)
+            switch degrees {
+            case 0: (c, s) = (1, 0)
+            case 90, -270: (c, s) = (0, 1)
+            case 180, -180: (c, s) = (-1, 0)
+            case 270, -90: (c, s) = (0, -1)
+            default:
+                let radians = degrees * .pi / 180
+                (c, s) = (cos(radians), sin(radians))
+            }
+        }
+
+        func offset(_ x: Double, _ y: Double) -> Point2D {
+            // The draft defines h along (cos, sin) and v along (sin, cos).
+            Point2D(x * c + y * s, x * s + y * c)
+        }
+    }
+
+    private mutating func coordinate(_ base: Point2D, _ bearing: Bearing) throws -> Point2D {
+        if bearing.degrees == 0 { return try point(base) }
+        return try (base + bearing.offset(number(), number())).checked()
+    }
+
     // Each complete argument group commits one segment. Document parsing can
     // keep that prefix, while standalone pathData and textPath remain strict.
     mutating func appendPath(to path: inout [PathElement2D], limit: Int) throws {
@@ -256,6 +286,8 @@ struct SVGPathParser {
         var relative = false
         var current = Point2D.zero
         var start = Point2D.zero
+        var bearing = Bearing()
+        var segmentStart: Point2D?
         var cubic: Point2D?
         var quad: Point2D?
         while true {
@@ -274,42 +306,68 @@ struct SVGPathParser {
             }
             if path.isEmpty && op != UInt8(ascii: "M") { throw SVGError.invalidGeometry }
             let base = relative ? current : .zero
+            let axes = relative ? bearing : Bearing()
+            let previous = current
             let oldCubic = cubic
             let oldQuad = quad
             cubic = nil
             quad = nil
             switch op {
+            case UInt8(ascii: "B"):
+                let angle = try number().truncatingRemainder(dividingBy: 360)
+                var direction = 0.0
+                if relative {
+                    // Only b needs the endpoint tangent. A split arc ends in
+                    // a cubic, and coincident controls use the next distinct point.
+                    var from = segmentStart ?? current
+                    if segmentStart != nil {
+                        switch path.last {
+                        case .move: from = current
+                        case .cubic(let a, let b, _) where b != current || a != current:
+                            from = b == current ? a : b
+                        case .quad(let a, _) where a != current: from = a
+                        default: break
+                        }
+                    }
+                    direction = from == current ? bearing.degrees
+                        : atan2(current.y - from.y, current.x - from.x) * 180 / .pi
+                }
+                bearing = Bearing(direction + angle)
+                segmentStart = nil
+                continue
             case UInt8(ascii: "M"):
-                current = try point(base)
+                current = try coordinate(base, axes)
                 path.append(.move(current))
                 start = current
                 op = UInt8(ascii: "L")
             case UInt8(ascii: "H"):
-                current = try Point2D(base.x + number(), current.y).checked()
+                let x = try number()
+                current = try (relative ? current + axes.offset(x, 0) : Point2D(x, current.y)).checked()
                 path.append(.line(current))
             case UInt8(ascii: "V"):
-                current = try Point2D(current.x, base.y + number()).checked()
+                let y = try number()
+                current = try (relative ? current + axes.offset(0, y) : Point2D(current.x, y)).checked()
                 path.append(.line(current))
             case UInt8(ascii: "L"):
-                current = try point(base)
+                current = try coordinate(base, axes)
                 path.append(.line(current))
             case UInt8(ascii: "C"), UInt8(ascii: "S"):
-                let a = try op == UInt8(ascii: "C") ? point(base) : (current + (current - (oldCubic ?? current))).checked()
-                let b = try point(base)
-                current = try point(base)
+                let a = try op == UInt8(ascii: "C") ? coordinate(base, axes) : (current + (current - (oldCubic ?? current))).checked()
+                let b = try coordinate(base, axes)
+                current = try coordinate(base, axes)
                 path.append(.cubic(a, b, current))
                 cubic = b
             case UInt8(ascii: "Q"), UInt8(ascii: "T"):
-                let a = try op == UInt8(ascii: "Q") ? point(base) : (current + (current - (oldQuad ?? current))).checked()
-                current = try point(base)
+                let a = try op == UInt8(ascii: "Q") ? coordinate(base, axes) : (current + (current - (oldQuad ?? current))).checked()
+                current = try coordinate(base, axes)
                 path.append(.quad(a, current))
                 quad = a
             case UInt8(ascii: "A"):
                 let radii = try point(.zero)
-                let rotation = try number()
+                let rotation = try number() + axes.degrees
                 let large = try flag()
                 let sweep = try flag()
-                let p = try point(base)
+                let p = try coordinate(base, axes)
                 let first = path.count
                 do {
                     try path.arc(from: current, to: p, radii: radii, rotation: rotation, large: large, sweep: sweep)
@@ -318,6 +376,7 @@ struct SVGPathParser {
                     throw error
                 }
                 if path.count > first + 1 { arcInteriors.formUnion(first..<(path.count - 1)) }
+                if path.count == first { continue }
                 current = p
             case UInt8(ascii: "Z"):
                 path.append(.close)
@@ -325,6 +384,7 @@ struct SVGPathParser {
                 op = 0
             default: throw SVGError.invalidGeometry
             }
+            segmentStart = previous
         }
     }
 }
