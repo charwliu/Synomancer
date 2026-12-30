@@ -1,9 +1,25 @@
 import Metal
 import XCTest
 
-@testable import MVG
+@_spi(PDFReplay) @testable import MVG
 
 final class KernelTests: XCTestCase {
+    func testStartupSharesTextStatesWithoutVectorPromotion() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        try MVGRenderer.preparePDFTextPipelines(device: device)
+        var first = try Pipelines.pdf(device: device, glyphOnly: true)
+        try MVGRenderer.preparePDFTextPipelines(device: device)
+        var next = try Pipelines.pdf(device: device, glyphOnly: true)
+        XCTAssertTrue(try first.coverageState() === next.coverageState())
+        XCTAssertTrue(try first.atlasState(format: .bgra8Unorm) === next.atlasState(format: .bgra8Unorm))
+        #if os(macOS)
+        XCTAssertTrue(try first.glyphCompute("pdf_mono_tile") === next.glyphCompute("pdf_mono_tile"))
+        XCTAssertTrue(try first.pdfPageState() === next.pdfPageState())
+        #endif
+        XCTAssertFalse(first.hasVectorKernels)
+        XCTAssertFalse(next.hasVectorKernels)
+    }
+
     func testFirstVectorPageRetainsAtlasAndAllPipelineGroups() throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         var pipelines = try Pipelines(device: device, glyphOnly: true)

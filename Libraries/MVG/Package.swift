@@ -17,7 +17,7 @@ let package = Package(
         .target(name: "MVG", dependencies: [
             "GraphicsCore",
             .product(name: "GraphicsCoreHB", package: "GraphicsCore")
-        ], resources: [.copy("Kernels")]),
+        ], resources: [.process("Kernels")]),
         .target(name: "PDFRenderer", dependencies: [
             "MVG", "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
             .product(name: "PDFCore", package: "PDF")

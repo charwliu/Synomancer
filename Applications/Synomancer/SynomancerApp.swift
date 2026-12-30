@@ -8,7 +8,7 @@
 import SwiftUI
 import SwiftData
 import AppIntents
-import PDFRenderer
+@_spi(Startup) import PDFRenderer
 
 
 
@@ -17,6 +17,7 @@ enum SynomancerLauncher {
     @MainActor
     static func main() {
         PDFMetalDocument.installPageDrawing()
+        PDFMetalDocument.prewarmPipelines()
         AppInterfaceLanguageSettings.shared.language.applyPlatformLanguage()
         #if os(macOS)
         NSWindow.allowsAutomaticWindowTabbing = false

@@ -15,23 +15,35 @@ public actor PDFMetalDocument {
     private static let device = OSAllocatedUnfairLock(initialState: nil as (any MTLDevice)?)
     private static let standby = OSAllocatedUnfairLock(initialState: nil as Task<MVGRenderer, Error>?)
 
+    private static func renderingDevice() throws -> any MTLDevice {
+        try device.withLock { cached -> any MTLDevice in
+            if let cached { return cached }
+            #if os(macOS)
+            // Avoid default-device policy discovery only when there is
+            // exactly one choice. Respect system policy on multi-GPU Macs.
+            let devices = MTLCopyAllDevices()
+            if devices.count == 1, !devices[0].isHeadless, !devices[0].isRemovable {
+                cached = devices[0]
+                return devices[0]
+            }
+            #endif
+            guard let found = MTLCreateSystemDefaultDevice() else { throw MVGError.deviceMismatch }
+            cached = found
+            return found
+        }
+    }
+
+    // The launcher only warms immutable states, never a queue or a page.
+    // A failed speculative load is retried by the normal throwing draw path.
+    @_spi(Startup) public static func prewarmPipelines() {
+        Task.detached(priority: .utility) {
+            try? MVGRenderer.preparePDFTextPipelines(device: renderingDevice())
+        }
+    }
+
     private static func makeDriver() -> Task<MVGRenderer, Error> {
         Task.detached(priority: .userInitiated) {
-            let metal = try device.withLock { cached -> any MTLDevice in
-                if let cached { return cached }
-                #if os(macOS)
-                // Avoid default-device policy discovery only when there is
-                // exactly one choice. Respect system policy on multi-GPU Macs.
-                let devices = MTLCopyAllDevices()
-                if devices.count == 1, !devices[0].isHeadless, !devices[0].isRemovable {
-                    cached = devices[0]
-                    return devices[0]
-                }
-                #endif
-                guard let found = MTLCreateSystemDefaultDevice() else { throw MVGError.deviceMismatch }
-                cached = found
-                return found
-            }
+            let metal = try renderingDevice()
             try Task.checkCancellation()
             let driver = try MVGRenderer(device: metal)
             driver.startPDFQueue()
