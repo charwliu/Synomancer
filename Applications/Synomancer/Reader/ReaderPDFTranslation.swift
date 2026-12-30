@@ -125,8 +125,9 @@ enum ReaderPDFTranslation {
         columns(in: lines).flatMap { $0 }
     }
 
-    static func searchColumns(in lines: [Line], keepsWrappedSpanningRows: Bool = false) -> [[[Line]]] {
-        columns(in: lines, keepsWrappedSpanningRows: keepsWrappedSpanningRows).map(paragraphLines)
+    static func searchColumns(in lines: [Line], keepsWrappedSpanningRows: Bool = false,
+                              source: NSString? = nil) -> [[[Line]]] {
+        columns(in: lines, keepsWrappedSpanningRows: keepsWrappedSpanningRows, source: source).map(paragraphLines)
     }
 
     static func recognitionParagraphs(_ lines: [ReaderPDFRecognizedLine], rotation: Int) -> [[ReaderPDFRecognizedLine]] {
@@ -352,7 +353,8 @@ enum ReaderPDFTranslation {
         return ".)．".contains(marker) && rest.first?.isWhitespace == true
     }
 
-    private static func columns(in lines: [Line], keepsWrappedSpanningRows: Bool = false) -> [[Line]] {
+    private static func columns(in lines: [Line], keepsWrappedSpanningRows: Bool = false,
+                                source: NSString? = nil) -> [[Line]] {
         let placed = lines.compactMap { line in line.bounds.map { (line, $0) } }
         guard placed.count == lines.count, placed.count >= 2 else { return [lines] }
         if let gutter = separatingGutter(in: placed.map { $0.1 }) {
@@ -380,13 +382,20 @@ enum ReaderPDFTranslation {
         func spansGutter(_ bounds: CGRect) -> Bool {
             bounds.minX < gutter && bounds.maxX > gutter
         }
+        func follows(_ end: Int, _ next: Line) -> Bool {
+            guard let start = next.sourceRange?.lowerBound else { return false }
+            if start == end { return true }
+            // PDFCore excludes the inter-line LF from both UTF-16 ranges.
+            guard let source, end >= 0, end < source.length, start == end + 1 else { return false }
+            return source.character(at: end) == 0x0A
+        }
         for row in rows {
             // Adjacent columns elsewhere on the page can make a short final line
             // of full-width prose look like the first line of a column.
             let wrapsSpanningRow = if keepsWrappedSpanningRows, row.count == 1,
                let before = spanning.last, let bounds = before.bounds, spansGutter(bounds),
                let end = before.sourceRange?.upperBound, let after = row.first?.0,
-               !after.startsParagraph, after.sourceRange?.lowerBound == end {
+               !after.startsParagraph, follows(end, after) {
                 continues(before, after, normalAdvance: 0)
             } else { false }
             if wrapsSpanningRow || row.contains(where: { spansGutter($0.1) }) {

@@ -7906,23 +7906,29 @@ struct ReaderLibraryTests {
     }
 
     private static func checkImportedFreeText(_ scope: ReaderBookGeneration) throws {
-        let document = PDFDocument()
-        let page = PDFPage()
-        document.insert(page, at: 0)
         let rect = CGRect(x: 10, y: 10, width: 120, height: 15)
-        let source = PDFAnnotation(bounds: rect, forType: .freeText, withProperties: nil)
-        source.contents = "这是一条文字批注。"
-        source.font = NSFont(name: "Helvetica", size: 10)
         let expected = try expect(NSFont(name: "HannotateSC-W7", size: 10) ?? NSFont(name: "PingFangSC-Regular", size: 10))
-        source.setValue("font-family: '\(expected.fontName)'; font-size: 10pt", forAnnotationKey: .init(rawValue: "/DS"))
-        let border = PDFBorder()
-        border.lineWidth = 0
-        source.border = border
-        source.color = .green
-        source.fontColor = .black
-        page.addAnnotation(source)
+        // /DS is read-only on imported annotations. Exercise the actual file parser
+        // with a style that overrides the fallback font in /DA.
+        let text = "这是一条文字批注。"
+        let hex = text.utf16.map { String(format: "%04X", $0) }.joined()
+        let style = "font-family: '\(expected.fontName)'; font-size: 10pt"
+        let document = try expect(PDFDocument(data: makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 144 48] /Resources << >> /Annots [4 0 R] >>",
+            "<< /Type /Annot /Subtype /FreeText /Rect [10 10 130 25] /Contents <FEFF\(hex)> " +
+                "/DA (/Helvetica 10 Tf 0 g) /DS (\(style)) /Border [0 0 0] /C [0 1 0] >>"
+        ])))
+        let page = try expect(document.page(at: 0))
+        let source = try expect(page.annotations.first)
+        guard source.contents == text, source.value(forAnnotationKey: .init(rawValue: "/DS")) as? String == style else {
+            throw ReaderFailure.storage("Missing imported FreeText contents or default style")
+        }
         let mark = try expect(ReaderPDFAnnotations.originals(on: page, index: 0, scope: scope).first?.mark)
-        precondition(mark.nativeStyle?.fontName == expected.fontName)
+        guard mark.kind == .textBox, mark.nativeStyle?.fontName == expected.fontName else {
+            throw ReaderFailure.storage("Imported FreeText did not retain its text tool style")
+        }
         let rendered = try expect(ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true))
         precondition(rendered.bounds == rect && rendered.font?.fontName == expected.fontName)
         let bitmap = try expect(CGContext(data: nil, width: 720, height: 90, bitsPerComponent: 8,

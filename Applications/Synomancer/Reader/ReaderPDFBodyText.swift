@@ -23,8 +23,9 @@ extension PDFPage: ReaderBodyPage {
     func editingBounds(of selection: PDFSelection) -> CGRect { selection.bounds(for: self) }
 
     func editingColumns() -> [[[ReaderPDFTranslation.Line]]] {
-        guard let pageRef, let lines = try? readingPage().lines(geometry: PageGeometry(pageRef)) else { return [] }
-        return ReaderPDFBodyText.editingColumns(lines)
+        guard let pageRef, let page = try? readingPage(),
+              let lines = try? page.lines(geometry: PageGeometry(pageRef)) else { return [] }
+        return ReaderPDFBodyText.editingColumns(lines, source: page.text as NSString)
     }
 }
 
@@ -155,19 +156,19 @@ extension ReaderPDFBodyText {
         }
     }
 
-    fileprivate static func editingColumns(_ lines: [PDFReadingLine]) -> [[[ReaderPDFTranslation.Line]]] {
+    fileprivate static func editingColumns(_ lines: [PDFReadingLine], source: NSString) -> [[[ReaderPDFTranslation.Line]]] {
         let rows = lines.map { line in
             ReaderPDFTranslation.Line(text: line.text, page: 0,
                 bounds: CGRect(x: line.bounds.minX, y: -line.bounds.maxY,
                                width: line.bounds.width, height: line.bounds.height), sourceRange: line.range)
         }
-        return ReaderPDFTranslation.searchColumns(in: rows, keepsWrappedSpanningRows: true)
+        return ReaderPDFTranslation.searchColumns(in: rows, keepsWrappedSpanningRows: true, source: source)
     }
 
     static func markupParagraphs(_ page: PDFReadingPage, _ geometry: PageGeometry, _ covered: [Int: [NSRange]])
         throws -> [[(text: String, slots: [Int])]] {
         let source = page.text as NSString
-        let columns = editingColumns(try page.lines(geometry: geometry))
+        let columns = editingColumns(try page.lines(geometry: geometry), source: source)
         // Keep pathological pages on the individual excerpt path.
         let rangeCount = covered.values.reduce(0) { $0 + $1.count }
         var remaining = 2_000_000
