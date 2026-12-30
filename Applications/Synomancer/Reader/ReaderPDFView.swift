@@ -1217,6 +1217,8 @@ struct ReaderPDFView: View {
     final class SaveAsState {
         let viewport = ReaderPDFSaveAsViewport()
         var panels: SavedPanels?
+        weak var destination: ReaderLibrary?
+        var history = ReaderPDFEditHistory()
     }
 
     // Keep values only. Holding the old reader here would retain its document
@@ -1296,7 +1298,11 @@ struct ReaderPDFView: View {
 
         func restoreSelection(in reader: ReaderPDFView) {
             guard reader.canAnnotate else { return }
-            let matches = selection.resolve(in: reader.marks)
+            var matches = selection.resolve(in: reader.marks)
+            if !reader.editHistory.undo.isEmpty || !reader.editHistory.redo.isEmpty {
+                // The independent edit catalog preserves the original IDs.
+                matches = Dictionary(uniqueKeysWithValues: reader.marks.map { ($0.id, $0) })
+            }
             reader.isSelectingAnnotations = selecting
             reader.selectedAnnotationIDs = Set(multiple.compactMap { matches[$0]?.id })
             guard let active, let mark = matches[active], reader.renderedMarks[mark.id] != nil else { return }
@@ -1421,13 +1427,17 @@ struct ReaderPDFView: View {
                                                            pageCount: document.pageCount, destination: request.destination,
                                                            copyOnly: request.destination != nil)
                 if let url {
-                    let file = try await ReaderLibrary.openDirect(ReaderImportSource(url))
+                    let history = editHistory
+                    let file = try await library.openSavedPDF(ReaderImportSource(url), output: bytes, book: book,
+                                                              revisionID: expected, history: history)
                     guard self.document === document, change == pdfChangeNumber, !pendingPDFDraft,
                           !pdfView.hasChangedFormFields, window === pdfView.window,
                           savedPDF(file, commandOwner) else {
                         operationError = String(appLocalized: "The PDF was saved, but the active document changed.")
                         return
                     }
+                    saveAsState?.destination = file.library
+                    saveAsState?.history = history
                     saveAsState?.panels = request.panels
                     saveAsState?.viewport.capture(pdfView, for: file.library, fingerprint: documentFingerprint)
                 }
@@ -10571,10 +10581,15 @@ struct ReaderPDFView: View {
         let openingFullReader = openingDocument && usesFullReader
         #if os(macOS)
         let saved = openingDocument ? saveAsState?.viewport.take(for: library, pageCount: document.pageCount) : nil
-        if let saved {
-            pendingSavedPanels = saveAsState?.panels
-            saveAsState?.panels = nil
+        if openingDocument, let saveAsState, saveAsState.destination === library {
+            saveAsState.destination = nil
+            editHistory = saveAsState.history
+            saveAsState.history = ReaderPDFEditHistory()
+            pendingSavedPanels = saveAsState.panels
+            saveAsState.panels = nil
             pendingSavedPanels?.restoreLayout(in: self)
+        }
+        if let saved {
             mode = saved.layout
             viewport = saved.viewport(pageID: pageIDs[saved.index])
         }

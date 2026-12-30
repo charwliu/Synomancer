@@ -499,8 +499,13 @@ struct ReaderBookmarkList: Sendable {
     }
 }
 
-struct ReaderPDFEditHistory {
-    enum Entry {
+struct ReaderPDFEditHistory: Sendable {
+    enum Entry: Sendable {
+        var revisionID: String? {
+            if case .revision(let id) = self { return id }
+            return nil
+        }
+
         case revision(String?)
         case annotationDeletion([ReaderPDFMarkEdit])
 

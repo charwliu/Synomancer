@@ -244,6 +244,108 @@ actor ReaderLibrary {
                 appropriateFor: nil, create: true).appending(path: "Synomancer/Direct Reading", directoryHint: .isDirectory)
     }
 
+    private static func directKey(_ source: ReaderImportSource) -> String {
+        let path = source.url.standardizedFileURL.resolvingSymlinksInPath().path
+        return SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    #if os(macOS)
+    // Save As forks only the reachable PDF edits. Keep the immutable input and
+    // revision files local, never in the exported PDF or linked to the old store.
+    func openSavedPDF(_ source: ReaderImportSource, output: Data, book: ReaderBook, revisionID: String?,
+                      history: ReaderPDFEditHistory, storage: URL? = nil) async throws -> ReaderDirectBook {
+        guard !history.undo.isEmpty || !history.redo.isEmpty else {
+            return try await Self.openDirect(source, storage: storage)
+        }
+        var current = try offlineBook(book.generation, partition: partitionRevision)
+        guard current.pdfRevisionID == revisionID, current.format == .pdf else { throw ReaderFailure.pdfRevisionChanged }
+        let key = Self.directKey(source)
+        let base = try Self.directStorage(storage)
+        let folder = base.appending(path: key, directoryHint: .isDirectory)
+        let branch = UUID()
+        let directory = Self.branchDirectory(base, key, branch)
+        let manager = FileManager.default
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+        var published = false
+        defer { if !published { try? manager.removeItem(at: directory) } }
+        let saves = directory.appending(path: "PDF Saves/\(current.generation.originalFilenameStem)")
+        let files = directory.appending(path: "PDF Revisions")
+        try manager.createDirectory(at: saves, withIntermediateDirectories: true)
+        try manager.createDirectory(at: files, withIntermediateDirectories: true)
+        let original = ReaderFileIdentity(current)
+        let input = saves.appending(path: "original.pdf")
+        try manager.copyItem(at: file(for: current), to: input)
+        try Self.verifyBookFile(input, original)
+        var pending = history.undo.compactMap(\.revisionID) + history.redo.compactMap(\.revisionID)
+        if let revisionID { pending.append(revisionID) }
+        var seen = Set<String>()
+        var revisions = [ReaderPDFRevision]()
+        var embedded = Set<String>()
+        while let id = pending.popLast() {
+            try Task.checkCancellation()
+            guard seen.insert(id).inserted else { continue }
+            guard var item = try pdfRevision(id, for: current.id), item.retired != true else {
+                throw ReaderFailure.missingBook
+            }
+            let target = files.appending(path: item.file.fingerprint + ".pdf")
+            if !manager.fileExists(atPath: target.path) {
+                try manager.copyItem(at: file(for: item), to: target)
+                try Self.verifyBookFile(target, item.file)
+            }
+            item.folderBacked = nil
+            revisions.append(item)
+            if let parent = item.parentID { pending.append(parent) }
+            embedded.formUnion((item.embeddedAnnotations ?? []).map(\.id))
+        }
+        let database = try store()
+        let encoder = JSONEncoder()
+        current.title = source.url.deletingPathExtension().lastPathComponent
+        current.pdfImportName = source.url.lastPathComponent
+        current.originalFileUploaded = nil
+        current.previousPDFOriginal = nil
+        current.supersededByPDFOriginal = nil
+        current.promotedPDFRevisionID = nil
+        var records = [ReaderBackupRecord]()
+        for mark in try pdfMarks(for: current.generation, database: database) {
+            embedded.remove(mark.id)
+            records.append(.init(kind: .pdfMark, id: mark.id, payload: try encoder.encode(mark),
+                                 annotationVersion: try database.pdfAnnotationVersion(mark.id)))
+        }
+        // A deleted annotation embedded in an older revision must stay deleted on undo.
+        for id in embedded {
+            guard let version = try database.pdfAnnotationVersion(id) else { continue }
+            records.append(.init(kind: .pdfMark, id: id, payload: Data(),
+                                 annotationVersion: version, annotationDeleted: true))
+        }
+        try Self.seedPDFBranch(at: directory, book: current, revisions: revisions, marks: records)
+        let identity = Self.pdfIdentity(output)
+        try Self.verifyBookFile(source.url, identity)
+        let record = PDFWriteback(revisionID: revisionID, original: original, output: identity)
+        try encoder.encode(record).write(to: saves.appending(path: "saved.json"), options: .atomic)
+        try encoder.encode(branch).write(to: folder.appending(path: "PDF Branch.json"), options: .atomic)
+        published = true
+        let library = ReaderLibrary(root: directory, directSource: source, fingerprint: current.id)
+        return ReaderDirectBook(id: "file:\(key)", book: current, source: source, library: library)
+    }
+
+    private static func seedPDFBranch(at directory: URL, book: ReaderBook, revisions: [ReaderPDFRevision],
+                                      marks: [ReaderBackupRecord]) throws {
+        let destination = try ReaderDatabase(url: directory.appending(path: "Library.sqlite"))
+        try destination.transaction {
+            try destination.save(book, kind: .book, id: book.id)
+            for item in revisions { try destination.save(item, kind: .pdfRevision, id: item.id) }
+            for record in marks { try destination.restorePDFAnnotation(record, current: nil, replacing: false) }
+        }
+    }
+
+    private static func branchDirectory(_ base: URL, _ key: String, _ branch: UUID) -> URL {
+        let hash = SHA256.hash(data: Data((key + branch.uuidString).utf8))
+        return base.appending(path: hash.map { String(format: "%02x", $0) }.joined(), directoryHint: .isDirectory)
+    }
+    #endif
+
+
     static func openDirect(_ source: ReaderImportSource, storage: URL? = nil) async throws -> ReaderDirectBook {
         do {
             let (file, fingerprint, size) = try await source.coordinatedRead { file, checkCancellation in
@@ -254,13 +356,19 @@ actor ReaderLibrary {
                 return (file, fingerprint, size)
             }
             let base = try directStorage(storage)
-            let path = source.url.standardizedFileURL.resolvingSymlinksInPath().path
-            let fileKey = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
+            let fileKey = directKey(source)
             let directory = base.appending(path: fileKey, directoryHint: .isDirectory)
             // Reuse the original catalog identity after an in-place save.
-            if file.pathExtension.lowercased() == "pdf",
-               let entries = try? FileManager.default.contentsOfDirectory(at: directory.appending(path: "PDF Saves"),
-                                                                           includingPropertiesForKeys: nil) {
+            var catalogs = [directory]
+            #if os(macOS)
+            if let data = try? Data(contentsOf: directory.appending(path: "PDF Branch.json")),
+               let branch = try? JSONDecoder().decode(UUID.self, from: data) {
+                catalogs.insert(branchDirectory(base, fileKey, branch), at: 0)
+            }
+            #endif
+            for directory in catalogs where file.pathExtension.lowercased() == "pdf" {
+                guard let entries = try? FileManager.default.contentsOfDirectory(
+                    at: directory.appending(path: "PDF Saves"), includingPropertiesForKeys: nil) else { continue }
                 for entry in entries {
                     guard let data = try? Data(contentsOf: entry.appending(path: "saved.json")),
                           let saved = try? JSONDecoder().decode(PDFWriteback.self, from: data),

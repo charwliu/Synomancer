@@ -9379,6 +9379,52 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkSavedPDFHistory(in root: URL) async throws {
+        let original = root.appending(path: "History.pdf")
+        try makePDF(original, pages: 2)
+        let storage = root.appending(path: "Edit history")
+        let opened = try await ReaderLibrary.openDirect(ReaderImportSource(original), storage: storage)
+        let book = opened.book
+        let bytes = try Data(contentsOf: original)
+        let rotated = try PDFEditingDocument.rotating(bytes, pages: [1], quarterTurns: 1)
+        let output = root.appending(path: "History copy.pdf")
+        try rotated.write(to: output)
+        let pages = ReaderPDFAnchor.originalPages(count: 2)
+        let first = try await opened.library.savePDFRevision(from: output, bookID: book.id, expectedParent: nil, pages: pages)
+        let second = try await opened.library.savePDFRevision(from: output, bookID: book.id, expectedParent: first.id, pages: pages)
+        try await opened.library.choosePDFRevision(first.id, for: book.id, expected: second.id)
+        let mark = ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: pages[0],
+                                 bounds: CGRect(x: 10, y: 20, width: 20, height: 20), kind: .rectangle, contents: "Undo")
+        let deletion = ReaderPDFMarkEdit(before: mark, after: nil)
+        try await opened.library.applyPDFMarkEdits([deletion.inverse, deletion], for: book.id)
+        var history = ReaderPDFEditHistory()
+        history.record(.revision(nil))
+        history.record(.annotationDeletion([deletion]))
+        history.record(.revision(first.id))
+        history.complete(undoing: true, reverse: .revision(second.id))
+        let target = ReaderImportSource(output)
+        let copy = try await opened.library.openSavedPDF(target, output: rotated, book: book,
+                                                        revisionID: first.id, history: history, storage: storage)
+        let edits = try expect(history.next(undoing: true)?.annotationEdits(undo: true))
+        try await copy.library.applyPDFMarkEdits(edits, for: book.id)
+        let redo = try expect(history.next(undoing: false)?.revisionID)
+        try await copy.library.choosePDFRevision(redo, for: book.id, expected: first.id)
+        try await copy.library.choosePDFRevision(nil, for: book.id, expected: redo)
+        let base = try await copy.library.file(for: copy.book)
+        let baseData = try Data(contentsOf: base)
+        precondition(base != original && baseData == bytes)
+        _ = try await copy.library.saveReadingPDF(bytes, book: copy.book, revisionID: nil, pageCount: 2)
+        let reopened = try await ReaderLibrary.openDirect(target, storage: storage)
+        let source = try await ReaderLibrary.openDirect(ReaderImportSource(original), storage: storage)
+        let copiedMarks = try await reopened.library.pdfMarks(for: book.id)
+        let sourceMarks = try await source.library.pdfMarks(for: book.id)
+        let untouched = try Data(contentsOf: original)
+        precondition(untouched == bytes && source.book.pdfRevisionID == first.id && sourceMarks.isEmpty)
+        precondition(reopened.book.pdfRevisionID == nil && copiedMarks.map(\.id) == [mark.id])
+        print("Save As isolated revision undo, redo and annotation restoration from the source")
+    }
+
+    @MainActor
     private static func checkSavedPDFSelection(in root: URL) async throws {
         let file = root.appending(path: "Overlapping marks.pdf")
         try makePDF(file, pages: 2)
@@ -9412,6 +9458,7 @@ struct ReaderLibraryTests {
 
     @MainActor
     private static func checkPDFSave(in root: URL) async throws {
+        try await checkSavedPDFHistory(in: root)
         try await checkSavedPDFSelection(in: root)
         let imported = root.appending(path: "No appearance.pdf")
         let raw = makeClassicPDF([
