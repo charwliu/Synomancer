@@ -2022,7 +2022,7 @@ import GraphicsCoreCG
         let signed = PDFAnnotation(bounds: frame, forType: .stamp)
         signed.signature = .typed("Alex", fontName: "Helvetica")
         let ink = PDFAnnotation(bounds: frame, forType: .ink)
-        let strokes = [[Point2D(x: 43, y: 46), Point2D(x: 72, y: 52)], [Point2D(x: 75, y: 59), Point2D(x: 102, y: 65)]]
+        let strokes = [[Point2D(x: 43, y: 46), Point2D(x: 72, y: 52)], [Point2D(x: 75.125, y: 59.75), Point2D(x: 102, y: 65)]]
         ink.signature = .handwritten(strokes)
         let context = CGContext(data: nil, width: 12, height: 8, bitsPerComponent: 8, bytesPerRow: 48,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -2073,6 +2073,7 @@ import GraphicsCoreCG
         precondition(saved[1].signature == .typed("Ada", fontName: "Helvetica"))
         guard case .handwritten(let moved) = saved[2].signature else { preconditionFailure() }
         precondition(moved[0][0] == Point2D(x: 46, y: 53))
+        precondition(moved[1][0] == Point2D(x: 78.125, y: 66.75))
         precondition(saved[3].stamp == .image(image) && saved[3].rotation == 180)
         precondition(saved[4].stamp == .named("/Approved") && !saved[4].isHandwrittenSignature)
         precondition(result.page(at: 1)!.annotations[0].signature == .image(image))

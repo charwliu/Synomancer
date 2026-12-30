@@ -433,7 +433,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     public var signature: PDFSignatureAppearance? {
         get {
             guard isHandwrittenSignature else { return nil }
-            if type == "Ink" { return (try? inkStrokes().map { try $0.map(GraphicsCG.point) }).map(PDFSignatureAppearance.handwritten) }
+            if type == "Ink" { return (try? inkStrokes()).map(PDFSignatureAppearance.handwritten) }
             if let vectorDesign { return .typed(vectorDesign.label, fontName: typedFont ?? "") }
             return (try? imageDesign()).map(PDFSignatureAppearance.image)
         }
@@ -874,9 +874,11 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         paths = result
     }
 
-    private func inkStrokes() throws -> [[CGPoint]] {
+    private func inkStrokes() throws -> [[Point2D]] {
         guard let paths, (1...2048).contains(paths.count) else { throw PDFUnsupported("empty or oversized ink") }
-        var strokes = [[CGPoint]]()
+        let box = try GraphicsCG.rect(bounds)
+        let tolerance = 0.00001
+        var strokes = [[Point2D]]()
         var budget = 65536
         for path in paths {
             try Task.checkCancellation()
@@ -891,9 +893,10 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
                 switch element {
                 case .move(let p), .line(let p):
                     if case .move = element { strokes.append([]) }
-                    let point = CGPoint(x: bounds.minX + p.x, y: bounds.minY + p.y)
+                    let point = Point2D(x: box.origin.x + p.x, y: box.origin.y + p.y)
                     guard !strokes.isEmpty, strokes.count <= 2048,
-                          bounds.insetBy(dx: -0.00001, dy: -0.00001).contains(point) else {
+                          point.x >= box.origin.x - tolerance, point.x < box.origin.x + box.size.width + tolerance,
+                          point.y >= box.origin.y - tolerance, point.y < box.origin.y + box.size.height + tolerance else {
                         throw PDFUnsupported("ink outside bounds")
                     }
                     strokes[strokes.count - 1].append(point)
@@ -1560,7 +1563,9 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
                 } else {
                     action = .freeText(in: bounds, text: contents ?? "", size: 12, color: ink)
                 }
-            case "Ink": action = .ink(paths: try inkStrokes(), width: borderWidth, color: ink)
+            case "Ink":
+                let paths = try inkStrokes().map { try $0.map(GraphicsCG.point) }
+                action = .ink(paths: paths, width: borderWidth, color: ink)
             case "Line":
                 action = try .line(from: absolute(startPoint), to: absolute(endPoint), arrow: false,
                                    width: borderWidth, color: ink)
