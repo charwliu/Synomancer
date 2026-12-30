@@ -4,15 +4,18 @@ import Security
 import os
 
 extension PDFGMEnvelope {
-    /// A single-pass stream. Each next() requests one output chunk.
+    /// Standard Swift input or explicitly requested output.
     public typealias ByteStream = AsyncThrowingStream<Data, Error>
 
     public struct VerifiedStream {
-        public let content: ByteStream
+        public let content: ContentStream
         public let signers: [SignerInfo]
 
+        /// Discard unread content. Already verified signer information remains available.
+        public func cancel() { content.cancel() }
+
         fileprivate init(_ result: GMEnvelope.AsyncResult) {
-            content = result.stream
+            content = ContentStream(result.pull)
             signers = result.signers.map(SignerInfo.init)
         }
     }
@@ -71,9 +74,9 @@ extension PDFGMEnvelope {
     }
 
     /// Consume an async byte source such as URLSession.AsyncBytes in blocks.
-    public static func chunks<S: AsyncSequence>(of bytes: sending S) -> ByteStream where S.Element == UInt8 {
+    public static func chunks<S: AsyncSequence>(of bytes: sending S) -> ContentStream where S.Element == UInt8 {
         let cursor = Cursor(bytes.makeAsyncIterator())
-        return ByteStream(unfolding: cursor.block)
+        return ContentStream(cursor.block)
     }
 
     /// A known length allows the consumer to drive encryption directly.
@@ -81,42 +84,42 @@ extension PDFGMEnvelope {
     public static func seal<S: AsyncSequence>(_ source: sending S, for certificates: [SecCertificate],
                                              cipher: Cipher = .sm4GCM, contentLength: Int? = nil,
                                              isolation: isolated (any Actor)? = #isolation)
-        async throws -> ByteStream where S.Element == Data {
-        try await GMEnvelope.encode(reader(source), recipients: certificates, cipher: cipher.method,
-                                    signing: nil, contentLength: contentLength)
+        async throws -> ContentStream where S.Element == Data {
+        try await ContentStream(GMEnvelope.encode(reader(source), recipients: certificates, cipher: cipher.method,
+                                                 signing: nil, contentLength: contentLength))
     }
 
     public static func open<S: AsyncSequence>(_ source: sending S, with identity: PDFRecipientIdentity,
                                              cipher: Cipher = .sm4GCM, isolation: isolated (any Actor)? = #isolation)
-        async throws -> ByteStream where S.Element == Data {
-        try await GMEnvelope.processAsync(reader(source), with: identity.credential, cipher: cipher.method,
-                                          policy: nil, export: true).stream
+        async throws -> ContentStream where S.Element == Data {
+        try await ContentStream(GMEnvelope.processAsync(reader(source), with: identity.credential, cipher: cipher.method,
+                                                       policy: nil, export: true).pull)
     }
 
     public static func sign<S: AsyncSequence>(_ source: sending S, using signer: PDFSM2Signer,
                                              detached: Bool = false, isolation: isolated (any Actor)? = #isolation)
-        async throws -> ByteStream where S.Element == Data {
+        async throws -> ContentStream where S.Element == Data {
         try await sign(source, options: .init(signers: [.init(signer)]), detached: detached)
     }
 
     public static func sign<S: AsyncSequence>(_ source: sending S, options: SigningOptions,
                                              detached: Bool = false, isolation: isolated (any Actor)? = #isolation)
-        async throws -> ByteStream where S.Element == Data {
-        try await GMEnvelope.encode(reader(source), signing: options.value, detached: detached)
+        async throws -> ContentStream where S.Element == Data {
+        try await ContentStream(GMEnvelope.encode(reader(source), signing: options.value, detached: detached))
     }
 
     public static func signAndSeal<S: AsyncSequence>(_ source: sending S, using signer: PDFSM2Signer,
                                                     for certificates: [SecCertificate], cipher: Cipher = .sm4GCM,
                                                     isolation: isolated (any Actor)? = #isolation)
-        async throws -> ByteStream where S.Element == Data {
+        async throws -> ContentStream where S.Element == Data {
         try await signAndSeal(source, options: .init(signers: [.init(signer)]), for: certificates, cipher: cipher)
     }
 
     public static func signAndSeal<S: AsyncSequence>(_ source: sending S, options: SigningOptions,
                                                     for certificates: [SecCertificate], cipher: Cipher = .sm4GCM,
                                                     isolation: isolated (any Actor)? = #isolation)
-        async throws -> ByteStream where S.Element == Data {
-        try await GMEnvelope.encode(reader(source), recipients: certificates, cipher: cipher.method, signing: options.value)
+        async throws -> ContentStream where S.Element == Data {
+        try await ContentStream(GMEnvelope.encode(reader(source), recipients: certificates, cipher: cipher.method, signing: options.value))
     }
 
     public static func verify<S: AsyncSequence>(_ source: sending S, policy: VerificationPolicy,
@@ -176,5 +179,65 @@ extension PDFGMEnvelope {
         try await revocation.check(result.signers.map { $0.path.map { SecCertificateCopyData($0) as Data } })
         try Task.checkCancellation()
         return VerifiedStream(result)
+    }
+}
+
+// Contextual overloads keep callers that explicitly require a standard
+// AsyncThrowingStream source-compatible. Inferred results use ContentStream.
+extension PDFGMEnvelope {
+    public static func chunks<S: AsyncSequence>(of bytes: sending S, as type: ByteStream.Type = ByteStream.self) -> ByteStream where S.Element == UInt8 {
+        let result: ContentStream = chunks(of: bytes)
+        return result.throwingStream
+    }
+
+    public static func seal<S: AsyncSequence>(_ source: sending S, for certificates: [SecCertificate],
+                                             cipher: Cipher = .sm4GCM, contentLength: Int? = nil,
+                                             as type: ByteStream.Type = ByteStream.self,
+                                              isolation: isolated (any Actor)? = #isolation)
+        async throws -> ByteStream where S.Element == Data {
+        let result: ContentStream = try await seal(source, for: certificates, cipher: cipher, contentLength: contentLength)
+        return result.throwingStream
+    }
+
+    public static func open<S: AsyncSequence>(_ source: sending S, with identity: PDFRecipientIdentity,
+                                             cipher: Cipher = .sm4GCM, as type: ByteStream.Type = ByteStream.self,
+                                              isolation: isolated (any Actor)? = #isolation)
+        async throws -> ByteStream where S.Element == Data {
+        let result: ContentStream = try await open(source, with: identity, cipher: cipher)
+        return result.throwingStream
+    }
+
+    public static func sign<S: AsyncSequence>(_ source: sending S, using signer: PDFSM2Signer,
+                                             detached: Bool = false, as type: ByteStream.Type = ByteStream.self,
+                                              isolation: isolated (any Actor)? = #isolation)
+        async throws -> ByteStream where S.Element == Data {
+        let result: ContentStream = try await sign(source, using: signer, detached: detached)
+        return result.throwingStream
+    }
+
+    public static func sign<S: AsyncSequence>(_ source: sending S, options: SigningOptions,
+                                             detached: Bool = false, as type: ByteStream.Type = ByteStream.self,
+                                              isolation: isolated (any Actor)? = #isolation)
+        async throws -> ByteStream where S.Element == Data {
+        let result: ContentStream = try await sign(source, options: options, detached: detached)
+        return result.throwingStream
+    }
+
+    public static func signAndSeal<S: AsyncSequence>(_ source: sending S, using signer: PDFSM2Signer,
+                                                    for certificates: [SecCertificate], cipher: Cipher = .sm4GCM,
+                                                    as type: ByteStream.Type = ByteStream.self,
+                                                     isolation: isolated (any Actor)? = #isolation)
+        async throws -> ByteStream where S.Element == Data {
+        let result: ContentStream = try await signAndSeal(source, using: signer, for: certificates, cipher: cipher)
+        return result.throwingStream
+    }
+
+    public static func signAndSeal<S: AsyncSequence>(_ source: sending S, options: SigningOptions,
+                                                    for certificates: [SecCertificate], cipher: Cipher = .sm4GCM,
+                                                    as type: ByteStream.Type = ByteStream.self,
+                                                     isolation: isolated (any Actor)? = #isolation)
+        async throws -> ByteStream where S.Element == Data {
+        let result: ContentStream = try await signAndSeal(source, options: options, for: certificates, cipher: cipher)
+        return result.throwingStream
     }
 }

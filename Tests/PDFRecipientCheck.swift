@@ -1,3 +1,4 @@
+import Compression
 import CoreGraphics
 import Foundation
 import PDFCore
@@ -482,15 +483,39 @@ import Security
 
     // The Python harness supplies real stdin/stdout pipes. Cap calls to
     // exercise short reads and writes, and sample anonymous scratch files.
-    private static func scratchBytes() -> Int {
+    // Compare identical signed bytes. The signature varies between runs.
+    private static func lz4SnapshotSize(_ data: Data) -> Int {
+        let block = 256 << 10
+        var remaining = data.dropFirst(1 << 20)
+        var total = 0
+        var encoded = Data(count: block - 1)
+        while remaining.count >= block {
+            let size = encoded.withUnsafeMutableBytes { dst in
+                remaining.prefix(block).withUnsafeBytes { src in
+                    compression_encode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, dst.count,
+                                              src.bindMemory(to: UInt8.self).baseAddress!, src.count,
+                                              nil, COMPRESSION_LZ4)
+                }
+            }
+            total += size == 0 ? block : size
+            remaining = remaining.dropFirst(block)
+        }
+        return total
+    }
+
+    private static func scratchBytes() -> Int { scratchUsage().bytes }
+
+    private static func scratchUsage() -> (files: Int, bytes: Int) {
+        var files = 0
         var bytes = 0
         for fd: Int32 in 3..<64 {
             var info = stat()
             if fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 0 {
+                files += 1
                 bytes += Int(info.st_size)
             }
         }
-        return bytes
+        return (files, bytes)
     }
 
     private final class PipeInput: InputStream {
@@ -596,7 +621,7 @@ import Security
                 let data = try await pipe.read(256 << 10)
                 return data.isEmpty ? nil : data
             })
-            func deliver(_ stream: AsyncThrowingStream<Data, Error>) async throws {
+            func deliver(_ stream: GM.ContentStream) async throws {
                 var offset = 0
                 let initial = scratchBytes()
                 for try await bytes in stream {
@@ -606,7 +631,7 @@ import Security
                         precondition(received == 0, "producer read ahead")
                     }
                     offset += bytes.count
-                    if mode == "seq-open" && offset == 2 << 20 {
+                    if mode == "seq-open" && offset == 5 * (256 << 10) {
                         precondition(scratchBytes() < initial, "first segment was retained")
                     }
                     try await pipe.write(bytes)
@@ -632,47 +657,85 @@ import Security
                 let checked = try await GM.openAndVerify(source, with: identity, certificate: cert, exportContent: false)
                 precondition(checked.signers.count == 1)
                 try await deliver(checked.content)
-            case "seq-early":
-                func stop() async throws {
-                    for try await _ in try await GM.sign(source, using: signer) {
-                        precondition(scratchBytes() > 0)
-                        break
-                    }
-                }
-                try await stop()
-                precondition(scratchBytes() == 0)
-            case "seq-cancel":
-                let operation = Task { @MainActor in
-                    var iterator = try await GM.sign(source, using: signer).makeAsyncIterator()
+            case "seq-early", "seq-throw", "seq-explicit", "seq-before", "seq-cancel":
+                let retained = try await GM.sign(source, using: signer)
+                let copy = retained
+                precondition(scratchBytes() > 0)
+                switch mode {
+                case "seq-early":
+                    for try await _ in retained { break }
+                case "seq-throw":
+                    do {
+                        for try await _ in retained { throw POSIXError(.EIO) }
+                        fatalError("missing first chunk")
+                    } catch let error as POSIXError where error.code == .EIO {}
+                case "seq-before":
+                    copy.cancel()
+                    let iterator = retained.makeAsyncIterator()
+                    do { _ = try await iterator.next(); fatalError("cancel before first demand") }
+                    catch is CancellationError {}
+                    let end = try await iterator.next()
+                    precondition(end == nil)
+                case "seq-explicit":
+                    let iterator = retained.makeAsyncIterator()
                     _ = try await iterator.next()
-                    precondition(scratchBytes() > 0)
-                    withUnsafeCurrentTask { $0?.cancel() }
-                    let extra = try await iterator.next()
-                    precondition(extra == nil)
+                    copy.cancel()
+                    iterator.cancel()
+                    do { _ = try await iterator.next(); fatalError("extra output after cancellation") }
+                    catch is CancellationError {}
+                default:
+                    let operation = Task {
+                        let iterator = retained.makeAsyncIterator()
+                        _ = try await iterator.next()
+                        withUnsafeCurrentTask { $0?.cancel() }
+                        _ = try await iterator.next()
+                    }
+                    do { try await operation.value; fatalError("ignored cancellation") }
+                    catch is CancellationError {}
                 }
-                do { try await operation.value } catch is CancellationError {}
+                withExtendedLifetime((retained, copy)) { precondition(scratchUsage().files == 0) }
+                retained.cancel()
+            case "seq-verified-break", "seq-verified-cancel":
+                let result = try await GM.openAndVerify(source, with: identity, certificate: cert)
+                let retained = result.content
+                precondition(scratchBytes() > 0)
+                if mode == "seq-verified-break" {
+                    for try await _ in retained { break }
+                } else {
+                    result.cancel()
+                    result.cancel()
+                }
+                withExtendedLifetime((result, retained)) { precondition(scratchUsage().files == 0) }
+            case "seq-adapter":
+                let retained = try await GM.open(source, with: identity)
+                let raw = retained.throwingStream
+                for try await _ in raw { break }
+                retained.cancel()
+                withExtendedLifetime((raw, retained)) { precondition(scratchUsage().files == 0) }
+            case "seq-native":
+                let raw: AsyncThrowingStream<Data, Error> = try await GM.sign(source, using: signer)
+                for try await part in raw { try await pipe.write(part) }
                 precondition(scratchBytes() == 0)
-            case "seq-upstream":
-                let (waiting, feed) = GM.ByteStream.makeStream()
-                let (events, notify) = AsyncStream<Bool>.makeStream()
+            case "seq-upstream", "seq-stop-read":
                 let (ready, signal) = AsyncStream<Void>.makeStream()
-                feed.onTermination = { reason in
-                    if case .cancelled = reason { notify.yield(true) }
-                    notify.finish()
-                }
-                let operation = Task { @MainActor in
-                    let output = try await GM.seal(waiting, for: [cert], contentLength: 1)
-                    for try await _ in output { signal.yield(()) }
+                let waiting = GM.ByteStream(unfolding: {
+                    signal.yield(())
+                    try await Task.sleep(for: .seconds(30))
+                    return nil
+                })
+                let output = try await GM.seal(waiting, for: [cert], contentLength: 1)
+                let operation = Task {
+                    for try await _ in output {}
                 }
                 var started = ready.makeAsyncIterator()
                 _ = await started.next()
                 signal.finish()
-                operation.cancel()
+                let start = ContinuousClock.now
+                if mode == "seq-upstream" { operation.cancel() } else { output.cancel() }
                 do { try await operation.value; fatalError("cancelled input became EOF") }
                 catch is CancellationError {}
-                var iterator = events.makeAsyncIterator()
-                let cancelled = await iterator.next()
-                precondition(cancelled == true)
+                precondition(start.duration(to: .now) < .seconds(5))
+                precondition(!operation.isCancelled || mode == "seq-upstream")
             case "seq-reject":
                 let result = try? await GM.open(source, with: identity)
                 precondition(result == nil && scratchBytes() == 0)
@@ -887,7 +950,7 @@ import Security
         }
     }
 
-    private static func collect(_ stream: PDFGMEnvelope.ByteStream) async throws -> Data {
+    private static func collect(_ stream: PDFGMEnvelope.ContentStream) async throws -> Data {
         var result = Data()
         for try await part in stream {
             precondition(!part.isEmpty && part.count <= 256 << 10)
@@ -979,7 +1042,9 @@ import Security
             let revoked = try? await GM.openAndVerify(Blocks(bytes: bytes(sealed)), with: identity,
                                                         policy: chain.revoked, cipher: cipher)
             precondition(revoked == nil && scratchBytes() == 0)
-            print("Native sequence sample bytes", data.count, "snapshot scratch", staged)
+            let baseline = lz4SnapshotSize(data)
+            precondition(staged <= baseline)
+            print("Native sequence sample bytes", data.count, "LZ4", baseline, "snapshot scratch", staged)
             try marker.write(to: output)
             precondition((try? GM.openAndVerify(envelope, to: output, with: identity, policy: chain.revoked,
                                                  cipher: cipher)) == nil)

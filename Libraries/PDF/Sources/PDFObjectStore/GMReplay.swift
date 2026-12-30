@@ -10,12 +10,13 @@ extension GMEnvelope {
         private var prefix = Data()
         private var pending = Data()
         private var files = ArraySlice<Segment>()
-        private var capacity = (1 << 20) / GMStream.block
+        private var capacity = 1
         private var available = 0
         private var reading = false
 
-        // One length per block. A full-length entry denotes an uncompressed
-        // block. No file format or compression parameters come from the caller.
+        // One signed length per block. Full length means raw, positive
+        // shorter lengths mean LZ4 and negative lengths mean LZFSE.
+        // The table is private and never parsed from the container.
         private final class Segment {
             let file: FileHandle
             var lengths = [Int32]()
@@ -24,22 +25,33 @@ extension GMEnvelope {
             init() throws { file = try scratch() }
 
             func append(_ block: Data) throws {
-                var encoded = Data(count: GMStream.block)
-                let size = encoded.withUnsafeMutableBytes { dst in
-                    block.withUnsafeBytes { src in
-                        compression_encode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, dst.count - 1,
-                                                  src.bindMemory(to: UInt8.self).baseAddress!, src.count,
-                                                  nil, COMPRESSION_LZ4)
+                func compress(_ algorithm: compression_algorithm, below limit: Int) -> Data? {
+                    guard limit > 1 else { return nil }
+                    var encoded = Data(count: limit - 1)
+                    let size = encoded.withUnsafeMutableBytes { dst in
+                        block.withUnsafeBytes { src in
+                            compression_encode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, dst.count,
+                                                      src.bindMemory(to: UInt8.self).baseAddress!, src.count,
+                                                      nil, algorithm)
+                        }
                     }
+                    return size == 0 ? nil : encoded.prefix(size)
                 }
-                let bytes = size == 0 ? block : encoded.prefix(size)
-                try file.write(contentsOf: bytes)
-                lengths.append(Int32(bytes.count))
+
+                let fast = compress(COMPRESSION_LZ4, below: block.count) ?? block
+                if let smaller = compress(COMPRESSION_LZFSE, below: fast.count) {
+                    try file.write(contentsOf: smaller)
+                    lengths.append(-Int32(smaller.count))
+                } else {
+                    try file.write(contentsOf: fast)
+                    lengths.append(Int32(fast.count))
+                }
             }
 
             func next() throws -> Data {
                 if index == 0 { try file.seek(toOffset: 0) }
-                let size = Int(lengths[index])
+                let entry = lengths[index]
+                let size = abs(Int(entry))
                 var bytes = Data()
                 while bytes.count < size {
                     guard let part = try file.read(upToCount: size - bytes.count), !part.isEmpty
@@ -53,7 +65,7 @@ extension GMEnvelope {
                     bytes.withUnsafeBytes { src in
                         compression_decode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, dst.count,
                                                   src.bindMemory(to: UInt8.self).baseAddress!, src.count,
-                                                  nil, COMPRESSION_LZ4)
+                                                  nil, entry < 0 ? COMPRESSION_LZFSE : COMPRESSION_LZ4)
                     }
                 }
                 guard count == GMStream.block else { throw PDFObjectError.invalid }

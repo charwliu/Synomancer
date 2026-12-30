@@ -555,17 +555,24 @@ def pipe_checks(directory, client):
         assert peak == (0 if mode == "seal" else staged)
         if mode == "combined":
             assert run("seq-check", value) == (b"", 0)
+            for action in ("seq-verified-break", "seq-verified-cancel"):
+                assert not run(action, value)[0]
         print("Native sequence", mode, "scratch bytes", peak, staged)
     random_data = os.urandom(len(data))
     value, peak = run("seq-unknown", random_data)
     restored, staged = run("seq-open", value)
     assert restored == random_data and peak == staged == 2 << 20
+    assert not run("seq-adapter", value)[0]
     print("Native sequence uncompressible scratch bytes", peak, staged)
-    assert not run("seq-early", data)[0]
-    assert not run("seq-cancel", data)[0]
+    for mode in ("seq-early", "seq-cancel", "seq-throw", "seq-explicit", "seq-before"):
+        assert not run(mode, data)[0]
+    raw, _ = run("seq-native", data)
+    assert run("verify", raw)[0] == data
     assert not run("seq-reject", value[:-1] + bytes([value[-1] ^ 1]))[0]
     run("seq-failure", b"")
     run("seq-upstream", b"")
+    run("seq-stop-read", b"")
+    print("Verified retained stream cancellation, early break, consumer errors and blocked upstream")
     print("Verified nonseekable pipes, short transfers, EOF, output failure and authentication gating")
 
 

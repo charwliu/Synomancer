@@ -22,8 +22,8 @@ extension GMEnvelope {
             self.remaining = count
         }
 
-        nonisolated var stream: AsyncThrowingStream<Data, Error> {
-            AsyncThrowingStream(unfolding: { try await self.next() })
+        nonisolated var pull: Pull {
+            { try await self.next() }
         }
 
         private static func split(_ bytes: inout Data) -> Data {

@@ -25,12 +25,14 @@ extension GMEnvelope {
         }
     }
 
+    package typealias Pull = @Sendable () async throws -> Data?
+
     package static func encode(_ input: @escaping Read, recipients: [SecCertificate]? = nil,
                                cipher: Cipher = .sm4GCM, signing: Signing?, detached: Bool = false,
                                contentLength: Int? = nil, isolation: isolated (any Actor)? = #isolation)
-        async throws -> AsyncThrowingStream<Data, Error> {
+        async throws -> Pull {
         try await prepareOutput(input, recipients: recipients, cipher: cipher, signing: signing,
-                                detached: detached, contentLength: contentLength).stream
+                                detached: detached, contentLength: contentLength).pull
     }
 
     private static func prepareOutput(_ input: @escaping Read, recipients: [SecCertificate]?, cipher: Cipher,
@@ -134,7 +136,7 @@ extension GMEnvelope {
         let payload: Replay
         package let signers: [SignerInfo]
 
-        package var stream: AsyncThrowingStream<Data, Error> { Output(replay: payload).stream }
+        package var pull: Pull { Output(replay: payload).pull }
 
         package func writeAsync(to destination: Write?, isolation: isolated (any Actor)? = #isolation) async throws {
             try Task.checkCancellation()
