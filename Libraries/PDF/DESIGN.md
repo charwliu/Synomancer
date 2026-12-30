@@ -34,7 +34,7 @@
 
 ### 正式阅读器已有功能与复用边界
 
-正式入口是 [ReaderBookView.pdfReader](../../Applications/Synomancer/Reader/ReaderBookView.swift)，由它配置 [PDFViewer](../MVG/Sources/PDFViewer/PDFViewer.swift)、ReaderPDFWorkspace、ReaderNarratedPDF、OCR、书库保存和打印。上表记录旧文件的职责。以下按正式调用路径核对，覆盖全部 13 份文件。源码接入、Swift 接口兼容和行为等价分别验收。
+从提交 `a2cf7266` 起，[ReaderBookView](../../Applications/Synomancer/Reader/ReaderBookView.swift) 打开普通 PDF 时使用 [ReaderPDFView](../../Applications/Synomancer/Reader/ReaderPDFView.swift)。其导航视图继承 PDFViewer 的原生 `PDFView`，由 PDFCore 管理文档与批注。翻译源只读预览继续使用 [PDFViewer](../MVG/Sources/PDFViewer/PDFViewer.swift)。下表记录切回经典阅读器前的功能对照，源码接入、Swift 接口兼容和行为等价分别验收。
 
 | 旧文件（省略 ReaderPDF 前缀） | 正式路径已有实现 | 后续只核对差异 |
 | --- | --- | --- |
@@ -50,7 +50,7 @@
 
 旧 [导航视图](../../Applications/Synomancer/Reader/ReaderPDFNavigation.swift) 继承系统 `PDFView`，旧 [批注适配器](../../Applications/Synomancer/Reader/ReaderPDFKitAnnotations.swift) 定义了九个 `PDFAnnotation` 子类。PDFViewer 和 PDFCore 已分别开放顶层原生 `PDFView` 与 `PDFAnnotation` 的继承及绘制重写。另有 [PDFTaggedSelection](../../Tests/PDFKitAdapters/PDFTaggedSelection.swift)、[PDFViewportRestoring 和 PDFPageBuffer](../../Tests/PDFKitAdapters/PDFPageBuffer.swift) 属于项目内部对照代码。迁移应分别处理这些依赖，避免把测试适配器引回宿主。
 
-首批 [ReaderPDFPageContent](../../Applications/Synomancer/Reader/ReaderPDFPageContent.swift) 和 [ReaderPDFEditing](../../Applications/Synomancer/Reader/ReaderPDFEditing.swift) 已改用 PDFCore，分别通过 macOS 主文件类型检查。打印复用 ReaderPDFPrinting 的协议实现。文档级回归覆盖跨页链接随插入、重排及删除的变化，以及表单会话只读限制。另有 11 份文件仍直接导入 PDFKit。两份已迁移文件仍在排除列表内，尚未完成旧界面集成验证。
+13 份文件均已移除系统 PDFKit 导入。打印复用 ReaderPDFPrinting 的协议实现。文档级回归覆盖跨页链接随插入、重排及删除的变化，以及表单会话只读限制。编译清单与二进制依赖检查无法证明所有入口的交互行为，还需单独验证窗口、书库快照和保存重开。
 
 ### 自定义批注的原生扩展方案
 
@@ -244,6 +244,14 @@ public enum PDFAnnotationAppearance: Sendable, Equatable {
 `hasAppearanceStream` 表示当前仍保留源文件中的普通外观流，按钮和图章按 `/AS` 选取 `/AP/N` 下的状态。可按需生成外观的草稿在写出重开前仍可能为 false。该值不表示允许将外观复制到别的文件。
 
 macOS 的 `removeAllAppearanceStreams()` 清除可重绘批注的普通、按下和悬停外观，链接保留动作和边框。其他可重绘批注在绘制和写出时使用自身参数生成新的普通外观。只影响当前批注，其他引用原外观的批注仍沿用原对象。保留锁定批注、表单控件、仅靠外观表示的签名和无法重建的第三方图章。此操作不会抹除历史修订中的原始图像。
+
+#### 批注归属、类型和分格文本框
+
+`PDFAnnotation.page` 是可写的弱引用。直接赋值只修改该引用。与系统 Swift 接口一致，调用 `PDFPage.addAnnotation(_:)` 和 `removeAnnotation(_:)` 才会修改页面的批注列表。PDFCore 用实际归属页面定位外观和表单，避免调用方改写反向引用后把编辑写到其他页面的同序号对象。
+
+`PDFAnnotation.type` 可直接赋值。新建批注按最终类型和相应字段写入。已有对象支持文字标记类型之间的转换，保存其他跨类型改动时会报错，避免沿用不相容的外观或表单结构。
+
+`PDFAnnotation.hasComb` 控制文本框是否按 `maximumLength` 分格显示。新建时设置正的最大长度，不能同时使用多行或密码模式。对已有独立文本字段修改分格设置时保留其他标志和文本值，重建外观。恢复原值不会重写外观。只读或密码字段不接受修改，带父字段或子控件的共享结构暂不支持写出分格变更。
 
 #### 命名动作
 

@@ -48,7 +48,7 @@ extension PDFAnnotation {
               !bounds.isEmpty, !bounds.isInfinite, !bounds.isNull else { return }
         context.saveGState()
         defer { context.restoreGState() }
-        if let page {
+        if let page = attachedPage {
             page.transform(context, for: box)
             try? drawOverlay(on: page, box: box, in: context, using: draw)
         } else {
@@ -103,7 +103,7 @@ extension PDFPage {
         defer { context.restoreGState() }
         context.clip(to: rect.applying(transform(for: box)))
         drawBody(with: box, in: context, pageRef: pageRef, rect: rect, before: first)
-        for mark in overlays where mark.page === self && mark.visibleForDrawing {
+        for mark in overlays where mark.attachedPage === self && mark.visibleForDrawing {
             context.saveGState()
             mark.draw(with: box, in: context)
             context.restoreGState()

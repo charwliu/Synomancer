@@ -406,7 +406,7 @@ struct GeneratedAppearance {
                 guard info.flags & (1_048_576 | 33_554_432) == 0,
                       !info.hierarchy.contains(where: { has($0, "RV") }) else { throw PDFUnsupported("complex widget") }
                 let text = replacement ?? field.value ?? ""
-                let comb = info.flags & 16_777_216 != 0
+                let comb = widgetAppearance?.comb ?? (info.flags & 16_777_216 != 0)
                 let cells = comb ? try integer(require(info.source("MaxLen", defaults: nil)), "MaxLen") : 0
                 guard !comb || (info.flags & 4096 == 0 && (1...65536).contains(cells)
                     && text.utf16.count <= cells && !text.contains(where: \.isNewline))

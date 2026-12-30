@@ -73,6 +73,7 @@ struct WidgetAppearance: Sendable, Equatable {
     let down: String?
     let removed: Bool
     var text: WidgetTextStyle?
+    var comb: Bool?
     var updateCharacteristics = true
 
     init(_ value: PDFAppearanceCharacteristics?, on mark: PDFAnnotation) throws {
@@ -152,6 +153,15 @@ struct WidgetAppearance: Sendable, Equatable {
         }
         let old = try fields["AP"].map(store.dictionary) ?? [:]
         let info = try WidgetInfo(item)
+        if let comb {
+            // Changing a shared field would also require repainting all of its siblings.
+            guard info.field.type == "Tx", fields["Parent"] == nil, fields["Kids"] == nil,
+                  !comb || info.flags & (4096 | 8192 | 1_048_576) == 0 else {
+                throw PDFUnsupported("comb field flags")
+            }
+            let flags = comb ? info.flags | 16_777_216 : info.flags & ~16_777_216
+            patch["Ff"] = Data(String(flags).utf8)
+        }
         var button: String?
         if info.field.isCheckbox || info.field.isRadioButton {
             if let normal = old["N"] {

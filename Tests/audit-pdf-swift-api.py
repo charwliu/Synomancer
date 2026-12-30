@@ -123,6 +123,9 @@ final class PageDelegate: NSObject, PDFDocumentDelegate {
     let _: PDFAreaOfInterest = view.areaOfInterest(for: point)
     let _: Bool? = first.annotation(at: point)?.isActivatableTextField
     if let annotation = first.annotation(at: point) {
+        annotation.page = first
+        annotation.type = "Widget"
+        annotation.hasComb = true
         let _: Any? = annotation.border?.borderKeyValues[PDFBorderKey.lineWidth]
         annotation.border?.draw(in: annotation.bounds)
         func restoreBorder(_ coder: NSCoder) -> PDFBorder? { PDFBorder(coder: coder) }

@@ -6736,6 +6736,79 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(try decoded(stream), Data("0 0 10 10 re f".utf8))
     }
 
+    @MainActor func testAnnotationBackReferenceDoesNotMoveSourceObjects() throws {
+        let doc = try XCTUnwrap(PDFDocument(data: fixture("", second: "")))
+        let first = try XCTUnwrap(doc.page(at: 0))
+        let second = try XCTUnwrap(doc.page(at: 1))
+        let note = PDFAnnotation(bounds: CGRect(x: 15, y: 20, width: 18, height: 18),
+                                 forType: .square, withProperties: nil)
+        note.type = "Text"
+        note.contents = "Note"
+        note.page = first
+        XCTAssertTrue(note.page === first)
+        XCTAssertTrue(first.annotations.isEmpty)
+        first.addAnnotation(note)
+        note.page = nil
+        XCTAssertNil(note.page)
+        XCTAssertTrue(first.annotations.first === note)
+        second.addAnnotation(note)
+        XCTAssertTrue(second.annotations.isEmpty)
+        let data = try doc.serialized()
+        let saved = try XCTUnwrap(PDFDocument(data: data))
+        let page = try XCTUnwrap(saved.page(at: 0))
+        let item = try XCTUnwrap(page.annotations.first)
+        XCTAssertEqual(item.type, "Text")
+        item.page = second
+        item.contents = "Edited"
+        let edited = try XCTUnwrap(PDFDocument(data: saved.serialized()))
+        XCTAssertEqual(edited.page(at: 0)?.annotations.first?.contents, "Edited")
+        item.type = "Widget"
+        XCTAssertThrowsError(try saved.serialized())
+        item.type = "Text"
+        page.removeAnnotation(item)
+        XCTAssertTrue(page.annotations.isEmpty)
+        XCTAssertNil(item.page)
+    }
+
+    @MainActor func testCombSetterPersistsAndRegeneratesTextField() throws {
+        let doc = try XCTUnwrap(PDFDocument(data: fixture("")))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        let widget = PDFAnnotation(bounds: CGRect(x: 10, y: 30, width: 75, height: 24),
+                                   forType: .widget, withProperties: nil)
+        widget.widgetFieldType = .text
+        widget.fieldName = "Code"
+        widget.widgetStringValue = "ABC"
+        widget.hasComb = true
+        page.addAnnotation(widget)
+        XCTAssertThrowsError(try doc.serialized())
+        widget.maximumLength = 5
+        let data = try doc.serialized()
+        let loaded = try XCTUnwrap(PDFDocument(data: data))
+        let field = try XCTUnwrap(loaded.page(at: 0)?.annotations.first)
+        XCTAssertTrue(field.hasComb)
+        field.hasComb = false
+        field.hasComb = true
+        XCTAssertEqual(try loaded.serialized(), data)
+        field.hasComb = false
+        let regular = try XCTUnwrap(PDFDocument(data: loaded.serialized()))
+        let text = try XCTUnwrap(regular.page(at: 0)?.annotations.first)
+        XCTAssertFalse(text.hasComb)
+        XCTAssertEqual(text.maximumLength, 5)
+        XCTAssertEqual(text.widgetStringValue, "ABC")
+        text.hasComb = true
+        let final = try XCTUnwrap(PDFDocument(data: regular.serialized()))
+        XCTAssertTrue(try XCTUnwrap(final.page(at: 0)?.annotations.first).hasComb)
+        func appearance(_ doc: PDFDocument) throws -> Data {
+            let page = try XCTUnwrap(doc.page(at: 0))
+            let list = try XCTUnwrap(PDFCore.list(XCTUnwrap(page.pageRef?.dictionary), "Annots"))
+            var raw: CGPDFDictionaryRef?
+            XCTAssertTrue(CGPDFArrayGetDictionary(list, 0, &raw))
+            let form = try XCTUnwrap(dict(XCTUnwrap(raw), "AP"))
+            return try decoded(XCTUnwrap(PDFCore.stream(form, "N")))
+        }
+        XCTAssertNotEqual(try appearance(regular), try appearance(final))
+    }
+
     @MainActor func testSwiftWidgetAndLinkDatesKeepFieldNamesAndTargets() throws {
         let doc = try XCTUnwrap(PDFDocument(data: fixture("")))
         let page = try XCTUnwrap(doc.page(at: 0))

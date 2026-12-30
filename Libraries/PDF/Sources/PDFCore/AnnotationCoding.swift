@@ -13,8 +13,8 @@ enum AnnotationCoding {
     ]
 
     static func encode(_ item: PDFAnnotation, with coder: NSCoder) {
-        guard coder.allowsKeyedCoding, item.page?.document?.allowsCopying != false,
-              item.page?.document?.isEncrypted != true, let mark = item.copy() as? PDFAnnotation,
+        guard coder.allowsKeyedCoding, item.attachedPage?.document?.allowsCopying != false,
+              item.attachedPage?.document?.isEncrypted != true, let mark = item.copy() as? PDFAnnotation,
               mark !== item, !mark.bounds.isEmpty, !mark.bounds.isInfinite else {
             coder.failWithError(CocoaError(.coderInvalidValue))
             return

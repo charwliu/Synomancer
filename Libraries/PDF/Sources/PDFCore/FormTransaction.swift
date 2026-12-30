@@ -192,7 +192,7 @@ struct FormReset {
                 default: continue
                 }
                 drafts.append((mark, draft))
-                pages.insert(try require(mark.page).index)
+                pages.insert(try require(mark.attachedPage).index)
             }
         }
     }

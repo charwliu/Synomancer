@@ -276,8 +276,27 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
 
     var visibleForDrawing: Bool { layerVisible && annotationFlags & 35 == 0 && type != "Popup" }
 
-    public fileprivate(set) weak var page: PDFPage?
-    public private(set) var type: String?
+    // Assigning the public back-reference alone does not edit either page's /Annots.
+    public weak var page: PDFPage?
+    fileprivate(set) weak var attachedPage: PDFPage? {
+        didSet { page = attachedPage }
+    }
+    private var subtypeName: String?
+    public var type: String? {
+        get { subtypeName }
+        set {
+            guard newValue != subtypeName else { return }
+            let hadStroke = isShape || subtypeName == "Ink"
+            let wasMarkup = markupStyle != nil
+            subtypeName = newValue
+            if wasMarkup, newValue != "Squiggly" { underlineStyle = nil }
+            guard original == nil else { return }
+            if hadStroke, !isShape, newValue != "Ink", newValue != "FreeText", newValue != "Link" {
+                border = nil
+            }
+            if !wasMarkup || markupStyle == nil { configureSubtype(properties: nil) }
+        }
+    }
     fileprivate var originalMarkup: PDFMarkupStyle?
     public var markupStyle: PDFMarkupStyle? {
         get { type.flatMap(PDFMarkupStyle.init(rawValue:)) }
@@ -321,18 +340,18 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         set {
             guard panel !== newValue, let type, PDFReadingAnnotation.editableKinds.contains(type) else { return }
             if let next = newValue {
-                guard next.type == "Popup", next.popupOwner == nil, next.page == nil else { return }
+                guard next.type == "Popup", next.popupOwner == nil, next.attachedPage == nil else { return }
             }
             if let old = panel {
-                page?.marks?.removeAll { $0 === old }
-                old.page = nil
+                attachedPage?.marks?.removeAll { $0 === old }
+                old.attachedPage = nil
                 old.popupOwner = nil
             }
             panel = newValue
             if let next = newValue {
                 next.popupOwner = self
-                next.page = page
-                page?.marks?.append(next)
+                next.attachedPage = attachedPage
+                attachedPage?.marks?.append(next)
             }
         }
     }
@@ -565,7 +584,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
             guard let selector = importedAppearance?.selector else { throw PDFUnsupported("missing stamp state") }
             change.stampState = selector
         }
-        if type == "Widget", original != nil, widgetLook != nil || originalLook != nil || textDirty {
+        if type == "Widget", original != nil, widgetLook != nil || originalLook != nil || textDirty || editedComb != nil {
             guard !invalidLook else { throw PDFUnsupported("malformed widget appearance") }
             var look = try WidgetAppearance(widgetLook, on: self)
             let changed = look != originalLook && (widgetLook != nil || originalLook != nil)
@@ -575,7 +594,8 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
                 if style != originalWidgetText { look.text = style }
             }
             look.updateCharacteristics = changed
-            if changed || look.text != nil { change.widgetAppearance = look }
+            look.comb = editedComb
+            if changed || look.text != nil || editedComb != nil { change.widgetAppearance = look }
         }
         if original != nil {
             change.popup = try popupChange()
@@ -1114,14 +1134,15 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     fileprivate var invalidLook = false
     // Reader restrictions can tighten, but never relax, the source field flags.
     private var sessionReadOnly = false
+    private var editedComb: Bool?
     var isNewWidget: Bool { type == "Widget" && original == nil }
-    fileprivate var original: (index: Int, bounds: CGRect, contents: String?, color: PDFAnnotationColor)?
+    fileprivate var original: (index: Int, kind: String, bounds: CGRect, contents: String?, color: PDFAnnotationColor)?
 
     #if os(macOS)
     public convenience init(bounds: CGRect) {
         let subtype = Self.legacySubtype
         self.init(bounds: bounds, forType: subtype ?? .init(rawValue: ""))
-        if subtype == nil { type = nil }
+        if subtype == nil { subtypeName = nil }
         if subtype == .highlight {
             quadrilateralPoints = [CGPoint(x: 0, y: bounds.height), CGPoint(x: bounds.width, y: bounds.height),
                                    .zero, CGPoint(x: bounds.width, y: 0)].map(Self.value)
@@ -1200,7 +1221,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     public required init(bounds: CGRect, forType subtype: PDFAnnotationSubtype, withProperties properties: [AnyHashable: Any]? = nil) {
         name = UUID().uuidString
         self.frame = bounds
-        type = String(subtype.rawValue.drop(while: { $0 == "/" }))
+        subtypeName = String(subtype.rawValue.drop(while: { $0 == "/" }))
         super.init()
         configureSubtype(properties: properties)
         if let value = properties?[PDFAnnotationKey.action] ?? properties?["/A"] {
@@ -1306,7 +1327,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         forceAppearance = item.forceAppearance
         hasSourceAppearanceDictionary = item.hasSourceAppearanceDictionary
         discardStreams = item.discardStreams
-        type = item.type
+        subtypeName = item.type
         originalMarkup = item.originalMarkup
         contents = item.contents
         originalOpen = item.originalOpen
@@ -1369,6 +1390,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         originalHighlightingMode = item.originalHighlightingMode
         widgetLook = item.widgetLook?.copy() as? PDFAppearanceCharacteristics
         originalLook = item.originalLook
+        editedComb = documents == nil ? nil : item.editedComb
         originalWidgetText = item.originalWidgetText
         widgetFontName = item.widgetFontName
         widgetInk = item.widgetInk
@@ -1410,7 +1432,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         }
         return marks?.map { item in
             let result = clone(item)
-            result.page = page
+            result.attachedPage = page
             result.panel = item.panel.map(clone)
             result.originalPanel = item.originalPanel.map(clone)
             result.popupOwner = item.popupOwner.map(clone)
@@ -1495,7 +1517,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
 
     public func regenerateAppearance() throws {
         guard supportsRedraw else { throw PDFUnsupported("imported appearance") }
-        let snapshot = try snapshot((page?.index ?? 0) + 1)
+        let snapshot = try snapshot((attachedPage?.index ?? 0) + 1)
         if case .styledText(let box, let text, let style) = snapshot.action {
             _ = try StyledText(text, frame: box, style: style, map: .identity, opacity: opacity)
         }
@@ -1610,7 +1632,7 @@ extension PDFAnnotation {
     // Resolve using the original annotation index. Ordinary annotation edits
     // remain pending until serialization and cannot shift this index.
     private func widget<T>(_ body: (WidgetInfo, Dict) -> T) -> T? {
-        guard type == "Widget", let page, let original else { return nil }
+        guard type == "Widget", let page = attachedPage, let original else { return nil }
         let doc = page.reader.document
         defer { withExtendedLifetime(doc) {} }
         var entry: Dict?
@@ -1679,7 +1701,19 @@ extension PDFAnnotation {
         }
         set { if isNewWidget { draft.multiline = newValue } }
     }
-    public var hasComb: Bool { isNewWidget ? draft.comb : widget { info, _ in info.flags & 16777216 != 0 } ?? false }
+    public var hasComb: Bool {
+        get {
+            if isNewWidget { return draft.comb }
+            return editedComb ?? widget { info, _ in info.flags & 16_777_216 != 0 } ?? false
+        }
+        set {
+            if isNewWidget { draft.comb = newValue }
+            else if widgetFieldType == .text, !isReadOnly, !isPasswordField,
+                    let old = widget({ info, _ in info.flags & 16_777_216 != 0 }) {
+                editedComb = old == newValue ? nil : newValue
+            }
+        }
+    }
     public var maximumLength: Int {
         get {
             if isNewWidget { return draft.limit }
@@ -1772,7 +1806,7 @@ extension PDFAnnotation {
         }
         set {
             if isNewWidget { draft.state = newValue; return }
-            guard !sessionReadOnly, newValue != .mixedState, let index = original?.index, let page,
+            guard !sessionReadOnly, newValue != .mixedState, let index = original?.index, let page = attachedPage,
                   buttonWidgetState != .mixedState, newValue != buttonWidgetState else { return }
             try? page.editingDocument?.updateWidget(.init(page: page.index + 1,
                 action: .setChecked(index: index, value: newValue == .onState)))
@@ -1788,7 +1822,7 @@ extension PDFAnnotation {
         }
         set {
             if isNewWidget { draft.value = newValue; return }
-            guard !sessionReadOnly, let page, let index = original?.index, let field = widget({ info, _ in info.field }) else { return }
+            guard !sessionReadOnly, let page = attachedPage, let index = original?.index, let field = widget({ info, _ in info.field }) else { return }
             let value = newValue ?? ""
             let action: PDFPageEdit
             if let choice = field.choice {
@@ -1872,10 +1906,10 @@ extension PDFPage {
             let field = kind == "Widget" && document?.usesAnnotationFactory == true ? try? WidgetInfo(item).field.type : nil
             let annotationClass = document?.annotationClass(for: kind, field: field) ?? PDFAnnotation.self
             let mark = annotationClass.init(bounds: box, forType: .init(rawValue: kind), withProperties: nil)
-            guard snapshot === reader, self.pageRef === pageRef, mark.page == nil else {
+            guard snapshot === reader, self.pageRef === pageRef, mark.attachedPage == nil else {
                 throw PDFUnsupported("page changed during annotation initialization")
             }
-            mark.page = self
+            mark.attachedPage = self
             let normal = normalAnnotationStream(item)
             mark.hasSourceAppearanceDictionary = dict(item, "AP") != nil
             mark.hasAppearanceStream = normal != nil
@@ -2004,7 +2038,7 @@ extension PDFPage {
             }
             mark.defaultAppearance = PDFCore.string(item, "DA", limit: 4096)
             mark.defaultStyle = PDFCore.string(item, "DS", limit: 8192)
-            mark.original = (i, box, mark.contents, mark.color)
+            mark.original = (i, kind, box, mark.contents, mark.color)
             if mark.opaqueStamp { mark.stampOrigin = (box, mark.color) }
             if kind == "Widget" {
                 mark.readWidgetText(item, defaults: snapshot.document.catalog.flatMap { dict($0, "AcroForm") })
@@ -2066,7 +2100,7 @@ extension PDFPage {
     }
 
     public func addAnnotation(_ annotation: PDFAnnotation) {
-        guard annotation.page == nil, annotation.type != "Popup", editingDocument?.allowsCommenting == true else { return }
+        guard annotation.attachedPage == nil, annotation.type != "Popup", editingDocument?.allowsCommenting == true else { return }
         _ = annotations
         guard marks != nil else { return }
         // A temporary detach during a snapshot or undo must keep the authored
@@ -2078,18 +2112,18 @@ extension PDFPage {
             if let panel = annotation.popup { restoreAnnotation(panel) }
             return
         }
-        annotation.page = self
+        annotation.attachedPage = self
         annotation.original = nil
         annotation.layerVisible = true
         marks?.append(annotation)
         if let panel = annotation.popup {
-            panel.page = self
+            panel.attachedPage = self
             marks?.append(panel)
         }
     }
 
     private func restoreAnnotation(_ annotation: PDFAnnotation) {
-        annotation.page = self
+        annotation.attachedPage = self
         if let slot = annotation.original?.index,
            let next = marks?.firstIndex(where: { ($0.original?.index ?? Int.max) > slot }) {
             marks?.insert(annotation, at: next)
@@ -2099,7 +2133,7 @@ extension PDFPage {
     }
 
     public func removeAnnotation(_ annotation: PDFAnnotation) {
-        guard annotation.page === self, editingDocument?.allowsCommenting == true,
+        guard annotation.attachedPage === self, editingDocument?.allowsCommenting == true,
               let i = marks?.firstIndex(where: { $0 === annotation }) else { return }
         if let parent = annotation.popupOwner { parent.popup = nil; return }
         if let original = annotation.original {
@@ -2108,13 +2142,13 @@ extension PDFPage {
         marks?.remove(at: i)
         if let panel = annotation.popup {
             marks?.removeAll { $0 === panel }
-            panel.page = nil
+            panel.attachedPage = nil
         }
-        annotation.page = nil
+        annotation.attachedPage = nil
     }
 
     func detachAnnotations() {
-        marks?.forEach { $0.page = nil }
+        marks?.forEach { $0.attachedPage = nil }
         marks = nil
         removed.removeAll()
     }
@@ -2141,12 +2175,12 @@ extension PDFPage {
             if mark.type == "Link" {
                 if let target = mark.destination?.page, target.document === document, indices[target.index] == nil {
                     if let current { removed.append(.init(index: current)) }
-                    mark.page = nil
+                    mark.attachedPage = nil
                     return true
                 }
                 if prior != nil, current == nil {
                     // A retargeted link may outlive the original destination.
-                    guard mark.action != nil else { mark.page = nil; return true }
+                    guard mark.action != nil else { mark.attachedPage = nil; return true }
                     mark.original = nil
                 }
                 mark.navigation.remap(indices)
@@ -2171,7 +2205,12 @@ extension PDFPage {
             for entry in removed { edits.append(.init(page: index + 1, action: .remove(index: entry.index))) }
         }
         let candidates = only.map { [$0] } ?? (marks ?? []).prefix(limit ?? Int.max)
-        for mark in candidates where mark.appearance != mark.originalAppearance {
+        for mark in candidates {
+            if let original = mark.original, mark.type != original.kind,
+               mark.originalMarkup == nil || mark.markupStyle == nil {
+                throw PDFUnsupported("imported annotation subtype change")
+            }
+            guard mark.appearance != mark.originalAppearance else { continue }
             guard mark.supportsRedraw, !mark.isNewWidget, mark.popupOwner == nil,
                   mark.type != "Widget", mark.type != "Link", mark.type != "Popup" else {
                 throw PDFUnsupported("annotation appearance subtype")
@@ -2441,7 +2480,6 @@ extension PDFAnnotation {
             let kind = String(token.drop(while: { $0 == "/" }))
             guard !kind.isEmpty else { return false }
             type = kind
-            configureSubtype(properties: nil)
         #endif
         case .appearanceState:
             guard type == "Stamp", opaqueStamp, let current = stampState, let token = value as? String,
