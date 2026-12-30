@@ -209,6 +209,9 @@ struct ReaderReflowBookView: View {
     private var readerAndSidebar: some View {
         let sections: [ReaderSidebarSection] = (bookmarkPanel == nil ? [.contents, .annotations]
             : [.contents, .bookmarks, .annotations]) + (canOpenAI ? [.ai] : [])
+        // AI chat can stay open with selected source text while the reading controls fade.
+        let allowsIdleHide = (hasIPadEPUBToolbar && sidebarSection == .ai)
+            || (sidebarSection == nil && session.selectedLocation == nil)
         let layout = ReaderSidebarLayout(section: $sidebarSection, sections: sections,
                                          publicationTitle: book.title, publicationTheme: effectivePaperTheme,
                                          isEPUB: book.format == .epub,
@@ -235,8 +238,8 @@ struct ReaderReflowBookView: View {
         }
         return layout
         .modifier(ReaderIdleImmersion(enabled: enablesIdleImmersion && isTabActive && session.ready
-            && session.error == nil && sidebarSection == nil && !showingAppearance && !editingNote
-            && lookup == nil && session.selectedLocation == nil && !exportingNotes
+            && session.error == nil && allowsIdleHide && !showingAppearance && !editingNote
+            && lookup == nil && !exportingNotes
             && exportError == nil && excerptError == nil))
         .accessibilityAction(named: Text("Show or Hide Reading Controls")) {
             if isTabActive { controls?.toggle() }
@@ -828,10 +831,14 @@ struct ReaderReflowBookView: View {
         .onChange(of: isTabActive, initial: true) { _, active in
             session.acceptsPageArrows = active && !showingPublicationPanel
             if active, let controls {
+                if hasIPadEPUBToolbar { controls.hide() }
                 session.toggleReadingControls = { [weak controls] in controls?.toggle() }
             } else {
                 session.toggleReadingControls = nil
             }
+        }
+        .onChange(of: sidebarSection) { _, section in
+            if hasIPadEPUBToolbar && isTabActive && section == .ai { controls?.recordActivity() }
         }
         .onChange(of: showingPublicationPanel) { _, visible in session.acceptsPageArrows = isTabActive && !visible }
         .onChange(of: isTabActive) { _, active in
