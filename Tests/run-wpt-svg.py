@@ -1,5 +1,6 @@
 """Run static WPT svg/ match pairs on Metal. Requires NumPy. See MVG DESIGN stage 421."""
 import argparse
+import base64
 from collections import Counter
 import hashlib
 import json
@@ -94,6 +95,24 @@ def static_svg_image(value):
     return exclusion(child, raw) is None
 
 
+def static_data_target(value, tag):
+    header, _, payload = value.partition(",")
+    body, _, fragment = payload.partition("#")
+    if header.lower() != "data:image/svg+xml;base64" or not fragment:
+        return False
+    try:
+        raw = base64.b64decode(body, validate=True)
+        child = ET.fromstring(raw)
+    except (ValueError, ET.ParseError):
+        return False
+    # One document only. Do not recursively admit more data URLs.
+    if b"data:" in raw.lower() or any(n.tag in (SVG + "image", SVG + "feImage", LINK)
+                                     for n in child.iter()):
+        return False
+    return (any(n.get("id") == fragment for n in child.iter(SVG + tag)) and
+            exclusion(child, raw, inline=False) is None)
+
+
 # Reviewed one-hop dependencies relative to each source page. No filesystem
 # discovery from an authored URL, and no implicit resources on the reference side.
 EXTERNAL_SVG = {
@@ -106,7 +125,7 @@ EXTERNAL_SVG = {
 }
 
 
-def exclusion(root, raw, resource=None):
+def exclusion(root, raw, resource=None, inline=True):
     def allowed(url):
         return url.startswith("#") or (resource is not None and url.partition("#")[0] == resource)
 
@@ -135,10 +154,21 @@ def exclusion(root, raw, resource=None):
             if (local_base or (ahem and node.tag == SVG + "a")) and key.split("}")[-1] == "href":
                 continue
             if key.split("}")[-1] in ("href", "src") and not allowed(value.strip()):
+                if node.tag == SVG + "a" and not value:
+                    continue
+                if inline and node.tag == SVG + "use" and static_data_target(value, "rect"):
+                    continue
                 if node.tag == SVG + "image" and static_svg_image(value):
                     continue
                 return "external-resource"
-        css = " ".join(node.attrib.values())
+        css_values = []
+        for key, value in node.attrib.items():
+            if inline and key in ("marker", "marker-start", "marker-mid", "marker-end"):
+                match = re.fullmatch(r"url\(([^()]+)\)", value)
+                if match and static_data_target(match[1], "marker"):
+                    continue
+            css_values.append(value)
+        css = " ".join(css_values)
         if tag == "style":
             rules = "".join(node.itertext())
             if node.get("id") == "test-font" and not FONT_UNIT.search(raw):
@@ -273,7 +303,11 @@ def compare_images(a, b):
     return metrics["different"] == 0, metrics
 
 
+LINK_STROKE = "styling/stroke-color-inherit-link-visited.svg"
 LOCAL_URL_CASES = {
+    "painting/reftests/marker-data-uri-reference.svg",
+    "struct/reftests/use-data-url.tentative.svg",
+    "styling/color-inherit-link-visited.svg",
     "linking/reftests/url-processing-whitespace-001.svg",
     "linking/reftests/url-processing-whitespace-002.svg",
     "linking/reftests/url-processing-whitespace-003.svg",
@@ -288,7 +322,15 @@ LOCAL_URL_CASES = {
 
 def verify_geometry(name, image):
     # Independent checks on native readbacks. Identical blank pages must not pass.
-    if name in ("geometry/reftests/ellipse-005.svg", "geometry/reftests/ellipse-006.svg"):
+    if name == LINK_STROKE:
+        # The centered 5px stroke leaves an uncovered 95x95 square inside the viewport.
+        axis = np.clip(np.minimum(np.arange(100) + 1, 100 - np.arange(100)) - 2.5, 0, 1)
+        alpha = np.rint(255 * (1 - np.outer(axis, axis))).astype(np.uint8)
+        expected = np.zeros((100, 100, 4), dtype=np.uint8)
+        expected[:, :, 0] = expected[:, :, 3] = alpha
+        if not np.array_equal(image, expected):
+            raise ValueError("Unexpected inherited stroke coverage: " + name)
+    elif name in ("geometry/reftests/ellipse-005.svg", "geometry/reftests/ellipse-006.svg"):
         y, x = np.ogrid[:image.shape[0], :image.shape[1]]
         dx, dy = np.abs(x + .5 - 204), np.abs(y + .5 - 56)
         inside = (dx + .5)**2 + (dy + .5)**2 <= 65**2
@@ -380,7 +422,7 @@ def compare(pairs, jobs, ahem_cases=()):
             for image in images:
                 verify_ahem(name, image)
         ok, metrics = compare_images(*images)
-        if name in EXTERNAL_SVG or name in LOCAL_URL_CASES or (ok and images[0].shape != images[1].shape):
+        if name == LINK_STROKE or name in EXTERNAL_SVG or name in LOCAL_URL_CASES or (ok and images[0].shape != images[1].shape):
             for image in images:
                 verify_geometry(name, image)
         results[name] = dict(status="match" if ok else "difference", **metrics)

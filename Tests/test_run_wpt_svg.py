@@ -1,4 +1,5 @@
 """Offline tests for selection and the Metal baseline gate."""
+import base64
 import json
 from pathlib import Path
 import runpy
@@ -187,6 +188,38 @@ class WPTTests(unittest.TestCase):
         self.assertEqual(inspect(svg(LINK + '<use href=" other.svg#green "/>'))[2],
                          "external-resource")
 
+    def test_inline_svg_target_scope(self):
+        def uri(child):
+            return "data:image/svg+xml;base64," + base64.b64encode(svg(child)).decode() + "#m"
+
+        inspect = self.runner["inspect"]
+        marker = uri('<marker id="m"><rect/></marker>')
+        rect = uri('<rect id="m"/>')
+        for body in (f'<path marker-mid="url({marker})"/>', f'<use href="{rect}"/>', '<a href=""/>'):
+            self.assertIsNone(inspect(svg(LINK + body))[2])
+        for bad in (rect, marker + "x", "data:image/svg+xml;base64,%%%#m",
+                    uri('<marker id="m"><script/></marker>'),
+                    uri('<marker id="m"><use href="other.svg#x"/></marker>')):
+            self.assertEqual(inspect(svg(LINK + f'<path marker-end="url({bad})"/>'))[2],
+                             "external-resource")
+        for body in (f'<rect fill="url({marker})"/>', '<image href=""/>', '<a href="other.svg"/>'):
+            self.assertEqual(inspect(svg(LINK + body))[2], "external-resource")
+
+    def test_link_stroke_fractional_coverage(self):
+        image = np.zeros((100, 100, 4), dtype=np.uint8)
+        for channel in (0, 3):
+            plane = image[:, :, channel]
+            plane[:] = 255
+            plane[2:-2, 2:-2] = 128
+            plane[3:-3, 3:-3] = 0
+            for y in (2, 97):
+                plane[y, [2, 97]] = 191
+        name = self.runner["LINK_STROKE"]
+        self.runner["verify_geometry"](name, image)
+        image[2, 2, 3] += 1
+        with self.assertRaises(ValueError):
+            self.runner["verify_geometry"](name, image)
+
     def test_external_svg_closed_inventory(self):
         name = "struct/reftests/use-same-origin.svg"
         with tempfile.TemporaryDirectory() as tmp:
@@ -231,7 +264,7 @@ class WPTTests(unittest.TestCase):
         report = json.loads(self.runner["BASELINE"].read_text())
         self.assertEqual(report["revision"], self.runner["REVISION"])
         self.assertEqual(report["digest"], self.runner["DIGEST"])
-        self.assertEqual(len(report["cases"]), 245)
+        self.assertEqual(len(report["cases"]), 249)
         for name, row in report["cases"].items():
             if row.get("different") != 0:
                 self.assertNotEqual(self.runner["diagnosis"](name), "unclassified", name)

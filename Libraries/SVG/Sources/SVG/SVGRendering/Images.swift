@@ -106,7 +106,7 @@ extension SceneBuilder {
      * @return 计入资源预算的位图或独立 SVG 文档。
      * @throws 当解码器缺失、资源不存在、Base64 无效或输入字节/像素预算超限时抛出错误。
      */
-    private func resource(_ href: String, base: String, nearest: Bool, filter: Bool) throws -> ImageContent {
+    func resource(_ href: String, base: String, nearest: Bool, filter: Bool) throws -> ImageContent {
         let type = embeddedType(href)
         let key: String
         let svgPrefix = "data:image/svg+xml,"
@@ -167,7 +167,7 @@ extension SceneBuilder {
             if gzip { encodedRemaining -= xml.count }
             let child = try SVGDocument(xml: xml, source: suppliedSVG ? key : "embedded/\(embeddedDocuments.count)",
                                         limits: document.limits, viewID: viewID)
-            guard suppliedSVG || (child.references.isEmpty && !child.nodes.contains(where: { ["image", "feImage"].contains($0.name) }))
+            guard suppliedSVG || (child.references.isEmpty && !child.hasInlineMarker && !child.nodes.contains(where: { ["image", "feImage"].contains($0.name) }))
             else { throw SVGError.forbiddenResource }
             try gradients.charge(child.nodes.count)
             embeddedDocuments[key] = child

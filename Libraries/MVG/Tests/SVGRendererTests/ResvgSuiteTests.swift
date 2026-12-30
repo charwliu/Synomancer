@@ -4865,6 +4865,45 @@ extension ResvgSuiteTests {
 }
 
 extension ResvgSuiteTests {
+    func testInlineMarkerAndInertUsePixels() async throws {
+        let library = """
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <marker id="m" markerWidth="4" markerHeight="3" refX="1" refY="1">
+            <rect width="4" height="3" fill="blue" fill-opacity=".8"/>
+          </marker>
+          <rect id="blocked" width="48" height="20" fill="red"/>
+        </svg>
+        """
+        let url = "data:image/svg+xml;base64," + Data(library.utf8).base64EncodedString()
+        let xml = """
+        <svg width="48" height="20">
+          <rect y="12" width="48" height="8" fill="lime"/>
+          <path d="M4 6H20H36" stroke-width="2" marker-start="url(\(url)#m)"
+                marker-mid="url(\(url)#m)" style="marker-end:url(\(url)#m)"/>
+          <use href="\(url)#blocked"/>
+        </svg>
+        """
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "inline.svg", limits: SVGLimits())
+        XCTAssertTrue(doc.references.isEmpty)
+        let scene = try doc.scene()
+        var stage = "record"
+        let pixels = try await metalPixels(scene, width: 48, height: 20, renderer: MVGRenderer(), stage: &stage)
+        var expected = [UInt8](repeating: 0, count: 48 * 20 * 4)
+        for y in 0..<20 {
+            for x in 0..<48 {
+                let i = (48 * y + x) * 4
+                if (4..<10).contains(y) && (2..<10).contains(x % 16) {
+                    expected[i + 2] = 204
+                    expected[i + 3] = 204
+                } else if y >= 12 {
+                    expected[i + 1] = 255
+                    expected[i + 3] = 255
+                }
+            }
+        }
+        XCTAssertTrue(pixels.elementsEqual(expected), "Inline marker placement, premultiplication and inert use")
+    }
+
     func testExternalSVGPaintPixels() async throws {
         let library = """
         <svg xmlns="http://www.w3.org/2000/svg">

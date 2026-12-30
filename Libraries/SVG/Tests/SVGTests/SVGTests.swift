@@ -18,6 +18,33 @@ final class SVGTests: XCTestCase {
         }
     }
 
+    func testInlineMarkerIsolationAndInertUse() throws {
+        func scene(_ content: String) throws -> SVGScene {
+            let xml = "<svg><marker id='arrow' markerWidth='4' markerHeight='4'>\(content)</marker></svg>"
+            let url = "data:image/svg+xml;base64," + Data(xml.utf8).base64EncodedString()
+            return try document("""
+            <svg width="24" height="16">
+              <style>path { marker-start: url(\(url)#%61rrow) }</style>
+              <path d="M2 2H20" fill="none"/>
+            </svg>
+            """).scene()
+        }
+        XCTAssertEqual(try paths(scene("<rect width='4' height='4'/>")).count, 1)
+        for content in ["<script/>", "<image href='other.svg'/>", "<use href='other.svg#x'/>"] {
+            XCTAssertThrowsError(try scene(content))
+        }
+        let doc = try document("""
+        <svg width="20" height="10" xmlns:xlink="http://www.w3.org/1999/xlink">
+          <use xlink:href=" DATA:image/svg+xml;base64,%%%#x"/>
+          <rect id="sibling" width="10" height="10"/>
+        </svg>
+        """)
+        XCTAssertTrue(doc.references.isEmpty)
+        let drawing = try doc.scene()
+        XCTAssertEqual(drawing.hitTest(.init(x: 5, y: 5))?.instance.node, "sibling")
+        XCTAssertNil(drawing.hitTest(.init(x: 15, y: 5)))
+    }
+
     func testExternalGradientOwnershipAndFallback() throws {
         let doc = try document("""
         <svg width="30" height="10">

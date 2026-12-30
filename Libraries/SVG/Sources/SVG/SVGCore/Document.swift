@@ -24,6 +24,10 @@ struct SVGTextReference {
     // and a literal percent in the decoded ID must not start a second pass.
     var useFragment: String { fragment.removingPercentEncoding ?? fragment }
 
+    static func isDataURL(_ href: String) -> Bool {
+        href.trimmingCharacters(in: .whitespacesAndNewlines).prefix(5).lowercased() == "data:"
+    }
+
     static func isSVGFile(_ path: String) -> Bool { path.lowercased().hasSuffix(".svg") }
 }
 
@@ -48,6 +52,7 @@ public struct SVGDocument: Sendable {
     let styles: [(media: String?, sheet: CSSSheet)]
     /// @brief 文档中收集到的全部外部相对资源引用（去重后的内部存储）。
     private let links: [SVGReference]
+    let hasInlineMarker: Bool
     /// @brief 从根元素 `width`、`height` 与 `viewBox` 推导出的固有尺寸缓存。
     private let intrinsic: Size2D?
     let rootViewBox: Rect2D?
@@ -104,9 +109,19 @@ public struct SVGDocument: Sendable {
         }
         // Discover author URLs for host prefetch only. Quoted strings and comments
         // are not references, and local fragments stay inside this document.
+        var inlineMarker = false
+        func collectPaint(_ value: String, marker: Bool) throws {
+            if marker, embeddedType(value) == "public.svg-image", value.contains("#") {
+                inlineMarker = true
+                return
+            }
+            try collect(value)
+        }
         func collectCSS(_ css: String) throws {
             let text = CSSSyntax.withoutComments(css)
             var rest = text[...]
+            var start = rest.startIndex
+            var marker = false
             while let first = rest.first {
                 if first == "'" || first == "\"" {
                     rest = rest.dropFirst()
@@ -116,9 +131,20 @@ public struct SVGDocument: Sendable {
                         else if ch == first { break }
                     }
                 } else if (first == "u" || first == "U"), let ref = CSSSyntax.address(rest, quoted: false) {
-                    try collect(ref.url)
+                    try collectPaint(ref.url, marker: marker)
                     rest = ref.rest
-                } else { rest = rest.dropFirst() }
+                } else {
+                    if first == ":" {
+                        let property = text[start..<rest.startIndex].trimmingCharacters(in: .whitespacesAndNewlines)
+                        marker = ["marker", "marker-start", "marker-mid", "marker-end"].contains(property.lowercased())
+                    }
+                    rest = rest.dropFirst()
+                    if first == ":" { start = rest.startIndex }
+                    if first == "{" || first == ";" || first == "}" {
+                        start = rest.startIndex
+                        marker = false
+                    }
+                }
             }
         }
         for reference in reader.styleReferences {
@@ -136,9 +162,10 @@ public struct SVGDocument: Sendable {
             if let base { bases[index] = base }
             if node.name != "a", let href = node.href {
                 if node.name == "tref" || node.name == "use" {
-                    if let file = SVGTextReference(href)?.file, SVGTextReference.isSVGFile(file) {
+                    let inert = node.name == "use" && SVGTextReference.isDataURL(href)
+                    if !inert, let file = SVGTextReference(href)?.file, SVGTextReference.isSVGFile(file) {
                         try collect(file, relativeTo: base)
-                    } else if node.name == "use" {
+                    } else if !inert, node.name == "use" {
                         try collect(href, relativeTo: base)
                     }
                 } else if ["image", "feImage"].contains(node.name), href.prefix(5).lowercased() == "data:" {
@@ -159,10 +186,11 @@ public struct SVGDocument: Sendable {
             }
             for key in ["fill", "stroke", "clip-path", "mask", "filter", "marker", "marker-start", "marker-mid", "marker-end"] {
                 if let value = node.attributes[key], let ref = CSSSyntax.address(value[...], quoted: false) {
-                    try collect(ref.url)
+                    try collectPaint(ref.url, marker: key.hasPrefix("marker"))
                 }
             }
         }
+        hasInlineMarker = inlineMarker
         self.bases = bases
         self.styles = styles
         self.links = links

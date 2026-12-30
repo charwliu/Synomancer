@@ -591,16 +591,28 @@ final class SceneBuilder {
     // Bind URLs before inheritance. The host supplies bytes by package key, never by
     // fragment. Only the definition lookup and cascade belong to the other document.
     private func bindExternalPaints(_ style: CSSComputedStyle, at id: Int) throws -> CSSComputedStyle {
-        guard !supplied.isEmpty else { return style }
+        guard document.hasInlineMarker || !supplied.isEmpty else { return style }
         var replacements = [String: String]()
         for property in ["fill", "stroke", "marker-start", "marker-mid", "marker-end"] {
             guard let token = style[property]?.tokens, token.contains("#"),
                   let address = CSSSyntax.address(token[...], quoted: false),
-                  let ref = SVGTextReference(address.url), let file = ref.file,
-                  SVGTextReference.isSVGFile(file) else { continue }
-            let key = try SVGDocument.resourceKey(base: document.base(for: id), reference: file)
-            guard key != document.source, !activeExternalDocuments.contains(key),
-                  let source = try suppliedSVGDocument(key) else { continue }
+                  let ref = SVGTextReference(address.url), let file = ref.file else { continue }
+            let key: String
+            let source: SVGDocument
+            if property.hasPrefix("marker-"), embeddedType(file) == "public.svg-image" {
+                // Fragment selection happens after decoding. Reuse one bounded, isolated
+                // SVG document for all vertices and all marker IDs in this payload.
+                guard case .vector(let inline) = try resource(file, base: document.source, nearest: false, filter: false)
+                else { throw SVGError.invalidDocument }
+                source = inline
+                key = file
+            } else {
+                guard SVGTextReference.isSVGFile(file) else { continue }
+                key = try SVGDocument.resourceKey(base: document.base(for: id), reference: file)
+                guard key != document.source, !activeExternalDocuments.contains(key),
+                      let supplied = try suppliedSVGDocument(key) else { continue }
+                source = supplied
+            }
             let owner: SceneBuilder
             if let cached = paintDocuments[key] {
                 owner = cached
@@ -919,6 +931,7 @@ final class SceneBuilder {
         var externalHref: String?
         if node.name == "use" {
             let href = node.href?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let href, SVGTextReference.isDataURL(href) { return }
             externalHref = href.flatMap { !$0.isEmpty && !$0.hasPrefix("#") ? $0 : nil }
             useTarget = localUseTarget(href, from: id)
             guard useTarget != nil || externalHref != nil else { return }
