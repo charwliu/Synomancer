@@ -5138,3 +5138,33 @@ extension ResvgSuiteTests {
         XCTAssertTrue(pixels.elementsEqual(expected))
     }
 }
+
+extension ResvgSuiteTests {
+    func testCalibratedDashPixels() async throws {
+        let xml = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"
+             stroke="lime" stroke-width="4" stroke-opacity=".8" fill="none">
+          <style>.scaled { path-length: 6px }</style>
+          <line x1="8" x2="56" y1="6" y2="6" pathLength="12" stroke-dasharray="3 1"/>
+          <path d="M8 16H56" class="scaled" pathLength="48" stroke-dasharray="1" stroke-dashoffset="1"/>
+          <path d="M8 26H56" pathLength="0" stroke-dasharray="1 1" stroke-dashoffset="1"/>
+        </svg>
+        """
+        let scene = try SVGDocument(data: Data(xml.utf8), source: "dash.svg", limits: SVGLimits()).scene()
+        var stage = "record"
+        let pixels = try await metalPixels(scene, width: 64, height: 32, renderer: MVGRenderer(), stage: &stage)
+        var expected = [UInt8](repeating: 0, count: 64 * 32 * 4)
+        for y in 0..<32 {
+            for x in 8..<56 {
+                let position = (x - 8) % 16
+                if ((4..<8).contains(y) && position < 12) ||
+                   ((14..<18).contains(y) && position >= 8) || (24..<28).contains(y) {
+                    let i = (64 * y + x) * 4
+                    expected[i + 1] = 204
+                    expected[i + 3] = 204
+                }
+            }
+        }
+        XCTAssertTrue(pixels.elementsEqual(expected))
+    }
+}

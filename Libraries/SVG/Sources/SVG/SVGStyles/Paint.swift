@@ -151,6 +151,11 @@ extension CSSComputedStyle {
         return try Paint(fill: fill, rule: rule, stroke: stroke, style: style)
     }
 
+    func authorPathLength(_ length: (String?, String) throws -> Double) throws -> Double? {
+        guard let token = paintToken("path-length"), token.lowercased() != "none" else { return nil }
+        return try length(token, "path-length")
+    }
+
     // The stroke box includes the full undashed outline. Resolve its pen without
     // binding paints or resolving font-dependent dash lengths a second time.
     func svgStrokeStyle(width: Double, dashLength: ((String?, String) throws -> Double)? = nil) throws -> StrokeStyle? {

@@ -81,12 +81,9 @@ extension SceneBuilder {
         } else {
             guard let target = try textPathTarget(id) else { throw SVGError.invalidGeometry }
             var shape = document.nodes[target]
-            if let raw = shape.attributes["pathLength"],
-               let value = Double(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
-               value.isFinite, value >= 0 {
-                calibration = value
-            }
             let style = try gradients.style(target)
+            calibration = try style.authorPathLength(styleLengthResolver(target, style: style, user: user,
+                                                                         usingSceneAncestry: false))
             if shape.name == "path", let tokens = style["d"]?.tokens {
                 try shape.applyCSSPath(tokens, limit: segments)
             }

@@ -353,3 +353,14 @@ extension CascadeTests {
         }
     }
 }
+
+extension CascadeTests {
+    func testSVGPathLengthCascade() throws {
+        let sheet = try cascade("p { path-length: 10px; path-length: -1px; path-length: 20% }", profile: .svg)
+        for (inline, value) in [("", "10px"), ("path-length: none", "none"), ("path-length: 0", "0"),
+                                ("--n: 2em; path-length: var(--n)", "2em")] {
+            let style = try sheet.style(for: 3, in: Tree(inline: inline))
+            XCTAssertEqual(style["path-length"]?.tokens, value)
+        }
+    }
+}

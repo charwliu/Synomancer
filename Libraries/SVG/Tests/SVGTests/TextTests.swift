@@ -1555,6 +1555,7 @@ final class TextTests: XCTestCase {
           <path id="rail" pathLength="40" d="M4 26H84"/>
           <line id="line" pathLength="160" x1="4" x2="84" y1="58" y2="58"/>
           <path id="zero" pathLength="0" d="M4 90H84"/>
+          <path id="css" pathLength="40" style="path-length: 20px" d="M4 42H84"/>
           <path id="invalid" pathLength="-10" d="M4 122H84"/>
         </defs>
         <g font-family="Boxes" font-size="40">
@@ -1566,11 +1567,12 @@ final class TextTests: XCTestCase {
           <text><textPath href="#zero" startOffset="0">A</textPath></text>
           <text><textPath href="#zero" startOffset="50%">A</textPath></text>
           <text><textPath href="#invalid" startOffset="10">A</textPath></text>
+          <text><textPath href="#css" startOffset="10">A</textPath></text>
         </g>
         """)
         let origins = layouts(drawing).flatMap(\.text.runs).map { $0.runToUser.tx + $0.glyphs[0].position.x }
         // Only the starting distance changes. The second glyph advances 20.
-        XCTAssertEqual(origins, [24, 44, 24, 44, 24, 4, 44, 14])
+        XCTAssertEqual(origins, [24, 44, 24, 44, 24, 4, 44, 14, 44])
     }
 
     func testTextPathOffsetUsesGuideFontAndMeasuredLength() throws {

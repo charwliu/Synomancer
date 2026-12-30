@@ -109,6 +109,8 @@ extension SceneBuilder {
             return paint
         }
         let fixed = style["vector-effect"]?.tokens == "non-scaling-stroke"
+        // Identical styles can describe paths with different physical lengths.
+        let shared = style["path-length"] == nil ? shared : nil
         if let paint = shared?.simplePaint {
             output.commands.append(.path(path, paint: paint, nonScalingStroke: fixed))
             return paint
@@ -122,9 +124,30 @@ extension SceneBuilder {
             patterns[name] = try paintBinding(style[name]?.tokens, style: style, in: space, world: world,
                                               strokeWidth: name == "stroke" ? width : nil)
         }
+        let dashLength: (String?, String) throws -> Double
+        if style["stroke-dasharray"] != nil, measure.length > 0,
+           let authored = try style.authorPathLength(length) {
+            let scale = measure.length / authored
+            // Percent distances use the viewport diagonal. For mixed calc()
+            // expressions change the percentage basis before scaling back.
+            let mixed = styleLengthResolver(id, style: style, user: user, basis: user.diagonal / scale)
+            dashLength = { token, property in
+                if token?.hasSuffix("%") == true { return try length(token, property) }
+                let value = try mixed(token, property)
+                guard value != 0 else { return 0 }
+                if !scale.isFinite {
+                    // A zero author length makes a positive dash span the
+                    // entire contour. Never pass infinities to StrokeStyle.
+                    return property == "stroke-dashoffset" ? 0 : measure.length * 2
+                }
+                return value * scale
+            }
+        } else {
+            dashLength = length
+        }
         let paint = try style.svgPaint(in: space, resolver: gradients,
                                        patterns: patterns, context: output.context, world: world,
-                                       strokeWidth: width, dashLength: length)
+                                       strokeWidth: width, dashLength: dashLength)
         let order = style["paint-order"].flatMap { CSSSyntax.svgPaintOrder($0.tokens) } ?? ["fill", "stroke", "markers"]
         let markers = try ["marker-start", "marker-mid", "marker-end"].map { try reference(style[$0]?.tokens, "marker") }
         let marked = markers.contains { $0 != nil }

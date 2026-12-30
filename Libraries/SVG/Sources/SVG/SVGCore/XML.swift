@@ -109,10 +109,18 @@ struct Tree: CSSElementTree {
      */
     func presentation(_ id: Int) -> [String: String] {
         let node = nodes[id]
-        return node.attributes.filter { property, _ in
+        var values = node.attributes.filter { property, _ in
             if let tags = Self.geometryProperties[property] { return tags.contains(node.name) }
             return Self.properties.contains(property)
         }
+        // Map the numeric SVG attribute at presentation priority. The CSS
+        // property also participates in the sibling path style cache key.
+        if let raw = node.attributes["pathLength"],
+           let number = Double(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+           number.isFinite, number >= 0 {
+            values["path-length"] = raw
+        }
+        return values
     }
 
     private static let geometryProperties: [String: Set<String>] = {

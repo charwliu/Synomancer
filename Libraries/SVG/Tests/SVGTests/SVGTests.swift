@@ -1096,3 +1096,34 @@ extension SVGTests {
         XCTAssertEqual(drawing.hitTest(.init(x: 20, y: 6))?.instance.node, "inner")
     }
 }
+
+extension SVGTests {
+    func testPathLengthCalibratesDashesPerGeometry() throws {
+        let siblings = (1...8).map { i in
+            "<path d='M0 \(i)H\(10 * i)' pathLength='5'/>"
+        }.joined()
+        let drawing = try document("""
+        <svg width="100" height="100" stroke="#000" fill="none" stroke-dasharray="1 2" stroke-dashoffset="-1">
+          <g>\(siblings)</g>
+          <rect width="30" height="10" pathLength="40" style="path-length: 10px; path-length: -2px"/>
+          <line x2="80" pathLength="10" style="path-length: none"/>
+          <line x2="80" pathLength="-1"/>
+          <line x2="80" pathLength="10" stroke-dasharray="1 5%" stroke-dashoffset="2%"/>
+          <line x2="80" pathLength="10" stroke-dasharray="calc(1px + 5%) 1"/>
+        </svg>
+        """).scene()
+        let pens = paths(drawing).compactMap { $0.paint.style }
+        guard pens.count == 13 else { return XCTFail("Expected 13 pens, got \(pens.count)") }
+        for i in 0..<8 {
+            let scale = Double(i + 1) * 2
+            XCTAssertEqual(pens[i].dash, [scale, scale * 2])
+            XCTAssertEqual(pens[i].phase, scale * 2)
+        }
+        XCTAssertEqual(pens[8].dash, [8, 16])
+        XCTAssertEqual(pens[9].dash, [1, 2])
+        XCTAssertEqual(pens[10].dash, [1, 2])
+        XCTAssertEqual(pens[11].dash, [8, 5])
+        XCTAssertEqual(pens[11].phase, 2)
+        XCTAssertEqual(pens[12].dash, [13, 8])
+    }
+}

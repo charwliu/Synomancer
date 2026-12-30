@@ -457,7 +457,7 @@ private enum Properties {
             }
         case "fill", "stroke", "fill-rule", "opacity", "fill-opacity", "stroke-opacity", "paint-order",
              "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-width",
-             "stroke-dasharray", "stroke-dashoffset":
+             "stroke-dasharray", "stroke-dashoffset", "path-length":
             return invalidSVGPaintValue(name, value)
         default:
             return false
@@ -525,6 +525,8 @@ private enum Properties {
             return !["miter", "miter-clip", "round", "bevel", "arcs"].contains(keyword)
         case "stroke-miterlimit":
             return Double(tokens).map { !$0.isFinite || $0 < 0 } ?? true
+        case "path-length":
+            return keyword != "none" && (tokens.contains("%") || !isLength(tokens, nonnegative: true))
         case "stroke-dasharray":
             guard let values = CSSSyntax.svgDashValues(tokens) else { return true }
             // Leave oversized valid lists to the renderer's explicit resource limit.
