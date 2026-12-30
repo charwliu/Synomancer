@@ -301,131 +301,24 @@ struct ScreenFrame: Sendable {
     }
 }
 
-final class ScreenCompositor: Sendable {
-    let queue: any MTLCommandQueue
-    private enum Pipeline {
-        case render(any MTLRenderPipelineState)
-        #if os(macOS)
-        case compute(clear: any MTLComputePipelineState, composite: any MTLComputePipelineState)
-        #endif
-    }
-    private let pipeline: Pipeline
+typealias ScreenCompositor = MVGMetalCompositor
 
-    init(device: any MTLDevice, preferCompute: Bool = true) throws {
-        guard let queue = device.makeCommandQueue(maxCommandBufferCount: 3) else { throw MVGSurfaceError.unavailable }
-        self.queue = queue
-        let library = try device.makeDefaultLibrary(bundle: .module)
-        #if os(macOS)
-        if preferCompute, device.supportsFamily(.apple4) || device.supportsFamily(.mac2),
-           let clear = library.makeFunction(name: "page_clear"),
-           let composite = library.makeFunction(name: "page_composite"),
-           let clearState = try? device.makeComputePipelineState(function: clear),
-           let compositeState = try? device.makeComputePipelineState(function: composite) {
-            pipeline = .compute(clear: clearState, composite: compositeState)
-            return
-        }
-        #endif
-        let descriptor = MTLRenderPipelineDescriptor()
-        descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
-        descriptor.vertexFunction = library.makeFunction(name: "page_vertex")
-        descriptor.fragmentFunction = library.makeFunction(name: "page_pixel")
-        pipeline = .render(try device.makeRenderPipelineState(descriptor: descriptor))
-    }
-
-    enum MVGSurfaceError: Error { case unavailable }
-
-    func encode(_ frame: ScreenFrame, into target: any MTLTexture) throws -> any MTLCommandBuffer {
-        guard frame.windows.values.allSatisfy({ $0.tiles.allSatisfy { $0.texture.device === queue.device } }),
-              target.device === queue.device, target.pixelFormat == .bgra8Unorm,
-              frame.size == CGSize(width: target.width, height: target.height),
-              let buffer = queue.makeCommandBuffer() else { throw MVGSurfaceError.unavailable }
-        switch pipeline {
-        #if os(macOS)
-        case let .compute(clear, composite):
-            try encodeCompute(frame, into: target, buffer: buffer, clear: clear, composite: composite)
-        #endif
-        case let .render(state):
-            try encodeRender(frame, into: target, buffer: buffer, pipeline: state)
-        }
-        buffer.addCompletedHandler { _ in withExtendedLifetime(frame) {} }
-        return buffer
-    }
-
-    #if os(macOS)
-    var usesCompute: Bool {
-        if case .compute = pipeline { return true }
-        return false
-    }
-
-    private func encodeCompute(_ frame: ScreenFrame, into target: any MTLTexture,
-                               buffer: any MTLCommandBuffer, clear: any MTLComputePipelineState,
-                               composite: any MTLComputePipelineState) throws {
-        guard !target.isFramebufferOnly, target.usage.isEmpty || target.usage.contains(.shaderWrite),
-              let encoder = buffer.makeComputeCommandEncoder() else { throw MVGSurfaceError.unavailable }
-        defer { encoder.endEncoding() }
-        func dispatch(_ state: any MTLComputePipelineState, _ width: Int, _ height: Int) {
-            let w = state.threadExecutionWidth
-            let h = min(8, state.maxTotalThreadsPerThreadgroup / w)
-            encoder.dispatchThreads(MTLSize(width: width, height: height, depth: 1),
-                                    threadsPerThreadgroup: MTLSize(width: w, height: h, depth: 1))
-        }
-        encoder.setComputePipelineState(clear)
-        encoder.setTexture(target, index: 0)
-        dispatch(clear, target.width, target.height)
-        encoder.setComputePipelineState(composite)
-        encoder.setTexture(target, index: 1)
-        for page in frame.pages {
-            guard let window = frame.windows[page.number] else { continue }
+extension ScreenFrame: MVGTextureFrame {
+    func forEachTexture(_ visit: (any MTLTexture, CGRect) throws -> Void) throws {
+        for page in pages {
+            guard let window = windows[page.number] else { continue }
             let sx = page.frame.width / window.pageSize.width
             let sy = page.frame.height / window.pageSize.height
             for tile in window.tiles {
                 let r = tile.region
+                // Compute each shared edge from the same page coordinate.
                 let left = page.frame.minX + CGFloat(r.x) * sx
                 let top = page.frame.minY + CGFloat(r.y) * sy
-                // Both neighbours evaluate their shared boundary from the same source coordinate.
                 let right = page.frame.minX + CGFloat(r.x + r.width) * sx
                 let bottom = page.frame.minY + CGFloat(r.y + r.height) * sy
-                let x = max(0, Int(ceil(left - 0.5))), y = max(0, Int(ceil(top - 0.5)))
-                let endX = min(target.width, Int(ceil(right - 0.5)))
-                let endY = min(target.height, Int(ceil(bottom - 0.5)))
-                guard endX > x, endY > y else { continue }
-                var origin = SIMD2<UInt32>(UInt32(x), UInt32(y))
-                var rect = SIMD4<Float>(Float(left), Float(top), Float(right - left), Float(bottom - top))
-                encoder.setTexture(tile.texture, index: 0)
-                encoder.setBytes(&origin, length: MemoryLayout.size(ofValue: origin), index: 0)
-                encoder.setBytes(&rect, length: MemoryLayout.size(ofValue: rect), index: 1)
-                dispatch(composite, endX - x, endY - y)
+                try visit(tile.texture, CGRect(x: left, y: top, width: right - left, height: bottom - top))
             }
         }
-    }
-    #endif
-
-    private func encodeRender(_ frame: ScreenFrame, into target: any MTLTexture,
-                              buffer: any MTLCommandBuffer, pipeline: any MTLRenderPipelineState) throws {
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = target
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
-        pass.colorAttachments[0].storeAction = .store
-        guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { throw MVGSurfaceError.unavailable }
-        encoder.setRenderPipelineState(pipeline)
-        let sx = 2 / frame.size.width, sy = -2 / frame.size.height
-        for page in frame.pages {
-            guard let window = frame.windows[page.number] else { continue }
-            for tile in window.tiles {
-                let r = tile.region
-                let x = page.frame.width / window.pageSize.width
-                let y = page.frame.height / window.pageSize.height
-                let left = page.frame.minX + CGFloat(r.x) * x
-                let top = page.frame.minY + CGFloat(r.y) * y
-                var rect = SIMD4<Float>(Float(left * sx - 1), Float(top * sy + 1),
-                                        Float(CGFloat(r.width) * x * sx), Float(CGFloat(r.height) * y * sy))
-                encoder.setVertexBytes(&rect, length: MemoryLayout.size(ofValue: rect), index: 0)
-                encoder.setFragmentTexture(tile.texture, index: 0)
-                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-            }
-        }
-        encoder.endEncoding()
     }
 }
 
@@ -463,25 +356,8 @@ struct ScreenSubmissions {
 
 /// One persistent transparent, viewport-sized layer between paper and selection.
 @MainActor
-final class PDFMetalSurface: MTKView {
-    private final class Refresh: NSObject {
-        weak var owner: PDFMetalSurface?
-        @MainActor @objc func tick(_ link: CADisplayLink) {
-            guard let owner, owner.pending != nil, let window = owner.window else {
-                link.invalidate()
-                owner?.refreshLink = nil
-                return
-            }
-            #if os(macOS)
-            guard window.occlusionState.contains(.visible) else { return }
-            #else
-            guard window.windowScene?.activationState == .foregroundActive else { return }
-            #endif
-            link.invalidate()
-            owner.refreshLink = nil
-            owner.requestDisplay()
-        }
-    }
+final class PDFMetalSurface: MVGMetalHost {
+    override var hasPendingFrame: Bool { pending != nil }
 
     // Optional Release probe. A skipped drawable can report presentation
     // before its GPU completion handler runs. Join both records by submission.
@@ -502,7 +378,6 @@ final class PDFMetalSurface: MTKView {
     private var requestedAt = 0.0
     private var readyAt = 0.0
 
-    private var refreshLink: CADisplayLink?
     private var setup: Task<(PDFMetalDocument, ScreenCompositor), Error>?
     private var compositor: ScreenCompositor?
     private var source: CGPDFDocument?
@@ -560,35 +435,9 @@ final class PDFMetalSurface: MTKView {
     private(set) var lastPresentationTime = 0.0
     var submitted: Int { submissions.submitted }
 
-    #if os(macOS)
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    #endif
-
-    init(device: any MTLDevice) {
-        super.init(frame: .zero, device: device)
-        isPaused = true
-        enableSetNeedsDisplay = true
-        autoResizeDrawable = false
-        colorPixelFormat = .bgra8Unorm
-        #if os(macOS)
-        framebufferOnly = false
-        (layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
-        layer?.isOpaque = false
-        #else
-        framebufferOnly = true
-        isOpaque = false
-        backgroundColor = .clear
-        isUserInteractionEnabled = false
-        #endif
-        isHidden = true
-    }
-
-    required init(coder: NSCoder) { fatalError("Programmatic page surface") }
-
     func reset() {
         generation &+= 1
-        refreshLink?.invalidate()
-        refreshLink = nil
+        cancelRefresh()
         dropNeighbor()
         setup?.cancel()
         setup = nil
@@ -645,7 +494,7 @@ final class PDFMetalSurface: MTKView {
         #endif
         // Hiding a live Metal layer between pages can discard the next
         // drawable even after the GPU finishes the composition.
-        let attached = visible && !isHidden && !submissions.busy && refreshLink == nil && presented > 0
+        let attached = visible && !isHidden && !submissions.busy && !awaitingRefresh && presented > 0
         let spread = attached && pages.count > 1 && cached?.size == size
         let column = attached && cached?.canReplaceColumn(with: pages, size: size) == true
         let replace = column || (attached && cached?.canReplaceInPlace(with: pages, size: size) == true)
@@ -655,8 +504,7 @@ final class PDFMetalSurface: MTKView {
         requested = pages
         drawableSize = size
         retries = 0
-        refreshLink?.invalidate()
-        refreshLink = nil
+        cancelRefresh()
         pending = preview
         let zoom = attached && pending?.isZoomPreview == true
         active = Set(pages.map(\.number))
@@ -742,7 +590,7 @@ final class PDFMetalSurface: MTKView {
                     // Retain only a preview of the same revision and pages.
                     self.isHidden = old?.preview(pages, size: size).pages.isEmpty ?? true
                 } else if replace || spread || zoom, self.submissions.allows(generation: token, preview: false),
-                          self.refreshLink == nil, self.window != nil {
+                          !self.awaitingRefresh, self.window != nil {
                     // Called after asynchronous preparation, outside layout and
                     // draw callbacks. MTKView.draw() manages drawable lifetime.
                     self.draw()
@@ -770,36 +618,13 @@ final class PDFMetalSurface: MTKView {
         retryWhenVisible()
     }
 
-    private func retryWhenVisible() {
-        guard refreshLink == nil, window != nil else { return }
-        let target = Refresh()
-        target.owner = self
-        #if os(macOS)
-        let link = displayLink(target: target, selector: #selector(Refresh.tick))
-        #else
-        let link = CADisplayLink(target: target, selector: #selector(Refresh.tick))
-        #endif
-        refreshLink = link
-        link.add(to: .main, forMode: .common)
-    }
-
-    private func requestDisplay() {
-        isHidden = false
-        #if os(macOS)
-        needsDisplay = true
-        #else
-        setNeedsDisplay()
-        #endif
-    }
-
     override func draw(_ rect: CGRect) {
-        guard refreshLink == nil, let frame = pending, let compositor, window != nil,
+        guard !awaitingRefresh, let frame = pending, let compositor, window != nil,
               submissions.allows(generation: generation, preview: frame.isPreview,
                                  stream: continuing, drawableCount: (layer as? CAMetalLayer)?.maximumDrawableCount ?? 2,
                                  panTime: cachedPan ? CACurrentMediaTime() : nil) else { return }
         let drawTime = observe == nil ? 0 : CACurrentMediaTime()
-        guard let drawable = currentDrawable,
-              let buffer = try? compositor.encode(frame, into: drawable.texture) else {
+        guard let (drawable, buffer) = try? acquire(frame, using: compositor) else {
             retry(frame)
             return
         }

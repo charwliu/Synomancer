@@ -69,24 +69,24 @@ SWIFT
 build_reader_module "$module_dir" PDF PDFCore "${module_flags[@]}" "$module_dir/PDFResources.swift"
 ebook_flags+=("$module_dir/libPDFObjectStore.a" "$module_dir/libPDFCore.a")
 # Standalone swiftc does not synthesize SwiftPM's resource bundle accessor.
-# Keep PDFViewer vertex and fragment functions out of MVG's compute kernel scan.
+# Keep MVGPresentation vertex and fragment functions out of MVG's compute kernel scan.
 xcrun --sdk macosx --toolchain Metal metal -target air64-apple-macos14.0 \
     Libraries/MVG/Sources/MVG/Kernels/*.metal -o "$app/Resources/default.metallib"
-mkdir -p "$app/Resources/PDFViewer.bundle"
+mkdir -p "$app/Resources/MVGPresentation.bundle"
 xcrun --sdk macosx --toolchain Metal metal -target air64-apple-macos14.0 \
-    Libraries/MVG/Sources/PDFViewer/Shaders/*.metal -o "$app/Resources/PDFViewer.bundle/default.metallib"
-cat > "$module_dir/PDFViewerResources.swift" <<'SWIFT'
+    Libraries/MVG/Sources/MVGPresentation/Shaders/*.metal -o "$app/Resources/MVGPresentation.bundle/default.metallib"
+cat > "$module_dir/MVGPresentationResources.swift" <<'SWIFT'
 import Foundation
 extension Bundle {
-    static let module = Bundle(url: Bundle.main.url(forResource: "PDFViewer", withExtension: "bundle")!)!
+    static let module = Bundle(url: Bundle.main.url(forResource: "MVGPresentation", withExtension: "bundle")!)!
 }
 SWIFT
 build_reader_module "$module_dir" MVG PDFRenderer "${module_flags[@]}"
 build_reader_module "$module_dir" EBook EBookMVGRenderer "${module_flags[@]}"
 ebook_flags+=("$module_dir/libPDFRenderer.a" "$module_dir/libEBookMVGRenderer.a")
 build_reader_module "$module_dir" SwiftMarkdown SwiftMarkdown "${module_flags[@]}"
-build_reader_module "$module_dir" MVG MVGPresentation "${module_flags[@]}"
-build_reader_module "$module_dir" MVG PDFViewer "${module_flags[@]}" "$module_dir/PDFViewerResources.swift"
+build_reader_module "$module_dir" MVG MVGPresentation "${module_flags[@]}" "$module_dir/MVGPresentationResources.swift"
+build_reader_module "$module_dir" MVG PDFViewer "${module_flags[@]}"
 ebook_flags+=("$module_dir/libPDFViewer.a" "$module_dir/libMVGPresentation.a")
 build_reader_module "$module_dir" PDF PDF "${module_flags[@]}" Tests/PDFKitAdapters/{PDFKitLayout,PDFPageBuffer}.swift
 ebook_flags+=("$module_dir/libSwiftMarkdown.a" "$module_dir/libPDF.a")

@@ -19,20 +19,19 @@ let package = Package(
             "GraphicsCore",
             .product(name: "GraphicsCoreHB", package: "GraphicsCore")
         ], resources: [.process("Kernels")]),
-        .target(name: "MVGPresentation", dependencies: ["MVG"]),
+        .target(name: "MVGPresentation", dependencies: ["MVG"], resources: [.process("Shaders")]),
         .testTarget(name: "MVGPresentationTests", dependencies: ["MVGPresentation", "MVG"]),
         .target(name: "PDFRenderer", dependencies: [
             "MVG", "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
             .product(name: "PDFCore", package: "PDF")
         ]),
-        .target(name: "PDFViewer", dependencies: ["MVGPresentation", "PDFRenderer", .product(name: "PDFCore", package: "PDF")],
-                resources: [.process("Shaders")]),
+        .target(name: "PDFViewer", dependencies: ["MVGPresentation", "PDFRenderer", .product(name: "PDFCore", package: "PDF")]),
         .executableTarget(name: "PDFReadingCheck", dependencies: [
             .product(name: "PDFCore", package: "PDF"), .product(name: "PDFCatalogCore", package: "PDF")
         ]),
         .executableTarget(name: "PDFBench", dependencies: ["PDFRenderer"]),
         .testTarget(name: "PDFCoreTests", dependencies: [
-            "MVG", "PDFRenderer", "PDFViewer", .product(name: "PDFCore", package: "PDF"),
+            "MVG", "MVGPresentation", "PDFRenderer", "PDFViewer", .product(name: "PDFCore", package: "PDF"),
             .product(name: "PDFCatalogCore", package: "PDF")
         ]),
         .target(name: "SVGRenderer", dependencies: ["MVG", "SVG", "GraphicsCore", .product(name: "SVGHBText", package: "SVG")]),

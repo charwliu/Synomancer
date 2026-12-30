@@ -14,6 +14,7 @@ import MetalKit
 @_spi(PDFRendering) import PDFCore
 @_spi(PDFReplay) import PDFRenderer
 
+@_spi(Reader) import MVGPresentation
 @testable import PDFViewer
 
 #if os(macOS)
