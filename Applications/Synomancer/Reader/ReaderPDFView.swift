@@ -788,7 +788,8 @@ struct ReaderPDFView: View {
     @Environment(\.readerPDFTabID) private var tabID
     @Environment(\.readerSavedPDF) private var savedPDF
     #if os(macOS)
-    @Environment(\.readerPDFSaveAsViewport) private var saveAsViewport
+    @Environment(\.readerPDFSaveAsState) private var saveAsState
+    @State private var pendingSavedPanels: SavedPanels?
     @State private var pdfSaveRequest: PDFSaveRequest?
     @State private var savingFile = false
     @State private var pdfChangeNumber = 0
@@ -1212,9 +1213,104 @@ struct ReaderPDFView: View {
     private var revisionIsBusy: Bool { savingRevision || revisionWrites?.contains(book.id) == true }
 
     #if os(macOS)
+    @MainActor
+    final class SaveAsState {
+        let viewport = ReaderPDFSaveAsViewport()
+        var panels: SavedPanels?
+    }
+
+    // Keep values only. Holding the old reader here would retain its document
+    // and its file access for the lifetime of the new window contents.
+    @MainActor
+    struct SavedPanels {
+        private let navigation: ReaderSidebarSection?
+        private let lastNavigation: ReaderSidebarSection
+        private let ai: Bool
+        private let insets: PDFSidebarInsets
+        private let placement: PDFSidebarPlacement
+        private let mode: ToolMode
+        private let selection: ReaderPDFSavedSelection
+        private let active: String?
+        private let multiple: Set<String>
+        private let selecting: Bool
+        private let filter: ReaderPDFMark.Kind?
+        private let filters: (String, Int?, String?, Bool?, Bool)
+        private let drawing: ReaderPDFDrawingTool?
+        private let markup: ReaderPDFMark.Kind?
+        private let placementPanel: PlacementPanel?
+        private let note: Bool
+        private let eraser: Bool
+        private let bodyText: Bool
+        private let content: PageContentTool?
+        private let anchor: CGPoint?
+
+        init(_ reader: ReaderPDFView) {
+            navigation = reader.sidebarSection
+            lastNavigation = reader.lastNavigationSection
+            ai = reader.showsAI
+            insets = reader.pdfSidebarInsets
+            placement = reader.sidebarPlacement
+            mode = reader.tools
+            active = reader.styledMarkID
+            anchor = reader.stickyNoteAnchor
+            multiple = reader.selectedAnnotationIDs
+            selecting = reader.isSelectingAnnotations
+            selection = ReaderPDFSavedSelection(ids: multiple.union([active].compactMap { $0 }),
+                                                marks: reader.marks, order: reader.pageOrder)
+            filter = reader.markFilter
+            filters = (reader.annotationQuery, reader.annotationColorFilter, reader.annotationAuthorFilter,
+                       reader.annotationStatusFilter, reader.showsAnnotationFilters)
+            drawing = reader.drawTool
+            markup = reader.markupTool
+            placementPanel = reader.placementPanel
+            note = reader.placingNote
+            eraser = reader.erasingInk
+            bodyText = reader.editsBodyText
+            content = reader.pageContentTool ?? reader.directlySelectedPageTool
+        }
+
+        func restoreLayout(in reader: ReaderPDFView) {
+            reader.lastNavigationSection = lastNavigation
+            if reader.sidebarSection != navigation { reader.sidebarSection = navigation }
+            reader.showsAI = ai && reader.canOpenAI
+            reader.pdfSidebarInsets = insets
+            reader.sidebarPlacement = placement
+            reader.tools = mode
+            reader.markFilter = filter
+            reader.annotationQuery = filters.0
+            reader.annotationColorFilter = filters.1
+            reader.annotationAuthorFilter = filters.2
+            reader.annotationStatusFilter = filters.3
+            reader.showsAnnotationFilters = filters.4
+            if reader.canEditBodyText {
+                if bodyText { reader.toggleBodyTextEditing() }
+                else if let content { reader.selectPageContentTool(content) }
+            }
+            guard active == nil, reader.canAnnotate else { return }
+            if let placementPanel { reader.openPlacementPanel(placementPanel) }
+            else if let drawing { reader.beginDrawing(drawing) }
+            else if let markup { reader.selectMarkupTool(markup) }
+            else if note { reader.startStickyNoteTool() }
+            else if eraser { reader.erasingInk = true }
+        }
+
+        func restoreSelection(in reader: ReaderPDFView) {
+            guard reader.canAnnotate else { return }
+            let matches = selection.resolve(in: reader.marks)
+            reader.isSelectingAnnotations = selecting
+            reader.selectedAnnotationIDs = Set(multiple.compactMap { matches[$0]?.id })
+            guard let active, let mark = matches[active], reader.renderedMarks[mark.id] != nil else { return }
+            // Restore properties without navigating to the mark or stealing keyboard focus.
+            reader.styledMarkID = mark.id
+            reader.displayAnnotationProperties(for: mark, noteAnchor: anchor)
+            reader.refreshSelectedAnnotationFrame()
+        }
+    }
+
     private struct PDFSaveRequest {
         let id = UUID()
         let destination: URL?
+        var panels: SavedPanels?
         var completion: CheckedContinuation<Bool, Never>?
     }
 
@@ -1282,7 +1378,7 @@ struct ReaderPDFView: View {
             destination = url
         }
         operationError = nil
-        pdfSaveRequest = PDFSaveRequest(destination: destination)
+        pdfSaveRequest = PDFSaveRequest(destination: destination, panels: destination == nil ? nil : SavedPanels(self))
     }
 
     // A text edit can produce a revision and a style edit can enqueue a mark
@@ -1332,7 +1428,8 @@ struct ReaderPDFView: View {
                         operationError = String(appLocalized: "The PDF was saved, but the active document changed.")
                         return
                     }
-                    saveAsViewport?.capture(pdfView, for: file.library, fingerprint: documentFingerprint)
+                    saveAsState?.panels = request.panels
+                    saveAsState?.viewport.capture(pdfView, for: file.library, fingerprint: documentFingerprint)
                 }
                 savedPDFChangeNumber = change
                 if !pdfView.hasChangedFormFields { formModified = false }
@@ -9569,25 +9666,33 @@ struct ReaderPDFView: View {
                                        systemImage: "text.bubble")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List {
-                    #if os(macOS)
-                    ForEach(sections) { group in
-                        Section {
-                            annotationRows(group.rows, didNavigate: didNavigate)
-                        } header: {
-                            HStack {
-                                Text(group.pageLabel).fontWeight(.semibold)
-                                Spacer()
-                                Text("\(group.itemCount) items").foregroundStyle(.secondary)
+                #if os(macOS)
+                let selectedRow = styledMarkID.flatMap { id in
+                    sections.lazy.flatMap(\.rows).first { $0.markIDs.contains(id) }?.id
+                }
+                ScrollViewReader { proxy in
+                    List {
+                        ForEach(sections) { group in
+                            Section {
+                                annotationRows(group.rows, didNavigate: didNavigate)
+                            } header: {
+                                HStack {
+                                    Text(group.pageLabel).fontWeight(.semibold)
+                                    Spacer()
+                                    Text("\(group.itemCount) items").foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
-                    #else
-                    annotationRows(sections.flatMap(\.rows), didNavigate: didNavigate)
-                    #endif
+                    .listStyle(.plain)
+                    .task(id: selectedRow) {
+                        guard let selectedRow else { return }
+                        await Task.yield()
+                        if !Task.isCancelled { proxy.scrollTo(selectedRow) }
+                    }
                 }
-                #if os(macOS)
-                .listStyle(.plain)
+                #else
+                List { annotationRows(sections.flatMap(\.rows), didNavigate: didNavigate) }
                 #endif
             }
         }
@@ -9617,6 +9722,11 @@ struct ReaderPDFView: View {
                 annotationSelectionRow(row)
             } else {
                 annotationRow(row, didNavigate: didNavigate)
+                    #if os(macOS)
+                    .id(row.id)
+                    .listRowBackground(styledMarkID.map { row.markIDs.contains($0) } == true
+                        ? Color.accentColor.opacity(0.18) : Color.clear)
+                    #endif
                     .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
             }
         }
@@ -10460,8 +10570,11 @@ struct ReaderPDFView: View {
         let openingDocument = pdfView.document == nil
         let openingFullReader = openingDocument && usesFullReader
         #if os(macOS)
-        let saved = openingDocument ? saveAsViewport?.take(for: library, pageCount: document.pageCount) : nil
+        let saved = openingDocument ? saveAsState?.viewport.take(for: library, pageCount: document.pageCount) : nil
         if let saved {
+            pendingSavedPanels = saveAsState?.panels
+            saveAsState?.panels = nil
+            pendingSavedPanels?.restoreLayout(in: self)
             mode = saved.layout
             viewport = saved.viewport(pageID: pageIDs[saved.index])
         }
@@ -12023,6 +12136,12 @@ struct ReaderPDFView: View {
             let snapshotsChanged = pendingSnapshotAnnotations != presentation.waitingFor
             let annotationsChanged = snapshotsChanged || marks != incomingMarks
             defer {
+                #if os(macOS)
+                if let panels = pendingSavedPanels {
+                    pendingSavedPanels = nil
+                    panels.restoreSelection(in: self)
+                }
+                #endif
                 if annotationsChanged {
                     pdfView.artwork.refresh()
                     for page in pdfView.visiblePages { pdfView.annotationsChanged(on: page) }

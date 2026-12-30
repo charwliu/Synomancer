@@ -582,6 +582,35 @@ struct ReaderPDFAnnotationStyle: Codable, Equatable, Sendable {
 }
 
 /// Keep the ordered IDs and their reverse lookup together across revision changes.
+#if os(macOS)
+// Export writes the mark ID to /NM. Adoption derives a new ID from that
+// name and the physical page in the saved file, even for reordered pages.
+struct ReaderPDFSavedSelection {
+    private let origins: [String: String]
+
+    init(ids: Set<String>, marks: [ReaderPDFMark], order: ReaderPDFPageOrder) {
+        var origins: [String: String] = [:]
+        for mark in marks where ids.contains(mark.id) {
+            guard let index = order.index(for: mark) else { continue }
+            origins[mark.id] = ReaderPDFMark.originalIdentity(
+                pageID: ReaderPDFAnchor.originalID(at: index), annotation: "name:" + mark.id)
+        }
+        self.origins = origins
+    }
+
+    func resolve(in marks: [ReaderPDFMark]) -> [String: ReaderPDFMark] {
+        guard !origins.isEmpty else { return [:] }
+        var byOrigin: [String: ReaderPDFMark] = [:]
+        var duplicates = Set<String>()
+        for mark in marks {
+            guard let origin = mark.nativeOriginID else { continue }
+            if byOrigin.updateValue(mark, forKey: origin) != nil { duplicates.insert(origin) }
+        }
+        return origins.compactMapValues { duplicates.contains($0) ? nil : byOrigin[$0] }
+    }
+}
+#endif
+
 struct ReaderPDFPageOrder: Sendable {
     let ids: [String]
     let indices: [String: Int]

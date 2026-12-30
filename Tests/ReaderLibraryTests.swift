@@ -9379,7 +9379,40 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkSavedPDFSelection(in root: URL) async throws {
+        let file = root.appending(path: "Overlapping marks.pdf")
+        try makePDF(file, pages: 2)
+        let document = try expect(PDFDocument(url: file))
+        let page = try expect(document.page(at: 1))
+        let ids = ReaderPDFAnchor.originalPages(count: 2)
+        let order = ReaderPDFPageOrder(Array(ids.reversed()))
+        let marks = ["first", "second"].map { text in
+            ReaderPDFMark(bookID: String(repeating: "a", count: 64), pageIndex: 0, pageID: ids[0],
+                          bounds: CGRect(x: 12, y: 48, width: 40, height: 20), kind: .rectangle, contents: text)
+        }
+        for mark in marks {
+            page.addAnnotation(try expect(ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true)))
+        }
+        let selection = ReaderPDFSavedSelection(ids: Set(marks.map(\.id)), marks: marks, order: order)
+        let data = try ReaderPDFAnnotations.committedRepresentation(of: document, order: order, provisional: [],
+                                                                   replacingWith: [], options: [:])
+        let saved = root.appending(path: "Saved overlapping marks.pdf")
+        try data.write(to: saved)
+        let direct = try await ReaderLibrary.openDirect(ReaderImportSource(saved), storage: root.appending(path: "Selection"))
+        let reopened = try expect(PDFDocument(url: saved))
+        let destination = try expect(reopened.page(at: 1))
+        let adopted = ReaderPDFAnnotations.originals(on: destination, index: 1, scope: direct.book.generation).map(\.mark)
+        let matches = selection.resolve(in: Array(adopted.reversed()))
+        precondition(matches.count == 2 && matches[marks[1].id]?.contents == "second")
+        precondition(matches[marks[0].id]?.contents == "first" && matches[marks[0].id]?.id != marks[0].id)
+        precondition(selection.resolve(in: adopted + adopted).isEmpty)
+        precondition(selection.resolve(in: []).isEmpty)
+        print("Save As matched overlapping annotations after page reorder and rejected ambiguous identities")
+    }
+
+    @MainActor
     private static func checkPDFSave(in root: URL) async throws {
+        try await checkSavedPDFSelection(in: root)
         let imported = root.appending(path: "No appearance.pdf")
         let raw = makeClassicPDF([
             "<< /Type /Catalog /Pages 2 0 R >>",
