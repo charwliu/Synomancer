@@ -65,10 +65,10 @@
   },
   "filters-morph-01-f.svg": {
     "category": "reference",
-    "review": "腐蚀和膨胀极值对照通过，星形轮廓仍与固定图有差异。",
+    "review": "四组腐蚀与膨胀的星形描边 4644 个 RGBA 样本与双精度轮廓面积及邻域极值逐字节一致。固定图在该区域仍有 526 点至少一个通道相差超过 1，螺旋边缘与外框差异保留待查。",
     "verdict": "pending",
     "reviewedRGBA": [
-      "624934f2a3af8e85afdef966365eec8998fec032cbd19723ea1c4da78472e728"
+      "fe923cda3b146e7a749c586cea857cd9451f28a7369eaa861b6cc9bf0f0a980e"
     ]
   },
   "filters-overview-01-b.svg": {

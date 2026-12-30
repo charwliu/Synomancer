@@ -9710,6 +9710,39 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testLinearMorphologyFractionalEdge() async throws {
+        // The last red column covers 1/512 of a pixel. Dilation can take
+        // red from this column and alpha from the adjacent opaque black.
+        for space in ["linearRGB", "sRGB"] {
+            let drawing = try scene("""
+            <svg width="64" height="48">
+              <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="48" color-interpolation-filters="\(space)">
+                <feMorphology operator="dilate" radius="2 1"/>
+              </filter>
+              <g filter="url(#f)">
+                <rect x="8" y="8" width="22.001953125" height="32" fill="red"/>
+                <rect x="32" y="8" width="24" height="32" fill="black"/>
+              </g>
+            </svg>
+            """)
+            let bytes = try await compare(drawing, label: "fractional dilation \(space)", tolerance: .leastNonzeroMagnitude)
+            var peak = [0, 0, 0, 0]
+            for y in 0..<48 {
+                for x in 0..<64 {
+                    let inside = (7..<41).contains(y)
+                    let alpha = inside && (6..<58).contains(x) ? 255 : 0
+                    // 1/512 is below the sRGB transfer curve's linear breakpoint.
+                    let edge = Int((255.0 * (space == "linearRGB" ? 12.92 : 1) / 512).rounded())
+                    let red = inside && (6..<32).contains(x) ? 255 : (inside && x == 32 ? edge : 0)
+                    for (c, value) in [red, 0, 0, alpha].enumerated() {
+                        peak[c] = max(peak[c], abs(Int(bytes[4 * (y * 64 + x) + c]) - value))
+                    }
+                }
+            }
+            XCTAssertEqual(peak, [0, 0, 0, 0], space)
+        }
+    }
+
     func testMorphologyIntermediatePrecision() async throws {
         // Halfway between consecutive Float16 values near 3/8. Both byte
         // storage and half precision change the downstream arithmetic result.

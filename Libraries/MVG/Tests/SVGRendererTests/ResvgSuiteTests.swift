@@ -2288,8 +2288,89 @@ extension ResvgSuiteTests {
         }
     }
 
+    private func checkMorphologyStar(_ pixels: [UInt8]) {
+        // Absolute vertices from morphologySource, before the use translation.
+        // Construct both miter outlines by intersecting adjacent offset lines.
+        typealias Point = SIMD2<Double>
+        let star: [Point] = [
+            .init(98.31, 28.445), .init(111.598, 55.799), .init(141.312, 60.184),
+            .init(119.811, 81.476), .init(124.887, 111.54), .init(98.31, 97.347),
+            .init(71.733, 111.541), .init(76.809, 81.477), .init(55.307, 60.184),
+            .init(85.021, 55.799)
+        ]
+        func normal(_ edge: Point) -> Point {
+            Point(-edge.y, edge.x) / hypot(edge.x, edge.y)
+        }
+        func outline(_ distance: Double) -> [Point] {
+            star.indices.map { i in
+                let a = normal(star[i] - star[(i + 9) % 10])
+                let b = normal(star[(i + 1) % 10] - star[i])
+                let factor = distance / (1 + a.x * b.x + a.y * b.y)
+                return star[i] + Point(35, 19) + (a + b) * factor
+            }
+        }
+        func area(_ vertices: [Point], _ x: Int, _ y: Int) -> Double {
+            var polygon = vertices.map { $0 - Point(Double(x), Double(y)) }
+            for axis in 0...1 {
+                for limit in [0.0, 1.0] {
+                    guard var a = polygon.last else { return 0 }
+                    var clipped = [Point]()
+                    for b in polygon {
+                        let keepA = limit == 0 ? a[axis] >= 0 : a[axis] <= 1
+                        let keepB = limit == 0 ? b[axis] >= 0 : b[axis] <= 1
+                        if keepA != keepB {
+                            let t = (limit - a[axis]) / (b[axis] - a[axis])
+                            clipped.append(a + (b - a) * t)
+                        }
+                        if keepB { clipped.append(b) }
+                        a = b
+                    }
+                    polygon = clipped
+                }
+            }
+            guard var a = polygon.last else { return 0 }
+            var sum = 0.0
+            for b in polygon {
+                sum += a.x * b.y - b.x * a.y
+                a = b
+            }
+            return abs(sum) / 2
+        }
+        let outer = outline(-7.1711 / 2), inner = outline(7.1711 / 2)
+        var coverage = [Double](repeating: 0, count: 180 * 138)
+        for y in 70...137 {
+            for x in 135...178 {
+                coverage[y * 180 + x] = area(outer, x, y) - area(inner, x, y)
+            }
+        }
+        // Two windows clear of the spiral, green ellipse and clipped tip.
+        for (dx, dy, radius) in [(0, 0, -1), (255, 0, -2), (0, 140, 1), (255, 140, 3)] {
+            var peak = [0, 0, 0, 0]
+            let r = abs(radius)
+            for (xs, ys) in [(168...172, 73...99), (138...175, 108...134)] {
+                for y in ys {
+                    for x in xs {
+                        var alpha = radius < 0 ? 1.0 : 0.0
+                        for j in (y - r)...(y + r) {
+                            for i in (x - r)...(x + r) {
+                                let value = coverage[j * 180 + i]
+                                alpha = radius < 0 ? min(alpha, value) : max(alpha, value)
+                            }
+                        }
+                        let k = 4 * ((y + dy) * 480 + x + dx)
+                        for (c, color) in [255.0, 128, 0, 255].enumerated() {
+                            peak[c] = max(peak[c], abs(Int(pixels[k + c]) - Int((alpha * color).rounded())))
+                        }
+                    }
+                }
+            }
+            XCTAssertEqual(peak, [0, 0, 0, 0], "star morphology radius=\(radius)")
+        }
+    }
+
     private func checkW3CMorphology(_ pixels: [UInt8]) {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C morphology size") }
+        checkMorphologyStar(pixels)
         // Across this horizontal strip only the top stroke of the white
         // rectangle contributes. Its premultiplied channels are monotone
         // from transparent to blue to white, so each extremum is an endpoint.
@@ -4099,6 +4180,9 @@ extension ResvgSuiteTests {
             }
             if ["struct-image-13-f.svg", "struct-image-14-f.svg", "struct-image-15-f.svg"].contains(name) {
                 regions += [(11, 23, w - 11), (11, 119, w - 11)]
+            }
+            if name == "filters-morph-01-f.svg" {
+                for x in [135, 390] { regions += [(x, 59, 44), (x, 199, 44)] }
             }
             if name == "painting-render-01-b.svg" { regions += [(35, 61, 312), (35, 141, 312)] }
             if name == "pservers-grad-11-b.svg" { regions += [(5, 167, 469), (5, 211, 469)] }

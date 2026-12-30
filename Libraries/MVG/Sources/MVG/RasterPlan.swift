@@ -460,6 +460,12 @@ extension RasterPlan {
                 if amplifies || alphaReadsRGB || preciseInputs.contains(index) {
                     requireInput(index - 1)
                 }
+            case .morphology(_, _, dilate: true, linear: true) where !wide:
+                // Dilation can take RGB from a faint edge and alpha from an
+                // opaque neighbor. Rounding the edge to a byte before linear
+                // conversion loses color amplified by the final sRGB transfer.
+                straightInputs.insert(index - 1)
+                requireInput(index - 1)
             case .gaussian, .morphology, .lighting:
                 if preciseInputs.contains(index) { requireInput(index - 1) }
             case .convolve(let info, _) where info.bias < 0 && !info.preserveAlpha:
@@ -712,17 +718,20 @@ extension RasterPlan {
                 // Each extremum can pass an input channel through unchanged.
                 // Keep its precision through conversion and both axes.
                 let precise = preciseInputs.contains(index)
+                // A half-float conversion between axes can round a coverage
+                // just across a byte midpoint even on a solid-color stroke.
+                let preciseIntermediate = precise || (dilate && direction > 0)
                 for axis in axes {
                     let radius = Int(min(radii[axis], Double(sizes[axis] - 1)))
                     guard rect.width * rect.height <= 256_000_000 / (radius * 2 + 1) else {
                         throw MVGError.capacityExceeded
                     }
                     if axis == axes.first, direction != 0 {
-                        try step(&self, [11, direction], preciseOutput: precise, intermediate: true)
+                        try step(&self, [11, direction], preciseOutput: preciseIntermediate, intermediate: true)
                     }
                     let last = axis == axes.last
                     try step(&self, [14, Float(axis), Float(radius), dilate ? 1 : 0, last ? -direction : 0],
-                             preciseOutput: precise, intermediate: !last)
+                             preciseOutput: last ? precise : preciseIntermediate, intermediate: !last)
                 }
             case .gaussian(let x, let y, let linear):
                 let axes = [x * layer.scale.x, y * layer.scale.y].enumerated().filter { $0.element != 0 }
