@@ -3811,6 +3811,27 @@ import GraphicsCoreCG
                          xmp: "<x:xmpmeta xmlns:x='adobe:ns:meta/'>metadata-marker</x:xmpmeta>").write(to: output)
             return
         }
+        #if !REFERENCE_PDFKIT
+        if args.contains("--packed-access") {
+            let bytes = try! Data(contentsOf: output)
+            let doc = PDFDocument(data: bytes)!
+            let automatic = args.contains("--empty-user")
+            precondition(doc.isEncrypted && doc.isLocked == !automatic)
+            let version = String(decoding: bytes.dropFirst(5).prefix(3), as: UTF8.self)
+            precondition("\(doc.majorVersion).\(doc.minorVersion)" == version)
+            precondition(!doc.unlock(withPassword: "incorrect") && doc.isLocked == !automatic)
+            if !automatic { precondition(doc.unlock(withPassword: "reader")) }
+            precondition(doc.permissionsStatus == .user && doc.allowsCopying == !automatic)
+            precondition(doc.dataRepresentation() == bytes && doc.pageCount == 2)
+            precondition("\(doc.majorVersion).\(doc.minorVersion)" == version)
+            let snapshot = try! PDFReadingSnapshot(data: bytes, password: automatic ? nil : "reader")
+            precondition(snapshot.isEncrypted && snapshot.count == 2 && snapshot.allowsCopying == !automatic)
+            let page = doc.page(at: 0)!
+            precondition(doc.unlock(withPassword: "owner") && doc.permissionsStatus == .owner)
+            precondition(doc.page(at: 0) === page && page.string?.contains("Alpha") == true)
+            return
+        }
+        #endif
         if let index = args.firstIndex(of: "--edit-protected") {
             try! editProtected(output, output: URL(fileURLWithPath: args[index + 1]), verify: args.contains("--verify"))
             return

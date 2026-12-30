@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 extension PDFProtection {
-    package enum Mode { case certificate, authenticatedPassword, embeddedPassword, embeddedCertificate }
+    package enum Mode { case certificate, packedPassword, authenticatedPassword, embeddedPassword, embeddedCertificate }
 
     package static func specialMode(_ data: Data) -> Mode? {
         // CGPDF can report Adobe.PubSec as unencrypted. Use the effective
@@ -29,6 +29,15 @@ extension PDFProtection {
         }
         if (try? PDFCryptFilters.attachmentFilter(fields)) != nil {
             return certificate ? .embeddedCertificate : .embeddedPassword
+        }
+        // CGPDF probes the page tree before authentication. If the catalog
+        // or Pages lives in an encrypted ObjStm it has no default filter yet.
+        if fields["Filter"]?.name == "Standard", let root = index.trailer["Root"],
+           let revision = fields["R"]?.integer, (2...6).contains(revision) {
+            if let ref = root.reference, index.isPacked(ref) { return .packedPassword }
+            if let pages = try? index.dictionary(root)["Pages"]?.reference, index.isPacked(pages) {
+                return .packedPassword
+            }
         }
         return certificate ? .certificate : nil
     }
@@ -84,8 +93,7 @@ extension PDFProtection {
         do {
             handler = try index.authenticate(ownerPassword: ownerPassword)
         } catch {
-            guard let encoded = ownerPassword.pdfDocEncoding(for: data),
-                  try PDFCryptFilters.attachmentFilter(index.encryptionFields()) != nil else { throw error }
+            guard let encoded = ownerPassword.pdfDocEncoding(for: data) else { throw error }
             handler = try index.authenticate(ownerPassword: encoded)
         }
         return try handler.session(index)

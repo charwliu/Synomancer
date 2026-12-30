@@ -222,7 +222,7 @@ package struct PDFProtection {
         if revision < 5, let id {
             let legacy = try LegacySecurity(fields, password: password, id: id, revision: revision,
                                             flags: flags, metadata: metadata)
-            var security = legacy.output ?? Self.preview.withPermissions(flags)
+            var security = legacy.output ?? Self.preview.withPermissions(legacy.permissions)
             security.readOnly = legacy.output == nil
             if filters.attachmentName != nil { security.attachmentName = "StdCF" }
             return PDFOpening(output: security, filters: filters, legacy: legacy)
@@ -244,9 +244,9 @@ package struct PDFProtection {
             let expected = try credentialHash(entry.subdata(in: 32..<40), binding: binding)
             return zip(expected, entry.prefix(32)).reduce(UInt8(0), { $0 | ($1.0 ^ $1.1) }) == 0
         }
-        let owner = try matches(o, binding: u)
+        let owner = try !input.isEmpty && matches(o, binding: u)
         if !owner {
-            guard filters.attachmentName != nil || fields["KDFSalt"] != nil, try matches(u, binding: Data()) else {
+            guard try matches(u, binding: Data()) else {
                 throw PDFObjectError.protectedDocument
             }
         }

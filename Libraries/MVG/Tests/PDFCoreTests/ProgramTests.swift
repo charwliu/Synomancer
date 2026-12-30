@@ -2403,6 +2403,23 @@ final class ProgramTests: XCTestCase {
         return Data(bytes: context.data!, count: 1280 * 240)
     }
 
+    // Quartz also reads these ToUnicode streams during raster comparisons.
+    private func twoByteToUnicode(_ mappings: String) -> String {
+        """
+        /CIDInit /ProcSet findresource begin
+        12 dict begin
+        begincmap
+        /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+        /CMapName /PDFTest-UCS def
+        /CMapType 2 def
+        1 begincodespacerange <0000> <FFFF> endcodespacerange
+        \(mappings)
+        endcmap
+        CMapName currentdict /CMap defineresource pop
+        end end
+        """
+    }
+
     @MainActor func testCFF2VariableOutlinesAndEditing() async throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { root.deleteLastPathComponent() }
@@ -2434,7 +2451,7 @@ final class ProgramTests: XCTestCase {
                 /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
                 \(mapping) \(descriptor) >>] >>
                 """
-            let map = "1 beginbfrange <0001> <0002> <0041> endbfrange"
+            let map = twoByteToUnicode("1 beginbfrange <0001> <0002> <0041> endbfrange")
             return fixture("BT /T 20 Tf 12 42 Td \(simple ? "(AB)" : "<00020001>") Tj ET",
                 annotation: "/Resources << /Font << /T 10 0 R >> >>", font: bytes, openType: true, extraObjects: [
                     font, "<< /Length \(map.utf8.count) >>\nstream\n\(map)\nendstream",
@@ -2696,8 +2713,9 @@ final class ProgramTests: XCTestCase {
                 /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
                 \(mapping) \(extra) \(descriptor) >>] >>
                 """
-            let map = direct ? "1 beginbfrange <0022> <0023> <0041> endbfrange"
-                             : "2 beginbfchar <0001> <0042> <0002> <0041> endbfchar"
+            let map = twoByteToUnicode(direct
+                ? "1 beginbfrange <0022> <0023> <0041> endbfrange"
+                : "2 beginbfchar <0001> <0042> <0002> <0041> endbfchar")
             let codes = onlyB ? "[-750 (A)]" : simple ? (reversed ? "(BA)" : "(AB)") : direct ? "<00230022>" : "<00010002>"
             let op = onlyB ? "TJ" : "Tj"
             return fixture("BT /T 20 Tf 12 42 Td \(codes) \(op) \(tail) ET",

@@ -7,6 +7,7 @@ import Foundation
 struct LegacySecurity {
     private let key: Data
     let output: PDFProtection?
+    let permissions: Int32
 
     private static let padding = Data([
         0x28, 0xbf, 0x4e, 0x5e, 0x4e, 0x75, 0x8a, 0x41, 0x64, 0x00, 0x4e, 0x56, 0xff, 0xfa, 0x01, 0x08,
@@ -68,22 +69,6 @@ struct LegacySecurity {
             }
             return zip(check, u).reduce(UInt8(0), { $0 | ($1.0 ^ $1.1) }) == 0 ? key : nil
         }
-        if !password.bytes.isEmpty, let verified = try verifiedKey(padded) {
-            key = verified
-        } else {
-            // Only EFOpen needs independent user authentication. A valid U
-            // record may read its payload but never issues writer credentials.
-            guard revision == 4, try PDFCryptFilters.attachmentFilter(fields) != nil,
-                  let verified = try verifiedKey((password.bytes + Self.padding).prefix(32)) else {
-                throw PDFObjectError.protectedDocument
-            }
-            key = verified
-            output = nil
-            return
-        }
-
-        guard let size = (0...32).first(where: { padded.dropFirst($0) == Self.padding.prefix(32 - $0) })
-        else { throw PDFObjectError.unsupported }
         var rights = flags
         if revision == 2 {
             // R2 reserved bits aren't independent grants in a modern handler.
@@ -93,6 +78,21 @@ struct LegacySecurity {
             if flags & 16 != 0 { rights |= 512 }
             if flags & 32 != 0 { rights |= 256 }
         }
+        permissions = rights
+        if !password.bytes.isEmpty, let verified = try verifiedKey(padded) {
+            key = verified
+        } else {
+            // A user credential never issues writer credentials.
+            guard let verified = try verifiedKey((password.bytes + Self.padding).prefix(32)) else {
+                throw PDFObjectError.protectedDocument
+            }
+            key = verified
+            output = nil
+            return
+        }
+
+        guard let size = (0...32).first(where: { padded.dropFirst($0) == Self.padding.prefix(32 - $0) })
+        else { throw PDFObjectError.unsupported }
         output = try PDFProtection(user: password.migratedUser(padded.prefix(size)), owner: password.text, permissions: rights)
     }
 

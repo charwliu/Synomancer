@@ -336,6 +336,12 @@ echo "Verified PDF view copy and print permission notifications"
 security="$out/security"
 mkdir -p "$security"
 "$bin/PDFAPIClient" "$security/source.pdf" --security-source
+# An empty user password opens automatically. Unrestricted user access
+# still requires owner authentication before editing the packed page tree.
+qpdf --object-streams=generate --encrypt "" owner 256 --extract=n -- "$security/source.pdf" "$security/automatic.pdf"
+qpdf --object-streams=generate --encrypt reader owner 256 -- "$security/source.pdf" "$security/unrestricted.pdf"
+"$bin/PDFAPIClient" "$security/automatic.pdf" --packed-access --empty-user
+"$bin/PDFAPIClient" "$security/unrestricted.pdf" --packed-access
 for mode in r2 r3 r4-rc4 r4-aes r5 r6; do
     case "$mode" in
         r2) settings=(40 --modify=n --annotate=n) ;;

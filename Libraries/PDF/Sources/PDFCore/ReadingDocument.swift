@@ -22,6 +22,12 @@ func authenticatePDF(_ document: CGPDFDocument, data: Data, password: String) ->
     switch PDFProtection.specialMode(data) {
     case .certificate:
         throw PDFUnsupported("recipient identity required")
+    case .packedPassword:
+        let credential = password ?? ""
+        guard !credential.utf8.contains(0),
+              let opened = try? PDFProtection.openForEditing(data, ownerPassword: PDFCredential(credential))
+        else { throw password == nil ? PDFOpenError.passwordRequired : PDFOpenError.incorrectPassword }
+        input = opened.1
     case .authenticatedPassword,
          .embeddedPassword where password != nil:
         guard let password else { throw PDFOpenError.passwordRequired }
