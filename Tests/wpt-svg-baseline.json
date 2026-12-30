@@ -53,7 +53,7 @@
     "painting/reftests/marker-units-userspaceonuse-non-scaling-stroke.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "painting/reftests/markers-orient-002.svg": {"status": "match", "absolute": 2690552, "outliers": 7160, "different": 7160, "alpha": 1791352, "peak": 255},
     "painting/reftests/mask-print.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
-    "painting/reftests/paint-context-003.svg": {"status": "difference", "absolute": 17022598, "outliers": 45536, "different": 45540, "alpha": 0, "peak": 255},
+    "painting/reftests/paint-context-003.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "painting/reftests/paint-context-004.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "painting/reftests/paint-context-007.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},
     "painting/reftests/paint-context-008.svg": {"status": "match", "absolute": 0, "outliers": 0, "different": 0, "alpha": 0, "peak": 0},

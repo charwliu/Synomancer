@@ -1023,3 +1023,32 @@ extension SVGTests {
         }
     }
 }
+
+extension SVGTests {
+    func testUseCurrentColorResolvesPerRecipientAcrossForwarding() throws {
+        for version in ["", "version='1.1'"] {
+            let scene = try document("""
+            <svg \(version) width="64" height="32">
+              <defs>
+                <g id="pair" color="lime" fill="context-stroke" stroke="context-fill">
+                  <rect width="12" height="12"/>
+                  <rect x="16" width="12" height="12" color="blue"/>
+                </g>
+                <use id="swap" href="#pair" fill="context-stroke" stroke="context-fill"/>
+              </defs>
+              <use href="#swap" color="red" fill="CurrentColor" stroke="purple"/>
+            </svg>
+            """).scene()
+            let items = paths(scene)
+            XCTAssertEqual(items.count, 2)
+            for (index, item) in items.enumerated() {
+                guard case .color(let fill) = item.paint.fill, case .color(let stroke) = item.paint.stroke else {
+                    return XCTFail("Missing context paint")
+                }
+                let local = index == 0 ? SIMD4<Double>(0, 1, 0, 1) : SIMD4<Double>(0, 0, 1, 1)
+                XCTAssertEqual(fill.channels, version.isEmpty ? local : SIMD4(1, 0, 0, 1))
+                XCTAssertEqual(stroke.channels, SIMD4(128.0 / 255, 0, 128.0 / 255, 1))
+            }
+        }
+    }
+}

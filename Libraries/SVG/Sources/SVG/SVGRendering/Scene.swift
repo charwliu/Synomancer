@@ -1285,7 +1285,7 @@ final class SceneBuilder {
             }
         }
         if let channel = UsePaintBinding.channel(token), let binding = usePaints[channel] {
-            if case .brush(nil) = try contextSource(binding, probe: binding.measuring ? bounds() : nil) {
+            if case .brush(nil) = try contextSource(binding, recipient: style, probe: binding.measuring ? bounds() : nil) {
                 return nil
             }
             return try pen()

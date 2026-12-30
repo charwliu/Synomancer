@@ -5035,3 +5035,40 @@ extension ResvgSuiteTests {
         }
     }
 }
+
+extension ResvgSuiteTests {
+    func testUseCurrentColorPixels() async throws {
+        let xml = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">
+          <defs>
+            <g id="pair" color="lime" fill="context-fill" stroke="context-stroke"
+               fill-opacity=".8" stroke-opacity=".6">
+              <rect x="4" y="4" width="16" height="8"/>
+              <rect x="4" y="20" width="16" height="8" color="blue"/>
+            </g>
+          </defs>
+          <g color="red" stroke-width="2">
+            <use href="#pair" fill="currentcolor" stroke="none"/>
+            <use href="#pair" x="32" fill="none" stroke="currentColor"/>
+          </g>
+        </svg>
+        """
+        let scene = try SVGDocument(data: Data(xml.utf8), source: "context.svg", limits: SVGLimits()).scene()
+        var stage = "record"
+        let pixels = try await metalPixels(scene, width: 64, height: 32, renderer: MVGRenderer(), stage: &stage)
+        var expected = [UInt8](repeating: 0, count: 64 * 32 * 4)
+        for y in 0..<32 {
+            let row = y % 16
+            for x in 0..<64 {
+                let fill = (4..<20).contains(x) && (4..<12).contains(row)
+                let outer = (35..<53).contains(x) && (3..<13).contains(row)
+                let inner = (37..<51).contains(x) && (5..<11).contains(row)
+                let alpha: UInt8 = fill ? 204 : (outer && !inner ? 153 : 0)
+                let offset = (64 * y + x) * 4
+                expected[offset + (y < 16 ? 1 : 2)] = alpha
+                expected[offset + 3] = alpha
+            }
+        }
+        XCTAssertTrue(pixels.elementsEqual(expected))
+    }
+}

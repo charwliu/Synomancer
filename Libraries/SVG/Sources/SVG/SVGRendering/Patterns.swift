@@ -5,7 +5,7 @@
 
 import Foundation
 import GraphicsCore
-@_spi(Parsing) import CSS
+@_spi(Parsing) @_spi(Values) import CSS
 
 enum PaintBinding {
     case tile(PatternTile)
@@ -212,7 +212,7 @@ extension SceneBuilder {
         if let strokeWidth, strokeWidth <= 0 {
             return .brush(nil)
         }
-        if let binding { return try contextualPaint(binding, world: world) }
+        if let binding { return try contextualPaint(binding, recipient: style, world: world) }
         if let reference { return try resolvePattern(reference, style: style, in: space) }
         if let marker, let tile = markerTile {
             guard !isActive(tile) else { return .brush(nil) }
@@ -224,7 +224,13 @@ extension SceneBuilder {
 
     // Resolve availability in the source space. Geometry-only probes may use
     // the recipient box while the host is being measured. Never cache that map.
-    func contextSource(_ binding: UsePaintBinding, probe: Rect2D? = nil) throws -> PaintBinding {
+    func contextSource(_ binding: UsePaintBinding, recipient: CSSComputedStyle,
+                       probe: Rect2D? = nil) throws -> PaintBinding {
+        // A forwarded currentColor depends on each consumer. URL fallbacks
+        // and paint servers still resolve once in the host's style and space.
+        if case .brush(let token) = binding.source, CSSColorParser.isCurrent(token) {
+            return try .brush(.color(recipient.paintColor(token)))
+        }
         let paint: PaintBinding
         if let cached = binding.paint {
             paint = cached
@@ -248,8 +254,9 @@ extension SceneBuilder {
         return paint
     }
 
-    private func contextualPaint(_ binding: UsePaintBinding, world: Affine2D) throws -> PaintBinding {
-        let paint = try contextSource(binding)
+    private func contextualPaint(_ binding: UsePaintBinding, recipient: CSSComputedStyle,
+                                 world: Affine2D) throws -> PaintBinding {
+        let paint = try contextSource(binding, recipient: recipient)
         switch paint {
         case .tile(let tile):
             return try .tile(tile.relocated(Geometry64.compose(Geometry64.inverse(world), binding.world)))
