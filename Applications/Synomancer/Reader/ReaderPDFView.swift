@@ -4666,23 +4666,8 @@ struct ReaderPDFView: View {
         return actions
     }
 
-    private func readingMenu(round: Bool = false) -> some View {
-        let playing = speech.isReading(for: speechID)
-        let symbol = playing ? "speaker.wave.2.fill" : "speaker.wave.2"
-        return Menu {
-            ReaderSpeechMenuItems(actions: readingActions)
-        } label: {
-            if round {
-                ReaderRoundButtonLabel(symbol: symbol, dark: true, showsBackground: !usesFullReader)
-                    .accessibilityLabel("Read Aloud")
-            } else {
-                Label("Read Aloud", systemImage: symbol)
-                    #if os(macOS)
-                    .modifier(ReaderPDFToolbarHighlight())
-                    #endif
-            }
-        }
-        .disabled(!canExtractText)
+    private var readingTransport: some View {
+        ReaderSpeechToolbar(actions: readingActions, ready: canExtractText, identifierPrefix: "ReaderPDF")
     }
 
     private func selectionAnchor(for selection: PDFSelection) -> UnitPoint {
@@ -4984,7 +4969,7 @@ struct ReaderPDFView: View {
         let navigation = AnyView(documentNavigation)
         let editing = AnyView(documentEditingTools(compact: false))
         let compactEditing = AnyView(documentEditingTools(compact: true))
-        let reading = AnyView(documentReadingTools)
+        let reading = AnyView(documentReadingTools())
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
                 #if os(macOS)
@@ -4997,15 +4982,27 @@ struct ReaderPDFView: View {
                 Spacer(minLength: 0)
                 reading.fixedSize(horizontal: true, vertical: false)
             }
-            ScrollView(.horizontal) {
-                HStack(spacing: 12) {
-                    navigation
-                    compactEditing
-                    reading
+            HStack(spacing: 8) {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 12) {
+                        navigation
+                        compactEditing
+                        #if os(iOS)
+                        documentReadingTools(includeTransport: false)
+                        #else
+                        reading
+                        #endif
+                    }
                 }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
+                #if os(iOS)
+                // Keep transport reachable in portrait and narrow iPad windows.
+                if document != nil && !locked {
+                    readingTransport.fixedSize(horizontal: true, vertical: false)
+                }
+                #endif
             }
-            .scrollIndicators(.hidden)
-            .scrollBounceBehavior(.basedOnSize)
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
@@ -5413,28 +5410,22 @@ struct ReaderPDFView: View {
     }
 
     @ViewBuilder
-    private var documentReadingTools: some View {
+    private func documentReadingTools(includeTransport: Bool = true) -> some View {
         if document != nil && !locked {
             HStack(spacing: 12) {
                 #if os(macOS)
                 aiToolbarButton()
                     .buttonStyle(ReaderPDFToolbarButtonStyle())
                     .foregroundStyle(showsAI ? Color.accentColor : .primary)
-                ReaderSpeechToolbar(actions: readingActions, ready: canExtractText, identifierPrefix: "ReaderPDF")
+                #else
+                aiToolbarButton(round: true)
+                #endif
+                if includeTransport { readingTransport }
+                #if os(macOS)
                 shareToolbarButton
                     .buttonStyle(ReaderPDFToolbarButtonStyle())
                 documentSearchTool
                 #else
-                aiToolbarButton(round: true)
-                #if os(iOS)
-                if usesFullReader {
-                    ReaderSpeechToolbar(actions: readingActions, ready: canExtractText, identifierPrefix: "ReaderPDF")
-                } else {
-                    readingMenu(round: true)
-                }
-                #else
-                readingMenu(round: true)
-                #endif
                 shareToolbarButton
                 searchToolbarButton
                 if !usesFullReader, let bookmarkToolbar {
@@ -5632,7 +5623,14 @@ struct ReaderPDFView: View {
             }
         }
         historyMenu
-        readingMenu()
+        #if os(iOS)
+        if !usesFullReader {
+            Menu("Read Aloud", systemImage: speech.isReading(for: speechID) ? "speaker.wave.2.fill" : "speaker.wave.2") {
+                ReaderSpeechMenuItems(actions: readingActions)
+            }
+            .disabled(!canExtractText)
+        }
+        #endif
         if canRecognize { ocrMenu }
         if let pendingEdit {
             Button("Retry Pending PDF Edit") { retryPendingEdit(pendingEdit) }.disabled(revisionIsBusy)

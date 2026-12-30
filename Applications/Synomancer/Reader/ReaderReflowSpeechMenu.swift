@@ -109,7 +109,7 @@ struct ReaderSpeechToolbar: View {
         let optionsArrowEdge = Edge.top
         #endif
         HStack(spacing: 0) {
-            transportButton("Read Aloud", symbol: "play.fill", identifier: "ReadAloud", enabled: canRead) {
+            transportButton("Read Aloud", icon: .symbol("play.fill"), identifier: "ReadAloud", enabled: canRead) {
                 if paused {
                     speech.continueReading(for: id)
                 } else {
@@ -118,22 +118,18 @@ struct ReaderSpeechToolbar: View {
             }
             .accessibilityHint(Text(paused ? "Resume" : startHint))
 
-            transportButton("Pause", symbol: "pause.fill", identifier: "PauseReading", enabled: reading && !paused) {
+            transportButton("Pause", icon: .symbol("pause.fill"), identifier: "PauseReading", enabled: reading && !paused) {
                 speech.pauseReading(for: id)
             }
 
-            transportButton("Stop", symbol: "stop.fill", identifier: "StopReading", enabled: reading) {
+            transportButton("Stop", icon: .symbol("stop.fill"), identifier: "StopReading", enabled: reading) {
                 speech.stopReading(for: id)
             }
 
-            Button {
+            transportButton("Speed", icon: .speed, identifier: "ReadAloudOptions", enabled: ready) {
                 presented.toggle()
-            } label: {
-                ReaderRoundButtonLabel(symbol: "ellipsis", ink: ink, showsBackground: false)
             }
             .accessibilityLabel(Text("Playback Speed (\(speech.readingSpeed.title))"))
-            .accessibilityIdentifier(identifierPrefix + "ReadAloudOptions")
-            .disabled(!ready)
             .popover(isPresented: $presented, arrowEdge: optionsArrowEdge) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Playback Speed (\(speech.readingSpeed.title))")
@@ -157,15 +153,28 @@ struct ReaderSpeechToolbar: View {
         .onDisappear { controls?.setIdleHold(false, for: idleHold) }
     }
 
-    private func transportButton(_ title: LocalizedStringKey, symbol: String, identifier: String,
+    private enum TransportIcon {
+        case symbol(String)
+        case speed
+    }
+
+    private func transportButton(_ title: LocalizedStringKey, icon: TransportIcon, identifier: String,
                                  enabled: Bool, action: @escaping () -> Void) -> some View {
         Button {
             controls?.recordActivity()
             action()
         } label: {
             VStack(spacing: 3) {
-                Image(systemName: symbol)
-                    .font(.system(size: 15, weight: .semibold))
+                switch icon {
+                case .symbol(let symbol):
+                    Image(systemName: symbol)
+                        .font(.system(size: 15, weight: .semibold))
+                case .speed:
+                    Text(verbatim: speech.readingSpeed.title)
+                        .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
                 Text(title)
                     .font(.caption2)
                     .lineLimit(1)
