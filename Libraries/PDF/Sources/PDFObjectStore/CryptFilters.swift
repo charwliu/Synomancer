@@ -100,7 +100,7 @@ extension PDFObjectStore {
     /// Consume only a leading Crypt filter. Keep the remaining encoded
     /// payload, filter order and parallel DecodeParms intact for the writer.
     func openStream(_ bytes: Data, at ref: PDFObjectReference, fields: inout PDFDictionary,
-                    container: Bool = false) throws -> Data {
+                    container: Bool = false, record: ((String) -> Void)? = nil) throws -> Data {
         guard let opening else { throw PDFObjectError.invalid }
         func resolved(_ value: PDFValue) throws -> PDFValue {
             // A container cannot depend on one of its own packed members.
@@ -144,6 +144,11 @@ extension PDFObjectStore {
         }
         let type = try fields["Type"].map(resolved)?.name
         let method = try opening.filters.stream(type: type, explicit: explicit)
+        if let explicit, explicit != "Identity", opening.output.recipient != nil {
+            // Flattening a packed object would lose the container's distinct policy.
+            guard !container else { throw PDFObjectError.unsupported }
+            record?(explicit)
+        }
         let payload = try opening.decrypt(bytes, at: ref, method: method, stream: true, type: type, explicit: explicit)
         if opening.filters.attachmentName != nil, type == "EmbeddedFile" {
             try validateAttachment(payload, fields: fields)

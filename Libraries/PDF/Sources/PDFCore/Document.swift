@@ -347,6 +347,7 @@ public final class PDFDocument: NSObject, NSCopying {
     public var majorVersion: Int { version.0 }
     public var minorVersion: Int { version.1 }
     public var pageCount: Int { reader?.count ?? 0 }
+    public var encryptionFilterNames: [String] { protection?.filterNames ?? [] }
     public var isLocked: Bool { !empty && reader == nil }
     public var isEncrypted: Bool { securityMode != nil || protection != nil || reference?.isEncrypted == true }
     public var permissionsStatus: PDFDocumentPermissions {

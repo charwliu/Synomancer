@@ -9,7 +9,22 @@ package struct PDFProtection {
     private let key: Data
     static var preview: Self { return Self(key: Data(), user: (Data(), Data()), owner: (Data(), Data()), permissions: 0) }
     private var revision = 6
+    var selectors = [String: String]()
+    var signer: SecIdentity?
     var mac: PDFMAC?
+
+    package func signing(with identity: SecIdentity) throws -> Self {
+        var result = try hasMAC ? self : requiringMAC()
+        guard !readOnly else { throw PDFObjectError.protectedDocument }
+        result.signer = identity
+        return result
+    }
+
+    func signedPreview() -> Self {
+        var result = self
+        result.readOnly = true
+        return result
+    }
     package var hasMAC: Bool { mac != nil }
 
     package func requiringMAC() throws -> Self {
@@ -240,10 +255,10 @@ package struct PDFProtection {
         try Self.openAES(input, key: key)
     }
 
-    func encrypt(_ input: Data, at ref: PDFObjectReference, stream: Bool = false, type: String? = nil) throws -> Data {
+    func encrypt(_ input: Data, at ref: PDFObjectReference, stream: Bool = false, type: String? = nil, explicit: String? = nil) throws -> Data {
         if attachmentsOnly && type != "EmbeddedFile" { return input }
         if type == "Metadata", recipient?.metadata == false { return input }
-        let key = try recipient?.objectKey(ref, stream: stream, type: type) ?? self.key
+        let key = try recipient?.objectKey(ref, stream: stream, type: type, explicit: explicit) ?? self.key
         let iv = try Self.random(16)
         return try iv + Self.cipher(input, key: key, iv: iv, padding: true)
     }

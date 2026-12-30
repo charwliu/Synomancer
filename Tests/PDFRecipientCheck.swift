@@ -30,6 +30,23 @@ import Security
         let a = try credential("a"), b = try credential("b"), outsider = try credential("c")
         let e = try credential("e"), f = try credential("f"), g = try credential("g")
         let both = [a, b].map { SecIdentityCreate(nil, $0.0, $0.1)! }
+        let ecIDs = [e, f, g].map { SecIdentityCreate(nil, $0.0, $0.1)! }
+        let all = both + [ecIDs[0]]
+        func checkSignature(_ bytes: Data, password: String) {
+            let document = PDFDocument(data: bytes)!
+            precondition(document.isLocked && document.unlock(withPassword: password))
+            precondition(!document.allowsDocumentChanges && document.pageCount == 2)
+            precondition(document.dataRepresentation() == bytes)
+            precondition(document.dataRepresentation(options: [PDFDocumentWriteOption.requiresMACOption: true]) == nil)
+            var altered = bytes
+            let key = Data("/Contents <".utf8)
+            let start = altered.range(of: key)!.upperBound
+            let end = altered[start...].firstIndex(of: 62)!
+            let last = altered[start..<end].lastIndex(where: { $0 != 48 })!
+            altered[last] = 48
+            precondition(PDFDocument(data: altered)?.unlock(withPassword: password) != true)
+        }
+        checkSignature(try read("external.pdf"), password: "owner")
         for name in ["mac", "standardmac"] {
             for prefix in ["bad-", "tag-", "tail-"] {
                 let bad = PDFDocument(data: try read(prefix + name + ".pdf"))!
@@ -59,7 +76,11 @@ import Security
                 print("Verified damaged attachment rejected without replacing preview")
                 continue
             }
-            if name == "multi" {
+            if name == "named" {
+                precondition(!doc.unlock(withIdentities: both) && doc.isLocked)
+                precondition(doc.unlock(withIdentities: all))
+                precondition(doc.encryptionFilterNames == ["Review", "Streams", "Strings"])
+            } else if name == "multi" {
                 precondition(!doc.unlock(withIdentity: both[0]) && !doc.unlock(withIdentity: both[1]) && doc.isLocked)
                 precondition(doc.unlock(withIdentities: both))
             } else if name.hasPrefix("book"), let index = Int(name.dropFirst(4)) {
@@ -95,6 +116,24 @@ import Security
             annotation.contents = "Recipient edit"
             page.addAnnotation(annotation)
             precondition(page.annotations.contains { $0 === annotation })
+            if name == "named" {
+                let replace = PDFDocumentWriteOption.filterRecipientsOption
+                let add = PDFDocumentWriteOption.additionalFilterRecipientsOption
+                let owners = [e, f, g].map { PDFEncryptionRecipient(certificate: $0.0) }
+                let changes = ["Streams": [owners[0]], "Review": [owners[1], owners[2]]]
+                precondition(doc.dataRepresentation(options: [replace: ["Unknown": owners]]) == nil)
+                precondition(doc.dataRepresentation(options: [add: ["Review": [owners[0]]]]) == nil)
+                let changed = doc.dataRepresentation(options: [replace: changes])!
+                let extended = doc.dataRepresentation(options: [add: ["Review": [owners[1]]]])!
+                try changed.write(to: dir.appendingPathComponent("out-changed.pdf"))
+                try extended.write(to: dir.appendingPathComponent("out-extended.pdf"))
+                let result = PDFDocument(data: changed)!
+                precondition(!result.unlock(withIdentities: all))
+                precondition(result.unlock(withIdentities: [ecIDs[0], both[1], ecIDs[1]]))
+                for id in ecIDs.prefix(2) {
+                    precondition(PDFDocument(data: extended)!.unlock(withIdentities: both + [id]))
+                }
+            }
             if name == "standardmac" {
                 let change: [PDFDocumentWriteOption: Any] = [.userPasswordOption: "new", .ownerPasswordOption: "next"]
                 let rotated = doc.dataRepresentation(options: change)!
@@ -120,6 +159,11 @@ import Security
                 ]
                 let passwordMAC = plain.dataRepresentation(options: options)!
                 try passwordMAC.write(to: dir.appendingPathComponent("out-passwordmac.pdf"))
+                var signing = options
+                signing[.macSignerOption] = PDFMACSigner(identity: both[0])
+                let signed = plain.dataRepresentation(options: signing)!
+                try signed.write(to: dir.appendingPathComponent("out-signed.pdf"))
+                checkSignature(signed, password: "next")
                 let created = plain.dataRepresentation(options: [replace: [owner, extra]])!
                 let added = doc.dataRepresentation(options: [add: [extra]])!
                 let replaced = doc.dataRepresentation(options: [replace: [limited, PDFEncryptionRecipient(certificate: g.0)]])!
@@ -132,6 +176,17 @@ import Security
                 precondition(!changed.allowsCopying && changed.permissionsStatus == .user)
                 precondition(changed.unlock(withCertificate: g.0, privateKey: g.1))
                 precondition(changed.permissionsStatus == .owner)
+            }
+            if name.hasPrefix("book"), let index = Int(name.dropFirst(4)) {
+                let identity = ecIDs[index % 3]
+                let signed = doc.dataRepresentation(options: [
+                    PDFDocumentWriteOption.macSignerOption: PDFMACSigner(identity: identity)
+                ])!
+                let result = PDFDocument(data: signed)!
+                precondition(result.unlock(withIdentity: both[1]) && !result.allowsDocumentChanges)
+                precondition(result.dataRepresentation() == signed && result.pageCount == doc.pageCount)
+                precondition(result.page(at: 0)?.annotations.contains { $0.contents == "Recipient edit" } == true)
+                try signed.write(to: dir.appendingPathComponent("out-signed-" + name + ".pdf"))
             }
             let target = dir.appendingPathComponent("out-\(name).pdf")
             precondition(doc.write(to: target))
@@ -153,7 +208,8 @@ import Security
             for data in try [saved, copy.serialized()] {
                 let result = PDFDocument(data: data)!
                 precondition(result.isEncrypted && result.isLocked != embedded)
-                if name == "multi" { precondition(result.unlock(withIdentities: both)) }
+                if name == "named" { precondition(result.unlock(withIdentities: all)) }
+                else if name == "multi" { precondition(result.unlock(withIdentities: both)) }
                 else if name == "ec" { precondition(result.unlock(withCertificate: f.0, privateKey: f.1)) }
                 else if password || name == "standardmac" { precondition(result.unlock(withPassword: "owner")) }
                 else { precondition(result.unlock(withCertificate: b.0, privateKey: b.1)) }

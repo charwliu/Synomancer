@@ -15,7 +15,17 @@ public struct PDFEncryptionRecipient {
     }
 }
 
+/// Sign a new authenticated export with a caller-supplied identity.
+public struct PDFMACSigner {
+    public let identity: SecIdentity
+    public init(identity: SecIdentity) { self.identity = identity }
+}
+
 extension PDFDocumentWriteOption {
+    public static let macSignerOption = Self(rawValue: "PDFCoreMACSigner")
+    /// Maps PDF crypt filter names (without the slash) to new recipient lists.
+    public static let filterRecipientsOption = Self(rawValue: "PDFCoreFilterRecipients")
+    public static let additionalFilterRecipientsOption = Self(rawValue: "PDFCoreAdditionalFilterRecipients")
     /// Require standalone authentication on an AES-256 R6 password export.
     public static let requiresMACOption = Self(rawValue: "PDFCoreRequiresMAC")
     /// Create or replace the complete list, rotating the encryption material.
@@ -26,7 +36,9 @@ extension PDFDocumentWriteOption {
 
 struct PDFWriteOptions {
     var burn = false
+    private var signer: PDFMACSigner?
     private var recipients: [PDFEncryptionRecipient]?
+    private var filters: [String: [PDFEncryptionRecipient]]?
     private var append = false
     private var requireMAC = false
     private var user: String?
@@ -40,6 +52,14 @@ struct PDFWriteOptions {
                   seen.insert(name).inserted else { throw PDFUnsupported("document write option") }
             let option = PDFDocumentWriteOption(rawValue: name)
             switch option {
+            case .macSignerOption:
+                guard let value = value as? PDFMACSigner else { throw PDFUnsupported("signature identity") }
+                signer = value
+            case .filterRecipientsOption, .additionalFilterRecipientsOption:
+                guard filters == nil, let changes = value as? [String: [PDFEncryptionRecipient]],
+                      (1...32).contains(changes.count) else { throw PDFUnsupported("filter recipients") }
+                filters = changes
+                append = option == .additionalFilterRecipientsOption
             case .requiresMACOption:
                 guard let flag = value as? Bool, flag else { throw PDFUnsupported("MAC option") }
                 requireMAC = true
@@ -70,14 +90,29 @@ struct PDFWriteOptions {
     }
 
     func protection(reusing current: PDFProtection?) throws -> PDFProtection? {
-        if let recipients {
-            guard user == nil, owner == nil, permissions == nil, !requireMAC else { throw PDFUnsupported("mixed protection") }
-            let entries = try recipients.map { item -> (SecCertificate, Int32) in
+        let security = try policy(reusing: current)
+        guard let signer else { return security }
+        guard let security else { throw PDFUnsupported("signing requires encryption") }
+        return try security.signing(with: signer.identity)
+    }
+
+    private func policy(reusing current: PDFProtection?) throws -> PDFProtection? {
+        func entries(_ list: [PDFEncryptionRecipient]) throws -> [(SecCertificate, Int32)] {
+            guard (1...128).contains(list.count) else { throw PDFUnsupported("recipient count") }
+            return try list.map { item -> (SecCertificate, Int32) in
                 guard let mask = item.permissions?.rawValue else { return (item.certificate, -1) }
                 guard mask <= 255 else { throw PDFUnsupported("recipient permissions") }
                 return (item.certificate, Self.flags(mask) | 1)
             }
-            return try PDFProtection.publicKey(entries, current: current, append: append)
+        }
+        if let filters {
+            guard let current, recipients == nil, user == nil, owner == nil, permissions == nil, !requireMAC
+            else { throw PDFUnsupported("mixed filter policy") }
+            return try current.changingRecipients(filters.mapValues(entries), append: append)
+        }
+        if let recipients {
+            guard user == nil, owner == nil, permissions == nil, !requireMAC else { throw PDFUnsupported("mixed protection") }
+            return try PDFProtection.publicKey(entries(recipients), current: current, append: append)
         }
         if user == nil && owner == nil && permissions == nil {
             guard requireMAC else { return current }

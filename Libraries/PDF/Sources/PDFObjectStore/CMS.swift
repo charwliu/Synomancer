@@ -36,10 +36,9 @@ extension DER {
         return try seq(seq(tbs.take(48)) + field(2, serial))
     }
 
-    static func envelope(_ grant: Data, for certificate: SecCertificate) throws -> Data {
+    private static func recipientInfo(_ certificate: SecCertificate, secret: Data) throws -> Data {
         guard let key = SecCertificateCopyKey(certificate) else { throw PDFObjectError.invalid }
         let id = try identifier(certificate)
-        let secret = try PDFProtection.random(32), iv = try PDFProtection.random(16)
         let info: Data
         if SecKeyIsAlgorithmSupported(key, .encrypt, .rsaEncryptionOAEPSHA256) {
             guard SecKeyGetBlockSize(key) >= 256,
@@ -51,9 +50,39 @@ extension DER {
         } else {
             info = try Agreement.wrap(secret, for: key, id: id)
         }
+        return info
+    }
+
+    // Non-default filters have one CMS envelope containing every recipient.
+    // Appending reuses its content key and existing RecipientInfos.
+    static func envelope(_ grant: Data, for certificates: [SecCertificate],
+                         retaining prior: (Data, Data)? = nil) throws -> Data {
+        let secret = try prior?.1 ?? PDFProtection.random(32)
+        var infos = [Data]()
+        if let prior {
+            var der = DER(bytes: prior.0)
+            var outer = try der.sequence()
+            _ = try outer.take(6)
+            var wrapper = try outer.sequence(160)
+            var body = try wrapper.sequence()
+            _ = try body.take(2)
+            var entries = try body.sequence(49)
+            while let tag = entries.bytes.first {
+                guard infos.count < 256 else { throw PDFObjectError.limit }
+                infos.append(try field(tag, entries.take(tag)))
+            }
+        }
+        guard infos.count + certificates.count <= 256 else { throw PDFObjectError.limit }
+        for certificate in certificates {
+            infos.append(try recipientInfo(certificate, secret: secret))
+        }
+        let info = infos.sorted { $0.lexicographicallyPrecedes($1) }.reduce(Data(), +)
+        let iv = try PDFProtection.random(16)
         let bytes = try PDFProtection.cipher(grant, key: secret, iv: iv, padding: true)
-        let content = seq(oid(pkcs7 + [1]) + seq(oid(aes + [42]) + octets(iv)) + field(128, bytes))
-        let version = info.first == 161 ? Data([2, 1, 2]) : zero
+        let cipher: [Int: UInt8] = [16: 2, 24: 22, 32: 42]
+        guard let mode = cipher[secret.count] else { throw PDFObjectError.invalid }
+        let content = seq(oid(pkcs7 + [1]) + seq(oid(aes + [mode]) + octets(iv)) + field(128, bytes))
+        let version = infos.contains { $0.first == 161 } ? Data([2, 1, 2]) : zero
         return seq(oid(pkcs7 + [3]) + field(160, seq(version + field(49, info) + content)))
     }
 }

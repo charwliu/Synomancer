@@ -73,7 +73,7 @@ struct PDFRecipient {
         key = privateKey
     }
 
-    func open(_ envelope: Data) throws -> Data? {
+    func open(_ envelope: Data) throws -> (grant: Data, secret: Data)? {
         var der = DER(bytes: envelope)
         var info = try der.sequence()
         try info.expect(6, [42, 134, 72, 134, 247, 13, 1, 7, 3])
@@ -119,6 +119,6 @@ struct PDFRecipient {
         let iv = try algorithm.take(4), payload = try encrypted.take(0x80)
         guard iv.count == 16, payload.count == 32, algorithm.bytes.isEmpty, encrypted.bytes.isEmpty,
               body.bytes.isEmpty, secret.count == length else { throw PDFObjectError.protectedDocument }
-        return try PDFProtection.openAES(Data(iv) + payload, key: secret)
+        return (try PDFProtection.openAES(Data(iv) + payload, key: secret), secret)
     }
 }

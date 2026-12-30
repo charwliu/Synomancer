@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// ISO/TS 32004 standalone, SHA-256 profile. Reconstruct the complete
+/// ISO/TS 32004 standalone and attached, SHA-256 profile. Reconstruct the complete
 /// canonical CMS token to bind the algorithms, attributes and content too.
 struct PDFMAC {
     let salt: Data
@@ -22,11 +22,10 @@ struct PDFMAC {
         return result + Data(" >>".utf8)
     }
 
-    private func token(_ data: Data, gap: Range<Int>, key: SymmetricKey) throws -> Data {
-        var hash = SHA256()
-        hash.update(data: data[..<gap.lowerBound])
-        hash.update(data: data[gap.upperBound...])
-        let message = DER.seq(DER.zero + DER.octets(Data(hash.finalize())))
+    func token(_ digest: Data, key: SymmetricKey, signature: Data? = nil) throws -> Data {
+        var payload = DER.zero + DER.octets(digest)
+        if let signature { payload.append(DER.field(128, Data(SHA256.hash(data: signature)))) }
+        let message = DER.seq(payload)
         let contentType = DER.oid([40, 129, 250, 4, 1, 0])
         let hmac = DER.oid([42, 134, 72, 134, 247, 13, 2, 9])
         func attribute(_ id: UInt8, _ value: Data) -> Data {
@@ -56,21 +55,41 @@ struct PDFMAC {
         guard values.count <= range.count else { throw PDFObjectError.limit }
         data.replaceSubrange(range.prefix(values.count), with: values)
         var encoded = Data()
-        try encoded.appendHexString(token(data, gap: gap, key: SymmetricKey(size: .bits256)))
+        try encoded.appendHexString(token(SignedMAC.digest(data, gap: gap), key: SymmetricKey(size: .bits256)))
         guard encoded.count == gap.count else { throw PDFObjectError.invalid }
         data.replaceSubrange(gap, with: encoded)
     }
 
     func verify(_ store: PDFObjectStore) throws {
         let data = store.source
-        guard let auth = store.trailer["AuthCode"]?.dictionary, auth["MACLocation"]?.name == "Standalone",
-              let mac = auth["MAC"], mac.range.count == Self.tokenSize * 2 + 2,
-              mac.range.upperBound <= data.count, data[mac.range.lowerBound] == 60,
-              auth["ByteRange"]?.array?.map(\.integer) == [0, mac.range.lowerBound, mac.range.upperBound,
-                                                         data.count - mac.range.upperBound]
+        guard let auth = store.trailer["AuthCode"]?.dictionary else { throw PDFObjectError.invalid }
+        let owner: PDFDictionary
+        let attached: Bool
+        switch auth["MACLocation"]?.name {
+        case "Standalone":
+            owner = auth
+            attached = false
+        case "AttachedToSig":
+            guard let ref = auth["SigObjRef"]?.reference, !store.isPacked(ref),
+                  let fields = try store.object(ref).dictionary, fields["Type"]?.name == "Sig"
+            else { throw PDFObjectError.invalid }
+            owner = fields
+            attached = true
+        default: throw PDFObjectError.unsupported
+        }
+        guard let mac = owner[attached ? "Contents" : "MAC"], mac.range.upperBound <= data.count,
+              data[mac.range.lowerBound] == 60, owner["ByteRange"]?.array?.map(\.integer) ==
+                [0, mac.range.lowerBound, mac.range.upperBound, data.count - mac.range.upperBound]
         else { throw PDFObjectError.protectedDocument }
-        let received = try mac.stringBytes()
-        guard received.count == Self.tokenSize else { throw PDFObjectError.invalid }
+        let bytes = try mac.stringBytes(limit: 2 << 20)
+        guard mac.range.count == bytes.count * 2 + 2 else { throw PDFObjectError.invalid }
+        let digest = SignedMAC.digest(data, gap: mac.range)
+        let received: Data
+        var signature: Data?
+        if attached {
+            (received, signature) = try SignedMAC.extract(bytes, digest: digest)
+        } else { received = bytes }
+        guard received.count == Self.tokenSize + (attached ? 34 : 0) else { throw PDFObjectError.invalid }
         var cms = DER(bytes: received)
         var info = try cms.sequence()
         _ = try info.take(6)
@@ -85,7 +104,7 @@ struct PDFMAC {
         let wrapped = try recipient.take(4)
         guard wrapped.count == 40 else { throw PDFObjectError.invalid }
         let key = try AES.KeyWrap.unwrap(Data(wrapped), using: kek)
-        let expected = try token(data, gap: mac.range, key: key)
+        let expected = try token(digest, key: key, signature: signature)
         guard expected.count == received.count,
               zip(expected, received).reduce(UInt8(0), { $0 | ($1.0 ^ $1.1) }) == 0
         else { throw PDFObjectError.protectedDocument }

@@ -80,7 +80,7 @@ package final class PDFObjectStore {
         if let recipient {
             security = try PDFProtection(recipient: PublicKeySecurity(fields, filters: filters, recipients: recipient))
             if let salt = fields["KDFSalt"] {
-                guard let handler = security.recipient, handler.single else { throw PDFObjectError.unsupported }
+                guard let handler = security.recipient, handler.key.count == 32 else { throw PDFObjectError.unsupported }
                 security.mac = try PDFMAC(key: handler.key, salt: salt.stringBytes())
             }
             try verifyIntegrity(security)
