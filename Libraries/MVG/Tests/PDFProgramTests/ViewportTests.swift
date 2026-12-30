@@ -20,6 +20,47 @@ final class ViewportTests: XCTestCase {
         return bytes
     }
 
+    #if os(macOS)
+    @MainActor func testFirstPagePresentationTransfersOnce() async throws {
+        let doc = try PDFMetalDocument(data: fixture("1 0 0 rg 24 22 32 32 re f 0 0 1 rg 32 30 8 16 re f"))
+        let rect = CGRect(x: 0, y: 0, width: 96, height: 80)
+        let view = try await doc.renderViewport(page: 1, box: .mediaBox, rotation: 0,
+                                                pixels: rect.size, visible: rect)
+        let tile = try XCTUnwrap(view.tiles.first)
+        let device = tile.texture.device
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: tile.texture.pixelFormat,
+                                                           width: 96, height: 80, mipmapped: false)
+        desc.storageMode = .shared
+        let target = try XCTUnwrap(device.makeTexture(descriptor: desc))
+        let cancelled = FirstPagePresentation(queue: queue, target: target)
+        cancelled.cancel()
+        XCTAssertFalse(cancelled.submit(tile) { _, _ in XCTFail() })
+        desc.width = 95
+        let small = try XCTUnwrap(device.makeTexture(descriptor: desc))
+        let resized = FirstPagePresentation(queue: queue, target: small)
+        XCTAssertFalse(resized.submit(tile) { _, _ in XCTFail() })
+
+        let request = FirstPagePresentation(queue: queue, target: target)
+        let result = try await doc.renderFirstPage(page: 1, box: .mediaBox, rotation: 0,
+                                                   pixels: rect.size, presentation: request) { _, _ in XCTFail() }
+        XCTAssertTrue(result.submitted)
+        XCTAssertFalse(request.submit(tile) { _, _ in XCTFail() })
+        let fence = try XCTUnwrap(queue.makeCommandBuffer())
+        let completed = await withCheckedContinuation { continuation in
+            fence.addCompletedHandler { continuation.resume(returning: $0.status == .completed) }
+            fence.commit()
+        }
+        XCTAssertTrue(completed)
+        var pixels = [UInt32](repeating: 0, count: 96 * 80)
+        pixels.withUnsafeMutableBytes {
+            target.getBytes($0.baseAddress!, bytesPerRow: 96 * 4, from: MTLRegionMake2D(0, 0, 96, 80), mipmapLevel: 0)
+        }
+        XCTAssertEqual(pixels, read(view, rect))
+        XCTAssertNotEqual(pixels[40 * 96 + 36], pixels[40 * 96 + 26])
+    }
+    #endif
+
     @MainActor func testViewportGridAndPan() async throws {
         let data = fixture("1 0 0 rg 24 22 32 32 re f 0 0 1 rg 32 30 8 16 re f")
         let doc = try PDFMetalDocument(data: data)
