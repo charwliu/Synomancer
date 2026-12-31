@@ -34,12 +34,22 @@ final class StampDisplayTests: XCTestCase {
             page.removeAnnotation(original)
             page.addAnnotation(replacement)
 
-            let context = try XCTUnwrap(CGContext(data: nil, width: 96, height: 96, bitsPerComponent: 8,
-                bytesPerRow: 384, space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-            replacement.draw(with: .mediaBox, in: context)
-            let rgba = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
-            XCTAssertGreaterThan((0..<96 * 96).count { rgba[4 * $0 + 3] != 0 }, 200)
+            for scale in [1, 48] {
+                // At high zoom, a page-sized raster exceeds the Metal bitmap
+                // budget. The stamp's own rectangle still fits.
+                let width = 96 * scale
+                let height = 80 * scale
+                let painted = try autoreleasepool {
+                    let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                        bytesPerRow: 4 * width, space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                    context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+                    replacement.draw(with: .mediaBox, in: context)
+                    let rgba = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+                    return stride(from: 0, to: width * height, by: scale * 11).contains { rgba[4 * $0 + 3] != 0 }
+                }
+                XCTAssertTrue(painted, " stamp at \(scale) pixels per point")
+            }
             XCTAssertFalse(replacement.shouldDisplay)
         }
     }

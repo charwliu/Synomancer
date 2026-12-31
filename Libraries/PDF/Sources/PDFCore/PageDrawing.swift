@@ -79,6 +79,9 @@ extension PDFAnnotation {
     private func drawOverlay(on page: PDFPage, box: PDFDisplayBox, in context: CGContext,
                              using draw: PDFPageDrawing.CompatibilityDriver) throws {
         context.clip(to: page.bounds(for: box))
+        // Stamp artwork is mapped into its annotation rectangle. Limit the
+        // Metal raster to that area even if the overlay covers a whole page.
+        if type == "Stamp" { context.clip(to: bounds) }
         guard !context.boundingBoxOfClipPath.isEmpty else { return }
         let source = try require(page.pageRef?.dictionary)
         let slot = sourceSlot ?? source["Annots"]?.count ?? 0
