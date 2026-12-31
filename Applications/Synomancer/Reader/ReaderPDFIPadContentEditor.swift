@@ -35,6 +35,8 @@ struct ReaderPDFIPadContentEditor: View {
     let document: PDFDocument
     let pageIDs: [String]
     let canEdit: Bool
+    let floatingProperties: Bool
+    @Binding var showsProperties: Bool
     let edit: (ReaderPDFEditing.Change) -> Void
     let redact: ([ReaderPDFPageContent.Region], ReaderPDFPageContent.Redaction, Bool, Bool) -> Void
     let dismiss: () -> Void
@@ -91,11 +93,23 @@ struct ReaderPDFIPadContentEditor: View {
     var body: some View {
         ZStack(alignment: .topTrailing) {
             editingOverlay
-            properties
-                .padding(12)
-                .frame(maxWidth: 285)
-                .background(.regularMaterial, in: .rect(cornerRadius: 12))
-                .padding(8)
+            if floatingProperties {
+                Color.clear.frame(width: 32, height: 1)
+                    .padding(.trailing, 24)
+                    .allowsHitTesting(false)
+                    .popover(isPresented: $showsProperties, arrowEdge: .top) {
+                        ScrollView { properties.padding(16) }
+                            .frame(width: 310)
+                            .frame(idealHeight: 300)
+                            .presentationCompactAdaptation(.popover)
+                    }
+            } else {
+                properties
+                    .padding(12)
+                    .frame(maxWidth: 285)
+                    .background(.regularMaterial, in: .rect(cornerRadius: 12))
+                    .padding(8)
+            }
         }
         .sheet(item: $textDraft) { draft in
             BodyTextSheet(draft: draft, artwork: pdfView.artwork.visible(on: draft.page)) { result in
@@ -174,7 +188,11 @@ struct ReaderPDFIPadContentEditor: View {
             HStack {
                 Text(tool.title).font(.headline)
                 Spacer()
-                Button("Close Tool", systemImage: "xmark", action: dismiss).labelStyle(.iconOnly)
+                if floatingProperties {
+                    Button("Close Properties", systemImage: "xmark") { showsProperties = false }.labelStyle(.iconOnly)
+                } else {
+                    Button("Close Tool", systemImage: "xmark", action: dismiss).labelStyle(.iconOnly)
+                }
             }
             Group {
                 switch tool {

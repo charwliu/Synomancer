@@ -186,7 +186,6 @@ private struct ReaderPDFAnnotationThumbnail: View {
     }
 }
 
-#if os(macOS)
 private struct ReaderPDFMarkupLine: Shape {
     let wavy: Bool
 
@@ -219,7 +218,11 @@ private struct ReaderPDFMarkupIcon: View {
             }
             Text(verbatim: "A")
                 .font(.system(size: 18, weight: .medium))
+                #if os(macOS)
                 .foregroundStyle(kind == .highlight ? Color(nsColor: .windowBackgroundColor) : .primary)
+                #else
+                .foregroundStyle(kind == .highlight ? Color(uiColor: .systemBackground) : .primary)
+                #endif
             if kind != .highlight {
                 ReaderPDFMarkupLine(wavy: kind == .squiggly)
                     .stroke(color ?? .primary, style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
@@ -250,8 +253,6 @@ private struct ReaderPDFTextToolIcon: View {
         .accessibilityHidden(true)
     }
 }
-
-#endif
 
 private enum ReaderPDFPropertyChange {
     case text(ReaderPDFTextStyle)
@@ -289,7 +290,6 @@ private enum ReaderPDFPropertyChange {
     }
 }
 
-#if os(macOS)
 private struct ReaderPDFTextProperties: View {
     @Binding var style: ReaderPDFTextStyle
     var textRole: ReaderPDFColorChoices.Role = .text
@@ -298,6 +298,7 @@ private struct ReaderPDFTextProperties: View {
     var showsPreview = true
     var showsBackground = true
 
+    #if os(macOS)
     private var fonts: NSFontManager { .shared }
     private var font: NSFont {
         style.fontName.flatMap { NSFont(name: $0, size: style.size) } ?? .systemFont(ofSize: style.size)
@@ -310,6 +311,19 @@ private struct ReaderPDFTextProperties: View {
             return FontFace(id: name, title: title)
         }
     }
+
+    private var fontFamilies: [String] { fonts.availableFontFamilies }
+    private func defaultFace(_ family: String) -> String? {
+        fonts.font(withFamily: family, traits: [], weight: 5, size: style.size)?.fontName
+            ?? fonts.availableMembers(ofFontFamily: family)?.first?.first as? String
+    }
+    #else
+    private var font: UIFont { style.fontName.flatMap { UIFont(name: $0, size: style.size) } ?? .systemFont(ofSize: style.size) }
+    private var family: String { font.familyName }
+    private var faces: [FontFace] { UIFont.fontNames(forFamilyName: family).map { .init(id: $0, title: $0) } }
+    private var fontFamilies: [String] { UIFont.familyNames.sorted() }
+    private func defaultFace(_ family: String) -> String? { UIFont(name: family, size: style.size)?.fontName ?? UIFont.fontNames(forFamilyName: family).first }
+    #endif
 
     var body: some View {
         if showsPreview {
@@ -326,13 +340,11 @@ private struct ReaderPDFTextProperties: View {
         Picker("Font", selection: Binding(
             get: { style.fontName == nil ? "" : family },
             set: { family in
-                style.fontName = family.isEmpty ? nil
-                    : fonts.font(withFamily: family, traits: [], weight: 5, size: style.size)?.fontName
-                        ?? fonts.availableMembers(ofFontFamily: family)?.first?.first as? String
+                style.fontName = family.isEmpty ? nil : defaultFace(family)
             }
         )) {
             Text("System").tag("")
-            ForEach(fonts.availableFontFamilies, id: \.self) { Text($0).tag($0) }
+            ForEach(fontFamilies, id: \.self) { Text($0).tag($0) }
         }
         if !faces.isEmpty && style.fontName != nil {
             Picker("Typeface", selection: Binding(get: { font.fontName }, set: { style.fontName = $0 })) {
@@ -341,8 +353,13 @@ private struct ReaderPDFTextProperties: View {
         }
         Stepper("Size  \(Int(style.size)) pt", value: $style.size, in: 4...144)
         HStack {
+            #if os(macOS)
             traitButton("Bold", symbol: "bold", modifier: .boldFontMask)
             traitButton("Italic", symbol: "italic", modifier: .italicFontMask)
+            #else
+            traitButton("Bold", symbol: "bold", modifier: .traitBold)
+            traitButton("Italic", symbol: "italic", modifier: .traitItalic)
+            #endif
             if let bodyAlignment {
                 Spacer(minLength: 4)
                 alignmentButton(.left, title: "Align Left", symbol: "text.alignleft", alignment: bodyAlignment)
@@ -377,6 +394,7 @@ private struct ReaderPDFTextProperties: View {
         let title: String
     }
 
+    #if os(macOS)
     private func traitButton(_ title: LocalizedStringKey, symbol: String, modifier: NSFontTraitMask) -> some View {
         let active = fonts.traits(of: font).contains(modifier)
         return Button(title, systemImage: symbol) {
@@ -386,9 +404,21 @@ private struct ReaderPDFTextProperties: View {
         .labelStyle(.iconOnly)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
+    #else
+    private func traitButton(_ title: LocalizedStringKey, symbol: String, modifier: UIFontDescriptor.SymbolicTraits) -> some View {
+        let traits = font.fontDescriptor.symbolicTraits
+        let active = traits.contains(modifier)
+        return Button(title, systemImage: symbol) {
+            let requested = active ? traits.subtracting(modifier) : traits.union(modifier)
+            if let descriptor = font.fontDescriptor.withSymbolicTraits(requested) {
+                style.fontName = UIFont(descriptor: descriptor, size: style.size).fontName
+            }
+        }
+        .labelStyle(.iconOnly)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+    #endif
 }
-
-#endif
 
 private extension ReaderPDFAnnotationStyle.Color {
     init?(_ color: Color) {
@@ -928,10 +958,10 @@ struct ReaderPDFView: View {
     @State private var selectedAnnotationFrame: CGRect?
     @State private var hiddenInlineTextID: String?
     @GestureState private var textResize: (fromMinimum: Bool, delta: CGFloat)?
+    #endif
     @State private var underlineStyle = ReaderPDFMark.Kind.squiggly
     @State private var markupColor: ReaderPDFAnnotationStyle.Color?
     @State private var markupColors: [ReaderPDFMark.Kind: ReaderPDFAnnotationStyle.Color] = [:]
-    #endif
     @State private var customColors = ReaderPDFCustomColors()
     @State private var markupTool: ReaderPDFMark.Kind?
     @State private var placingNote = false
@@ -955,7 +985,12 @@ struct ReaderPDFView: View {
     #if os(iOS)
     @State private var ipadPenStyle = ReaderPDFPenStyle(width: 2, color: nil)
     @State private var iPadContentTool: ReaderPDFIPadContentTool?
+    @State private var ipadToolInspector: ToolInspector?
     @State private var showsIPadPenSettings = false
+    @State private var showsIPadContentProperties = false
+    @State private var ipadShapeTool = ReaderPDFDrawingTool.rectangle
+    @State private var ipadCloudTool = ReaderPDFDrawingTool.cloud
+    @State private var ipadPenInput = ReaderPDFDrawingTool.pencil
     @State private var selectedIPadAnnotationID: String?
     @State private var ipadAnnotationPropertyDraft: ReaderPDFMark?
     @State private var showsIPadAnnotationProperties = false
@@ -2223,7 +2258,11 @@ struct ReaderPDFView: View {
             }
             #if os(iOS)
             if mode != .edit { iPadContentTool = nil }
-            if mode != oldMode { clearIPadAnnotationSelection() }
+            if mode != oldMode {
+                ipadToolInspector = nil
+                showsIPadContentProperties = false
+                clearIPadAnnotationSelection()
+            }
             guard oldMode == .annotate, mode != .annotate else { return }
             closePlacementPanel()
             placingNote = false
@@ -2422,7 +2461,7 @@ struct ReaderPDFView: View {
         #else
         HStack(spacing: 0) {
             pdfDocumentContent
-            if isTabActive, !showingPages, !isImmersivePDF, canAnnotate {
+            if !isIPadAnnotationMenuEnabled, isTabActive, !showingPages, !isImmersivePDF, canAnnotate {
                 annotationToolPanel
             }
         }
@@ -2690,8 +2729,10 @@ struct ReaderPDFView: View {
         }
     }
 
-    private var noteToolPreview: some View {
-        ReaderPDFNoteIcon(color: noteStyle.color.map { Color(cgColor: $0.cgColor) } ?? .yellow)
+    private var noteToolPreview: some View { notePreview(noteStyle) }
+
+    private func notePreview(_ style: ReaderPDFNoteStyle) -> some View {
+        ReaderPDFNoteIcon(color: style.color.map { Color(cgColor: $0.cgColor) } ?? .yellow)
             .frame(width: 44, height: 44)
             .frame(maxWidth: .infinity, minHeight: 86)
             .background(.quaternary, in: .rect(cornerRadius: 8))
@@ -3009,25 +3050,7 @@ struct ReaderPDFView: View {
                     .labelStyle(.iconOnly).buttonStyle(.borderless)
             }
             if let markupTool {
-                let fallback = markupTool == .highlight ? Color.yellow : .orange
-                let sample = Color(cgColor: ReaderPDFAnnotations.markupToolColor(for: markupTool, selection: markupColor))
-                Text("Sample").font(.title2)
-                    .foregroundStyle(markupTool == .highlight ? Color.black : Color.primary)
-                    .textRenderer(ReaderPDFMarkupPreview(kind: markupTool, color: sample))
-                    .frame(maxWidth: .infinity, minHeight: 85)
-                    .background {
-                        if markupTool == .highlight {
-                            RoundedRectangle(cornerRadius: 8).fill(.white)
-                        } else {
-                            RoundedRectangle(cornerRadius: 8).fill(.quaternary)
-                        }
-                    }
-                let colorKey = markupColorKey(markupTool)
-                ReaderPDFColorChoices(role: .markup(colorKey), title: "Color", selection: markupColorBinding, defaultColor: fallback,
-                                      presets: [.yellow, .red, .orange, .green, .purple],
-                                      swatchColor: { color in
-                                          Color(cgColor: ReaderPDFAnnotations.markupToolColor(for: markupTool, selection: color))
-                                      })
+                markupControls(markupTool, color: markupColorBinding)
                 if markupTool == .underline || markupTool == .squiggly {
                     Text("Style").foregroundStyle(.secondary)
                     HStack(spacing: 10) {
@@ -3076,37 +3099,7 @@ struct ReaderPDFView: View {
             else { calloutDefaults = updated }
         })
         return Group {
-            Canvas { context, size in
-                context.drawPDFTool(ReaderPDFAnnotations.calloutPreview(geometry, style: textStyle, size: size),
-                                    size: size, yUp: true)
-            }
-            .frame(height: 92)
-            .background(.quaternary, in: .rect(cornerRadius: 8))
-            .accessibilityLabel("Callout Preview")
-            ReaderPDFTextProperties(style: Binding(get: { textStyle }, set: changeTextStyle),
-                                    textRole: .calloutText, allowsRotation: false, showsPreview: false, showsBackground: false)
-            let borderColor = Binding(get: { callout.wrappedValue.borderColor ?? textStyle.foreground }, set: {
-                callout.borderColor.wrappedValue = $0
-            })
-            ReaderPDFColorChoices(role: .calloutBorder, title: "Border Color", selection: borderColor, defaultColor: .black,
-                                  presets: [.red, .black, .blue, .green])
-            Text("Border Thickness").foregroundStyle(.secondary)
-            HStack {
-                Slider(value: callout.width, in: 0.5...24, step: 0.5).accessibilityLabel("Border Thickness")
-                Text("\(geometry.width, format: .number) pt").monospacedDigit()
-            }
-            borderStyles(Binding(get: { geometry.borderLine ?? .solid }, set: { callout.borderLine.wrappedValue = $0 }))
-            ReaderPDFColorChoices(role: .calloutBackground, title: "Background Color",
-                                  selection: Binding(get: { textStyle.background }, set: { color in
-                                      var style = textStyle
-                                      style.background = color
-                                      changeTextStyle(style)
-                                  }), defaultColor: .clear, presets: [.white, .gray, .green, .blue], allowsClear: true)
-            Picker("Arrowhead", selection: callout.ending) {
-                Text("None").tag(ReaderPDFCallout.Ending.none)
-                Text("Open Arrow").tag(ReaderPDFCallout.Ending.openArrow)
-                Text("Closed Arrow").tag(ReaderPDFCallout.Ending.closedArrow)
-            }
+            calloutControls(callout, style: Binding(get: { textStyle }, set: changeTextStyle))
             if textBoxDraft == nil, let mark = marks.first(where: { $0.id == styledMarkID }) {
                 Button("Edit Annotation Text") { startInlineTextEdit(mark, replacing: true) }
             }
@@ -3133,10 +3126,6 @@ struct ReaderPDFView: View {
         .help(title)
         .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private func markupColorKey(_ kind: ReaderPDFMark.Kind) -> ReaderPDFMark.Kind {
-        kind == .underline ? .squiggly : kind
     }
 
     private func closeAnnotationProperties() {
@@ -3225,7 +3214,13 @@ struct ReaderPDFView: View {
     }
 
     private var penProperties: some View {
-        let properties = Binding(get: { penStyle }, set: changePenStyle)
+        penControls(Binding(get: { penStyle }, set: changePenStyle))
+    }
+
+    #endif
+
+    private func penControls(_ properties: Binding<ReaderPDFPenStyle>) -> some View {
+        let penStyle = properties.wrappedValue
         return Group {
             Canvas { context, size in
                 let points = (0...90).map { index in
@@ -3273,23 +3268,26 @@ struct ReaderPDFView: View {
         }
     }
 
-    private var noteProperties: some View {
+    private var noteProperties: some View { noteControls($noteStyle) }
+
+    private func noteControls(_ style: Binding<ReaderPDFNoteStyle>) -> some View {
         Group {
-            noteToolPreview
-            ReaderPDFColorChoices(role: .note, title: "Color", selection: $noteStyle.color, defaultColor: .yellow,
+            notePreview(style.wrappedValue)
+            ReaderPDFColorChoices(role: .note, title: "Color", selection: style.color, defaultColor: .yellow,
                                   presets: [Color.yellow.opacity(0.55), Color.red.opacity(0.35),
                                             Color.orange.opacity(0.35), Color.green.opacity(0.35),
                                             Color.blue.opacity(0.35), Color.purple.opacity(0.45)])
-            Picker("Font Style", selection: $noteStyle.weight) {
+            Picker("Font Style", selection: style.weight) {
                 Text("Regular").tag(ReaderPDFNoteStyle.Weight.regular)
                 Text("Medium").tag(ReaderPDFNoteStyle.Weight.medium)
                 Text("Bold").tag(ReaderPDFNoteStyle.Weight.bold)
                 Text("Italic").tag(ReaderPDFNoteStyle.Weight.italic)
             }
-            Stepper("Size  \(Int(noteStyle.size)) pt", value: $noteStyle.size, in: 6...48)
+            Stepper("Size  \(Int(style.wrappedValue.size)) pt", value: style.size, in: 6...48)
         }
     }
 
+    #if os(macOS)
     private var stickyNoteFont: Font {
         let font = Font.system(size: noteStyle.size, weight: noteStyle.weight == .bold ? .bold
                                : noteStyle.weight == .medium ? .medium : .regular)
@@ -3404,18 +3402,7 @@ struct ReaderPDFView: View {
         let properties = Binding(get: { shapeStyle }, set: changeShapeStyle)
         let closed = tool.lineEnds == nil && tool != .polyline
         return VStack(alignment: .leading, spacing: 14) {
-            Canvas { context, size in
-                let bounds = CGRect(x: size.width / 2 - 42, y: size.height / 2 - 32, width: 84, height: 64)
-                let points = [CGPoint(x: bounds.minX, y: bounds.maxY), CGPoint(x: bounds.maxX, y: bounds.minY)]
-                let vertex = tool.placesVertices
-                    ? ReaderPDFVertexShape(points: Self.shapeSamplePoints(tool, in: bounds), closed: tool.closesVertices) : nil
-                let artwork = ReaderPDFShapeDrawing.artwork(tool.kind, style: shapeStyle, bounds: bounds,
-                                                             endpoints: points, vertex: vertex)
-                context.drawPDFTool(artwork, size: size)
-            }
-            .frame(height: 92)
-            .background(.quaternary, in: .rect(cornerRadius: 8))
-            .accessibilityLabel("Shape Preview")
+            shapePreview(tool, style: properties.wrappedValue)
             if tool.isCloud {
                 HStack {
                     cloudShapeButton(.cloud, label: "Rectangular Cloud")
@@ -3436,45 +3423,13 @@ struct ReaderPDFView: View {
                     }
                 }
             }
-            let widthLabel: LocalizedStringKey = tool == .polyline ? "Line Width" : "Stroke Width"
-            Text(widthLabel).foregroundStyle(.secondary)
-            HStack {
-                Slider(value: properties.width, in: 0.5...24, step: 0.5).accessibilityLabel(widthLabel)
-                Text("\(shapeStyle.width, format: .number) pt").monospacedDigit()
-            }
-            if !tool.isCloud { borderStyles(properties.line, allowsScalloped: tool == .polygon || tool == .rectangle || tool == .ellipse) }
-            if closed { hatchChoices(properties) }
-            Text("Opacity").foregroundStyle(.secondary)
-            HStack {
-                Slider(value: properties.opacity, in: 0...1).accessibilityLabel("Opacity")
-                Text(shapeStyle.opacity, format: .percent.precision(.fractionLength(0))).monospacedDigit()
-            }
-            ReaderPDFColorChoices(role: .stroke(tool), title: tool == .polyline ? "Color" : "Stroke Color",
-                                  selection: properties.stroke, defaultColor: .red,
-                                  presets: tool == .polyline ? [.red, .black, .blue, .green] : [.red, .black, .green],
-                                  allowsClear: tool != .polyline)
-            if closed {
-                ReaderPDFColorChoices(role: .fill(tool), title: "Fill Color", selection: properties.fill, defaultColor: .clear,
-                                      presets: [.white, .gray, Color(red: 0.74, green: 1, blue: 0.74)], allowsClear: true)
-            }
+            shapeControls(tool, style: properties, closed: closed)
             if styledMarkID != nil {
                 Button("Delete Shape", systemImage: "trash", role: .destructive, action: deleteSelectedAnnotation)
                     .labelStyle(.iconOnly)
                     .disabled(writingMarks)
             }
         }
-    }
-
-    private static func shapeSamplePoints(_ tool: ReaderPDFDrawingTool, in rect: CGRect) -> [CGPoint] {
-        let points: [CGPoint] = switch tool {
-        case .freeformCloud: [.init(x: 0.08, y: 0.36), .init(x: 0.24, y: 0.14), .init(x: 0.56, y: 0.07),
-                              .init(x: 0.83, y: 0.23), .init(x: 0.92, y: 0.52), .init(x: 0.77, y: 0.82),
-                              .init(x: 0.43, y: 0.91), .init(x: 0.14, y: 0.72)]
-        case .polygon: [.init(x: 0.05, y: 0.55), .init(x: 0.25, y: 0.09), .init(x: 0.78, y: 0.09),
-                        .init(x: 0.95, y: 0.45), .init(x: 0.75, y: 0.91), .init(x: 0.25, y: 0.91)]
-        default: [.init(x: 0.15, y: 0.10), .init(x: 0.85, y: 0.10), .init(x: 0.85, y: 0.90), .init(x: 0.15, y: 0.90)]
-        }
-        return points.map { CGPoint(x: rect.minX + rect.width * $0.x, y: rect.minY + rect.height * $0.y) }
     }
 
     private func cloudShapeButton(_ tool: ReaderPDFDrawingTool, label: LocalizedStringKey) -> some View {
@@ -3501,6 +3456,115 @@ struct ReaderPDFView: View {
         .help(label)
         .accessibilityLabel(label)
         .accessibilityAddTraits(shapeTool == tool ? .isSelected : [])
+    }
+
+    private func shapeChoice(_ tool: ReaderPDFDrawingTool, icon: String, title: LocalizedStringKey) -> some View {
+        let selected = shapeTool == tool
+        return Button(title, systemImage: icon) {
+            if styledMarkID == nil {
+                beginDrawing(tool)
+            } else {
+                shapeTool = tool
+                var style = shapeStyle
+                if let ends = tool.lineEnds { style.ends = ends }
+                shapeStyle = style
+                queueAnnotationStyle(.shape(tool.kind, style))
+            }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.bordered)
+        .tint(selected ? .accentColor : nil)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(title)
+        .disabled(styledMarkID != nil && (shapeTool?.lineEnds != nil) != (tool.lineEnds != nil))
+    }
+    #endif
+
+    private func calloutControls(_ callout: Binding<ReaderPDFCallout>, style: Binding<ReaderPDFTextStyle>) -> some View {
+        let geometry = callout.wrappedValue
+        return Group {
+            Canvas { context, size in
+                context.drawPDFTool(ReaderPDFAnnotations.calloutPreview(geometry, style: style.wrappedValue, size: size),
+                                    size: size, yUp: true)
+            }
+            .frame(height: 92)
+            .background(.quaternary, in: .rect(cornerRadius: 8))
+            .accessibilityLabel("Callout Preview")
+            ReaderPDFTextProperties(style: style,
+                                    textRole: .calloutText, allowsRotation: false, showsPreview: false, showsBackground: false)
+            let borderColor = Binding(get: { callout.wrappedValue.borderColor ?? style.wrappedValue.foreground }, set: {
+                callout.borderColor.wrappedValue = $0
+            })
+            ReaderPDFColorChoices(role: .calloutBorder, title: "Border Color", selection: borderColor, defaultColor: .black,
+                                  presets: [.red, .black, .blue, .green])
+            Text("Border Thickness").foregroundStyle(.secondary)
+            HStack {
+                Slider(value: callout.width, in: 0.5...24, step: 0.5).accessibilityLabel("Border Thickness")
+                Text("\(geometry.width, format: .number) pt").monospacedDigit()
+            }
+            borderStyles(Binding(get: { geometry.borderLine ?? .solid }, set: { callout.borderLine.wrappedValue = $0 }))
+            ReaderPDFColorChoices(role: .calloutBackground, title: "Background Color",
+                                  selection: style.background, defaultColor: .clear,
+                                  presets: [.white, .gray, .green, .blue], allowsClear: true)
+            Picker("Arrowhead", selection: callout.ending) {
+                Text("None").tag(ReaderPDFCallout.Ending.none)
+                Text("Open Arrow").tag(ReaderPDFCallout.Ending.openArrow)
+                Text("Closed Arrow").tag(ReaderPDFCallout.Ending.closedArrow)
+            }
+        }
+    }
+
+    private func shapePreview(_ tool: ReaderPDFDrawingTool, style: ReaderPDFShapeStyle) -> some View {
+        Canvas { context, size in
+            let bounds = CGRect(x: size.width / 2 - 42, y: size.height / 2 - 32, width: 84, height: 64)
+            let points = [CGPoint(x: bounds.minX, y: bounds.maxY), CGPoint(x: bounds.maxX, y: bounds.minY)]
+            let vertex = tool.placesVertices
+                ? ReaderPDFVertexShape(points: Self.shapeSamplePoints(tool, in: bounds), closed: tool.closesVertices) : nil
+            let artwork = ReaderPDFShapeDrawing.artwork(tool.kind, style: style, bounds: bounds,
+                                                         endpoints: points, vertex: vertex)
+            context.drawPDFTool(artwork, size: size)
+        }
+        .frame(height: 92)
+        .background(.quaternary, in: .rect(cornerRadius: 8))
+        .accessibilityLabel("Shape Preview")
+    }
+
+    private func shapeControls(_ tool: ReaderPDFDrawingTool, style properties: Binding<ReaderPDFShapeStyle>, closed: Bool) -> some View {
+        Group {
+            let widthLabel: LocalizedStringKey = tool == .polyline ? "Line Width" : "Stroke Width"
+            Text(widthLabel).foregroundStyle(.secondary)
+            HStack {
+                Slider(value: properties.width, in: 0.5...24, step: 0.5).accessibilityLabel(widthLabel)
+                Text("\(properties.wrappedValue.width, format: .number) pt").monospacedDigit()
+            }
+            if !tool.isCloud { borderStyles(properties.line, allowsScalloped: tool == .polygon || tool == .rectangle || tool == .ellipse) }
+            if closed { hatchChoices(properties) }
+            Text("Opacity").foregroundStyle(.secondary)
+            HStack {
+                Slider(value: properties.opacity, in: 0...1).accessibilityLabel("Opacity")
+                Text(properties.wrappedValue.opacity, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+            }
+            ReaderPDFColorChoices(role: .stroke(tool), title: tool == .polyline ? "Color" : "Stroke Color",
+                                  selection: properties.stroke, defaultColor: .red,
+                                  presets: tool == .polyline ? [.red, .black, .blue, .green] : [.red, .black, .green],
+                                  allowsClear: tool != .polyline)
+            if closed {
+                ReaderPDFColorChoices(role: .fill(tool), title: "Fill Color", selection: properties.fill, defaultColor: .clear,
+                                      presets: [.white, .gray, Color(red: 0.74, green: 1, blue: 0.74)], allowsClear: true)
+            }
+        }
+    }
+
+    private static func shapeSamplePoints(_ tool: ReaderPDFDrawingTool, in rect: CGRect) -> [CGPoint] {
+        let points: [CGPoint] = switch tool {
+        case .freeformCloud: [.init(x: 0.08, y: 0.36), .init(x: 0.24, y: 0.14), .init(x: 0.56, y: 0.07),
+                              .init(x: 0.83, y: 0.23), .init(x: 0.92, y: 0.52), .init(x: 0.77, y: 0.82),
+                              .init(x: 0.43, y: 0.91), .init(x: 0.14, y: 0.72)]
+        case .polygon: [.init(x: 0.05, y: 0.55), .init(x: 0.25, y: 0.09), .init(x: 0.78, y: 0.09),
+                        .init(x: 0.95, y: 0.45), .init(x: 0.75, y: 0.91), .init(x: 0.25, y: 0.91)]
+        default: [.init(x: 0.15, y: 0.10), .init(x: 0.85, y: 0.10), .init(x: 0.85, y: 0.90), .init(x: 0.15, y: 0.90)]
+        }
+        return points.map { CGPoint(x: rect.minX + rect.width * $0.x, y: rect.minY + rect.height * $0.y) }
     }
 
     private func borderStyles(_ selection: Binding<ReaderPDFShapeStyle.Line>, allowsScalloped: Bool = false) -> some View {
@@ -3544,9 +3608,9 @@ struct ReaderPDFView: View {
             HStack {
                 Text("Hatch Patterns").foregroundStyle(.secondary)
                 Spacer()
-                if shapeStyle.pattern != .none {
-                    Button("Rotate") { properties.patternRotation.wrappedValue = ((shapeStyle.patternRotation ?? 0) + 45) % 180 }
-                        .buttonStyle(.link)
+                if properties.wrappedValue.pattern != .none {
+                    Button("Rotate") { properties.patternRotation.wrappedValue = ((properties.wrappedValue.patternRotation ?? 0) + 45) % 180 }
+                        .buttonStyle(.borderless)
                 }
             }
             HStack(spacing: 6) {
@@ -3571,39 +3635,35 @@ struct ReaderPDFView: View {
                             context.drawPDFTool(artwork, size: size)
                         }
                         .frame(width: 25, height: 25)
-                        .background(shapeStyle.pattern == pattern ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 4))
+                        .background(properties.wrappedValue.pattern == pattern ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 4))
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(pattern.rawValue)
-                    .accessibilityAddTraits(shapeStyle.pattern == pattern ? .isSelected : [])
+                    .accessibilityAddTraits(properties.wrappedValue.pattern == pattern ? .isSelected : [])
                     .help(pattern.rawValue)
                 }
             }
         }
     }
 
-    private func shapeChoice(_ tool: ReaderPDFDrawingTool, icon: String, title: LocalizedStringKey) -> some View {
-        let selected = shapeTool == tool
-        return Button(title, systemImage: icon) {
-            if styledMarkID == nil {
-                beginDrawing(tool)
-            } else {
-                shapeTool = tool
-                var style = shapeStyle
-                if let ends = tool.lineEnds { style.ends = ends }
-                shapeStyle = style
-                queueAnnotationStyle(.shape(tool.kind, style))
-            }
+    private func markupControls(_ kind: ReaderPDFMark.Kind, color: Binding<ReaderPDFAnnotationStyle.Color?>) -> some View {
+        Group {
+            let sample = Color(cgColor: ReaderPDFAnnotations.markupToolColor(for: kind, selection: color.wrappedValue))
+            Text("Sample").font(.title2)
+                .foregroundStyle(kind == .highlight ? Color.black : Color.primary)
+                .textRenderer(ReaderPDFMarkupPreview(kind: kind, color: sample))
+                .frame(maxWidth: .infinity, minHeight: 85)
+                .background {
+                    if kind == .highlight { RoundedRectangle(cornerRadius: 8).fill(.white) }
+                    else { RoundedRectangle(cornerRadius: 8).fill(.quaternary) }
+                }
+            ReaderPDFColorChoices(role: .markup(markupColorKey(kind)), title: "Color", selection: color,
+                                  defaultColor: kind == .highlight ? .yellow : .orange,
+                                  presets: [.yellow, .red, .orange, .green, .purple],
+                                  swatchColor: { Color(cgColor: ReaderPDFAnnotations.markupToolColor(for: kind, selection: $0)) })
         }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.bordered)
-        .tint(selected ? .accentColor : nil)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .help(title)
-        .disabled(styledMarkID != nil && (shapeTool?.lineEnds != nil) != (tool.lineEnds != nil))
     }
-    #endif
 
     private var isImmersivePDF: Bool {
         #if os(macOS)
@@ -5115,6 +5175,7 @@ struct ReaderPDFView: View {
         #endif
     }
 
+    @ViewBuilder
     private var documentModeToolbar: some View {
         #if os(macOS)
         ReaderPDFModeToolbar(position: $toolbarPosition) {
@@ -5127,6 +5188,27 @@ struct ReaderPDFView: View {
             documentModeActions(vertical: vertical)
         }
         #else
+        if isIPadAnnotationMenuEnabled {
+            ReaderPDFModeToolbarRow {
+                ReaderPDFAnnotationToolButton(title: "Pan", selected: ipadPanSelected, action: activateIPadPan) { _ in
+                    Image(systemName: "hand.raised").font(.body)
+                }
+                .accessibilityIdentifier("ReaderPDFPan")
+                .disabled(showingPages)
+            } actions: {
+                documentModeActions()
+            } trailing: {
+                EmptyView()
+            }
+            .accessibilityIdentifier("ReaderPDFModeTools")
+        } else {
+            phoneDocumentModeToolbar
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    private var phoneDocumentModeToolbar: some View {
         HStack(spacing: 12) {
             ViewThatFits(in: .horizontal) {
                 documentModeActions().fixedSize(horizontal: true, vertical: false)
@@ -5144,8 +5226,8 @@ struct ReaderPDFView: View {
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
         .accessibilityIdentifier("ReaderPDFModeTools")
-        #endif
     }
+    #endif
 
     private func documentModeActions(vertical: Bool = false) -> some View {
         modeToolsLayout(vertical: vertical, spacing: 16) {
@@ -5180,20 +5262,28 @@ struct ReaderPDFView: View {
         }
     }
 
+    @ViewBuilder
     private var textToolButton: some View {
         #if os(macOS)
-        ReaderPDFAnnotationToolButton(title: "Text Tool", selected: showsTextProperties && selectedCallout == nil, action: {
+        let selected = showsTextProperties && selectedCallout == nil
+        sharedTextToolButton(selected: selected)
+        #else
+        let selected = drawTool == .textBox
+        if isIPadAnnotationMenuEnabled { sharedTextToolButton(selected: selected) }
+        else {
+            annotationToolButton("Text Box", icon: "textformat", selected: selected) { toggleDrawingTool(.textBox) }
+                .disabled(!canAnnotate || writingMarks)
+        }
+        #endif
+    }
+
+    private func sharedTextToolButton(selected: Bool) -> some View {
+        inspectorToolButton("Text Tool", selected: selected, inspector: .text, action: {
             toggleDrawingTool(.textBox)
         }) { showsStyle in
             ReaderPDFTextToolIcon(style: showsStyle ? textStyle : nil)
         }
         .disabled(!canAnnotate || writingMarks)
-        #else
-        annotationToolButton("Text Box", icon: "textformat", selected: drawTool == .textBox) {
-            toggleDrawingTool(.textBox)
-        }
-            .disabled(!canAnnotate || writingMarks)
-        #endif
     }
 
     private var documentNavigation: some View {
@@ -5855,15 +5945,155 @@ struct ReaderPDFView: View {
         Menu("Annotation Tools", systemImage: "highlighter") { annotationActions }
     }
 
+    private func markupColorKey(_ kind: ReaderPDFMark.Kind) -> ReaderPDFMark.Kind {
+        kind == .underline ? .squiggly : kind
+    }
+
+    private enum ToolInspector: Equatable {
+        case markup(ReaderPDFMark.Kind), pen, eraser, text, callout, cloud, shape, note, stamp, signature
+    }
+
+    @ViewBuilder
+    private func inspectorToolButton<Icon: View>(_ title: LocalizedStringKey, selected: Bool, inspector: ToolInspector,
+                                                  action: @escaping () -> Void, @ViewBuilder icon: @escaping (Bool) -> Icon) -> some View {
+        #if os(iOS)
+        if isIPadAnnotationMenuEnabled {
+            HStack(spacing: 2) {
+                ReaderPDFAnnotationToolButton(title: title, selected: false, action: action) { _ in icon(false) }
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                if selected {
+                    ReaderPDFAnnotationToolButton(title: "Properties", selected: false, action: {
+                        ipadToolInspector = inspector
+                    }) { _ in
+                        ipadCurrentToolIcon(inspector, icon: icon)
+                    }
+                    .accessibilityIdentifier("ReaderIPadPDFCurrentTool")
+                    .popover(isPresented: Binding(get: { ipadToolInspector == inspector }, set: { shown in
+                        if !shown && ipadToolInspector == inspector { ipadToolInspector = nil }
+                    })) {
+                        ipadToolbarProperties(inspector)
+                            .presentationCompactAdaptation(.popover)
+                    }
+                }
+            }
+            .padding(.horizontal, selected ? 3 : 0)
+            .background(selected ? Color.primary.opacity(0.08) : .clear, in: .capsule)
+        } else {
+            ReaderPDFAnnotationToolButton(title: title, selected: selected, action: action, icon: icon)
+        }
+        #else
+        ReaderPDFAnnotationToolButton(title: title, selected: selected, action: action, icon: icon)
+        #endif
+    }
+
     @ViewBuilder
     private func annotationToolbarActions(vertical: Bool) -> some View {
         if canAnnotate {
-            modeToolsLayout(vertical: vertical, spacing: 4) {
-                #if os(macOS)
-                markupToolbarButton(.highlight, title: "Highlight")
-                markupToolbarButton(underlineStyle, title: underlineStyle == .squiggly ? "Squiggly" : "Underline")
-                markupToolbarButton(.strikeOut, title: "Strikeout")
-                #else
+            #if os(iOS)
+            if !isIPadAnnotationMenuEnabled { phoneAnnotationTools }
+            else { sharedAnnotationTools(vertical: vertical) }
+            #else
+            sharedAnnotationTools(vertical: vertical)
+            #endif
+        }
+    }
+
+    @ViewBuilder
+    private func sharedAnnotationTools(vertical: Bool) -> some View {
+        modeToolsLayout(vertical: vertical, spacing: 4) {
+            markupToolbarButton(.highlight, title: "Highlight")
+            markupToolbarButton(underlineStyle, title: underlineStyle == .squiggly ? "Squiggly" : "Underline")
+            markupToolbarButton(.strikeOut, title: "Strikeout")
+        }
+        modeToolsLayout(vertical: vertical, spacing: 4) {
+            drawingAnnotationTools
+        }
+        modeToolsLayout(vertical: vertical, spacing: 4) {
+            placementAnnotationTools
+        }
+    }
+
+    @ViewBuilder
+    private var drawingAnnotationTools: some View {
+        #if os(macOS)
+        let penSelected = showsPenProperties
+        let penColor = penStyle.color
+        let penTool = ReaderPDFDrawingTool.freehand
+        let erase = toggleInkEraser
+        let calloutSelected = selectedCallout != nil
+        let cloudSelected = shapeTool?.isCloud == true
+        let shapeSelected = shapeTool != nil && shapeTool?.isCloud == false
+        let toggleCloud = toggleCloudTool
+        #else
+        let penSelected = drawTool == .pencil || drawTool == .freehand
+        let penColor = ipadResolvedPenStyle.color
+        let penTool = ipadPenInput
+        let erase = toggleIPadEraser
+        let calloutSelected = drawTool == .callout
+        let cloudSelected = drawTool?.isCloud == true
+        let shapeSelected = drawTool?.kind.isShape == true && !cloudSelected
+        let toggleCloud = { toggleDrawingTool(ipadCloudTool) }
+        #endif
+        inspectorToolButton("Pen", selected: penSelected, inspector: .pen, action: { toggleDrawingTool(penTool) }) { showsStyle in
+            ReaderPDFPenToolIcon(color: showsStyle ? penColor?.swiftUI : nil)
+        }
+        .disabled(writingMarks)
+        inspectorToolButton("Eraser", selected: erasingInk, inspector: .eraser, action: erase) { showsStyle in
+            ReaderPDFEraserToolIcon(color: showsStyle ? penColor?.swiftUI : nil)
+        }
+        .disabled(writingMarks)
+        textToolButton
+        inspectorToolButton("Callout", selected: calloutSelected, inspector: .callout, action: { toggleDrawingTool(.callout) }) { _ in
+            Image(systemName: "text.bubble")
+        }
+        .disabled(writingMarks)
+        inspectorToolButton("Cloud", selected: cloudSelected, inspector: .cloud, action: toggleCloud) { _ in
+            Image(systemName: "cloud")
+        }
+        .disabled(writingMarks)
+        inspectorToolButton("Shapes", selected: shapeSelected, inspector: .shape, action: {
+            #if os(macOS)
+            toggleDrawingTool(.rectangle)
+            #else
+            toggleDrawingTool(ipadShapeTool)
+            #endif
+        }) { showsStyle in
+            Image(systemName: "square.on.circle")
+                .font(.body)
+                .foregroundStyle(showsStyle ? shapeStyle.stroke?.swiftUI ?? .primary : .primary)
+        }
+        .disabled(writingMarks)
+    }
+
+    @ViewBuilder
+    private var placementAnnotationTools: some View {
+        inspectorToolButton("Note", selected: noteToolSelected, inspector: .note, action: toggleNoteTool) { _ in
+            ReaderPDFNoteIcon(color: noteStyle.color.map { Color(cgColor: $0.cgColor) } ?? .yellow)
+                .frame(width: 20, height: 20)
+        }
+        .disabled(writingMarks)
+        inspectorToolButton("Stamp", selected: placementPanel == .stamp, inspector: .stamp, action: {
+            openPlacementPanel(.stamp)
+        }) { showsStyle in
+            ReaderPDFStampToolIcon(color: showsStyle ? Color(cgColor: selectedStamp.color.cgColor) : nil)
+        }
+        .disabled(writingMarks)
+        inspectorToolButton("Signature", selected: placementPanel == .signature, inspector: .signature, action: {
+            openPlacementPanel(.signature)
+        }) { showsStyle in
+            if showsStyle, let selectedSignature {
+                ReaderPDFSignaturePreview(preset: selectedSignature).frame(width: 26, height: 20)
+            } else {
+                Image(systemName: "signature")
+            }
+        }
+        .disabled(writingMarks)
+    }
+
+    #if os(iOS)
+    @ViewBuilder
+    private var phoneAnnotationTools: some View {
+        HStack(spacing: 4) {
                 ipadMarkupButton(.highlight, title: "Highlight", icon: "highlighter")
                 ipadMarkupButton(.underline, title: "Underline", icon: "underline")
                 ipadMarkupButton(.squiggly, title: "Squiggly", icon: "waveform.path")
@@ -5873,40 +6103,15 @@ struct ReaderPDFView: View {
                         addMark(markupTool)
                     }
                 }
-                #endif
-            }
-            modeToolsLayout(vertical: vertical, spacing: 4) {
-                #if os(macOS)
-                ReaderPDFAnnotationToolButton(title: "Pen", selected: showsPenProperties, action: {
-                    toggleDrawingTool(.freehand)
-                }) { showsStyle in
-                    ReaderPDFPenToolIcon(color: showsStyle ? penStyle.color?.swiftUI : nil)
-                }.disabled(writingMarks)
-                ReaderPDFAnnotationToolButton(title: "Eraser", selected: erasingInk, action: toggleInkEraser) { showsStyle in
-                    ReaderPDFEraserToolIcon(color: showsStyle ? penStyle.color?.swiftUI : nil)
-                }.disabled(writingMarks)
-                #else
+        }
+        HStack(spacing: 4) {
                 annotationToolButton(ReaderPDFDrawingTool.pencil.name, icon: "pencil.tip.crop.circle",
                                      selected: drawTool == .pencil) { toggleDrawingTool(.pencil) }
                 annotationToolButton("Eraser", icon: "eraser", selected: erasingInk) { toggleIPadEraser() }
                 Button("Pen Settings", systemImage: "slider.horizontal.3") { showsIPadPenSettings = true }
                     .labelStyle(.iconOnly)
                     .popover(isPresented: $showsIPadPenSettings) { ipadPenSettings }
-                #endif
-                textToolButton
-                #if os(macOS)
-                annotationToolButton("Callout", icon: "text.bubble", selected: selectedCallout != nil) {
-                    toggleDrawingTool(.callout)
-                }
-                annotationToolButton("Cloud", icon: "cloud", selected: shapeTool?.isCloud == true, action: toggleCloudTool)
-                ReaderPDFAnnotationToolButton(title: "Shapes", selected: shapeTool != nil && shapeTool?.isCloud == false, action: {
-                    toggleDrawingTool(.rectangle)
-                }) { showsStyle in
-                    Image(systemName: "square.on.circle")
-                        .font(.body)
-                        .foregroundStyle(showsStyle ? shapeStyle.stroke?.swiftUI ?? .primary : .primary)
-                }.disabled(writingMarks)
-                #else
+            textToolButton
                 Menu("Shapes", systemImage: "square.on.circle") {
                     Button("Select Existing Shapes", systemImage: "cursorarrow") {
                         endDrawing()
@@ -5921,31 +6126,10 @@ struct ReaderPDFView: View {
                         ForEach(ReaderPDFMark.Color.allCases) { color in Text(color.name).tag(color) }
                     }
                 }.help("Shapes")
-                #endif
-            }
-            modeToolsLayout(vertical: vertical, spacing: 4) {
-                ReaderPDFAnnotationToolButton(title: "Note", selected: noteToolSelected, action: toggleNoteTool) { _ in
-                    ReaderPDFNoteIcon(color: noteStyle.color.map { Color(cgColor: $0.cgColor) } ?? .yellow)
-                        .frame(width: 20, height: 20)
-                }.disabled(writingMarks)
-                ReaderPDFAnnotationToolButton(title: "Stamp", selected: placementPanel == .stamp, action: {
-                    openPlacementPanel(.stamp)
-                }) { showsStyle in
-                    ReaderPDFStampToolIcon(color: showsStyle ? Color(cgColor: selectedStamp.color.cgColor) : nil)
-                }.disabled(writingMarks)
-                ReaderPDFAnnotationToolButton(title: "Signature", selected: placementPanel == .signature, action: {
-                    openPlacementPanel(.signature)
-                }) { showsStyle in
-                    if showsStyle, let selectedSignature {
-                        ReaderPDFSignaturePreview(preset: selectedSignature).frame(width: 26, height: 20)
-                    } else {
-                        Image(systemName: "signature")
-                    }
-                }
-                .disabled(writingMarks)
-            }
         }
+        HStack(spacing: 4) { placementAnnotationTools }
     }
+    #endif
 
     private func annotationToolButton(_ title: LocalizedStringKey, icon: String, selected: Bool,
                                       styledIcon: String? = nil, color: Color? = nil,
@@ -5997,6 +6181,133 @@ struct ReaderPDFView: View {
     }
 
     #if os(iOS)
+    private var ipadPanSelected: Bool {
+        drawTool == nil && markupTool == nil && placementPanel == nil && !placingNote && !erasingInk && iPadContentTool == nil
+    }
+
+    private func activateIPadPan() {
+        closePlacementPanel()
+        endDrawing()
+        placingNote = false
+        erasingInk = false
+        markupTool = nil
+        iPadContentTool = nil
+        choosingOCRRegion = false
+    }
+
+    private func selectIPadMarkupTool(_ kind: ReaderPDFMark.Kind) {
+        let wasSelected = markupTool.map { markupColorKey($0) == markupColorKey(kind) } ?? false
+        closePlacementPanel()
+        endDrawing()
+        placingNote = false
+        markupTool = wasSelected ? nil : kind
+        if !wasSelected && selectedText { addMark(kind) }
+    }
+
+    @ViewBuilder
+    private func ipadCurrentToolIcon<Icon: View>(_ inspector: ToolInspector, icon: (Bool) -> Icon) -> some View {
+        if inspector == .shape || inspector == .cloud {
+            let tool = inspector == .shape ? ipadShapeTool : ipadCloudTool
+            let symbol = switch tool {
+            case .ellipse: "oval"
+            case .line: "line.diagonal"
+            case .arrow: "arrow.up.right"
+            case .doubleArrow: "arrow.up.left.and.arrow.down.right"
+            case .polyline: "point.topleft.down.to.point.bottomright.curvepath"
+            case .polygon: "pentagon"
+            case .cloud: "cloud"
+            case .freeformCloud: "lasso"
+            default: "rectangle"
+            }
+            Image(systemName: symbol).foregroundStyle(shapeStyle.stroke?.swiftUI ?? .primary)
+        } else if case .markup(let kind) = inspector {
+            let current = markupTool ?? kind
+            ReaderPDFMarkupIcon(kind: current, color: Color(cgColor: ReaderPDFAnnotations.markupToolColor(
+                for: current, selection: markupColors[markupColorKey(current)])))
+        } else {
+            icon(true)
+        }
+    }
+
+    private func ipadToolbarProperties(_ inspector: ToolInspector) -> some View {
+        let title: LocalizedStringKey = switch inspector {
+        case .markup: "Color"
+        case .pen: "Pen Tool"
+        case .eraser: "Eraser Tool"
+        case .text: "Text Tool"
+        case .callout: "Callout Tool"
+        case .cloud: "Cloud Tool"
+        case .shape: "Shapes"
+        case .note: "Note Tool"
+        case .stamp: "Stamps"
+        case .signature: "Signatures"
+        }
+        return ipadPropertiesPopover(title) { ipadToolInspector = nil } content: {
+            ipadToolbarPropertyControls(inspector)
+        }
+    }
+
+    @ViewBuilder
+    private func ipadToolbarPropertyControls(_ inspector: ToolInspector) -> some View {
+        switch inspector {
+        case .markup(let kind):
+            let current = markupTool ?? kind
+            markupControls(current, color: Binding(get: { markupColors[kind] }, set: { markupColors[kind] = $0 }))
+            if kind == .squiggly {
+                Picker("Style", selection: Binding(get: { underlineStyle }, set: { style in
+                    underlineStyle = style
+                    markupTool = style
+                })) {
+                    Text("Straight underline").tag(ReaderPDFMark.Kind.underline)
+                    Text("Wavy underline").tag(ReaderPDFMark.Kind.squiggly)
+                }
+                .pickerStyle(.segmented)
+            }
+        case .pen:
+            Picker("Pen Tool", selection: Binding(get: { ipadPenInput }, set: { tool in
+                ipadPenInput = tool
+                beginDrawing(tool)
+            })) {
+                Text(ReaderPDFDrawingTool.pencil.name).tag(ReaderPDFDrawingTool.pencil)
+                Text(ReaderPDFDrawingTool.freehand.name).tag(ReaderPDFDrawingTool.freehand)
+            }
+            .pickerStyle(.segmented)
+            penControls(Binding(get: { ipadResolvedPenStyle }, set: { ipadPenStyle = $0 }))
+        case .eraser:
+            eraserProperties
+        case .text:
+            ReaderPDFTextProperties(style: $textStyle)
+        case .callout:
+            calloutControls($calloutDefaults, style: $calloutTextDefaults)
+        case .shape, .cloud:
+            let tool = inspector == .shape ? ipadShapeTool : ipadCloudTool
+            shapePreview(tool, style: shapeStyle)
+            let candidates: [ReaderPDFDrawingTool] = inspector == .shape
+                ? [.rectangle, .ellipse, .line, .arrow, .doubleArrow, .polyline, .polygon] : [.cloud, .freeformCloud]
+            Picker("Shape", selection: Binding(get: { tool }, set: { selected in
+                if inspector == .shape { ipadShapeTool = selected } else { ipadCloudTool = selected }
+                beginDrawing(selected)
+            })) {
+                ForEach(candidates) { Text($0.name).tag($0) }
+            }
+            shapeControls(tool, style: ipadShapeStyle, closed: tool.lineEnds == nil && tool != .polyline)
+        case .note:
+            noteProperties
+        case .stamp:
+            stampChoices
+        case .signature:
+            signatureChoices
+        }
+    }
+
+    private var ipadShapeStyle: Binding<ReaderPDFShapeStyle> {
+        Binding(get: { shapeStyle }, set: { value in
+            var style = value
+            style.cloud = style.line == .scalloped ? style.cloud ?? .init() : nil
+            if style.isValid { shapeStyle = style }
+        })
+    }
+
     private var ipadPenSettings: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Pen Settings").font(.headline)
@@ -6101,19 +6412,21 @@ struct ReaderPDFView: View {
         }
     }
 
-    #if os(macOS)
     private func markupToolbarButton(_ kind: ReaderPDFMark.Kind, title: LocalizedStringKey) -> some View {
         let selected = markupTool.map { markupColorKey($0) == markupColorKey(kind) } ?? false
         let color = Color(cgColor: ReaderPDFAnnotations.markupToolColor(
             for: kind, selection: selected ? markupColor : markupColors[markupColorKey(kind)]))
-        return ReaderPDFAnnotationToolButton(title: title, selected: selected, action: {
+        return inspectorToolButton(title, selected: selected, inspector: .markup(markupColorKey(kind)), action: {
+            #if os(macOS)
             selectMarkupTool(kind)
+            #else
+            selectIPadMarkupTool(kind)
+            #endif
         }) { showsStyle in
             ReaderPDFMarkupIcon(kind: selected ? markupTool ?? kind : kind, color: showsStyle ? color : nil)
         }
         .disabled(writingMarks)
     }
-    #endif
 
     private func annotationButton(_ kind: ReaderPDFMark.Kind, icon: String) -> some View {
         Button(kind.name, systemImage: icon) {
@@ -6149,12 +6462,32 @@ struct ReaderPDFView: View {
     #if os(iOS)
     private var iPadContentToolButtons: some View {
         ForEach(ReaderPDFIPadContentTool.allCases) { tool in
-            annotationToolButton(tool.title, icon: tool.symbol, selected: iPadContentTool == tool) {
-                guard canEditBodyText else { return }
-                pdfView.clearSelection()
-                pdfView.clearOCRSelection()
-                iPadContentTool = iPadContentTool == tool ? nil : tool
+            let selected = iPadContentTool == tool
+            HStack(spacing: 2) {
+                ReaderPDFAnnotationToolButton(title: tool.title, selected: selected && !isIPadAnnotationMenuEnabled, action: {
+                    guard canEditBodyText else { return }
+                    showsIPadContentProperties = false
+                    pdfView.clearSelection()
+                    pdfView.clearOCRSelection()
+                    iPadContentTool = selected ? nil : tool
+                }) { _ in
+                    if isIPadAnnotationMenuEnabled {
+                        Label(tool.title, systemImage: tool.symbol).labelStyle(.titleAndIcon).padding(.horizontal, 9)
+                    } else {
+                        Image(systemName: tool.symbol)
+                    }
+                }
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                if selected, isIPadAnnotationMenuEnabled {
+                    ReaderPDFAnnotationToolButton(title: "Properties", selected: false, action: {
+                        showsIPadContentProperties = true
+                    }) { _ in
+                        Image(systemName: tool.symbol).foregroundStyle(Color.accentColor)
+                    }
+                }
             }
+            .padding(.horizontal, selected && isIPadAnnotationMenuEnabled ? 3 : 0)
+            .background(selected && isIPadAnnotationMenuEnabled ? Color.primary.opacity(0.08) : .clear, in: .capsule)
             .disabled(!canEditBodyText)
         }
     }
@@ -7101,7 +7434,9 @@ struct ReaderPDFView: View {
         #else
         if isTabActive, !showingPages, let tool = iPadContentTool, let document {
             ReaderPDFIPadContentEditor(tool: tool, pdfView: pdfView, document: document, pageIDs: pageIDs,
-                                      canEdit: canEditBodyText && !redacting, edit: { performEdit($0) },
+                                      canEdit: canEditBodyText && !redacting,
+                                      floatingProperties: isIPadAnnotationMenuEnabled, showsProperties: $showsIPadContentProperties,
+                                      edit: { performEdit($0) },
                                       redact: { prepareRedactedExport($0, $1, searchable: $2, precise: $3) },
                                       dismiss: { iPadContentTool = nil }, error: { operationError = $0 })
                 .id(tool)
@@ -7372,6 +7707,7 @@ struct ReaderPDFView: View {
         #if os(macOS)
         return tool.kind.isShape ? shapeStyle : nil
         #else
+        if isIPadAnnotationMenuEnabled, tool.kind.isShape { return shapeStyle }
         return tool.isCloud ? ReaderPDFShapeStyle(line: .scalloped, cloud: .init()) : nil
         #endif
     }
@@ -11481,6 +11817,18 @@ struct ReaderPDFView: View {
         }
         if tool == .polyline, shapeStyle.stroke == nil { shapeStyle.stroke = ReaderPDFShapeStyle().stroke }
         styledMarkID = nil
+        #else
+        if isIPadAnnotationMenuEnabled && tool.kind.isShape {
+            if let ends = tool.lineEnds { shapeStyle.ends = ends }
+            if tool.isCloud {
+                shapeStyle.line = .scalloped
+                if shapeStyle.cloud == nil { shapeStyle.cloud = .init() }
+            } else if shapeStyle.cloud != nil {
+                shapeStyle.cloud = nil
+                shapeStyle.line = .solid
+            }
+            if tool == .polyline && shapeStyle.stroke == nil { shapeStyle.stroke = ReaderPDFShapeStyle().stroke }
+        }
         #endif
         signatureForPlacement = nil
         pdfView.clearSelection()
@@ -11492,6 +11840,8 @@ struct ReaderPDFView: View {
         #if os(iOS)
         erasingInk = false
         eraserPoints.removeAll()
+        ipadToolInspector = nil
+        showsIPadContentProperties = false
         clearIPadAnnotationSelection()
         #endif
         clearDrawingSamples()
@@ -11665,20 +12015,27 @@ struct ReaderPDFView: View {
         let draft = ipadAnnotationPropertyDraft ?? mark
         let title: LocalizedStringKey = draft.isHandwrittenSignature ? "Signature" : draft.kind.isShape ? "Shapes"
             : draft.kind == .ink ? "Pen" : draft.kind.isTextMarkup ? "Color" : LocalizedStringKey(draft.kind.name)
-        let content = VStack(alignment: .leading, spacing: 14) {
-            placementHeader(title) { showsIPadAnnotationProperties = false }
+        return ipadPropertiesPopover(title) { showsIPadAnnotationProperties = false } content: {
             ipadAnnotationPropertyControls(draft, on: page)
+        }
+        .disabled(!canAnnotate || revisionIsBusy)
+        .accessibilityIdentifier("ReaderIPadPDFAnnotationProperties")
+    }
+
+    private func ipadPropertiesPopover<Content: View>(_ title: LocalizedStringKey, dismiss: @escaping () -> Void,
+                                                        @ViewBuilder content: () -> Content) -> some View {
+        let body = VStack(alignment: .leading, spacing: 14) {
+            placementHeader(title, dismiss: dismiss)
+            content()
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         return ViewThatFits(in: .vertical) {
-            content.fixedSize(horizontal: false, vertical: true)
-            ScrollView { content }
+            body.fixedSize(horizontal: false, vertical: true)
+            ScrollView { body }
         }
         .frame(width: 310)
         .frame(maxHeight: max(180, min(520, pdfView.bounds.height * 0.72)))
-        .disabled(!canAnnotate || revisionIsBusy)
-        .accessibilityIdentifier("ReaderIPadPDFAnnotationProperties")
     }
 
     @ViewBuilder
@@ -11695,19 +12052,21 @@ struct ReaderPDFView: View {
         } else if mark.kind.isTextMarkup {
             let color = ipadProperty(mark, read: { $0.markupColor ?? ReaderPDFAnnotations.previewStyleColor(for: $0) },
                                      change: { .markup($0.kind, $1) })
-            ReaderPDFColorChoices(role: .markup(mark.kind), title: "Color", selection: color,
-                                  defaultColor: mark.kind == .highlight ? .yellow : .red,
-                                  presets: [.yellow, .red, .orange, .green, .blue, .purple],
-                                  swatchColor: { Color(cgColor: ReaderPDFAnnotations.markupToolColor(for: mark.kind, selection: $0)) })
+            markupControls(mark.kind, color: color)
+            if markupColorKey(mark.kind) == .squiggly {
+                let kind = ipadProperty(mark, read: \.kind, change: { _, kind in .markup(kind, color.wrappedValue) })
+                Picker("Style", selection: kind) {
+                    Text("Straight underline").tag(ReaderPDFMark.Kind.underline)
+                    Text("Wavy underline").tag(ReaderPDFMark.Kind.squiggly)
+                }
+                .pickerStyle(.segmented)
+            }
         } else if mark.kind == .ink {
             let pen = ipadProperty(mark, read: { item in
                 item.penStyle ?? ReaderPDFPenStyle(width: min(24, max(0.5, item.nativeStyle?.lineWidth ?? 2)),
                     color: ReaderPDFAnnotations.previewStyleColor(for: item))
             }, change: { _, style in .pen(style) })
-            ReaderPDFColorChoices(role: .pen, title: "Color", selection: pen.color, defaultColor: .red,
-                                  presets: [.black, .red, .green, .blue, .purple])
-            ipadWidthSlider("Pen Width", value: pen.width)
-            ipadOpacitySlider(pen.opacity)
+            penControls(pen)
         } else if mark.kind == .stamp {
             ReaderPDFAnnotationThumbnail(mark: mark, page: page, authored: authoredStamps[mark.id])
             HStack {
@@ -11717,8 +12076,7 @@ struct ReaderPDFView: View {
             .disabled(writingMarks)
         } else if mark.isStickyNote {
             let style = ipadProperty(mark, read: \.effectiveNoteStyle, change: { _, style in .note(style) })
-            toolColorChoices(role: .note, selection: style.color)
-            Stepper("Size \(Int(style.wrappedValue.size)) pt", value: style.size, in: 6...48)
+            noteControls(style)
         } else {
             let style = ipadProperty(mark, read: { item in
                 item.textStyle ?? ReaderPDFTextStyle(fontName: item.nativeStyle?.fontName,
@@ -11727,14 +12085,12 @@ struct ReaderPDFView: View {
             }, change: { item, style in
                 if let callout = item.callout { .callout(callout, style) } else { .text(style) }
             })
-            toolColorChoices(role: .text, selection: style.foreground)
-            ReaderPDFColorChoices(role: .textBackground, title: "Background Color", selection: style.background,
-                                  defaultColor: .white, presets: [.white, .yellow, .green], allowsClear: true)
-            Stepper("Size \(Int(style.wrappedValue.size)) pt", value: style.size, in: 4...144)
-            if mark.callout == nil {
-                Picker("Rotation", selection: style.rotation) {
-                    ForEach([0, 90, 180, 270], id: \.self) { Text("\($0)°").tag($0) }
-                }
+            if let geometry = mark.callout {
+                let callout = ipadProperty(mark, read: { $0.callout ?? geometry },
+                                           change: { _, callout in .callout(callout, style.wrappedValue) })
+                calloutControls(callout, style: style)
+            } else {
+                ReaderPDFTextProperties(style: style)
             }
         }
     }
@@ -11747,9 +12103,23 @@ struct ReaderPDFView: View {
             return .shape(item.kind, style)
         })
         let kind = ipadProperty(mark, read: \.kind, change: { _, kind in .shape(kind, style.wrappedValue) })
-        let isLine = mark.kind == .arrow || mark.vertexShape?.closed == false
-        let tool: ReaderPDFDrawingTool = mark.kind == .ellipse ? .ellipse : isLine ? .arrow : .rectangle
+        let closed = mark.kind != .arrow && mark.vertexShape?.closed != false
+        let tool: ReaderPDFDrawingTool = switch mark.kind {
+        case .arrow:
+            switch style.wrappedValue.ends {
+            case .none: .line
+            case .arrow: .arrow
+            case .doubleArrow: .doubleArrow
+            }
+        case .ellipse: .ellipse
+        default:
+            if mark.vertexShape?.isFreeformCloud == true { .freeformCloud }
+            else if mark.vertexShape?.closed == true { .polygon }
+            else if mark.vertexShape != nil { .polyline }
+            else { style.wrappedValue.cloud != nil ? .cloud : .rectangle }
+        }
         return Group {
+            shapePreview(tool, style: style.wrappedValue)
             if mark.kind == .arrow {
                 Picker("Arrowheads", selection: style.ends) {
                     Text("None").tag(ReaderPDFShapeStyle.Ends.none)
@@ -11757,49 +12127,14 @@ struct ReaderPDFView: View {
                     Text("Double Arrow").tag(ReaderPDFShapeStyle.Ends.doubleArrow)
                 }
                 .pickerStyle(.segmented)
-            } else if mark.vertexShape == nil {
+            } else if mark.vertexShape == nil && !tool.isCloud {
                 Picker("Shape", selection: kind) {
                     Label("Rectangle", systemImage: "rectangle").tag(ReaderPDFMark.Kind.rectangle)
                     Label("Oval", systemImage: "oval").tag(ReaderPDFMark.Kind.ellipse)
                 }
                 .pickerStyle(.segmented)
             }
-            ReaderPDFColorChoices(role: .stroke(tool), title: "Border Color", selection: style.stroke,
-                                  defaultColor: .red, presets: [.black, .red, .orange, .green, .blue], allowsClear: !isLine)
-            ipadWidthSlider("Border Thickness", value: style.width)
-            Picker("Border Style", selection: style.line) {
-                ForEach(ReaderPDFShapeStyle.Line.allCases.filter { !isLine || $0 != .scalloped }, id: \.self) {
-                    Text(LocalizedStringKey($0.rawValue)).tag($0)
-                }
-            }
-            if !isLine {
-                Picker("Hatch Patterns", selection: style.pattern) {
-                    ForEach(ReaderPDFShapeStyle.Pattern.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
-                }
-                ReaderPDFColorChoices(role: .fill(tool), title: "Fill Color", selection: style.fill,
-                                      defaultColor: .white, presets: [.white, .red, .yellow, .green, .blue], allowsClear: true)
-            }
-            ipadOpacitySlider(style.opacity)
-        }
-    }
-
-    private func ipadWidthSlider(_ label: LocalizedStringKey, value: Binding<CGFloat>) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label).foregroundStyle(.secondary)
-            HStack {
-                Slider(value: value, in: 0.5...24, step: 0.5).accessibilityLabel(Text(label))
-                Text("\(value.wrappedValue, format: .number) pt").monospacedDigit()
-            }
-        }
-    }
-
-    private func ipadOpacitySlider(_ value: Binding<CGFloat>) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Opacity").foregroundStyle(.secondary)
-            HStack {
-                Slider(value: value, in: 0...1, step: 0.05).accessibilityLabel("Opacity")
-                Text(value.wrappedValue, format: .percent.precision(.fractionLength(0))).monospacedDigit()
-            }
+            shapeControls(tool, style: style, closed: closed)
         }
     }
 
@@ -11996,13 +12331,17 @@ struct ReaderPDFView: View {
                                  paths: paths,
                                  shapeStyle: activeShapeStyle(for: drawTool),
                                  penStyle: drawTool == .signature ? signatureStyle : drawTool == .freehand ? activePenStyle : nil)
+        #if os(iOS)
+        if isIPadAnnotationMenuEnabled, drawTool == .textBox { mark.textStyle = textStyle }
+        #endif
         if drawTool == .callout {
             #if os(macOS)
             mark.callout = ReaderPDFAnnotations.positionCallout(calloutDefaults, around: bounds, in: crop)
             mark.textStyle = textStyle
             #else
-            mark.callout = ReaderPDFAnnotations.positionCallout(.init(tip: .zero, knee: .zero, attachment: .zero), around: bounds, in: crop)
-            mark.textStyle = ReaderPDFTextStyle()
+            let geometry = isIPadAnnotationMenuEnabled ? calloutDefaults : .init(tip: .zero, knee: .zero, attachment: .zero)
+            mark.callout = ReaderPDFAnnotations.positionCallout(geometry, around: bounds, in: crop)
+            mark.textStyle = isIPadAnnotationMenuEnabled ? calloutTextDefaults : ReaderPDFTextStyle()
             #endif
         }
         guard mark.hasValidGeometry else { return }
@@ -12025,7 +12364,7 @@ struct ReaderPDFView: View {
             #if os(macOS)
             if drawTool == .signature { endDrawing() }
             #else
-            if drawTool != .freehand { endDrawing() }
+            if drawTool != .freehand && (!isIPadAnnotationMenuEnabled || !drawTool.kind.isShape) { endDrawing() }
             #endif
             persist([mark])
         }
@@ -12221,7 +12560,7 @@ struct ReaderPDFView: View {
         if markupTool == kind, styledMarkID == nil { return markupColor }
         return markupColors[markupColorKey(kind)]
         #else
-        return nil
+        return markupColors[markupColorKey(kind)]
         #endif
     }
 

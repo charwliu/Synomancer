@@ -1,6 +1,34 @@
-#if os(macOS)
 import SwiftUI
 
+struct ReaderPDFModeToolbarRow<Leading: View, Actions: View, Trailing: View>: View {
+    var showsLeading = true
+    @ViewBuilder let leading: () -> Leading
+    @ViewBuilder let actions: () -> Actions
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if showsLeading {
+                leading()
+                Divider().frame(height: 22)
+            }
+            ScrollView(.horizontal) { actions() }
+                .defaultScrollAnchor(.center, for: .alignment)
+            trailing()
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+        .overlay(alignment: .bottom) { Divider() }
+        .font(.subheadline)
+        .buttonStyle(.borderless)
+        .menuIndicator(.hidden)
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
+        .background(.bar)
+    }
+}
+
+#if os(macOS)
 struct ReaderPDFToolbarHighlight: ViewModifier {
     var pressed = false
     @Environment(\.isEnabled) private var enabled
@@ -286,18 +314,13 @@ struct ReaderPDFModeToolbar<Leading: View, Actions: View>: View {
         let thickness = ReaderPDFToolbarPosition.thickness
         return Group {
             if edge == .top {
-                HStack(spacing: 12) {
-                    if Leading.self != EmptyView.self {
-                        leadingControl
-                        Divider().frame(height: 22)
-                    }
-                    ScrollView(.horizontal) { tools(vertical: false) }
-                        .defaultScrollAnchor(.center, for: .alignment)
+                ReaderPDFModeToolbarRow(showsLeading: Leading.self != EmptyView.self) {
+                    if Leading.self != EmptyView.self { leadingControl }
+                } actions: {
+                    tools(vertical: false)
+                } trailing: {
                     handle(vertical: edge != .top)
                 }
-                .padding(.horizontal, 12)
-                .frame(height: thickness)
-                .overlay(alignment: .bottom) { Divider() }
             } else {
                 VStack(spacing: 4) {
                     if Leading.self != EmptyView.self {
