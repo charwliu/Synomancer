@@ -153,6 +153,7 @@ extension PDFPage {
     // Share only immutable page data with the renderer. An already unlocked
     // document must not be reopened without its credentials.
     @_spi(PDFRendering) public struct ScreenRevision: @unchecked Sendable, Equatable {
+        fileprivate let baseDocument: PDFDocumentRef
         public let document: PDFDocumentRef
         public let bytes: Data
         public let mode: AnnotationMode
@@ -162,7 +163,10 @@ extension PDFPage {
         }
 
         public static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.document === rhs.document && lhs.mode == rhs.mode
+            // Serializing overlay edits again can produce the same bytes with
+            // a new document reference. The viewport still shows the same page.
+            lhs.baseDocument === rhs.baseDocument && lhs.mode == rhs.mode
+                && (lhs.document === rhs.document || lhs.bytes == rhs.bytes)
         }
     }
 
@@ -171,10 +175,11 @@ extension PDFPage {
     }
 
     private func screenRevision(before limit: Int?) throws -> ScreenRevision {
+        let base = try require(reader.documentRef)
         var discarded = IndexSet()
         let (bytes, pdf) = try displaysAnnotations ? drawingRevision(before: limit, screenOnly: true) { number, slots in
             if number == self.index + 1 { discarded = slots }
-        } : (source, require(reader.documentRef))
+        } : (source, base)
         var mode: AnnotationMode = displaysAnnotations ? .screen : .omitted
         if displaysAnnotations, let marks {
             // Map source slots to the actual compacted /Annots array, including
@@ -191,7 +196,7 @@ extension PDFPage {
                 mode = .pressed(Set(slots), only: nil)
             }
         }
-        return ScreenRevision(document: pdf, bytes: bytes, mode: mode)
+        return ScreenRevision(baseDocument: base, document: pdf, bytes: bytes, mode: mode)
     }
 
     /// Export a fresh one-page graph, including local annotation drafts.
@@ -415,7 +420,7 @@ private struct PDFThumbnailDimensions {
 
 extension PDFPage {
     @_spi(PDFRendering) public var screenBase: ScreenRevision? {
-        reader.documentRef.map { ScreenRevision(document: $0, bytes: source, mode: .screen) }
+        reader.documentRef.map { ScreenRevision(baseDocument: $0, document: $0, bytes: source, mode: .screen) }
     }
 
     /// Only immutable, unencrypted source pages can share the screen renderer.

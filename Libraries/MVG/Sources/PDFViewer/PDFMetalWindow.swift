@@ -261,8 +261,13 @@ struct ScreenFrame: Sendable {
             try Task.checkCancellation()
             let renderer: PDFMetalDocument
             if let revision = page.revision {
-                renderer = PDFMetalDocument(screen: revision)
-                await renderer.shareDisplayDriver(with: document)
+                if let prior = previous?.pages.first(where: { $0.number == page.number }),
+                   prior.revision == revision, let window = previous?.windows[page.number] {
+                    renderer = window.owner
+                } else {
+                    renderer = PDFMetalDocument(screen: revision)
+                    await renderer.shareDisplayDriver(with: document)
+                }
             } else {
                 renderer = document
             }

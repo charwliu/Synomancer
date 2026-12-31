@@ -8,6 +8,31 @@ import XCTest
 @_spi(PDFRendering) import PDFCore
 
 final class ViewerCompatibilityTests: XCTestCase {
+    @MainActor func testScrollRetainsScreenRevisionAfterTakingOverAnnotations() throws {
+        let bytes = fixture("0 0 0 rg 16 16 24 24 re f", annotation: "/Annots [10 0 R]",
+                            extraObjects: ["<< /Subtype /Square /Rect [16 16 32 32] >>"])
+        let document = try XCTUnwrap(PDFDocument(data: bytes))
+        let page = try XCTUnwrap(document.page(at: 0))
+        page.removeAnnotation(try XCTUnwrap(page.annotations.first))
+        let frame = CGRect(x: 0, y: 0, width: 80, height: 100)
+        func screenPage(scroll: CGFloat) throws -> ScreenPage {
+            try XCTUnwrap(ScreenPage(page: page, number: 1, box: .mediaBox, frame: frame,
+                                     viewport: CGRect(x: 0, y: scroll, width: 80, height: 60), density: 1))
+        }
+        let first = try screenPage(scroll: 0)
+        let next = try screenPage(scroll: 10)
+        XCTAssertNotNil(first.revision)
+        XCTAssertEqual(first.revision, next.revision)
+        XCTAssertTrue(ScreenFrame.continuesPan(from: [first], to: [next]))
+
+        let mark = PDFAnnotation(bounds: CGRect(x: 20, y: 20, width: 15, height: 15),
+                                 forType: .square, withProperties: nil)
+        page.addAnnotation(mark)
+        let edited = try screenPage(scroll: 20)
+        XCTAssertNotEqual(next.revision, edited.revision)
+        XCTAssertFalse(ScreenFrame.continuesPan(from: [next], to: [edited]))
+    }
+
     #if os(macOS)
     @MainActor func testPageViewportUsesBackingPixelsAt150Percent() async throws {
         final class Probe: NSView {

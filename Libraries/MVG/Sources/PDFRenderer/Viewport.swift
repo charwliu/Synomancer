@@ -6,7 +6,7 @@ import Foundation
 extension PDFMetalDocument {
     /// Coordinates are integral pixels on the rotated page, with a top-left origin.
     @_spi(PDFReplay) public struct Viewport: Sendable {
-        fileprivate let owner: PDFMetalDocument
+        package let owner: PDFMetalDocument
         fileprivate let page: Int
         fileprivate let box: PDFDisplayBox
         fileprivate let rotation: Int32
