@@ -32,7 +32,7 @@ public protocol LayoutStyleSupport: ChapterStyleSupport {}
 
 /// @brief 排版层额外纳入保留与处理的 CSS 属性名集合（含 Flex、Grid、边框与圆角属性）。
 private let layoutProperties = EBookFlexLayout.properties.union(EBookGridLayout.properties)
-    .union(["font", "list-style-type", "text-transform", "text-decoration-style", "text-decoration-color", "text-decoration-thickness", "text-underline-offset"])
+    .union(["font", "list-style-type", "list-style", "padding-inline-start", "margin-block", "text-transform", "text-decoration-style", "text-decoration-color", "text-decoration-thickness", "text-underline-offset"])
     .union(EBookBoxBorder.properties).union(EBookBoxCorners.properties)
 
 public extension LayoutStyleSupport {
@@ -154,7 +154,7 @@ public extension LayoutStyleSupport {
      * @return 属于字体、文字装饰、边框、Flex 或 Grid 简写属性时返回 `true`。
      */
     static func isShorthand(_ property: String) -> Bool {
-        property == "font" || property == "text-decoration" || property == "padding" || EBookBoxBorder.isShorthand(property) || EBookFlexLayout.shorthands.contains(property)
+        property == "list-style" || property == "margin-block" || property == "font" || property == "text-decoration" || property == "padding" || EBookBoxBorder.isShorthand(property) || EBookFlexLayout.shorthands.contains(property)
             || EBookGridLayout.shorthands.contains(property)
     }
 
@@ -177,6 +177,13 @@ public extension LayoutStyleSupport {
             return EBookGridLayout.abbreviation(property, value: value, pending: pending)
         }
         switch property {
+        case "list-style":
+            guard pending || ["none", "disc", "circle", "square", "decimal", "decimal-leading-zero"].contains(value.lowercased()) else { return [:] }
+            return ["list-style-type": value]
+        case "margin-block":
+            let words = EBookCSS.words(in: value[...]).map { String($0) }
+            guard pending || (1...2).contains(words.count) && words.allSatisfy({ EBookCSSMeasurement($0) != nil }) else { return [:] }
+            return ["margin-block-start": pending ? value : words[0], "margin-block-end": pending ? value : words[words.count - 1]]
         case "font", "text-decoration":
             return CSSSyntax.typographyDeclarations(property, value: value, pending: pending)
         case "inset", "margin", "padding":

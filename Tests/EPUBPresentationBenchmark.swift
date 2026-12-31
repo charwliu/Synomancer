@@ -194,7 +194,8 @@ private struct EBookMetalPatch {
         let start = CACurrentMediaTime()
         let output: EBookMetalFrame
         let ready: Double
-        if let cached = window.displayCachedPage(native, pixelsPerPoint: scale) {
+        let following = native.layout.pages[index].continuation.map { EBookNativePage(layout: $0.layout, index: 0) }
+        if let cached = window.displayCachedPage(native, following: following, pixelsPerPoint: scale) {
             output = cached
             ready = CACurrentMediaTime()
         } else {
@@ -247,6 +248,72 @@ private struct EBookMetalPatch {
         }
     }
     guard joined || pairs > 0 else { throw CocoaError(.featureUnsupported) }
+    if !joined {
+        // Re-pair actual chapter pages. Compare both the cached textures and
+        // the presented drawable with halves of independently drawn spreads.
+        typealias Leaf = EBookMetalSurface.PhysicalPage
+        let trial = EBookMetalSurface()
+        var leaves = [Leaf]()
+        var originals = [Data]()
+        for layout in layouts.prefix(2) {
+            for i in layout.pages.indices where leaves.count < 4 {
+                let page = EBookNativePage(layout: layout, index: i)
+                guard layout.pages[i].continuation == nil,
+                      let a = Leaf(page, column: 0), let b = Leaf(page, column: 1),
+                      case .facing = try trial.capturePage(page, pixelsPerPoint: scale) else { continue }
+                leaves += layout.pages[i].columns[0].bounds.minX < layout.pages[i].columns[1].bounds.minX ? [a,b] : [b,a]
+                if let oracle {
+                    guard let whole = try EBookTextPageSnapshot(page, pixelsPerPoint: scale) else {
+                        throw CocoaError(.featureUnsupported)
+                    }
+                    originals.append(try await oracle.frame(whole).bgraBytes() as Data)
+                }
+            }
+        }
+        guard leaves.count == 4, width.isMultiple(of: 2) else { throw CocoaError(.featureUnsupported) }
+        var identities = [Int: ObjectIdentifier]()
+        for (l, r) in [(0,1), (1,2), (2,1), (2,3), (1,3), (0,1), (1,2), (2,1)] {
+            let start = CACurrentMediaTime()
+            let cached = trial.displayCachedFacing(left: leaves[l], right: leaves[r], pixelsPerPoint: scale)
+            let frame: EBookMetalFrame
+            if let cached {
+                frame = cached
+            } else {
+                guard let request = try trial.captureFacing(left: leaves[l], right: leaves[r], pixelsPerPoint: scale)
+                else { throw CocoaError(.featureUnsupported) }
+                frame = try await trial.displayFrame(request)
+            }
+            let ready = CACurrentMediaTime()
+            guard frame.leaves.count == 2 else { throw CocoaError(.featureUnsupported) }
+            let display = EBookDrawable(frame: frame, patches: [], scale: scale,
+                                       visible: CGRect(x: 0, y: 0, width: width, height: height), failed: { exit(29) })
+            let stamp = try await Probe.present(display, on: surface)
+            var reused = 0
+            for (slot, id) in [l, r].enumerated() {
+                let identity = ObjectIdentifier(frame.leaves[slot])
+                if let old = identities[id] {
+                    guard identity == old else { throw CocoaError(.fileReadCorruptFile) }
+                    reused += 1
+                }
+                identities[id] = identity
+            }
+            print("PAIR", l, r, reused, cached != nil, (ready-start)*1000, (stamp-start)*1000)
+            guard (cached != nil) == (reused == 2) else { throw CocoaError(.fileReadCorruptFile) }
+            if let buffer = Probe.output, check {
+                var expected = Data(capacity: width * height * 4)
+                for y in 0..<height {
+                    for id in [l, r] {
+                        let start = (2*y + id%2) * width * 2
+                        expected.append(originals[id/2][start..<(start + width * 2)])
+                    }
+                }
+                let actual = Data(bytes: buffer.contents(), count: buffer.length)
+                guard actual == expected, try frame.bgraBytes() as Data == expected else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+            }
+        }
+    }
     print("PASS LEAVES", pairs, window.pageHits, window.prefetches, footprint())
 }
 

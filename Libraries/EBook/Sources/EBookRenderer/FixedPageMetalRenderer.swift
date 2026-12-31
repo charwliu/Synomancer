@@ -408,6 +408,24 @@ import SVGRenderer
         }
     }
 
+    // When the two columns need a common rasterization mode, keep the
+    // original pixel grid and split the finished BGRA tile entirely on GPU.
+    fileprivate func split(_ output: Output) async throws -> Output {
+        guard let tile = output.tile, output.image.width.isMultiple(of: 2) else { return output }
+        let width = output.image.width / 2, height = output.image.height
+        func copy(_ x: Int) async throws -> EBookMetalFrame? {
+            let source = try PixelRegion(x: x, y: 0, width: width, height: height)
+            guard let part = try await renderer.stitch(width: width, height: height, parts: [(tile, source, 0, 0)])
+            else { return nil }
+            return EBookMetalFrame(width: width, height: height, tile: part) { [cache] elapsed in
+                cache.state.withLock { $0.stats.readbacks += 1; $0.stats.readbackSeconds += elapsed }
+            }
+        }
+        guard let left = try await copy(0), let right = try await copy(width) else { return output }
+        return Output(image: EBookMetalFrame(left: left, right: right), tile: nil,
+                      sharesImageStorage: left.isShared && right.isShared)
+    }
+
     fileprivate func pageOutput(_ page: EBookTextPageSnapshot, window: Bool = false) async throws -> Output {
         let atlas = page.surface.artwork.hbAtlas
         let mode: GlyphMode = atlas == nil ? .replay(page.surface) : .outlines
@@ -565,33 +583,75 @@ import SVGRenderer
 
 /// One owner per reader window. Only immutable captures cross into the render task.
 @_spi(Reader) @MainActor public final class EBookMetalSurface: EBookWindowFrames {
-    /// Only split independent, non-overlapping static text columns. The
-    /// physical order may differ from the reading order in a vertical book.
+    /// A column in an immutable pagination. The destination slot and its
+    /// neighbour are deliberately absent from this address.
+    public struct PhysicalPage {
+        fileprivate let page: EBookNativePage
+        fileprivate let column: Int
+        fileprivate let crop: Rect2D
+
+        public init?(_ page: EBookNativePage, column: Int) {
+            guard page.isValid, page.layout.configuration.independentChapters,
+                  page.layout.configuration.columnCount == 2 else { return nil }
+            let sheet = page.layout.pages[page.index]
+            guard (1...2).contains(sheet.columns.count), sheet.columns.indices.contains(column) else { return nil }
+            let size = sheet.artworkSize
+            let half = size.width / 2
+            let bounds = sheet.columns[column].bounds
+            guard bounds.maxX <= half || bounds.minX >= half else { return nil }
+            self.page = page
+            self.column = column
+            crop = Rect2D(x: bounds.minX >= half ? half : 0, y: 0, width: half, height: size.height)
+        }
+
+        fileprivate func eligible(_ scale: Double) -> Bool {
+            guard (crop.width * scale).rounded() == crop.width * scale,
+                  (crop.height * scale).rounded() == crop.height * scale else { return false }
+            return Key(plain: page, scale: scale, allowSeam: true) != nil
+        }
+
+        fileprivate static func seam(_ page: EBookNativePage, _ following: EBookNativePage,
+                                     scale: Double) -> (Self, Self)? {
+            guard page.layout.configuration.pairsChapterLeaves,
+                  let a = Self(page, column: 0), let b = Self(following, column: 0),
+                  page.layout.pages[page.index].columns.count == 1,
+                  following.layout.pages[following.index].columns.count == 1,
+                  following.index == 0, page.layout.pages[page.index].continuation?.layout === following.layout,
+                  a.crop.size == b.crop.size, a.crop.minX != b.crop.minX,
+                  a.eligible(scale), b.eligible(scale) else { return nil }
+            return a.crop.minX < b.crop.minX ? (a, b) : (b, a)
+        }
+
+        fileprivate static func pair(_ page: EBookNativePage) -> (Self, Self)? {
+            guard let a = Self(page, column: 0), let b = Self(page, column: 1),
+                  a.crop.minX != b.crop.minX else { return nil }
+            return a.crop.minX < b.crop.minX ? (a, b) : (b, a)
+        }
+    }
+
     public struct Facing: Sendable {
         public let left, right: EBookTextPageSnapshot
 
         fileprivate init?(_ page: EBookNativePage, scale: Double, cached: [EBookTextPageSnapshot] = []) throws {
-            guard Key(plain: page, scale: scale) != nil else { return nil }
-            let layout = page.layout
-            let sheet = layout.pages[page.index]
-            let size = sheet.artworkSize
-            let middle = size.width / 2
-            guard layout.configuration.independentChapters, layout.configuration.columnCount == 2,
-                  sheet.columns.count == 2, (middle * scale).rounded() == middle * scale,
-                  (size.height * scale).rounded() == size.height * scale else { return nil }
-            let l = sheet.columns[0].bounds.minX < sheet.columns[1].bounds.minX ? 0 : 1
-            let r = 1 - l
-            guard sheet.columns[l].bounds.maxX <= middle, sheet.columns[r].bounds.minX >= middle else { return nil }
-            func capture(_ index: Int, x: Double) throws -> EBookTextPageSnapshot? {
-                let crop = Rect2D(x: x, y: 0, width: middle, height: size.height)
+            guard let (a, b) = PhysicalPage.pair(page) else { return nil }
+            try self.init(a, b, scale: scale, cached: cached)
+        }
+
+        fileprivate init?(_ first: PhysicalPage, _ second: PhysicalPage, scale: Double,
+                          cached: [EBookTextPageSnapshot]) throws {
+            try Task.checkCancellation()
+            guard first.crop.size == second.crop.size, first.eligible(scale), second.eligible(scale) else { return nil }
+            func capture(_ leaf: PhysicalPage) throws -> EBookTextPageSnapshot? {
+                let page = leaf.page
                 if let hit = cached.first(where: {
-                    $0.surface.artwork.body?.layoutScope == layout.artworkScope && $0.pageIndex == page.index
-                        && $0.pageCrop == crop && $0.pixelsPerPoint == scale
+                    let body = $0.surface.artwork.body
+                    return body?.layoutScope == page.layout.artworkScope && body?.leaf == leaf.column
+                        && $0.pageIndex == page.index && $0.pixelsPerPoint == scale
                 }) { return hit }
-                return try EBookTextPageSnapshot(page, crop: crop, pixelsPerPoint: scale,
-                                                 pairedChapter: false, spreadOrigin: .zero, leafIndex: index)
+                return try EBookTextPageSnapshot(page, crop: leaf.crop, pixelsPerPoint: scale,
+                                                 pairedChapter: false, spreadOrigin: .zero, leafIndex: leaf.column)
             }
-            guard let a = try capture(l, x: 0), let b = try capture(r, x: middle),
+            guard let a = try capture(first), let b = try capture(second),
                   a.staticPaper, b.staticPaper, a.surface.artwork.hbAtlas != nil, b.surface.artwork.hbAtlas != nil,
                   a.surface.artwork.resources.imageBytes == 0,
                   b.surface.artwork.resources.imageBytes == 0 else { return nil }
@@ -628,13 +688,18 @@ import SVGRenderer
                 guard let first = a.tile, let second = b.tile, a.image.height == b.image.height else {
                     throw EBookFallbackReason.budget
                 }
-                if first.texture.usage.contains(.renderTarget) != second.texture.usage.contains(.renderTarget) {
-                    return try await renderer.joinedOutput(pair)
+                if pair.left.surface.artwork.body?.layoutScope == pair.right.surface.artwork.body?.layoutScope,
+                   pair.left.pageIndex == pair.right.pageIndex, pair.left.pageCrop.maxX == pair.right.pageCrop.minX,
+                   first.texture.usage.contains(.renderTarget) != second.texture.usage.contains(.renderTarget) {
+                    return try await renderer.split(renderer.joinedOutput(pair))
                 }
                 return .init(image: EBookMetalFrame(left: a.image, right: b.image), tile: nil,
                              sharesImageStorage: a.sharesImageStorage && b.sharesImageStorage)
             case .page(let page): return try await renderer.pageOutput(page, window: true)
-            case .spread(let spread): return try await renderer.spreadOutput(spread)
+            case .spread(let spread):
+                let result = try await renderer.spreadOutput(spread)
+                guard spread.physicalLeadingOnLeft != nil else { return result }
+                return try await renderer.split(result)
             case .viewport(let viewport): return try await renderer.scrollOutput(viewport, update: update)
             case .fixed(let viewport): return .init(image: try await renderer.frame(viewport), tile: nil)
             }
@@ -651,13 +716,13 @@ import SVGRenderer
 
         // Probe the existing full-page entry before capturing the page. A layout
         // scope identifies one chapter at one pagination, even across book changes.
-        init?(plain page: EBookNativePage, scale: Double) {
+        init?(plain page: EBookNativePage, scale: Double, allowSeam: Bool = false) {
             guard page.isValid, page.fillsPaper, !page.tableOnly, page.tableViewport == nil,
                   page.selection == nil, page.highlights.isEmpty, page.rubyMatch == nil,
                   page.linkState == .init(), scale.isFinite, scale > 0 else { return nil }
             let layout = page.layout
             let leaf = layout.pages[page.index]
-            guard leaf.continuation == nil, page.index != 0 || layout.openingLeaf == nil,
+            guard allowSeam || (leaf.continuation == nil && (page.index != 0 || layout.openingLeaf == nil)),
                   layout.configuration.appearance.flow == .paginated,
                   !layout.containsTableOrInlineArtwork(onPage: page.index) else { return nil }
             crop = Rect2D(origin: .zero, size: leaf.artworkSize)
@@ -666,19 +731,20 @@ import SVGRenderer
         }
 
         var parts: (Key, Key)? {
-            guard let following, leading.crop.union(following.crop) == crop,
-                  leading.crop.maxX == following.crop.minX else { return nil }
+            guard let following, leading.column != nil, following.column != nil else { return nil }
             return (Key(leading: leading, following: nil, crop: leading.crop),
                     Key(leading: following, following: nil, crop: following.crop))
         }
 
-        var facing: Key {
-            let half = crop.width / 2
-            func leaf(_ x: Double) -> LeafKey {
-                LeafKey(scope: leading.scope, index: leading.index,
-                        crop: Rect2D(x: x, y: 0, width: half, height: crop.height), scale: leading.scale)
+        init?(left: PhysicalPage, right: PhysicalPage, scale: Double) {
+            guard left.crop.size == right.crop.size, left.eligible(scale), right.eligible(scale) else { return nil }
+            func leaf(_ source: PhysicalPage) -> LeafKey {
+                LeafKey(scope: source.page.layout.artworkScope, index: source.page.index,
+                        crop: Rect2D(origin: .zero, size: source.crop.size), scale: scale, column: source.column)
             }
-            return Key(leading: leaf(0), following: leaf(half), crop: crop)
+            leading = leaf(left)
+            following = leaf(right)
+            crop = Rect2D(x: 0, y: 0, width: left.crop.width * 2, height: left.crop.height)
         }
 
         private init(leading: LeafKey, following: LeafKey?, crop: Rect2D) {
@@ -693,7 +759,7 @@ import SVGRenderer
                 guard let left = LeafKey(pair.left), let right = LeafKey(pair.right) else { return nil }
                 leading = left
                 following = right
-                crop = pair.left.pageCrop.union(pair.right.pageCrop)
+                crop = Rect2D(x: 0, y: 0, width: left.crop.width * 2, height: left.crop.height)
             case .page(let page):
                 guard continuous || page.staticPaper, let leaf = LeafKey(page) else { return nil }
                 leading = leaf
@@ -705,8 +771,17 @@ import SVGRenderer
                 guard pair.leading.staticPaper, pair.following.staticCompanion,
                       let left = LeafKey(pair.leading), let right = LeafKey(pair.following, companion: true)
                 else { return nil }
-                leading = left
-                following = right
+                if let onLeft = pair.physicalLeadingOnLeft {
+                    let half = Rect2D(x: 0, y: 0, width: pair.pageCrop.width / 2, height: pair.pageCrop.height)
+                    func physical(_ leaf: LeafKey) -> LeafKey {
+                        LeafKey(scope: leaf.scope, index: leaf.index, crop: half, scale: leaf.scale, column: 0)
+                    }
+                    leading = physical(onLeft ? left : right)
+                    following = physical(onLeft ? right : left)
+                } else {
+                    leading = left
+                    following = right
+                }
                 crop = pair.pageCrop
             default: return nil
             }
@@ -720,6 +795,7 @@ import SVGRenderer
             let bytes: [UInt8]
         }
         let scope: SIMD2<UInt64>
+        let column: Int?
         let index: Int
         let crop: Rect2D
         let scale: Double
@@ -729,7 +805,8 @@ import SVGRenderer
         let capture: UUID?
         let tableOrigin: Point2D?
 
-        init(scope: SIMD2<UInt64>, index: Int, crop: Rect2D, scale: Double) {
+        init(scope: SIMD2<UInt64>, index: Int, crop: Rect2D, scale: Double, column: Int? = nil) {
+            self.column = column
             self.scope = scope
             self.index = index
             self.crop = crop
@@ -749,7 +826,8 @@ import SVGRenderer
             let art = page.surface.artwork
             scope = art.body?.layoutScope ?? art.resources.scope
             index = page.pageIndex
-            crop = page.pageCrop
+            column = art.body?.leaf
+            crop = column == nil ? page.pageCrop : Rect2D(origin: .zero, size: page.pageCrop.size)
             scale = page.pixelsPerPoint
             imageBytes = art.resources.imageBytes
             var images = [Bitmap]()
@@ -912,16 +990,36 @@ import SVGRenderer
             }
             return try Frame.paged(page, pixelsPerPoint: scale)
         }
-        if !paired {
-            entries = Self.makeEntries(limit, capacity: 6)
-            paired = true
-        }
         if let following {
-            return try EBookTextSpreadSnapshot(leading: page, following: following, pixelsPerPoint: scale).map(Frame.spread)
+            guard var spread = try EBookTextSpreadSnapshot(leading: page, following: following,
+                                                          pixelsPerPoint: scale) else { return nil }
+            if let (left, _) = PhysicalPage.seam(page, following, scale: scale),
+               spread.leading.staticPaper, spread.following.staticCompanion {
+                enableLeafCache()
+                spread.physicalLeadingOnLeft = left.page.layout === page.layout
+            }
+            return .spread(spread)
         }
         guard let pair = try Facing(page, scale: scale, cached: snapshots) else {
             return try EBookTextPageSnapshot(page, pixelsPerPoint: scale).map(Frame.page)
         }
+        return remember(pair)
+    }
+
+    public func captureFacing(left: PhysicalPage, right: PhysicalPage, pixelsPerPoint scale: Double) throws -> Frame? {
+        guard let pair = try Facing(left, right, scale: scale, cached: snapshots) else { return nil }
+        return remember(pair)
+    }
+
+    private func enableLeafCache() {
+        if !paired {
+            entries = Self.makeEntries(limit, capacity: 6)
+            paired = true
+        }
+    }
+
+    private func remember(_ pair: Facing) -> Frame {
+        enableLeafCache()
         if limit >= 16 << 20 {
             for snapshot in [pair.left, pair.right] where snapshot.surface.artwork.commands.count <= 4096 {
                 snapshots.removeAll { $0.captureID == snapshot.captureID }
@@ -949,16 +1047,33 @@ import SVGRenderer
     public func needsPageCaptureForPrefetch(_ page: EBookNativePage, pixelsPerPoint: Double) -> Bool {
         guard limit > 0, engine != nil, pending == nil, history.isEmpty, !Task.isCancelled else { return false }
         guard let key = Key(plain: page, scale: pixelsPerPoint) else { return true }
-        return canPrefetch(key)
-            && (!page.layout.configuration.independentChapters || canPrefetch(key.facing))
+        guard canPrefetch(key) else { return false }
+        guard let (left, right) = PhysicalPage.pair(page),
+              let facing = Key(left: left, right: right, scale: pixelsPerPoint) else { return true }
+        return canPrefetch(facing)
     }
 
     /// Only a completed, static texture can skip capture. In-flight pages
     /// still use displayFrame so cancellation and promotion stay together.
-    public func displayCachedPage(_ page: EBookNativePage, pixelsPerPoint: Double) -> EBookMetalFrame? {
-        guard !Task.isCancelled, entries.bytes > 0, let key = Key(plain: page, scale: pixelsPerPoint),
-              let hit = cachedImage(key) ?? (page.layout.configuration.independentChapters
-                  ? cachedImage(key.facing) : nil) else { return nil }
+    public func displayCachedPage(_ page: EBookNativePage, following: EBookNativePage? = nil,
+                                  pixelsPerPoint: Double) -> EBookMetalFrame? {
+        if let following {
+            guard let (left, right) = PhysicalPage.seam(page, following, scale: pixelsPerPoint) else { return nil }
+            return displayCachedFacing(left: left, right: right, pixelsPerPoint: pixelsPerPoint)
+        }
+        guard !Task.isCancelled, entries.bytes > 0, let key = Key(plain: page, scale: pixelsPerPoint) else { return nil }
+        if let hit = cachedImage(key) { return displayHit(hit) }
+        guard let (left, right) = PhysicalPage.pair(page) else { return nil }
+        return displayCachedFacing(left: left, right: right, pixelsPerPoint: pixelsPerPoint)
+    }
+
+    public func displayCachedFacing(left: PhysicalPage, right: PhysicalPage, pixelsPerPoint: Double) -> EBookMetalFrame? {
+        guard !Task.isCancelled, entries.bytes > 0, let key = Key(left: left, right: right, scale: pixelsPerPoint),
+              let hit = cachedImage(key) else { return nil }
+        return displayHit(hit)
+    }
+
+    private func displayHit(_ hit: EBookMetalFrame) -> EBookMetalFrame {
         invalidate()
         reusedPixels = 0
         pageHits += 1

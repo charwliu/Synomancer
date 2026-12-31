@@ -669,6 +669,28 @@ public struct EBookTypography {
         var clearances: [[Int]: String] = [:]
         var paragraphPaths = Set<[Int]>()
         var listMarkers: [[Int]: String] = [:]
+        // Measure the decimal gutter once for each list. Nested lists have
+        // their own sequence, even when the parent crosses a page boundary.
+        var listCounts: [[Int]: Int] = [:]
+        var listDigits: [[Int]: Int] = [:]
+        var ordinals: [[Int]: Int] = [:]
+        if !chapter.fixedMarkup {
+            for item in chapter.elements where item.name == "li" {
+                listCounts[Array(item.path.dropLast()), default: 0] += 1
+            }
+            for item in chapter.elements where item.name == "li" {
+                let parent = Array(item.path.dropLast())
+                guard let list = chapter.element(at: parent), list.name == "ol" || list.name == "ul" else { continue }
+                let reversed = list.attributes["reversed"] != nil
+                let start = list.attributes["start"].flatMap(Int.init) ?? (reversed ? listCounts[parent] ?? 1 : 1)
+                let number = item.attributes["value"].flatMap(Int.init) ?? ordinals[parent] ?? start
+                let next = number.addingReportingOverflow(reversed ? -1 : 1)
+                ordinals[parent] = next.overflow ? number : next.partialValue
+                ordinals[item.path] = number
+                listDigits[parent] = max(listDigits[parent] ?? 0, String(number).count)
+            }
+        }
+        var previousBlock: [[Int]: (end: Int, bottom: Double)] = [:]
         var flowBoxes: [[Int]: FlowBox] = [:]
         var insideFlowBox = Set<[Int]>()
         var flowBoxLineBreaks = Set<Int>()
@@ -760,6 +782,29 @@ public struct EBookTypography {
                     style.boxLeft += margin.left + padding.left
                     style.boxRight += margin.right + padding.right
                 }
+                // Unpainted paragraphs still participate in the block flow. HB adds
+                // both spacings, so only pass the excess of an adjoining top margin.
+                if !boxed, !tableContent.contains(parent), !element.range.isEmpty,
+                   display != "inline", Self.paragraphNames.contains(element.name),
+                   !["body", "td", "th"].contains(element.name) {
+                    func blockMargin(_ side: String, _ logical: String) -> Double? {
+                        guard let value = declarations["margin-" + side] ?? declarations["margin-block-" + logical],
+                              let length = Self.spacingLength(value, em: style.size, rem: baseSize),
+                              length.isFinite else { return nil }
+                        return min(max(0, length), baseSize * 5)
+                    }
+                    if let top = blockMargin("top", "start") {
+                        var before = top
+                        if let last = previousBlock[parent], last.end <= element.range.lowerBound,
+                           element.range.lowerBound - last.end <= 2,
+                           (last.end..<element.range.lowerBound).allSatisfy({ source.character(at: $0) == 10 }) {
+                            before = max(0, top - last.bottom)
+                        }
+                        style.marginBefore = before
+                    }
+                    style.marginAfter = blockMargin("bottom", "end")
+                    previousBlock[parent] = (element.range.upperBound, style.marginAfter ?? (element.name == "li" ? 0 : 6))
+                }
                 if boxed {
                     insideFlowBox.insert(element.path)
                     if element.name == "br", let offset = element.range.last, source.character(at: offset) == 0x0a {
@@ -768,14 +813,24 @@ public struct EBookTypography {
                     if !style.link, let color = declarations["color"], EBookCSSColor.resolve(color) != nil { style.color = color }
                 }
             }
-            if !chapter.fixedMarkup, !hidden.contains(element.path), !element.range.isEmpty,
-               style.mode == .horizontal, style.direction != .rightToLeft,
+            if !chapter.fixedMarkup, !hidden.contains(element.path),
                element.name == "li", display == nil || display == "list-item",
-               let list = chapter.element(at: parent), list.name == "ul" {
-                let kind = declarations["list-style-type"] ?? stylesheet.declarations(for: list)["list-style-type"] ?? "disc"
-                if let marker = ["disc": "•", "circle": "◦", "square": "▪"][kind.lowercased()] {
+               let list = chapter.element(at: parent), ["ul", "ol"].contains(list.name) {
+                let number = ordinals[element.path] ?? 1
+                let kind = declarations["list-style-type"] ?? stylesheet.declarations(for: list)["list-style-type"]
+                    ?? (list.name == "ol" ? "decimal" : "disc")
+                let marker: String? = switch kind.lowercased() {
+                case "decimal": "\(number)."
+                case "decimal-leading-zero": (0...9).contains(number) ? "0\(number)." : "\(number)."
+                case "disc": "•"
+                case "circle": "◦"
+                case "square": "▪"
+                default: nil
+                }
+                if let marker, !element.range.isEmpty, style.mode == .horizontal, style.direction != .rightToLeft {
                     listMarkers[element.path] = marker
-                    let width = style.size
+                    let characters = max(marker.count, (listDigits[parent] ?? 1) + 1)
+                    let width = style.size * (marker.count == 1 ? 1 : Double(characters) * 0.7 + 0.5)
                     style.listMarkerWidth = width
                     style.listInset += width
                 }
@@ -1074,6 +1129,7 @@ public struct EBookTypography {
         let italic: Bool
         /// @brief 是否允许优先匹配出版物内嵌 `@font-face` 字体。
         let useEmbeddedFonts: Bool
+        let traditionalChinese: Bool?
         /// @brief 合并后的 OpenType 字体特性开关字典。
         let features: [String: Int]
     }
@@ -1087,23 +1143,41 @@ public struct EBookTypography {
 
     // Preserve authored @font-face bindings and the Latin defaults of
     // the proportional CSS families before trying their Han companions.
-    static func fontFamilies(for family: String) -> [String] {
-        switch family.lowercased() {
+    static func fontFamilies(for family: String, traditionalChinese: Bool? = nil) -> [String] {
+        let name = family.lowercased()
+        let suffix = (traditionalChinese ?? ["楷體", "黑體"].contains(name)) ? "TC" : "SC"
+        switch name {
         case "serif":
             return ["Georgia", "Source Han Serif SC"]
         case "sans-serif", "system-ui":
             return ["Helvetica Neue", "Source Han Sans SC"]
         case "monospace":
             return ["Source Han Mono SC", "Menlo"]
-        case "黑体", "黑體", "hei", "simhei", "heiti sc", "mying hei s", "思源黑体", "source han sans sc":
-            return ["Source Han Sans SC", family]
+        case "黑体", "黑體", "hei", "simhei", "mying hei s":
+            return ["Heiti " + suffix]
+        case "heiti sc": return ["Heiti SC"]
+        case "heiti tc": return ["Heiti TC"]
+        case "思源黑体", "source han sans sc":
+            return ["Source Han Sans SC"]
         case "宋体", "宋體", "simsun", "songti sc", "思源宋体", "source han serif sc":
             return ["Source Han Serif SC", family]
+        case "stkai", "mkai prc", "kai", "楷体", "楷體":
+            return ["Kaiti " + suffix]
+        case "kaiti sc", "楷体-简": return ["Kaiti SC"]
+        case "kaiti tc", "楷體-繁": return ["Kaiti TC"]
         case "等宽", "思源等宽", "source han mono sc":
             return ["Source Han Mono SC", family]
         default:
             return [family]
         }
+    }
+
+    static func traditionalChinese(for language: String?) -> Bool? {
+        let parts = language?.lowercased().split(separator: "-") ?? []
+        guard parts.first == "zh" || parts.first == "yue" else { return nil }
+        if parts.contains("hans") { return false }
+        if parts.contains("hant") || parts.first == "yue" { return true }
+        return parts.contains { ["tw", "hk", "mo"].contains($0) }
     }
 
     /**
@@ -1127,6 +1201,7 @@ public struct EBookTypography {
             var names: [String] = []
             var features = key.features
             var primary: HBFonts?
+            var platformFallbacks: [String] = []
             for family in key.families where !family.isEmpty {
                 if key.useEmbeddedFonts, let candidates = faces[family.lowercased()] {
                     func distance(_ face: EBookCSS.FontFace) -> Int {
@@ -1170,10 +1245,24 @@ public struct EBookTypography {
                         }
                     }
                 }
-                names.append(contentsOf: EBookTypography.fontFamilies(for: family))
+                let families = EBookTypography.fontFamilies(for: family, traditionalChinese: key.traditionalChinese)
+                names.append(contentsOf: families)
+                for name in families {
+                    switch name {
+                    case "Kaiti SC": platformFallbacks += ["Georgia", "Source Han Serif SC"]
+                    case "Kaiti TC": platformFallbacks += ["Georgia", "Source Han Serif TC"]
+                    case "Heiti SC": platformFallbacks.append("Source Han Sans SC")
+                    case "Heiti TC": platformFallbacks.append("Source Han Sans TC")
+                    default: break
+                    }
+                }
             }
+            // Exhaust the declared families before using regional substitutes.
+            var seen = Set(names)
+            names.append(contentsOf: platformFallbacks.filter { seen.insert($0).inserted })
             if names.isEmpty || (primary == nil && !names.contains(where: { !HBSystemFonts.shared.matches($0).isEmpty })) {
-                names.append("Georgia")
+                names.append(contentsOf: key.traditionalChinese == false
+                             ? EBookTypography.fontFamilies(for: "serif") : ["Georgia"])
             }
             let fonts = primary ?? (try? HBSystemFonts.shared.fonts(for: "", families: names))
             return EBookHBFont(families: names, size: key.size, bold: key.bold, italic: key.italic, features: features,
@@ -1529,10 +1618,12 @@ public struct EBookTypography {
         // Reflow flattens nested lists into paragraphs. Carry the list boxes' leading
         // padding so a hanging first line stays inside the column.
         if !fixed, style.mode == .horizontal, ["ol", "ul", "li"].contains(element.name) {
-            let edge = style.direction == .rightToLeft ? "padding-right" : "padding-left"
-            if let value = values[edge], let padding = spacingLength(value, em: style.size, rem: baseSize),
-               padding.isFinite, padding > 0 {
-                style.listInset = min(inherited.listInset + padding, baseSize * 6)
+            let side = style.direction == .rightToLeft ? "right" : "left"
+            for property in ["margin", "padding"] {
+                if let value = values[property + "-" + side] ?? values[property + "-inline-start"],
+                   let amount = spacingLength(value, em: style.size, rem: baseSize), amount.isFinite, amount > 0 {
+                    style.listInset = max(style.listInset, min(style.listInset + amount, baseSize * 6))
+                }
             }
         }
         if !fixed {
@@ -1908,7 +1999,7 @@ public struct EBookTypography {
         let key = FontKey(size: size, families: families, weight: style.weight,
                           allowsSyntheticWeight: style.allowsSyntheticWeight, italic: style.italic,
                           useEmbeddedFonts: appearance.font == .publication && !style.monospace,
-                          features: features)
+                          traditionalChinese: traditionalChinese(for: style.language), features: features)
         if let cached = fonts[key] { return cached }
         let font: ResolvedFamily
         font = ResolvedFamily(primary: .hb(embedded.hbFont(key)))

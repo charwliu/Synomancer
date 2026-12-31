@@ -2757,8 +2757,19 @@ extension LayoutTests {
         let appearance = LayoutAppearance(columns: .single)
         let layout = try EBookLayout(package: book, chapter: chapter,
             configuration: .init(viewport: size.bookSize, appearance: appearance), imageDimensions: dimensions)
-        let index = name == "English" ? 1 : 0
-        XCTAssertNil(try EBookTextPageSnapshot(paginatedInline: EBookNativePage(layout: layout, index: index)))
+        if name == "Chinese" {
+            // The dashed heading border requires the vector compositor. Keep
+            // its full pixel comparison in addition to the pure prose probe.
+            XCTAssertFalse(layout.flowBoxFragments(onPage: 0).isEmpty)
+            try await profileContent(layout, name: name, index: 0, decorated: true)
+        }
+        try await profileContent(layout, name: name, index: 1, decorated: false)
+    }
+
+    @MainActor
+    private func profileContent(_ layout: EBookLayout, name: String, index: Int, decorated: Bool) async throws {
+        let inline = try EBookTextPageSnapshot(paginatedInline: EBookNativePage(layout: layout, index: index))
+        XCTAssertEqual(inline != nil, decorated)
         let lines = try XCTUnwrap(layout.pages.dropFirst(index).first).columns.flatMap(\.lines)
         let range = try XCTUnwrap(layout.logicalRange(onPage: index))
         print("SingleContent \(name) HB page=\(index) lines=\(lines.count) range=\(range)")
@@ -2790,7 +2801,7 @@ extension LayoutTests {
             let fields = MVGFrameTrace.Stage.allCases.map { "\($0.rawValue)=\(times[$0] ?? 0)" }
             print("Single \(name) hbMetal step=\(step) total=\(elapsed) stamps=\(trace.counters.misses) direct=\(trace.directGlyphBatches) " + fields.joined(separator: " "))
             XCTAssertGreaterThan(trace.counters.submissions, 0)
-            XCTAssertGreaterThan(trace.directGlyphBatches, 0)
+            if !decorated { XCTAssertGreaterThan(trace.directGlyphBatches, 0) }
             if step == 0 { XCTAssertGreaterThan(trace.counters.misses, 0) }
             assertFixedPixels(reference, try rgba(image), label: "\(name) HB Metal \(step)")
         }
@@ -3091,6 +3102,165 @@ extension LayoutTests {
         let full = try XCTUnwrap(EBookTextPageSnapshot(page, pixelsPerPoint: 2))
         let expected = try await EBookMetalPageRenderer.makeDefault().frame(full)
         XCTAssertEqual(try frame.bgraBytes(), try expected.bgraBytes())
+    }
+
+    @MainActor
+    func testLeafReuseAcrossDifferentSpreadPositions() async throws {
+        let book = try LayoutBook(["<p>" + String(repeating: "一二三四五六七八九十，正文段落。", count: 250) + "</p>"])
+        var config = EBookLayout.Configuration(viewport: .init(width: 640, height: 512),
+                                                appearance: .init(columns: .double))
+        config.independentChapters = true
+        config.pairsChapterLeaves = true
+        let layout = try EBookLayout.paginatedSection(package: book, chapter: book.chapter(at: 0),
+                                                       configuration: config, imageDimensions: [:])
+        let window = EBookMetalSurface()
+        let first = EBookNativePage(layout: layout, index: 0)
+        let next = EBookNativePage(layout: layout, index: 1)
+        typealias Leaf = EBookMetalSurface.PhysicalPage
+        let b = try XCTUnwrap(Leaf(first, column: 1))
+        let c = try XCTUnwrap(Leaf(next, column: 0))
+        let d = try XCTUnwrap(Leaf(next, column: 1))
+        let ab = try await window.displayFrame(XCTUnwrap(window.capturePage(first, pixelsPerPoint: 2)))
+        guard ab.leaves.count == 2 else { return XCTFail("Expected two independent page textures") }
+        XCTAssertNil(window.displayCachedFacing(left: b, right: c, pixelsPerPoint: 2))
+        let bc = try await window.displayFrame(XCTUnwrap(window.captureFacing(left: b, right: c, pixelsPerPoint: 2)))
+        guard bc.leaves.count == 2 else { return XCTFail("Expected a recomposed spread") }
+        XCTAssertTrue(bc.leaves[0] === ab.leaves[1])
+        let bytes = window.cachedBytes
+        let cb = try XCTUnwrap(window.displayCachedFacing(left: c, right: b, pixelsPerPoint: 2))
+        XCTAssertTrue(cb.leaves[0] === bc.leaves[1])
+        XCTAssertTrue(cb.leaves[1] === ab.leaves[1])
+        XCTAssertEqual(bytes, window.cachedBytes)
+        let cd = try await window.displayFrame(XCTUnwrap(window.capturePage(next, pixelsPerPoint: 2)))
+        let bd = try XCTUnwrap(window.displayCachedFacing(left: b, right: d, pixelsPerPoint: 2))
+        XCTAssertTrue(bd.leaves[1] === cd.leaves.last)
+        let renderer = try EBookMetalPageRenderer.makeDefault()
+        let whole = try await renderer.frame(XCTUnwrap(EBookTextPageSnapshot(next, pixelsPerPoint: 2)))
+        let original = try await renderer.frame(XCTUnwrap(EBookTextPageSnapshot(first, pixelsPerPoint: 2)))
+        XCTAssertEqual(try ab.bgraBytes() as Data, try original.bgraBytes() as Data)
+        let pixels = try whole.bgraBytes() as Data
+        let bPixels = try ab.leaves[1].bgraBytes() as Data
+        var expected = Data()
+        for y in 0..<whole.height {
+            let start = y * whole.bytesPerRow
+            expected.append(contentsOf: bPixels[(start / 2)..<(start / 2 + whole.width * 2)])
+            expected.append(contentsOf: pixels[start..<(start + whole.width * 2)])
+        }
+        XCTAssertEqual(try bc.bgraBytes() as Data, expected)
+        XCTAssertNil(window.displayCachedFacing(left: b, right: c, pixelsPerPoint: 1))
+        let marked = try XCTUnwrap(Leaf(EBookNativePage(layout: layout, index: 0, selection: 1..<4), column: 1))
+        XCTAssertNil(window.displayCachedFacing(left: marked, right: c, pixelsPerPoint: 2))
+        XCTAssertNil(try window.captureFacing(left: marked, right: c, pixelsPerPoint: 2))
+        await window.releaseResources().value
+        XCTAssertNil(window.displayCachedFacing(left: b, right: c, pixelsPerPoint: 2))
+    }
+
+    @MainActor
+    func testLeafReuseAtChapterSeam() async throws {
+        let book = try LayoutBook(["<p>章末</p>", "<p>新章</p><p style='break-before:page'>第二页</p>"])
+        var config = EBookLayout.Configuration(viewport: .init(width: 960, height: 640),
+                                                appearance: .init(columns: .double))
+        config.independentChapters = true
+        config.pairsChapterLeaves = true
+        let host = try EBookLayout.paginatedSection(package: book, chapter: book.chapter(at: 0),
+                                                     configuration: config, imageDimensions: [:])
+        let seam = try XCTUnwrap(host.followingContinuation)
+        let first = EBookNativePage(layout: host, index: 0)
+        let second = EBookNativePage(layout: seam.layout, index: 0)
+        let window = EBookMetalSurface()
+        let captured = try XCTUnwrap(window.capturePage(first, following: second, pixelsPerPoint: 2))
+        let result = try await window.displayFrame(captured)
+        guard result.leaves.count == 2 else { return XCTFail("Expected two chapter textures") }
+        let oracle = try XCTUnwrap(EBookTextSpreadSnapshot(leading: first, following: second, pixelsPerPoint: 2))
+        let reference = try await EBookMetalPageRenderer.makeDefault().frame(oracle)
+        XCTAssertEqual(try result.bgraBytes() as Data, try reference.bgraBytes() as Data)
+        let hit = try XCTUnwrap(window.displayCachedPage(first, following: second, pixelsPerPoint: 2))
+        XCTAssertTrue(hit.leaves.first === result.leaves.first)
+        XCTAssertTrue(hit.leaves.last === result.leaves.last)
+        let left = try XCTUnwrap(EBookMetalSurface.PhysicalPage(first, column: 0))
+        let right = try XCTUnwrap(EBookMetalSurface.PhysicalPage(second, column: 0))
+        let reversed = try XCTUnwrap(window.displayCachedFacing(left: right, right: left, pixelsPerPoint: 2))
+        XCTAssertTrue(reversed.leaves.first === result.leaves.last)
+        let marked = EBookNativePage(layout: seam.layout, index: 0, selection: 0..<1)
+        XCTAssertNil(window.displayCachedPage(first, following: marked, pixelsPerPoint: 2))
+    }
+
+    func testChineseHeadingRealChapterPagination() throws {
+        guard let root = ProcessInfo.processInfo.environment["EBOOK_REAL_PROFILE_DIR"] else {
+            throw XCTSkip("Supply the Chinese EPUB in EBOOK_REAL_PROFILE_DIR")
+        }
+        let url = URL(fileURLWithPath: root).appendingPathComponent("Chinese.epub")
+        let book = FileLayoutBook(source: .archive(try Archive(file: url)), paths: ["OEBPS/Text/part0011.xhtml"])
+        let chapter = try book.chapter(at: 0)
+        let title = try XCTUnwrap(chapter.elements.first { $0.name == "h1" })
+        let body = try XCTUnwrap(chapter.elements.first { $0.name == "p" })
+        for width in [390.0, 768.0] {
+            let layout = try EBookLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: width, height: 900), appearance: .init(columns: .single)))
+            let column = try XCTUnwrap(layout.pages.first?.columns.first)
+            let headings = layout.selectionRects(for: title.range, onPage: 0)
+            let firstBody = try XCTUnwrap(layout.selectionRects(for: body.range, onPage: 0).first)
+            XCTAssertFalse(headings.isEmpty)
+            if width == 390 { XCTAssertGreaterThan(headings.count, 1) }
+            for box in headings {
+                XCTAssertGreaterThanOrEqual(box.minX, column.bounds.minX - 1)
+                XCTAssertLessThanOrEqual(box.maxX, column.bounds.maxX + 1)
+                XCTAssertLessThanOrEqual(box.maxY, firstBody.minY + 1)
+            }
+            let border = try XCTUnwrap(layout.flowBoxFragments(onPage: 0).first)
+            XCTAssertNotNil(border.borders[.bottom])
+            XCTAssertLessThanOrEqual(border.rect.maxY, firstBody.minY + 1)
+            for (a, b) in zip(layout.pages, layout.pages.dropFirst()) {
+                XCTAssertEqual(a.layoutRange.upperBound, b.layoutRange.lowerBound)
+            }
+        }
+    }
+
+    func testFlowCSSParagraphMarginsAndPagination() throws {
+        func gap(_ styles: String) throws -> Double {
+            let book = try LayoutBook(["<style>p {margin:0} \(styles)</style><p>第一段</p><p>第二段</p>"])
+            let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                configuration: .init(viewport: .init(width: 450, height: 720), appearance: .init()))
+            let lines = try XCTUnwrap(layout.pages.first?.columns.first).lines
+            XCTAssertEqual(lines.count, 2)
+            return try XCTUnwrap(lines.last).baseline.y - XCTUnwrap(lines.first).baseline.y
+        }
+        let plain = try gap("")
+        XCTAssertEqual(try gap("p { margin:14px 0 10px }") - plain, 14, accuracy: 0.01)
+        XCTAssertEqual(try gap("p { margin-bottom:18px }") - plain, 18, accuracy: 0.01)
+        let book = try LayoutBook(["<h2 style='page-break-after:always'>第一章</h2><p style='break-before:page'>正文</p>"])
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+            configuration: .init(viewport: .init(width: 450, height: 720), appearance: .init(columns: .single)))
+        XCTAssertEqual(layout.pages.count, 2)
+    }
+
+    func testOrderedFlowListsAndLogicalSpacing() throws {
+        let book = try LayoutBook(["""
+            <ol start="9" style="padding-inline-start:20px"><li>甲</li><li>乙</li><li value="15">丙</li><li>丁</li></ol>
+            <ol reversed="reversed"><li>戊</li><li>己</li></ol>
+            <ul style="list-style:none"><li>庚</li></ul>
+            <p style="margin-block:12px 19px">尾</p>
+            """])
+        let chapter = try book.chapter(at: 0)
+        let type = try EBookTypography(chapter: chapter, stylesheet: EBookCSS(chapter: chapter, publication: book),
+                                       appearance: .init(), publication: book)
+        let items = chapter.elements.filter { $0.name == "li" }
+        XCTAssertEqual(items.map { type.listMarkers[$0.path] }, ["9.", "10.", "15.", "16.", "2.", "1.", nil])
+        let end = try XCTUnwrap(chapter.elements.last { $0.name == "p" })
+        let paragraph = try XCTUnwrap(type.attributed.attribute(.ebookHBParagraph, at: end.range.lowerBound,
+                                                                 effectiveRange: nil) as? EBookHBParagraph)
+        XCTAssertEqual(paragraph.style.spacingAfter, 19)
+        let layout = try EBookLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: .init(width: 450, height: 720), appearance: .init()))
+        let bounds = try XCTUnwrap(layout.pages.first?.columns.first).bounds
+        let item = try XCTUnwrap(items.first)
+        let rect = try XCTUnwrap(layout.selectionRects(for: item.range, onPage: 0).first)
+        XCTAssertGreaterThan(rect.minX, bounds.minX + 20)
+        for entry in items.prefix(4) {
+            let first = try XCTUnwrap(layout.selectionRects(for: entry.range, onPage: 0).first)
+            XCTAssertEqual(first.minX, rect.minX, accuracy: 0.01)
+        }
+        XCTAssertFalse(chapter.text.string.contains("9."))
     }
 
     func testReflowHeadingLeading() throws {
@@ -4950,7 +5120,7 @@ final class LayoutTests: XCTestCase {
     #endif
     func testReaderChineseFontFamilies() {
         for (style, aliases) in [
-            ("Sans", ["黑体", "MYing Hei S", "思源黑体", "Source Han Sans SC", "sans-serif"]),
+            ("Sans", ["思源黑体", "Source Han Sans SC", "sans-serif"]),
             ("Serif", ["宋体", "SimSun", "思源宋体", "Source Han Serif SC", "serif"]),
             ("Mono", ["思源等宽", "Source Han Mono SC", "monospace"])
         ] {
@@ -4958,6 +5128,17 @@ final class LayoutTests: XCTestCase {
                 XCTAssertTrue(EBookTypography.fontFamilies(for: alias).contains("Source Han \(style) SC"), alias)
             }
         }
+        for (alias, family) in [("STKai", "Kaiti"), ("楷体", "Kaiti"), ("楷體", "Kaiti"),
+                                ("MYing Hei S", "Heiti"), ("黑体", "Heiti"), ("黑體", "Heiti")] {
+            XCTAssertEqual(EBookTypography.fontFamilies(for: alias, traditionalChinese: false), [family + " SC"])
+            XCTAssertEqual(EBookTypography.fontFamilies(for: alias, traditionalChinese: true), [family + " TC"])
+        }
+        XCTAssertEqual(EBookTypography.fontFamilies(for: "楷體"), ["Kaiti TC"])
+        XCTAssertEqual(EBookTypography.fontFamilies(for: "Heiti SC", traditionalChinese: true), ["Heiti SC"])
+        XCTAssertEqual(EBookTypography.fontFamilies(for: "Kaiti TC", traditionalChinese: false), ["Kaiti TC"])
+        XCTAssertEqual(EBookTypography.traditionalChinese(for: "zh-Hant-HK"), true)
+        XCTAssertEqual(EBookTypography.traditionalChinese(for: "zh-Hans-TW"), false)
+        XCTAssertNil(EBookTypography.traditionalChinese(for: "ja"))
         XCTAssertEqual(EBookTypography.fontFamilies(for: "Publication Face"), ["Publication Face"])
     }
 

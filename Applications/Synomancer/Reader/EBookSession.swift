@@ -51,7 +51,7 @@ private actor EBookPageIndexCache {
         let leftPage: Int?
         let sections: [Int]
         let os = ProcessInfo.processInfo.operatingSystemVersionString
-        let version = 3
+        let version = 4
     }
 
     struct Entry: Codable, Sendable {

@@ -37,6 +37,8 @@ import EBookLayout
         public let end: SelectionEndpoint
     }
 
+    // Set only for a full, static spread with one independent column per chapter.
+    package var physicalLeadingOnLeft: Bool?
     package let viewport: EBookArtworkSurface.Viewport
     public let leading: EBookTextPageSnapshot
     public let following: EBookTextPageSnapshot

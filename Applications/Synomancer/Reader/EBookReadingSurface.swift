@@ -405,9 +405,10 @@ struct EBookReadingSurface: View {
             var frame: EBookMetalSurface.Frame?
             var raster: EBookMetalFrame
             let lookupStart = ContinuousClock.now
-            if request.mode == .paged, request.sheets.count == 1, let sheet = request.sheets.first,
+            if request.mode == .paged, (1...2).contains(request.sheets.count), let sheet = request.sheets.first,
                published?.updates == nil, pageClock.next == nil,
-               let cached = metalWindow.displayCachedPage(sheet.page, pixelsPerPoint: request.scale) {
+               let cached = metalWindow.displayCachedPage(sheet.page, following: request.sheets.dropFirst().first?.page,
+                                                          pixelsPerPoint: request.scale) {
                 raster = cached
                 player = EBookImagePlayback()
                 EBookTiming.record("frame.hitBeforeCapture", since: lookupStart)
