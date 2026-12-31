@@ -123,7 +123,7 @@ final class PDFMetalSurface: MVGMetalHost {
         let incomplete = scaling && preview?.coversPreview(pages) != true
         // Keep one interpreter pass alive when every display tick asks for
         // another nearby window. Only the newest viewport may consume it.
-        if (pan || incomplete), work != nil, cached != nil {
+        if (pan || incomplete), work != nil {
             motionProbe?("defer", generation, CACurrentMediaTime())
             deferredViewport = pages
             return
@@ -134,7 +134,8 @@ final class PDFMetalSurface: MVGMetalHost {
         readyAt = 0
         // Hiding a live Metal layer between pages can discard the next
         // drawable even after the GPU finishes the composition.
-        let attached = canPresent && !isHidden && !submissions.busy && !awaitingRefresh && presented > 0
+        let keepDrawable = !isHidden && drawableSize == size
+        let attached = canPresent && keepDrawable && !awaitingRefresh && presented > 0
         let spread = attached && pages.count > 1 && cached?.size == size
         let column = attached && cached?.canReplaceColumn(with: pages, size: size) == true
         let replace = column || (attached && cached?.canReplaceInPlace(with: pages, size: size) == true)
@@ -178,11 +179,10 @@ final class PDFMetalSurface: MVGMetalHost {
             requestDisplay()
             return
         }
-        // Keep the last complete frame until a missing edge is ready.
-        // Disjoint spreads still clear old content with a transparent preview.
-        if (pan || incomplete), !isHidden {
+        // Keep the last frame attached until every visible page has tiles.
+        if keepDrawable, pending?.coversPreview(pages) != true {
             pending = nil
-        } else if let pending, !pending.pages.isEmpty || spread {
+        } else if let pending, !pending.pages.isEmpty {
             if observe != nil { readyAt = CACurrentMediaTime() }
             #if os(macOS)
             if scaling && !incomplete && !isHidden && canPresent {
@@ -205,7 +205,7 @@ final class PDFMetalSurface: MVGMetalHost {
             #endif
         } else {
             pending = nil
-            if !replace { isHidden = true }
+            if !keepDrawable { isHidden = true }
         }
         let token = generation
         motionProbe?("prepare", token, CACurrentMediaTime())
@@ -230,18 +230,25 @@ final class PDFMetalSurface: MVGMetalHost {
                 var result = output.frame
                 result.presentation = output.presentation
                 self.motionProbe?("ready", token, CACurrentMediaTime())
+                let complete = result.coversVisible(pages)
                 if let latest = self.deferredViewport {
                     self.work = nil
-                    if result.windows.count == pages.count { self.pageWindow.cached = result }
-                    self.update(document: document, base: base, pages: latest, size: size)
+                    if complete { self.pageWindow.cached = result }
+                    self.update(document: document, base: base, pages: latest, size: size,
+                                continuousColumn: continuousColumn)
                     return
                 }
                 if self.observe != nil { self.readyAt = CACurrentMediaTime() }
-                if result.windows.count != pages.count { self.requested = [] }
+                if !complete {
+                    self.requested = []
+                    self.changed?()
+                    // Do not replace a visible page with a drawable that clears
+                    // it while the remaining tiles are unavailable.
+                    if keepDrawable { return }
+                }
                 self.pageWindow.cached = result
                 self.pending = result
                 self.active = Set(result.windows.keys)
-                if result.windows.count != pages.count { self.changed?() }
                 if self.active.isEmpty {
                     self.pending = nil
                     // Retain only a preview of the same revision and pages.

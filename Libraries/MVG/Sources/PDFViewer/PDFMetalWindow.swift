@@ -66,7 +66,11 @@ struct ScreenFrame: Sendable {
     }
 
     func coversPreview(_ requested: [ScreenPage]) -> Bool {
-        guard isPreview, !pages.isEmpty, pages == requested else { return false }
+        isPreview && coversVisible(requested)
+    }
+
+    func coversVisible(_ requested: [ScreenPage]) -> Bool {
+        guard !pages.isEmpty, pages == requested else { return false }
         return pages.allSatisfy { page in
             guard let window = windows[page.number] else { return false }
             let scale = CGAffineTransform(scaleX: window.pageSize.width / page.frame.width,
