@@ -933,7 +933,8 @@ extension ReaderPDFAnnotations {
         if let raw = style.noteIcon, let icon = PDFTextAnnotationIconType(rawValue: raw) { annotation.iconType = icon }
         if let raw = style.startLine, let line = PDFLineStyle(rawValue: raw) { annotation.startLineStyle = line }
         if let raw = style.endLine, let line = PDFLineStyle(rawValue: raw) { annotation.endLineStyle = line }
-        if !mark.kind.isTextMarkup, let width = style.lineWidth {
+        // A sticky note's border is part of its icon, not a shape border.
+        if !mark.kind.isTextMarkup, annotation.type != "Text", let width = style.lineWidth {
             let nativeBorder = border(width: width)
             if let raw = style.borderStyle, let mode = PDFBorderStyle(rawValue: raw) { nativeBorder.style = mode }
             if mark.kind != .stamp || style.dashPattern?.isEmpty == false {
