@@ -89,46 +89,7 @@ public struct PDFStampImage: Sendable, Equatable {
     /// Encode the library's portable sRGB PNG representation, including coverage.
     @_spi(PDFRendering) public static func pngData(for pixels: RasterPixels) throws -> Data {
         try checkDimensions(width: pixels.width, height: pixels.height)
-        guard pixels.space == .sRGB, !pixels.isMask else { throw PDFUnsupported("stamp pixel format") }
-        let (rgb, alpha) = try pixels.unassociatedSamples()
-        let channels = alpha == nil ? 3 : 4
-        let stride = pixels.width * channels + 1
-        var rows = [UInt8](repeating: 0, count: stride * pixels.height)
-        for y in 0..<pixels.height {
-            try Task.checkCancellation()
-            let first = y * stride
-            rows[first] = 1  // PNG Sub filter
-            var previous = [UInt8](repeating: 0, count: channels)
-            for x in 0..<pixels.width {
-                let i = y * pixels.width + x
-                for c in 0..<channels {
-                    let value = c == 3 ? alpha?[i] ?? 255 : rgb[3 * i + c]
-                    rows[first + 1 + x * channels + c] = value &- previous[c]
-                    previous[c] = value
-                }
-            }
-        }
-        func packed(_ value: UInt32) -> Data {
-            withUnsafeBytes(of: value.bigEndian) { Data($0) }
-        }
-        var data = Data([137, 80, 78, 71, 13, 10, 26, 10])
-        func append(_ name: String, _ contents: Data) {
-            var chunk = Data(name.utf8)
-            chunk.append(contents)
-            data.append(packed(UInt32(contents.count)))
-            data.append(chunk)
-            let checksum = chunk.withUnsafeBytes {
-                crc32(0, $0.bindMemory(to: UInt8.self).baseAddress, uInt($0.count))
-            }
-            data.append(packed(UInt32(checksum)))
-        }
-        let header = packed(UInt32(pixels.width)) + packed(UInt32(pixels.height))
-            + Data([8, channels == 3 ? 2 : 6, 0, 0, 0])
-        append("IHDR", header)
-        append("sRGB", Data([0]))
-        append("IDAT", try compress(rows))
-        append("IEND", Data())
-        return data
+        return try pixels.pngData()
     }
 
     func write(to store: PDFObjectStore) throws -> String {

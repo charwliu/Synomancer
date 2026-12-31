@@ -1,6 +1,7 @@
 @_spi(PDFRendering) import PDFCore
 import PDFRenderer
 import struct GraphicsCore.RasterCanvas
+import class GraphicsCore.RasterPixels
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Point2D
 import struct GraphicsCore.Size2D
@@ -106,6 +107,13 @@ extension ReaderPDFAnnotations {
 
     static func annotationPreview(for mark: ReaderPDFMark, on page: PDFPage, authored: AuthoredStamp?,
                                   maximumSide: CGFloat = 1024) -> CGImage? {
+        guard let pixels = annotationPreviewPixels(for: mark, on: page, authored: authored,
+                                                   maximumSide: maximumSide) else { return nil }
+        return try? PDFPlatformImage.make(pixels)
+    }
+
+    static func annotationPreviewPixels(for mark: ReaderPDFMark, on page: PDFPage, authored: AuthoredStamp?,
+                                        maximumSide: Double = 1024) -> RasterPixels? {
         guard let annotation = annotation(for: mark, on: page, authoredStamp: authored),
               annotation.bounds.width > 0, annotation.bounds.height > 0,
               maximumSide.isFinite, (1...4096).contains(maximumSide),
@@ -120,7 +128,7 @@ extension ReaderPDFAnnotations {
         do {
             var canvas = try RasterCanvas(width: width, height: height)
             try preview.draw(into: &canvas, frame: frame, opaque: false)
-            return try PDFPlatformImage.make(canvas.pixels())
+            return try canvas.pixels()
         } catch { return nil }
     }
 

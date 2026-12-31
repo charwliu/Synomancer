@@ -7640,8 +7640,10 @@ struct ReaderPDFView: View {
         refreshPageImageFrame()
         if reloadPreview {
             let pixels = try? ReaderPDFPageContent.imagePixels(for: selection.imageID, on: page, maximumSide: 420)
-            pageImageSourcePreview = pixels
-            pageImagePreview = pixels.flatMap { image.preview(using: $0, pageRotation: page.rotation) } ?? pixels
+            pageImageSourcePreview = pixels.flatMap { try? PDFPlatformImage.make($0) }
+            pageImagePreview = pixels.flatMap {
+                try? PDFPlatformImage.make(image.preview(using: $0, pageRotation: page.rotation))
+            }
         }
     }
 
@@ -7992,12 +7994,12 @@ struct ReaderPDFView: View {
             pasteboard.clearContents()
             return pasteboard.setString(text, forType: .string)
         }
-        guard let pixels = ReaderPDFAnnotations.annotationPreview(for: previewingAnnotationStyle(mark), on: page,
-                  authored: authoredStamps[mark.id]) else { return false }
+        guard let pixels = ReaderPDFAnnotations.annotationPreviewPixels(for: previewingAnnotationStyle(mark), on: page,
+                                                        authored: authoredStamps[mark.id]) else { return false }
         let bounds = renderedMarks[mark.id]?.bounds ?? mark.bounds
         let size = page.rotation.isMultiple(of: 180) ? bounds.size : CGSize(width: bounds.height, height: bounds.width)
         do {
-            try writePDFImageToPasteboard(pixels, size: size)
+            try ReaderPDFPageContent.writeImage(pixels, size: size, to: .general)
             return true
         } catch {
             operationError = error.localizedDescription
@@ -8011,25 +8013,13 @@ struct ReaderPDFView: View {
             let pixels = try ReaderPDFPageContent.imagePixels(for: selection.imageID, on: page, maximumSide: 8192)
             let size = page.rotation.isMultiple(of: 180) ? image.bounds.size
                 : CGSize(width: image.bounds.height, height: image.bounds.width)
-            try writePDFImageToPasteboard(image.preview(using: pixels, pageRotation: page.rotation) ?? pixels, size: size)
+            try ReaderPDFPageContent.writeImage(image.preview(using: pixels, pageRotation: page.rotation),
+                                                size: size, to: .general)
             return true
         } catch {
             operationError = error.localizedDescription
             return false
         }
-    }
-
-    private static let pageImageSizeType = NSPasteboard.PasteboardType("com.synomancer.notebook.pdf-image-size")
-
-    private func writePDFImageToPasteboard(_ pixels: CGImage, size: CGSize) throws {
-        let item = NSPasteboardItem()
-        guard item.setData(try ReaderPDFPageContent.pngData(for: pixels), forType: .png),
-              item.setData(try JSONEncoder().encode(size), forType: Self.pageImageSizeType) else {
-            throw ReaderFailure.unsupportedPDFEdit
-        }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        guard pasteboard.writeObjects([item]) else { throw ReaderFailure.unsupportedPDFEdit }
     }
 
     private func performPDFObjectKey(_ key: ReaderPDFObjectKey) -> Bool {
@@ -8086,7 +8076,8 @@ struct ReaderPDFView: View {
     }
 
     private func pastePageImage(_ data: Data, from item: NSPasteboardItem, page: PDFPage, index: Int, visible: CGRect) {
-        let size = item.data(forType: Self.pageImageSizeType).flatMap { try? JSONDecoder().decode(CGSize.self, from: $0) }
+        let size = item.data(forType: ReaderPDFPageContent.pasteboardImageSizeType)
+            .flatMap { try? JSONDecoder().decode(CGSize.self, from: $0) }
         do {
             let image = try ReaderPDFPageContent.pasteImage(data, on: pageIDs[index], in: visible,
                                                             pageRotation: page.rotation, copiedSize: size)
@@ -8145,7 +8136,7 @@ struct ReaderPDFView: View {
         guard let (selection, page, _) = selectedPageImage(), let window = pdfView.window else { return }
         do {
             let pixels = try ReaderPDFPageContent.imagePixels(for: selection.imageID, on: page, maximumSide: 8192)
-            let bytes = try ReaderPDFPageContent.pngData(for: pixels)
+            let bytes = try pixels.pngData()
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.png]
             panel.nameFieldStringValue = "Image.png"
@@ -8165,11 +8156,14 @@ struct ReaderPDFView: View {
             let height = CGFloat(source.height)
             let rect = CGRect(x: crop.minX * width, y: crop.minY * height,
                               width: crop.width * width, height: crop.height * height).integral
-            guard let pixels = source.cropping(to: rect) else { throw ReaderFailure.unsupportedPDFEdit }
+                .intersection(CGRect(x: 0, y: 0, width: width, height: height))
+            guard !rect.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
+            let pixels = try source.cropped(x: Int(rect.minX), y: Int(rect.minY),
+                                             width: Int(rect.width), height: Int(rect.height))
             let unit = CGRect(x: rect.minX / width, y: 1 - rect.maxY / height,
                               width: rect.width / width, height: rect.height / height)
             let region = ReaderPDFPageContent.Region(pageID: selection.pageID, bounds: unit.applying(image.transform))
-            let data = try ReaderPDFPageContent.pngData(for: pixels)
+            let data = try pixels.pngData()
             performEdit(.image(.init(region: region, data: data, target: selection.imageID,
                                      name: ReaderPDFPageContent.ImageID.makeName())))
         } catch { operationError = error.localizedDescription }

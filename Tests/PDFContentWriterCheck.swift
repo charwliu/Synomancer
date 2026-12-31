@@ -1,11 +1,15 @@
 import CoreGraphics
+import GraphicsCore
+#if os(macOS)
+import AppKit
+#endif
 import Foundation
 @_spi(PDFRendering) import PDFCore
 
 extension PDFLibraryMarksCheck {
     // The command test moved a newly inserted blank page to physical page 2.
     // Work on a separate copy so we also verify the original navigation fixture.
-    static func checkContent(file: URL, pageID: String, output: URL) throws {
+    @MainActor static func checkContent(file: URL, pageID: String, output: URL) throws {
         typealias Content = ReaderPDFPageContent
         let target = output.appendingPathComponent("content-" + file.lastPathComponent)
         try FileManager.default.copyItem(at: file, to: target)
@@ -34,14 +38,14 @@ extension PDFLibraryMarksCheck {
         } catch ReaderFailure.unsupportedPDFBodyText {}
         guard try Data(contentsOf: target) == revised else { throw PDFUnsupported("stale edit modified file") }
 
-        guard let bitmap = CGContext(data: nil, width: 32, height: 24, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        else { throw PDFUnsupported("bitmap") }
-        bitmap.setFillColor(red: 0.1, green: 0.5, blue: 0.8, alpha: 1)
-        bitmap.fill(CGRect(x: 0, y: 0, width: 32, height: 24))
-        guard let pixels = bitmap.makeImage() else { throw PDFUnsupported("pixels") }
+        var imageCanvas = try RasterCanvas(width: 32, height: 24)
+        let red = try RasterCanvas(width: 16, height: 12, background: SIMD4(128, 0, 0, 128))
+        let blue = try RasterCanvas(width: 16, height: 12, background: SIMD4(0, 0, 255, 255))
+        try imageCanvas.draw(red.pixels(), x: 0, y: 0)
+        try imageCanvas.draw(blue.pixels(), x: 16, y: 12)
+        let pixels = try imageCanvas.pixels()
         let region = Content.Region(pageID: pageID, bounds: .init(x: 55, y: 70, width: 32, height: 24))
-        try Content.writeImage(.init(region: region, data: try Content.pngData(for: pixels)), on: 1, into: target)
+        try Content.writeImage(.init(region: region, data: pixels.pngData()), on: 1, into: target)
         let before = try inspect()
         guard before.text.contains("校订版"), !before.text.contains("Draft"),
               let text = before.items.first(where: { $0.text == "校订版" }),
@@ -68,10 +72,63 @@ extension PDFLibraryMarksCheck {
         defer { withExtendedLifetime(document) {} }
         let decoded = try Content.imagePixels(for: id, on: page)
         guard decoded.width == 32, decoded.height == 24 else { throw PDFUnsupported("image resolution") }
+        let rotated = Content.Region(pageID: pageID, bounds: .init(x: 80, y: 80, width: 24, height: 32))
+        try Content.writeImage(.init(region: rotated, data: nil, target: id, quarterTurns: 1), on: 1, into: target)
+        let reopened = try PDFDocumentRef(data: Data(contentsOf: target))
+        guard let rotatedPage = reopened.page(at: 2), let placed = Content.placedImages(on: rotatedPage).first,
+              placed.id == id,
+              abs(placed.bounds.minX - rotated.bounds.minX) < 1e-6,
+              abs(placed.bounds.minY - rotated.bounds.minY) < 1e-6,
+              abs(placed.bounds.width - rotated.bounds.width) < 1e-6,
+              abs(placed.bounds.height - rotated.bounds.height) < 1e-6 else {
+            throw PDFUnsupported("rotated placement")
+        }
+        let raw = try Content.imagePixels(for: id, on: rotatedPage)
+        let displayed = try placed.preview(using: raw, pageRotation: 0)
+        let upright = try placed.preview(using: raw, pageRotation: 90)
+        func sample(_ pixels: RasterPixels, _ x: Int, _ y: Int) -> [UInt8] {
+            let offset = pixels.bytesPerRow * y + 4 * x
+            return Array(pixels.bytes[offset..<offset + 4])
+        }
+        guard raw.bytes == decoded.bytes, displayed.width == 24, displayed.height == 32,
+              sample(displayed, 6, 24) == [128, 0, 0, 128],
+              sample(displayed, 18, 8) == [0, 0, 255, 255],
+              sample(displayed, 6, 8) == [0, 0, 0, 0],
+              upright.width == 32, upright.height == 24,
+              sample(upright, 8, 6) == [128, 0, 0, 128],
+              sample(upright, 24, 18) == [0, 0, 255, 255] else {
+            throw PDFUnsupported("Metal image rotation, page rotation and transparency")
+        }
+        let mirrored = Content.PlacedImage(id: id, transform: CGAffineTransform(a: -32, b: 0, c: 8, d: 24, tx: 32, ty: 0))
+        let skewed = try mirrored.preview(using: raw, pageRotation: 0)
+        guard skewed.width == 32, skewed.height == 20, sample(skewed, 24, 5) == [128, 0, 0, 128],
+              sample(skewed, 8, 15) == [0, 0, 255, 255], sample(skewed, 0, 0) == [0, 0, 0, 0] else {
+            throw PDFUnsupported("mirrored and skewed preview")
+        }
+        #if os(macOS)
+        try checkImagePasteboard(displayed)
+        #endif
         try Content.writeImage(.init(region: region, data: nil, target: id, removesTarget: true), on: 1, into: target)
         let final = try inspect()
         guard final.text == before.text, final.items.count == 1, final.items.first?.image == nil
         else { throw PDFUnsupported("image removal") }
-        print("Verified body replacement, image editing, group movement and stale edits", file.lastPathComponent)
+        print("Verified body replacement, image rotation, Metal preview, clipboard PNG, group movement and stale edits", file.lastPathComponent)
     }
+
+    #if os(macOS)
+    @MainActor private static func checkImagePasteboard(_ pixels: RasterPixels) throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let size = CGSize(width: 24.5, height: 32.5)
+        try ReaderPDFPageContent.writeImage(pixels, size: size, to: pasteboard)
+        guard let item = pasteboard.pasteboardItems?.first, let png = item.data(forType: .png),
+              let metadata = item.data(forType: ReaderPDFPageContent.pasteboardImageSizeType),
+              let copied = ImageDecoder.decode(png, mimeType: "image/png", maxSize: 32)?.pixels,
+              try JSONDecoder().decode(CGSize.self, from: metadata) == size,
+              copied.width == pixels.width, copied.height == pixels.height, copied.bytes == pixels.bytes else {
+            throw PDFUnsupported("native PNG and PDF point size on pasteboard")
+        }
+    }
+    #endif
+
 }

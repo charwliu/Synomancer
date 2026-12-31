@@ -7561,8 +7561,8 @@ struct ReaderLibraryTests {
         precondition(abs(movedImage.bounds.height - moved.bounds.height) < 0.01)
         precondition(movedImage.transform.b > 0 && movedImage.transform.c < 0)
         let movedPixels = try ReaderPDFPageContent.imagePixels(for: movedImage.id, on: movedPage)
-        let originalPNG = try ReaderPDFPageContent.pngData(for: pixels)
-        let movedPNG = try ReaderPDFPageContent.pngData(for: movedPixels)
+        let originalPNG = try pixels.pngData()
+        let movedPNG = try movedPixels.pngData()
         precondition(originalPNG == movedPNG)
         let hidden = try ReaderPDFPageContent.documentWithoutImage(insertedImage.id, at: 0,
             in: Data(contentsOf: imageFile, options: .mappedIfSafe))
@@ -7572,8 +7572,8 @@ struct ReaderLibraryTests {
         try await checkPDFRevisionViewport(before: imageDocument, after: movedDocument,
                                                 hidden: hidden, imageBounds: insertedImage.bounds)
 
-        let crop = pixels.cropping(to: CGRect(x: 0, y: 0, width: 20, height: 20))!
-        let cropData = try ReaderPDFPageContent.pngData(for: crop)
+        let crop = try pixels.cropped(x: 0, y: 0, width: 20, height: 20)
+        let cropData = try crop.pngData()
         let newImageName = ReaderPDFPageContent.ImageID.makeName()
         try ReaderPDFExportData.writeSnapshot(of: movedDocument, to: snapshot)
         let replaceImage = try await library.queuePDFEdit(.image(.init(region: moved, data: cropData,

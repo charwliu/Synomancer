@@ -814,7 +814,7 @@ extension ReaderPDFPageContent {
         return placedImages(on: raw)
     }
 
-    static func imagePixels(for id: ImageID, on page: PDFPage, maximumSide: Int = 4096) throws -> CGImage {
+    static func imagePixels(for id: ImageID, on page: PDFPage, maximumSide: Int = 4096) throws -> RasterPixels {
         guard let raw = page.pageRef else { throw ReaderFailure.unsupportedPDFEdit }
         return try imagePixels(for: id, on: raw, maximumSide: maximumSide)
     }

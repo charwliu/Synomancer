@@ -1,8 +1,10 @@
 import BookCompression
 import CoreGraphics
 import struct GraphicsCore.Affine2D
+import enum GraphicsCore.Geometry64
 import struct GraphicsCore.Point2D
 import struct GraphicsCore.Rect2D
+import class GraphicsCore.RasterPixels
 import struct GraphicsCore.Size2D
 import Foundation
 @_spi(PDFRendering) import enum GraphicsCore.ImageDecoder
@@ -841,7 +843,7 @@ extension ReaderPDFPageContent {
         return try output.finish()
     }
 
-    static func imagePixels(for id: ImageID, on raw: PDFPageRef, maximumSide: Int = 4096) throws -> CGImage {
+    static func imagePixels(for id: ImageID, on raw: PDFPageRef, maximumSide: Int = 4096) throws -> RasterPixels {
         guard let resources = imageResources(on: raw) else {
             throw ReaderFailure.unsupportedPDFEdit
         }
@@ -859,7 +861,7 @@ extension ReaderPDFPageContent {
         let scale = min(1, Double(maximumSide) / Double(max(width, height)))
         let pixelWidth = max(1, Int((Double(width) * scale).rounded()))
         let pixelHeight = max(1, Int((Double(height) * scale).rounded()))
-        let box = CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight)
+        let box = Rect2D(origin: .init(x: 0, y: 0), size: .init(width: Double(pixelWidth), height: Double(pixelHeight)))
         let blank = try PDFOutput()
         try blank.drawPage(in: box) { _ in }
 
@@ -871,9 +873,8 @@ extension ReaderPDFPageContent {
         let imagePDF = try PDFDocumentRef(data: bytes)
         guard let imagePage = imagePDF.page(at: 1) else { throw ReaderFailure.unsupportedPDFEdit }
         PDFMetalDocument.installPageDrawing()
-        let pixels = try PDFPageRaster.snapshot(imagePage, geometry: PageGeometry(imagePage), annotations: .omitted,
-                                               width: pixelWidth, height: pixelHeight, opaque: false)
-        return try PDFPlatformImage.make(pixels)
+        return try PDFPageRaster.snapshot(imagePage, geometry: PageGeometry(imagePage), annotations: .omitted,
+                                          width: pixelWidth, height: pixelHeight, opaque: false)
     }
 
     static func writeImage(_ edit: Image, on index: Int, into file: URL) throws {
@@ -906,7 +907,7 @@ extension ReaderPDFPageContent {
             try updateImage(edit, target: target, region: region, content: content, page: pageRef,
                             on: index, output: &output)
         } else {
-            let image = try edit.graphicsImage()
+            let image = try edit.rasterPixels()
             try output.replaceBodyContent(content, generated: imagePDF(image, in: region, geometry: geometry),
                                           on: index, imageName: edit.name ?? ImageID.makeName())
         }
@@ -918,10 +919,11 @@ extension ReaderPDFPageContent {
         guard let resources = imageResources(on: page),
               let draw = try imageDraws(in: content, resources: resources).first(where: { $0.image.id == target })
         else { throw ReaderFailure.unsupportedPDFEdit }
-        let bitmap = try edit.data.map { _ in try edit.graphicsImage() }
+        let bitmap = try edit.data.map { _ in try edit.rasterPixels() }
         let ratio = edit.preserveAspectRatio == true ? bitmap.map { Double($0.width) / Double($0.height) } : nil
-        let matrix = draw.image.transformed(to: region, quarterTurns: edit.quarterTurns ?? 0, aspectRatio: ratio.map { CGFloat($0) })
-            .concatenating(draw.image.transform.inverted())
+        let replacement = try draw.image.transformed(to: PDFGeometry.rect(region),
+                                                     quarterTurns: edit.quarterTurns ?? 0, aspectRatio: ratio)
+        let matrix = try Geometry64.compose(Geometry64.inverse(PDFGeometry.transform(draw.image.transform)), replacement)
         let components = [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty]
         guard components.allSatisfy(\.isFinite) else { throw ReaderFailure.unsupportedPDFEdit }
         let transform = components.map { String(format: "%.10f", locale: Locale(identifier: "en_US_POSIX"), $0) }
@@ -943,8 +945,7 @@ extension ReaderPDFPageContent {
         }
     }
 
-    private static func imagePDF(_ image: CGImage, in region: CGRect, geometry: PageGeometry?) throws -> Data {
-        let pixels = try PDFPlatformImage.pixels(image)
+    private static func imagePDF(_ pixels: RasterPixels, in region: CGRect, geometry: PageGeometry?) throws -> Data {
         let rotation = geometry?.rotation ?? 0
         let sideways = !rotation.isMultiple(of: 180)
         let width = Double(pixels.width), height = Double(pixels.height)
@@ -960,7 +961,7 @@ extension ReaderPDFPageContent {
                                  y: bounds.origin.y + bounds.size.height / 2)
             output.concatenate(Affine2D(a: c, b: s, c: -s, d: c, tx: center.x, ty: center.y))
             let destination = Rect2D(origin: Point2D(x: -w / 2, y: -h / 2), size: Size2D(width: w, height: h))
-            try output.paintRaster(pixels, in: destination, interpolate: image.shouldInterpolate)
+            try output.paintRaster(pixels, in: destination, interpolate: true)
         }
         return try canvas.finish()
     }

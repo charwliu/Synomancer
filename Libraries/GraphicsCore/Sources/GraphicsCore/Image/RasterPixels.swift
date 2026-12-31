@@ -1,5 +1,6 @@
 internal import CImageCodec
 import Foundation
+import zlib
 
 /// Immutable, top-down pixels with an explicit row stride. Four-channel images
 /// are premultiplied RGBA8. Coverage masks carry one byte per pixel.
@@ -147,6 +148,81 @@ extension RasterPixels {
             }
         }
         return (samples, !preserveAlpha && alpha.allSatisfy { $0 == 255 } ? nil : alpha)
+    }
+}
+
+extension RasterPixels {
+    /// Encode top-down sRGB pixels as PNG without allocating a straight-alpha copy.
+    public func pngData() throws -> Data {
+        guard space == .sRGB, !isMask, let w = UInt32(exactly: width), let h = UInt32(exactly: height),
+              w <= Int32.max, h <= Int32.max, width <= (Int(UInt32.max) - 1) / 4
+        else { throw GraphicsValueError.outOfRange }
+
+        func packed(_ value: UInt32) -> Data { withUnsafeBytes(of: value.bigEndian) { Data($0) } }
+        var data = Data([137, 80, 78, 71, 13, 10, 26, 10])
+        func append(_ name: String, _ contents: UnsafeRawBufferPointer) {
+            let type = Array(name.utf8)
+            let seed = crc32(0, type, uInt(type.count))
+            let crc = contents.isEmpty ? seed
+                : crc32(seed, contents.bindMemory(to: UInt8.self).baseAddress, uInt(contents.count))
+            data.append(packed(UInt32(contents.count)))
+            data.append(contentsOf: type)
+            data.append(contents.bindMemory(to: UInt8.self))
+            data.append(packed(UInt32(crc)))
+        }
+        let header = packed(w) + packed(h) + Data([8, 6, 0, 0, 0])
+        header.withUnsafeBytes { append("IHDR", $0) }
+        Data([0]).withUnsafeBytes { append("sRGB", $0) }
+
+        var stream = z_stream()
+        guard deflateInit_(&stream, Z_DEFAULT_COMPRESSION, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK
+        else { throw GraphicsValueError.outOfRange }
+        defer { deflateEnd(&stream) }
+        var row = [UInt8](repeating: 0, count: width * 4 + 1)
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        func encode(_ input: inout [UInt8], finish: Bool = false) throws {
+            try input.withUnsafeMutableBufferPointer { input in
+                stream.next_in = input.baseAddress
+                stream.avail_in = uInt(input.count)
+                repeat {
+                    let status = buffer.withUnsafeMutableBufferPointer { output in
+                        stream.next_out = output.baseAddress
+                        stream.avail_out = uInt(output.count)
+                        let result = deflate(&stream, finish ? Z_FINISH : Z_NO_FLUSH)
+                        let written = output.count - Int(stream.avail_out)
+                        if written > 0 { append("IDAT", UnsafeRawBufferPointer(start: output.baseAddress, count: written)) }
+                        return result
+                    }
+                    if status == Z_STREAM_END { return }
+                    guard status == Z_OK else { throw GraphicsValueError.outOfRange }
+                } while finish || stream.avail_in != 0
+            }
+        }
+        try bytes.withUnsafeBytes { (source: UnsafeRawBufferPointer) in
+            for y in 0..<height {
+                try Task.checkCancellation()
+                row[0] = 1 // Sub filter over straight RGBA.
+                let first = y * bytesPerRow
+                var previous = SIMD4<UInt8>.zero
+                for x in 0..<width {
+                    let i = first + 4 * x
+                    let a = Int(source[i + 3])
+                    var pixel = SIMD4<UInt8>(0, 0, 0, UInt8(a))
+                    if a == 255 {
+                        for c in 0..<3 { pixel[c] = source[i + c] }
+                    } else if a > 0 {
+                        for c in 0..<3 { pixel[c] = UInt8(clamping: (Int(source[i + c]) * 255 + a / 2) / a) }
+                    }
+                    for c in 0..<4 { row[1 + 4 * x + c] = pixel[c] &- previous[c] }
+                    previous = pixel
+                }
+                try encode(&row)
+            }
+        }
+        var end = [UInt8]()
+        try encode(&end, finish: true)
+        append("IEND", UnsafeRawBufferPointer(start: nil, count: 0))
+        return data
     }
 }
 
