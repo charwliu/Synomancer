@@ -7,6 +7,30 @@ import XCTest
 @_spi(PDFRendering) import PDFCore
 
 final class StampDisplayTests: XCTestCase {
+    @MainActor func testScreenRasterDrawsStampInkWithMissingBackgroundPattern() throws {
+        PDFMetalDocument.installPageDrawing()
+        let appearance = "/Pattern cs /P1 scn 0 0 40 23 re f 1 0 0 rg 9 6 12 8 re f"
+        let data = fixture("0 0 0 rg 2 3 6 6 re f", annotation: "/Annots [10 0 R]", extraObjects: [
+            "<< /Subtype /Stamp /Name /VendorProof /F 4 /Rect [8 12 48 35] /AP << /N 11 0 R >> >>",
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 40 23] /Resources << >> /Length \(appearance.utf8.count) >>\nstream\n\(appearance)\nendstream"
+        ])
+        let document = try PDFDocumentRef(data: data)
+        let page = try XCTUnwrap(document.page(at: 1))
+        let geometry = try PageGeometry(page, box: .mediaBox)
+        let raster = try PDFPageRaster.window(page, geometry: geometry, annotations: .screen,
+                                             pageToPixels: .init(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0),
+                                             width: 96, height: 80, opaque: true)
+
+        func rgba(_ x: Int, _ y: Int) -> [UInt8] {
+            let index = y * raster.bytesPerRow + x * 4
+            return Array(raster.bytes[index..<index + 4])
+        }
+        XCTAssertEqual(rgba(4, 74), [0, 0, 0, 255])
+        XCTAssertEqual(rgba(20, 59), [255, 0, 0, 255])
+        XCTAssertEqual(rgba(10, 58), [255, 255, 255, 255])
+        XCTAssertThrowsError(try PDFPageRaster.snapshot(page, geometry: geometry, annotations: .print, width: 96, height: 80))
+    }
+
     @MainActor func testCopiedStampBordersPreserveOriginalArtworkThroughMetalPreviewAndSave() throws {
         PDFMetalDocument.installPageDrawing()
         let artwork = "/Faded gs 0.8 0.1 0.3 rg 2 1 18 8 re f 0.1 0.7 0.4 rg 23 13 12 7 re f"
