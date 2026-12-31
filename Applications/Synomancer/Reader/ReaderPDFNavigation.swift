@@ -3837,6 +3837,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         let visibleTop = flipped ? viewport.minY : bounds.maxY - viewport.maxY
         let visible = CGRect(x: viewport.minX, y: visibleTop, width: viewport.width, height: viewport.height)
         return visiblePages.reduce(into: [:]) { corners, page in
+            // The iPad pager can lay out neighboring pages behind its opaque margins.
+            guard visibleReadingRect(on: page) != nil else { return }
             let paper = convert(page.bounds(for: displayBox), from: page).standardized
             let top = flipped ? paper.minY : bounds.maxY - paper.maxY
             let marker = CGRect(x: paper.maxX - size.width - 8, y: top, width: size.width, height: size.height)
