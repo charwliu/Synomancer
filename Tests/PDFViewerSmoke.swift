@@ -7,6 +7,15 @@ import PDFCore
 import SwiftUI
 
 @main struct PDFViewerSmoke {
+    private final class PostSelectionView: PDFView {
+        var callbacks = 0
+
+        override func drawPagePost(_ page: PDFPage) {
+            callbacks += 1
+            super.drawPagePost(page)
+        }
+    }
+
     // NSView.cacheDisplay omits the contents of CAMetalLayer drawables.
     // Capture only this test process's own borderless window, including GPU layers.
     @MainActor static func pixels(_ window: NSWindow, in area: CGRect) async throws -> NSBitmapImageRep? {
@@ -84,6 +93,7 @@ import SwiftUI
             guard displayed else { throw PDFUnsupported("no Metal page pixels after resize") }
         }
         try await verifyNarration(file, window: window)
+        try await verifyPostSelection(file, window: window)
         try await verifyLayouts(file, window: window)
         try await verifyComparison(file, window: window)
         try await verifyZoom(file, window: window)
@@ -91,16 +101,28 @@ import SwiftUI
         try await verifyCitation(file, window: window)
     }
 
-    @MainActor static func mount(_ bytes: Data, in window: NSWindow) throws -> PDFView {
+    @MainActor static func mount(_ bytes: Data, in window: NSWindow,
+                                makeView: (CGRect) -> PDFView = { PDFView(frame: $0) }) throws -> PDFView {
         guard let doc = PDFDocument(data: bytes), let frame = window.contentView?.bounds else {
             throw PDFUnsupported("native window")
         }
-        let view = PDFView(frame: frame)
+        let view = makeView(frame)
         window.contentView = view
         view.document = doc
         view.autoScales = true
         view.layoutSubtreeIfNeeded()
         return view
+    }
+
+    private static func yellowSamples(_ image: NSBitmapImageRep) -> Int {
+        var count = 0
+        for y in stride(from: 0, to: image.pixelsHigh, by: 3) {
+            for x in stride(from: 0, to: image.pixelsWide, by: 3) {
+                if let c = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                   c.redComponent - c.blueComponent > 0.2, c.redComponent > 0.8 { count += 1 }
+            }
+        }
+        return count
     }
 
     @MainActor static func center(_ host: PDFView, on page: PDFPage, at point: CGPoint) throws {
@@ -160,14 +182,7 @@ import SwiftUI
         func coloredPixels() async throws -> Int {
             let area = host.bounds.insetBy(dx: 24, dy: 48)
             guard let pixels = try await Self.pixels(window, in: area) else { throw PDFUnsupported("speech window") }
-            var count = 0
-            for y in stride(from: 0, to: pixels.pixelsHigh, by: 3) {
-                for x in stride(from: 0, to: pixels.pixelsWide, by: 3) {
-                    if let c = pixels.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
-                       c.redComponent - c.blueComponent > 0.2, c.redComponent > 0.8 { count += 1 }
-                }
-            }
-            return count
+            return yellowSamples(pixels)
         }
         try await Task.sleep(for: .milliseconds(300))
         let active = try await coloredPixels()
@@ -184,6 +199,35 @@ import SwiftUI
         let deselected = try await coloredPixels()
         guard selected > deselected + 15 else { throw PDFUnsupported("native text selection or selection clearing") }
         print("Text selection on page", page, "displayed and cleared", selected - deselected, "highlight samples")
+    }
+
+    @MainActor static func verifyPostSelection(_ file: URL, window: NSWindow) async throws {
+        guard let host = try mount(Data(contentsOf: file), in: window, makeView: { PostSelectionView(frame: $0) })
+                        as? PostSelectionView,
+              let document = host.document, let page = document.page(at: document.pageCount - 1),
+              let selection = page.selection(for: page.bounds(for: .cropBox)) else {
+            throw PDFUnsupported("post-page selection range")
+        }
+        host.go(to: page)
+        selection.color = NSColor.yellow.withAlphaComponent(0.55)
+        let callbacks = host.callbacks
+        host.setCurrentSelection(selection, animate: false)
+        try await Task.sleep(for: .milliseconds(300))
+        let area = host.bounds.insetBy(dx: 24, dy: 48)
+        guard let selected = try await pixels(window, in: area), host.callbacks > callbacks else {
+            throw PDFUnsupported("post-page selection callback")
+        }
+        host.clearSelection()
+        try await Task.sleep(for: .milliseconds(200))
+        guard let cleared = try await pixels(window, in: area), yellowSamples(selected) > yellowSamples(cleared) + 15 else {
+            throw PDFUnsupported("post-page selection display or clearing")
+        }
+        if let directory = ProcessInfo.processInfo.environment["SYNOMANCER_QA_DIR"],
+           let png = selected.representation(using: .png, properties: [:]) {
+            try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent("post-selection-\(document.pageCount).png"))
+        }
+        print("Post-page selection on page", document.pageCount, "displayed and cleared",
+              yellowSamples(selected) - yellowSamples(cleared), "highlight samples")
     }
 
     @MainActor static func verifyLayouts(_ file: URL, window: NSWindow) async throws {

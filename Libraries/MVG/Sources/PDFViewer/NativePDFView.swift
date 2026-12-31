@@ -1398,91 +1398,112 @@ private final class PDFScroller: UIScrollView {
         let path: [PathElement2D]
         let ink: SRGBA
         let clip: CGRect
+        let bounds: CGRect
+    }
+
+    private func highlights(on page: PDFPage, clippedTo clip: CGRect,
+                            project: (Point2D) throws -> Point2D) -> [Highlight] {
+        guard !clip.isEmpty, let sRGB = CGColorSpace(name: CGColorSpace.sRGB) else { return [] }
+        return selections(on: page).compactMap { selection in
+            let fill = selection.color ?? PDFAnnotationColor.systemBlue.withAlphaComponent(0.3)
+            guard let rgb = fill.cgColor.converted(to: sRGB, intent: .defaultIntent, options: nil)?.components,
+                  rgb.count == 4, rgb[3] > 0,
+                  let ink = try? SRGBA(rgb[0], rgb[1], rgb[2], rgb[3]) else { return nil }
+            var path: [PathElement2D] = []
+            var bounds: CGRect = .null
+            for quad in selection.highlightQuads(on: page) {
+                guard let points = try? quad.vertices.map(project), let first = points.first else { continue }
+                let left = points.reduce(first.x) { min($0, $1.x) }, right = points.reduce(first.x) { max($0, $1.x) }
+                let top = points.reduce(first.y) { min($0, $1.y) }, bottom = points.reduce(first.y) { max($0, $1.y) }
+                let region = CGRect(x: left, y: top, width: right - left, height: bottom - top).intersection(clip)
+                guard !region.isEmpty else { continue }
+                bounds = bounds.union(region)
+                path.append(.move(first))
+                path.append(contentsOf: points.dropFirst().map(PathElement2D.line))
+                path.append(.close)
+            }
+            return path.isEmpty ? nil : Highlight(path: path, ink: ink, clip: clip, bounds: bounds)
+        }
+    }
+
+    private static func rasterHighlights(_ highlights: [Highlight], scale: CGFloat, yUp: Bool)
+        throws -> (image: CGImage, frame: CGRect, density: CGFloat)? {
+        let area = highlights.reduce(CGRect.null) { $0.union($1.bounds) }
+        guard !area.isEmpty, !area.isInfinite else { return nil }
+        let density = min(scale, 4094 / max(area.width, area.height))
+        let left = floor(area.minX * density), low = floor(area.minY * density)
+        let right = ceil(area.maxX * density), high = ceil(area.maxY * density)
+        let width = right - left, height = high - low
+        guard (1...4096).contains(width), (1...4096).contains(height) else { return nil }
+        let frame = CGRect(x: left / density, y: low / density, width: width / density, height: height / density)
+
+        let recorder = try MVGRecorder(bounds: PDFGeometry.rect(area), resources: selectionResources.get())
+        for highlight in highlights {
+            let clip = PathBuffer2D()
+            clip.rectangle(try PDFGeometry.rect(highlight.clip.intersection(frame)))
+            try recorder.save()
+            try recorder.clip(clip.elements, rule: .nonZero)
+            try recorder.draw(path: highlight.path, paint: GraphicsCore.Paint(fill: .solid(highlight.ink)))
+            try recorder.restore()
+        }
+        let transform = Affine2D(a: density, b: 0, c: 0, d: yUp ? -density : density,
+                                 tx: -left, ty: yUp ? high : -low)
+        let pixels = try PDFMetalDocument.rasterArtwork(recorder.finish(), pageToPixels: transform,
+                                                       width: Int(width), height: Int(height))
+        return (try PDFPlatformImage.make(pixels, interpolate: false), frame, density)
     }
 
     private func updateMetalHighlights() {
-        guard let window, let document, !viewport.isEmpty,
-              let sRGB = CGColorSpace(name: CGColorSpace.sRGB) else {
+        guard let window, let document, !viewport.isEmpty else {
             clearMetalHighlight()
             return
         }
-        var area: CGRect = .null
-        var highlights: [Highlight] = []
-        for page in visiblePages {
+        let artwork = visiblePages.flatMap { page -> [Highlight] in
             guard let frame = frames[document.index(for: page)], let matrix = matrix(page),
-                  let map = try? PDFGeometry.transform(matrix) else { continue }
-            let clip = frame.intersection(viewport)
-            guard !clip.isEmpty else { continue }
-            for selection in selections(on: page) {
-                let fill = selection.color ?? PDFAnnotationColor.systemBlue.withAlphaComponent(0.3)
-                guard let rgb = fill.cgColor.converted(to: sRGB, intent: .defaultIntent, options: nil)?.components,
-                      rgb.count == 4, rgb[3] > 0,
-                      let ink = try? SRGBA(rgb[0], rgb[1], rgb[2], rgb[3]) else { continue }
-                var path: [PathElement2D] = []
-                for quad in selection.highlightQuads(on: page) {
-                    guard let points = try? quad.vertices.map({ try Geometry64.apply(map, to: $0) }),
-                          let first = points.first else { continue }
-                    let left = points.reduce(first.x) { min($0, $1.x) }, right = points.reduce(first.x) { max($0, $1.x) }
-                    let top = points.reduce(first.y) { min($0, $1.y) }, bottom = points.reduce(first.y) { max($0, $1.y) }
-                    let bounds = CGRect(x: left, y: top, width: right - left, height: bottom - top).intersection(clip)
-                    guard !bounds.isEmpty else { continue }
-                    area = area.union(bounds)
-                    path.append(.move(first))
-                    path.append(contentsOf: points.dropFirst().map(PathElement2D.line))
-                    path.append(.close)
-                }
-                if !path.isEmpty { highlights.append(.init(path: path, ink: ink, clip: clip)) }
+                  let map = try? PDFGeometry.transform(matrix) else { return [] }
+            return highlights(on: page, clippedTo: frame.intersection(viewport)) {
+                try Geometry64.apply(map, to: $0)
             }
         }
-        guard !area.isEmpty else { clearMetalHighlight(); return }
         #if os(macOS)
         let nativeScale = window.backingScaleFactor
         #else
         let nativeScale = window.screen.scale
         #endif
-        let density = min(nativeScale, 4094 / max(area.width, area.height))
-        let left = floor(area.minX * density), top = floor(area.minY * density)
-        let w = Int(ceil(area.maxX * density) - left), h = Int(ceil(area.maxY * density) - top)
-        do {
-            let recorder = try MVGRecorder(bounds: PDFGeometry.rect(area), resources: Self.selectionResources.get())
-            for highlight in highlights {
-                let clip = PathBuffer2D()
-                clip.rectangle(try PDFGeometry.rect(highlight.clip))
-                try recorder.save()
-                try recorder.clip(clip.elements, rule: .nonZero)
-                try recorder.draw(path: highlight.path, paint: GraphicsCore.Paint(fill: .solid(highlight.ink)))
-                try recorder.restore()
-            }
-            let transform = Affine2D(a: density, b: 0, c: 0, d: density, tx: -left, ty: -top)
-            let image = try PDFPlatformImage.make(PDFMetalDocument.rasterArtwork(
-                recorder.finish(), pageToPixels: transform, width: w, height: h), interpolate: false)
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            defer { CATransaction.commit() }
-            selectionSurface.frame = CGRect(x: left / density, y: top / density, width: Double(w) / density,
-                                            height: Double(h) / density)
-            let layer: CALayer? = selectionSurface.layer
-            layer?.contents = image
-            layer?.contentsScale = density
-        } catch {
+        guard let tile = try? Self.rasterHighlights(artwork, scale: nativeScale, yUp: false) else {
             clearMetalHighlight()
+            return
         }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        selectionSurface.frame = tile.frame
+        let layer: CALayer? = selectionSurface.layer
+        layer?.contents = tile.image
+        layer?.contentsScale = tile.density
     }
 
     private func drawHighlights(_ page: PDFPage, to context: CGContext) {
-        for selection in selections(on: page) {
-            let fill = selection.color ?? PDFAnnotationColor.systemBlue.withAlphaComponent(0.3)
-            guard fill.cgColor.alpha > 0 else { continue }
-            let quads = selection.highlightQuads(on: page)
-            guard !quads.isEmpty else { continue }
-            let path = CGMutablePath()
-            for quad in quads {
-                path.addLines(between: quad.vertices.map { convert(CGPoint(x: $0.x, y: $0.y), from: page) })
-                path.closeSubpath()
+        guard let map = try? PDFGeometry.transform(context.userSpaceToDeviceSpaceTransform),
+              let inverse = try? PDFGeometry.transform(Geometry64.inverse(map)) else { return }
+
+        // Preserve the caller's clip and compositing state. Project into device
+        // pixels once so scaled, flipped and rotated contexts share the screen rasterizer.
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.concatenate(inverse)
+        context.interpolationQuality = .none
+        let clip = context.boundingBoxOfClipPath.integral
+        for highlight in highlights(on: page, clippedTo: clip, project: {
+            let point = convert(CGPoint(x: $0.x, y: $0.y), from: page)
+            return try Geometry64.apply(map, to: Point2D(x: point.x, y: point.y))
+        }) {
+            // Composite each selection separately so the caller's opacity also
+            // applies separately where highlighted and current selections overlap.
+            if let tile = try? Self.rasterHighlights([highlight], scale: 1, yUp: true) {
+                context.draw(tile.image, in: tile.frame)
             }
-            context.setFillColor(fill.cgColor)
-            context.addPath(path)
-            context.fillPath()
         }
     }
 

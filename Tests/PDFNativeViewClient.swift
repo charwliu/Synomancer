@@ -428,6 +428,32 @@ private final class LegacyMark: PDFAnnotation {
         precondition(maximumAlpha() == 0)
         view.currentSelection?.color = NSColor.systemYellow.withAlphaComponent(0.45)
         precondition(maximumAlpha() == 115)
+
+        let transformed = CGContext(data: nil, width: 128, height: 128, bitsPerComponent: 8, bytesPerRow: 512,
+                                    space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        transformed.clip(to: CGRect(x: 64, y: 0, width: 64, height: 128))
+        transformed.translateBy(x: 64, y: 64)
+        transformed.rotate(by: 0.35)
+        transformed.scaleBy(x: 2, y: -3)
+        transformed.translateBy(x: -box.midX, y: -box.midY)
+        transformed.setAlpha(0.5)
+        view.highlightedSelections = [view.currentSelection!]
+        let map = transformed.userSpaceToDeviceSpaceTransform
+        let clip = transformed.boundingBoxOfClipPath
+        view.drawPagePost(page, to: transformed)
+        precondition(transformed.userSpaceToDeviceSpaceTransform == map && transformed.boundingBoxOfClipPath == clip)
+        let pixels = transformed.data!.assumingMemoryBound(to: UInt8.self)
+        var overlap: UInt8 = 0
+        for y in 0..<128 {
+            for x in 0..<128 {
+                let alpha = pixels[512 * y + 4 * x + 3]
+                if x < 64 { precondition(alpha == 0, "highlight escaped the caller's clip") }
+                overlap = max(overlap, alpha)
+            }
+        }
+        precondition((101...103).contains(overlap), "selection overlap ignored caller opacity: \(overlap)")
+        view.highlightedSelections = nil
         view.clearSelection()
     }
     #endif
