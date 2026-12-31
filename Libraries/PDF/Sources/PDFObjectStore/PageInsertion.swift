@@ -70,6 +70,13 @@ extension PDFObjectStore {
         return (result, nil, nil)
     }
 
+    package func copyAppearanceResource(_ value: PDFValue, from source: PDFObjectStore) throws -> Data {
+        let copier = PageImporter(source: source, destination: self)
+        let result = try copier.copy(value)
+        try copier.finish()
+        return result
+    }
+
     /// Import just the artwork of detached stamps. Never transplant page,
     /// action or reply references into a different document.
     package func stampArtwork(from source: PDFObjectStore, entries: [String: (page: Int, index: Int)]) throws

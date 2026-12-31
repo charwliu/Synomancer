@@ -7,6 +7,65 @@ import XCTest
 @_spi(PDFRendering) import PDFCore
 
 final class StampDisplayTests: XCTestCase {
+    @MainActor func testRestoringStampPatternKeepsTheFormAndItsOtherStates() throws {
+        PDFMetalDocument.installPageDrawing()
+        let ink = "/Pattern cs /P1 scn 0 0 40 23 re f /BorderInk gs 1 0 0 rg 9 6 12 8 re f"
+        func stamp(_ box: String) -> String {
+            "<< /Subtype /Stamp /Name /VendorProof /Rect \(box) /AS /On /AP << /N << /On 12 0 R /Off 13 0 R >> >> >>"
+        }
+        func form(_ resources: String) -> String {
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 40 23] /Resources \(resources) /Length \(ink.utf8.count) >>\nstream\n\(ink)\nendstream"
+        }
+        let color = "/ExtGState << /BorderInk << /ca 0.75 >> >>"
+        let original = fixture("", annotation: "/Annots [10 0 R 11 0 R]", extraObjects: [
+            stamp("[8 12 48 35]"), stamp("[8 38 48 61]"), form("<< \(color) >>"), form("<< \(color) >>")
+        ])
+        let donor = fixture("", annotation: "/Annots [10 0 R]", extraObjects: [
+            stamp("[8 12 48 35]"), "null", form("<< \(color) /Pattern << /P1 14 0 R >> >>"), form("<< \(color) >>"),
+            "<< /Type /Pattern /PatternType 2 /Shading 15 0 R >>",
+            "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 40 0] /Extend [true true] /Function 16 0 R >>",
+            "<< /FunctionType 2 /Domain [0 1] /C0 [0 1 0] /C1 [0 0 1] /N 1 >>"
+        ])
+        let recovered = try PDFEditingDocument.restoringStampPattern("P1", in: original, page: 1, annotation: 0,
+                                                                    from: donor, sourcePage: 1, sourceAnnotation: 0)
+        XCTAssertTrue(recovered.starts(with: original))
+        XCTAssertEqual(try PDFEditingDocument.restoringStampPattern("P1", in: recovered, page: 1, annotation: 0,
+                                                                    from: donor, sourcePage: 1, sourceAnnotation: 0), recovered)
+
+        let document = try XCTUnwrap(PDFDocument(data: recovered))
+        let page = try XCTUnwrap(document.page(at: 0))
+        let annotations = try XCTUnwrap(page.pageRef?.dictionary["Annots"])
+        let fixed = try XCTUnwrap(annotations[0]?["AP"]?["N"]?["On"])
+        var format = ImagePayloadFormat.raw
+        XCTAssertEqual(try fixed.streamData(format: &format), Data(ink.utf8))
+        XCTAssertEqual(fixed["Resources"]?["ExtGState"]?["BorderInk"]?["ca"]?.number, 0.75)
+        XCTAssertEqual(fixed["Resources"]?["Pattern"]?["P1"]?["Shading"]?["Function"]?["C1"]?[2]?.number, 1)
+        XCTAssertNil(annotations[0]?["AP"]?["N"]?["Off"]?["Resources"]?["Pattern"])
+        XCTAssertNil(annotations[1]?["AP"]?["N"]?["On"]?["Resources"]?["Pattern"])
+
+        func pixels(_ annotation: PDFAnnotation, on page: PDFPage) throws -> Data {
+            let preview = page.rasterPreview(for: .mediaBox, crop: try PDFGeometry.rect(annotation.bounds),
+                                             foreground: { [annotation] }, overlaysOnly: true)
+            var canvas = try RasterCanvas(width: 40, height: 23)
+            try preview.draw(into: &canvas, frame: Rect2D(x: 0, y: 0, width: 40, height: 23), opaque: false)
+            return try canvas.pixels().bytes
+        }
+        let source = try XCTUnwrap(PDFDocument(data: donor))
+        let sourcePage = try XCTUnwrap(source.page(at: 0))
+        let expected = try pixels(XCTUnwrap(sourcePage.annotations.first), on: sourcePage)
+        let gradient = (10 * 40 + 34) * 4
+        XCTAssertGreaterThan(expected[gradient + 1], 0)
+        XCTAssertGreaterThan(expected[gradient + 2], 0)
+        XCTAssertEqual(expected[gradient + 3], 255)
+        let adopted = try XCTUnwrap(page.annotations.first?.copy() as? PDFAnnotation)
+        let destination = try XCTUnwrap(PDFDocument(data: fixture("")))
+        let destinationPage = try XCTUnwrap(destination.page(at: 0))
+        destinationPage.addAnnotation(adopted)
+        let reopened = try XCTUnwrap(PDFDocument(data: destination.serialized()))
+        let savedPage = try XCTUnwrap(reopened.page(at: 0))
+        XCTAssertEqual(try pixels(XCTUnwrap(savedPage.annotations.first), on: savedPage), expected)
+    }
+
     @MainActor func testScreenRasterDrawsStampInkWithMissingBackgroundPattern() throws {
         PDFMetalDocument.installPageDrawing()
         let appearance = "/Pattern cs /P1 scn 0 0 40 23 re f 1 0 0 rg 9 6 12 8 re f"

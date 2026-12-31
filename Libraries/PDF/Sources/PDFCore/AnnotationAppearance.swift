@@ -119,3 +119,78 @@ extension PDFAnnotation {
         return .imported(try importedAppearance.stampArtwork(bounds: bounds, degrees: rotation, tint: tint))
     }
 }
+
+extension PDFEditingDocument {
+    /// Restore a named pattern from an explicitly matched stamp in another
+    /// revision. Page numbers are one-based and annotation slots are zero-based.
+    /// The caller identifies the matching artwork and resource name.
+    @_spi(PDFRendering) public static func restoringStampPattern(
+        _ name: String, in data: Data, page: Int, annotation: Int,
+        from original: Data, sourcePage: Int, sourceAnnotation: Int
+    ) throws -> Data {
+        guard !name.isEmpty, name.utf8.count <= 1024, !name.utf8.contains(0) else {
+            throw PDFUnsupported("stamp pattern name")
+        }
+        let target = try editableReference(data)
+        let donor = try PDFDocumentRef(data: original)
+        guard !target.isEncrypted, !donor.isEncrypted, donor.allowsCopying else { throw PDFReadOnly() }
+        let store = try PDFObjectStore(data)
+        let source = try PDFObjectStore(original)
+        let mark = try require(target.page(at: page)?.dictionary["Annots"]?[annotation])
+        let reference = try require(mark.reference)
+        let donorMark = try require(donor.page(at: sourcePage)?.dictionary["Annots"]?[sourceAnnotation])
+        func stampName(_ item: PDFObjectRef) -> String? {
+            let entry = item["Name"]
+            return entry?.name ?? entry?.text.map { $0.hasPrefix("/") ? String($0.dropFirst()) : $0 }
+        }
+        guard mark["Subtype"]?.name == "Stamp", donorMark["Subtype"]?.name == "Stamp",
+              let label = stampName(mark), label == stampName(donorMark) else {
+            throw PDFUnsupported("stamp pattern source")
+        }
+
+        let fields = try require(mark.value.dictionary)
+        let selected = try store.normalForm(in: fields)
+        let appearance = try store.object(selected.ref)
+        let form = try require(appearance.dictionary)
+        let resources = try store.dictionary(require(form["Resources"]))
+        let patterns = try resources["Pattern"].map(store.dictionary) ?? [:]
+        guard patterns[name] == nil else { return data }
+
+        let donorForm = try source.normalForm(in: require(donorMark.value.dictionary))
+        let localForm = try PDFObjectRef(store, selected.ref.value)
+        let originalForm = try PDFObjectRef(source, donorForm.ref.value)
+        let identity = [1.0, 0, 0, 1, 0, 0]
+        let matrix = try localForm["Matrix"] == nil ? identity : localForm.coordinates("Matrix", count: 6)
+        let originalMatrix = try originalForm["Matrix"] == nil ? identity : originalForm.coordinates("Matrix", count: 6)
+        guard try localForm.coordinates("BBox", count: 4) == originalForm.coordinates("BBox", count: 4),
+              matrix == originalMatrix,
+              let resource = originalForm["Resources"]?["Pattern"]?[name],
+              resource["PatternType"]?.integer == 1 || resource["PatternType"]?.integer == 2 else {
+            throw PDFUnsupported("stamp pattern geometry or resource")
+        }
+
+        // Keep the target Form's encoded stream, filters and existing resources.
+        // Clone it so other annotations sharing the Form keep their own artwork.
+        let originalResources = try source.dictionary(require(originalForm.value.dictionary?["Resources"]))
+        let originalPatterns = try source.dictionary(require(originalResources["Pattern"]))
+        let pattern = try store.copyAppearanceResource(require(originalPatterns[name]), from: source)
+        let bindings = try PDFObjectStore.encode(patterns, replacing: [name: pattern])
+        let updated = try PDFObjectStore.encode(resources, replacing: ["Pattern": bindings])
+        let body = try require(store.encodedStream(selected.ref, value: appearance))
+        let copy = try store.allocate()
+        var stream = try PDFObjectStore.encode(form, replacing: ["Resources": updated, "Length": Data(String(body.count).utf8)])
+        stream.append(Data("\nstream\n".utf8))
+        stream.append(body)
+        stream.append(Data("\nendstream".utf8))
+        try store.replace(copy, with: stream)
+
+        let normal = Data(copy.token.utf8)
+        let selection = try selected.states.map {
+            try PDFObjectStore.encode($0, replacing: [require(selected.state?.name): normal])
+        } ?? normal
+        let appearances = try store.dictionary(require(fields["AP"]))
+        let ap = try PDFObjectStore.encode(appearances, replacing: ["N": selection])
+        try store.replace(reference, with: PDFObjectStore.encode(fields, replacing: ["AP": ap]))
+        return try store.export()
+    }
+}
