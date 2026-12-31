@@ -802,9 +802,16 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         didSet { localQuads = nil }
     }
     private var localQuads: [PDFMarkupQuad]?
+    fileprivate var linkQuadRegions: [PDFMarkupQuad]?
 
     fileprivate func hit(_ point: CGPoint) -> Bool {
-        guard visibleForDrawing, bounds.contains(point) else { return false }
+        let frame = bounds
+        guard visibleForDrawing, frame.contains(point) else { return false }
+        if type == "Link", let linkQuadRegions {
+            let location = Point2D(x: (point.x - frame.minX) / frame.width,
+                                   y: (point.y - frame.minY) / frame.height)
+            return linkQuadRegions.contains { $0.contains(location) }
+        }
         guard markupStyle != nil, quadrilateralPoints != nil else { return true }
         if localQuads == nil {
             guard let points = try? markupPoints(relative: true).map(PDFGeometry.point) else { return false }
@@ -1403,6 +1410,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         originalAuthor = item.originalAuthor
         originalDate = item.originalDate
         quadrilateralPoints = item.quadrilateralPoints
+        if documents != nil { linkQuadRegions = item.linkQuadRegions }
         nativeAppearance = item.appearance
         hasAppearanceStream = item.hasAppearanceStream
         importedAppearance = item.importedAppearance
@@ -2014,6 +2022,11 @@ extension PDFPage {
             if kind == "Squiggly" {
                 mark.underlineStyle = try? PDFUnderlineStyle.read(item)
                 mark.originalUnderline = mark.underlineStyle
+            }
+            if kind == "Link", let count = record["QuadPoints"]?.value.array?.count,
+               (8...PDFLinkQuadPoints.maximumCoordinates).contains(count), count.isMultiple(of: 8),
+               let coordinates = try? record.coordinates("QuadPoints", count: count) {
+                mark.linkQuadRegions = PDFLinkQuadPoints(coordinates, in: Rect2D(box))?.regions
             }
             if mark.originalMarkup != nil, let array = list(item, "QuadPoints") {
                 let count = resourceCount(array)

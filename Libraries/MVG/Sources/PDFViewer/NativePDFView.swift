@@ -175,6 +175,27 @@ private final class PDFScroller: UIScrollView {
         }
     }()
     private(set) var metalSurface: PDFMetalSurface?
+    private var screenRevisions = [PDFPage: PDFPage.ScreenRevision]()
+    /// Editor-only link regions are presented with the page's Metal frame.
+    @_spi(PDFRendering) public enum LinkRegionDisplay { case hidden, regions, destinations }
+    @_spi(PDFRendering) public var linkRegionDisplay: LinkRegionDisplay = .hidden {
+        didSet { if linkRegionDisplay != oldValue { updateMetal() } }
+    }
+    @_spi(PDFRendering) public var linkRegionTitle: ((PDFAnnotation, PDFDocument) -> String)?
+    @_spi(PDFRendering) public weak var linkRegionUnderDrag: PDFAnnotation? {
+        didSet { if linkRegionUnderDrag !== oldValue { updateMetal() } }
+    }
+    private weak var selectedLinkRegion: PDFAnnotation?
+    private var linkRegionSelection: ScreenLinkRegion.Selection = .none
+
+    @_spi(PDFRendering) public func selectLinkRegion(_ annotation: PDFAnnotation?, resizeHandles: Bool = false) {
+        let selection: ScreenLinkRegion.Selection = annotation == nil ? .none : (resizeHandles ? .resize : .outline)
+        guard selectedLinkRegion !== annotation || linkRegionSelection != selection else { return }
+        selectedLinkRegion = annotation
+        linkRegionSelection = selection
+        updateMetal(reusingScreenRevisions: true)
+    }
+
     /// Legacy selectors retained for source compatibility. Screen presentation
     /// always uses Metal. Explicit draw(_:to:) remains available offscreen.
     open var supportsMetalPages: Bool { true }
@@ -231,6 +252,7 @@ private final class PDFScroller: UIScrollView {
         didSet {
             guard oldValue !== document else { return }
             metalSurface?.reset()
+            screenRevisions.removeAll()
             clearMetalHighlight()
             detectedLinks.removeAll()
             let center = NotificationCenter.default
@@ -694,7 +716,7 @@ private final class PDFScroller: UIScrollView {
 
     @objc fileprivate func scrolled() {
         guard !positioning else { return }
-        refreshVisible()
+        refreshVisible(reusingScreenRevisions: true)
         if let page = visiblePages.max(by: { visibleArea($0) < visibleArea($1) }), page !== currentPage,
            visibleArea(page) > (currentPage.map(visibleArea) ?? 0) {
             currentPage = page
@@ -708,7 +730,7 @@ private final class PDFScroller: UIScrollView {
         return r.width * r.height
     }
 
-    private func refreshVisible() {
+    private func refreshVisible(reusingScreenRevisions: Bool = false) {
         if surface.frame != viewport {
             surface.frame = viewport
             surface.bounds = viewport
@@ -718,7 +740,7 @@ private final class PDFScroller: UIScrollView {
         postSurface.bounds = viewport
         let old = visiblePages
         visiblePages = frames.keys.filter { frames[$0]!.intersects(viewport) }.sorted().compactMap { document?.page(at: $0) }
-        updateMetal()
+        updateMetal(reusingScreenRevisions: reusingScreenRevisions)
         updateOverlays()
         invalidateHighlights()
         if visiblePages != old {
@@ -736,8 +758,13 @@ private final class PDFScroller: UIScrollView {
         #endif
     }
 
-    private func updateMetal() {
+    private func updateMetal(reusingScreenRevisions: Bool = false) {
         defer { updatePaper() }
+        if reusingScreenRevisions {
+            screenRevisions = screenRevisions.filter { visiblePages.contains($0.key) }
+        } else {
+            screenRevisions.removeAll(keepingCapacity: true)
+        }
         guard let window, let document, let reference = document.documentRef,
               !viewport.isEmpty, let first = visiblePages.first, let base = first.screenBase else { metalSurface?.reset(); return }
         #if os(macOS)
@@ -751,8 +778,25 @@ private final class PDFScroller: UIScrollView {
         var pages = [ScreenPage]()
         for page in visiblePages {
             let index = document.index(for: page)
-            guard let frame = frames[index], let item = ScreenPage(page: page, number: index + 1,
-                box: displayBox, frame: frame, viewport: viewport, density: density) else { continue }
+            guard let frame = frames[index] else { continue }
+            // Only scroll callbacks reuse the serialized live marks. Explicit
+            // annotation, document and layout updates redraw from the live page.
+            let snapshot = screenRevisions[page] ?? (try? page.screenRevision())
+            if let snapshot { screenRevisions[page] = snapshot }
+            guard var item = ScreenPage(page: page, number: index + 1, box: displayBox, frame: frame,
+                                        viewport: viewport, density: density, snapshot: snapshot) else { continue }
+            if linkRegionDisplay != .hidden, let map = matrix(page) {
+                item.linkRegions = page.annotations.compactMap { annotation in
+                    guard annotation.type == "Link", annotation.shouldDisplay, annotation !== linkRegionUnderDrag else { return nil }
+                    let area = annotation.bounds.applying(map).intersection(frame)
+                    guard !area.isEmpty else { return nil }
+                    let region = CGRect(x: (area.minX - frame.minX) / frame.width, y: (area.minY - frame.minY) / frame.height,
+                                        width: area.width / frame.width, height: area.height / frame.height)
+                    let title = linkRegionDisplay == .destinations ? linkRegionTitle?(annotation, document) : nil
+                    let selection = annotation === selectedLinkRegion ? linkRegionSelection : .none
+                    return ScreenLinkRegion(rect: region, title: title, density: density, selection: selection)
+                }
+            }
             pages.append(item)
         }
         guard !pages.isEmpty else { metalSurface?.reset(); return }

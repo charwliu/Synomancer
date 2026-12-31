@@ -1296,6 +1296,10 @@ enum ReaderPDFAnnotations {
 
     static func nativeSnapshot(from old: ReaderPDFMark, to mark: ReaderPDFMark, record: PDFCatalogAnnotation,
                                page: Int, dictionary: PDFObjectRef? = nil) -> PDFNativeSnapshot? {
+        if old.kind == .textBox, old.contents != mark.contents, let richText = dictionary?["RC"], richText.kind != .null {
+            // Editing the plain text requires a new appearance and must replace the old rich text.
+            return nil
+        }
         guard let delta = translationPreservingAppearance(from: old, to: mark),
               delta == .zero || dictionary.map(PDFAnnotation.needsArrowheadFillRepair(in:)) != true else { return nil }
         return .init(page: page, original: record, identifier: mark.id, delta: delta,

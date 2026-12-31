@@ -9,6 +9,28 @@ import MVG
     func forEachTexture(_ visit: (any MTLTexture, CGRect) throws -> Void) throws
 }
 
+@_spi(Reader) public struct MVGFrameTint: Sendable {
+    public let rect: CGRect
+    public let color: SIMD4<Float>
+    public let isEllipse: Bool
+
+    public init(rect: CGRect, color: SIMD4<Float>, isEllipse: Bool = false) {
+        self.rect = rect
+        self.color = color
+        self.isEllipse = isEllipse
+    }
+}
+
+@_spi(Reader) public struct MVGFrameLabel {
+    public let rect: CGRect
+    public let texture: any MTLTexture
+
+    public init(rect: CGRect, texture: any MTLTexture) {
+        self.rect = rect
+        self.texture = texture
+    }
+}
+
 @_spi(Reader) public final class MVGMetalCompositor: Sendable {
     private let queue: any MTLCommandQueue
     private enum Pipeline {
@@ -18,11 +40,25 @@ import MVG
         #endif
     }
     private let pipeline: Pipeline
+    private let tintPipeline: any MTLRenderPipelineState
+    private let labelPipeline: any MTLRenderPipelineState
 
     public init(device: any MTLDevice, preferCompute: Bool = true) throws {
         guard let queue = device.makeCommandQueue(maxCommandBufferCount: 3) else { throw MVGSurfaceError.unavailable }
         self.queue = queue
         let library = try device.makeDefaultLibrary(bundle: .module)
+        let tint = MTLRenderPipelineDescriptor()
+        tint.vertexFunction = library.makeFunction(name: "page_vertex")
+        tint.fragmentFunction = library.makeFunction(name: "page_tint")
+        tint.colorAttachments[0].pixelFormat = .bgra8Unorm
+        tint.colorAttachments[0].isBlendingEnabled = true
+        tint.colorAttachments[0].sourceRGBBlendFactor = .one
+        tint.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+        tint.colorAttachments[0].sourceAlphaBlendFactor = .one
+        tint.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        tintPipeline = try device.makeRenderPipelineState(descriptor: tint)
+        tint.fragmentFunction = library.makeFunction(name: "page_pixel")
+        labelPipeline = try device.makeRenderPipelineState(descriptor: tint)
         #if os(macOS)
         if preferCompute, device.supportsFamily(.apple4) || device.supportsFamily(.mac2),
            let clear = library.makeFunction(name: "page_clear"),
@@ -42,7 +78,8 @@ import MVG
 
     public enum MVGSurfaceError: Error { case unavailable }
 
-    public func encode(_ frame: some MVGTextureFrame, into target: any MTLTexture) throws -> any MTLCommandBuffer {
+    public func encode(_ frame: some MVGTextureFrame, into target: any MTLTexture,
+                       tints: [MVGFrameTint] = [], labels: [MVGFrameLabel] = []) throws -> any MTLCommandBuffer {
         guard target.device === queue.device, target.pixelFormat == .bgra8Unorm,
               frame.size == CGSize(width: target.width, height: target.height),
               let buffer = queue.makeCommandBuffer() else { throw MVGSurfaceError.unavailable }
@@ -53,6 +90,9 @@ import MVG
         #endif
         case let .render(state):
             try encodeRender(frame, into: target, buffer: buffer, pipeline: state)
+        }
+        if !tints.isEmpty || !labels.isEmpty {
+            try encodeOverlays(tints, labels: labels, into: target, buffer: buffer)
         }
         buffer.addCompletedHandler { _ in withExtendedLifetime(frame) {} }
         return buffer
@@ -121,6 +161,40 @@ import MVG
             encoder.setVertexBytes(&rect, length: MemoryLayout.size(ofValue: rect), index: 0)
             encoder.setFragmentTexture(texture, index: 0)
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+    }
+
+    private func encodeOverlays(_ tints: [MVGFrameTint], labels: [MVGFrameLabel], into target: any MTLTexture,
+                                buffer: any MTLCommandBuffer) throws {
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .load
+        pass.colorAttachments[0].storeAction = .store
+        guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { throw MVGSurfaceError.unavailable }
+        defer { encoder.endEncoding() }
+        encoder.setRenderPipelineState(tintPipeline)
+        let sx = 2 / Float(target.width), sy = -2 / Float(target.height)
+        func draw(_ rect: CGRect) {
+            var placement = SIMD4<Float>(Float(rect.minX) * sx - 1, Float(rect.minY) * sy + 1,
+                                         Float(rect.width) * sx, Float(rect.height) * sy)
+            encoder.setVertexBytes(&placement, length: MemoryLayout.size(ofValue: placement), index: 0)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+        let bounds = CGRect(x: 0, y: 0, width: target.width, height: target.height)
+        for tint in tints {
+            let clip = tint.rect.intersection(bounds)
+            guard !clip.isEmpty, !clip.isInfinite else { continue }
+            var color = tint.color
+            var ellipse: UInt32 = tint.isEllipse ? 1 : 0
+            encoder.setFragmentBytes(&color, length: MemoryLayout.size(ofValue: color), index: 0)
+            encoder.setFragmentBytes(&ellipse, length: MemoryLayout.size(ofValue: ellipse), index: 1)
+            draw(tint.isEllipse ? tint.rect : clip)
+        }
+        if !labels.isEmpty { encoder.setRenderPipelineState(labelPipeline) }
+        for label in labels where label.rect.intersects(bounds) {
+            try validate(label.texture, label.rect, target)
+            encoder.setFragmentTexture(label.texture, index: 0)
+            draw(label.rect)
         }
     }
 

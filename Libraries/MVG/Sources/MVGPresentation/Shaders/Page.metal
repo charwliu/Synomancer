@@ -16,6 +16,17 @@ fragment float4 page_pixel(PageVertex in [[stage_in]], texture2d<float> image [[
     return image.sample(linear, in.uv);
 }
 
+fragment float4 page_tint(PageVertex in [[stage_in]], constant float4 &color [[buffer(0)]],
+                          constant uint &ellipse [[buffer(1)]]) {
+    float alpha = color.a;
+    if (ellipse != 0) {
+        float radius = length(in.uv * 2 - 1);
+        float edge = max(0.001f, fwidth(radius));
+        alpha *= 1 - smoothstep(1 - edge, 1, radius);
+    }
+    return float4(color.rgb * alpha, alpha);
+}
+
 // The page stack leaves transparent margins for the native paper layer.
 kernel void page_clear(texture2d<float, access::write> output [[texture(0)]],
                        uint2 p [[thread_position_in_grid]]) {

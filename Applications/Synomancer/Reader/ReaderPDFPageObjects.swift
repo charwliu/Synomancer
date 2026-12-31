@@ -215,6 +215,11 @@ enum ReaderPDFPageContent {
         var replacing: ExistingLink? = nil
         var preservesDestination: Bool? = nil
 
+        static func moving(_ target: ExistingLink, to bounds: CGRect) -> Self {
+            .init(regions: [.init(pageID: target.pageID, bounds: bounds)], destination: nil,
+                  replacing: target, preservesDestination: true)
+        }
+
         static func removing(_ target: ExistingLink) -> Self {
             .init(regions: [], destination: nil, replacing: target)
         }

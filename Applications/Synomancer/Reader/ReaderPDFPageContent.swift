@@ -17,6 +17,14 @@ extension ReaderPDFPageContent {
         case web(URL)
         case unknown
 
+        var clipboardText: String? {
+            switch self {
+            case .page(let number): "#page=\(number)"
+            case .web(let url): url.absoluteString
+            case .unknown: nil
+            }
+        }
+
         init(_ annotation: PDFAnnotation, in document: PDFDocument) {
             let destination = annotation.destination ?? (annotation.action as? PDFActionGoTo)?.destination
             if let page = destination?.page, page.document === document {
@@ -49,23 +57,22 @@ extension ReaderPDFPageContent {
         } else {
             previous = nil
         }
-        guard let target = edit.destination else {
-            guard let (page, annotation) = previous, edit.regions.isEmpty, edit.preservesDestination != true else {
+        if edit.preservesDestination == true {
+            guard let target = edit.replacing, let (page, annotation) = previous,
+                  edit.regions.count == 1, let region = edit.regions.first, region.pageID == target.pageID else {
                 throw ReaderFailure.unsupportedPDFEdit
             }
+            annotation.bounds = try region.clipped(to: page)
+            return
+        }
+        guard let target = edit.destination else {
+            guard let (page, annotation) = previous, edit.regions.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
             page.removeAnnotation(annotation)
             return
         }
         guard !edit.regions.isEmpty,
               edit.replacing.map({ edit.regions.count == 1 && edit.regions.first?.pageID == $0.pageID }) ?? true else {
             throw ReaderFailure.unsupportedPDFEdit
-        }
-        if edit.preservesDestination == true {
-            guard let (page, annotation) = previous, let region = edit.regions.first else {
-                throw ReaderFailure.unsupportedPDFEdit
-            }
-            annotation.bounds = try region.clipped(to: page)
-            return
         }
         let action: PDFActionURL?
         let destination: PDFDestination?

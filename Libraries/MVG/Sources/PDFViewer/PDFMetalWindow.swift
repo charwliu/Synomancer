@@ -4,6 +4,42 @@ import MVG
 @_spi(PDFRendering) import PDFCore
 @_spi(PDFReplay) import PDFRenderer
 
+struct ScreenLinkRegion: Equatable, Sendable {
+    let rect: CGRect
+    let title: String?
+    let density: CGFloat
+    var selection: Selection = .none
+
+    enum Selection: Equatable, Sendable { case none, outline, resize }
+
+    var selectionTints: [MVGFrameTint] {
+        guard selection != .none else { return [] }
+        let blue = SIMD4<Float>(0, 0.53, 1, 1)
+        let width = min(max(1, density), rect.width / 2, rect.height / 2)
+        let sides = [
+            CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: width),
+            CGRect(x: rect.minX, y: rect.maxY - width, width: rect.width, height: width),
+            CGRect(x: rect.minX, y: rect.minY + width, width: width, height: rect.height - 2 * width),
+            CGRect(x: rect.maxX - width, y: rect.minY + width, width: width, height: rect.height - 2 * width)
+        ]
+        var tints = sides.map { MVGFrameTint(rect: $0, color: blue) }
+        if selection == .resize {
+            let padding = min(3 * density, rect.width / 4, rect.height / 4)
+            let frame = rect.insetBy(dx: padding, dy: padding)
+            let radius = 4.5 * density
+            for y in [frame.minY, frame.midY, frame.maxY] {
+                for x in [frame.minX, frame.midX, frame.maxX] where x != frame.midX || y != frame.midY {
+                    let outer = CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius)
+                    tints.append(MVGFrameTint(rect: outer, color: blue, isEllipse: true))
+                    tints.append(MVGFrameTint(rect: outer.insetBy(dx: 1.4 * density, dy: 1.4 * density),
+                                              color: SIMD4(repeating: 1), isEllipse: true))
+                }
+            }
+        }
+        return tints
+    }
+}
+
 /// Integral top-left device pixels relative to the current viewport.
 struct ScreenPage: Equatable, Sendable {
     let number: Int
@@ -13,6 +49,8 @@ struct ScreenPage: Equatable, Sendable {
     let visible: CGRect
     var revision: PDFPage.ScreenRevision?
     var mode: AnnotationMode = .screen
+    /// Coordinates are normalized to the page, independent of the current raster resolution.
+    var linkRegions: [ScreenLinkRegion] = []
 }
 
 extension ScreenPage {
@@ -21,14 +59,14 @@ extension ScreenPage {
     }
 
     @MainActor init?(page: PDFPage, number: Int, box: PDFDisplayBox, frame: CGRect,
-                     viewport: CGRect, density: CGFloat) {
+                     viewport: CGRect, density: CGFloat, snapshot: PDFPage.ScreenRevision? = nil) {
         let rect = CGRect(x: ((frame.minX - viewport.minX) * density).rounded(),
                           y: ((frame.minY - viewport.minY) * density).rounded(),
                           width: (frame.width * density).rounded(), height: (frame.height * density).rounded())
         let clip = rect.intersection(CGRect(x: 0, y: 0, width: (viewport.width * density).rounded(),
                                              height: (viewport.height * density).rounded()))
         guard !clip.isEmpty else { return nil }
-        let snapshot = try? page.screenRevision()
+        let snapshot = snapshot ?? (try? page.screenRevision())
         self.init(number: number, box: box, rotation: Int32(page.rotation), frame: rect,
                   visible: clip.offsetBy(dx: -rect.minX, dy: -rect.minY),
                   revision: snapshot?.document === page.screenBase?.document ? nil : snapshot,
@@ -345,6 +383,18 @@ extension ScreenFrame: MVGTextureFrame {
 
     func forEachTexture(_ visit: (any MTLTexture, CGRect) throws -> Void) throws {
         try forEachTile { _, tile, projection in try visit(tile.texture, projection) }
+    }
+
+    var linkRegions: [ScreenLinkRegion] {
+        pages.flatMap { page -> [ScreenLinkRegion] in
+            guard windows[page.number] != nil else { return [] }
+            let map = CGAffineTransform(a: page.frame.width, b: 0, c: 0, d: page.frame.height,
+                                        tx: page.frame.minX, ty: page.frame.minY)
+            return page.linkRegions.map {
+                ScreenLinkRegion(rect: $0.rect.applying(map), title: $0.title, density: $0.density,
+                                 selection: $0.selection)
+            }
+        }
     }
 
     func presenting(_ request: MVGViewport) throws -> MVGPresentationFrame {

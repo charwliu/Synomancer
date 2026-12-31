@@ -7672,7 +7672,7 @@ final class ProgramTests: XCTestCase {
     @MainActor func testJournalLinksPreserveAuthoredViewsAndGeometry() async throws {
         let source = fixture("", rotation: 90, annotation: """
             /Annots [
-              << /Subtype /Link /Rect [12 20 32 30] /Dest [10 0 R /FitH 51] >>
+              << /Subtype /Link /Rect [12 20 32 30] /QuadPoints [] /Dest [10 0 R /FitH 51] >>
               << /Subtype /Link /Rect [12 20 32 30] /QuadPoints [12 30 32 30 12 20 32 20]
                  /A << /S /GoTo /D [10 0 R /FitR 10 20 60 70] >> >>
               << /Subtype /Link /F 128 /Rect [30 30 50 40] /Dest [10 0 R /Fit] >>
@@ -7680,6 +7680,14 @@ final class ProgramTests: XCTestCase {
             """, second: "")
         let box = CGRect(x: 12, y: 20, width: 20, height: 10)
         let moved = CGRect(x: 20, y: 25, width: 40, height: 15)
+        let movedLegacy = try PDFEditingDocument.editingLinks(source, regions: [(1, moved)], target: nil,
+                                                               replacing: (1, box, 0), preserveDestination: true)
+        let legacyDocument = try XCTUnwrap(PDFDocument(data: movedLegacy))
+        let legacyPage = try XCTUnwrap(legacyDocument.page(at: 0))
+        XCTAssertEqual(legacyPage.annotations.map(\.bounds), [moved, box, CGRect(x: 30, y: 30, width: 20, height: 10)])
+        let legacyTail = String(decoding: movedLegacy.dropFirst(source.count), as: UTF8.self)
+        XCTAssertFalse(legacyTail.contains("/QuadPoints []"))
+        XCTAssertTrue(legacyTail.contains("/FitH 51"))
         let updated = try PDFEditingDocument.editingLinks(source, regions: [(1, moved)], target: .page(1),
             replacing: (1, box, 1), preserveDestination: true)
         XCTAssertTrue(updated.starts(with: source))
@@ -7704,6 +7712,51 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try PDFEditingDocument.editingLinks(source, regions: [(2, box)], target: .page(1),
                                                                  replacing: (1, box, 0)))
         XCTAssertThrowsError(try PDFEditingDocument.editingLinks(source, regions: [(1, box)], target: .page(3), replacing: nil))
+    }
+
+    @MainActor func testLinkQuadsFallbackAndNativeResize() throws {
+        let initial = CGRect(x: 12, y: 20, width: 40, height: 20)
+        let resized = CGRect(x: 20, y: 23, width: 60, height: 30)
+        let hit = CGPoint(x: 17, y: 24)
+        let gap = CGPoint(x: 31, y: 30)
+        let resizedHit = CGPoint(x: 27.5, y: 29)
+        let resizedGap = CGPoint(x: 48.5, y: 38)
+        let valid = "[12 20 22 20 22 29 12 29 40 32 52 32 52 40 40 40]"
+        let invalid = ["", "/QuadPoints []", "/QuadPoints /Invalid", "/QuadPoints [12 20]",
+                       "/QuadPoints [12 20 53 20 53 40 12 40]",
+                       "/QuadPoints [12 20 22 20 22 20 12 20]", "/QuadPoints 10 0 R"]
+        for field in ["/QuadPoints \(valid)"] + invalid {
+            let source = fixture("", rotation: 270, annotation: """
+                /Annots [<< /Subtype /Link /Rect [12 20 52 40] \(field) /Dest [3 0 R /Fit] >>]
+                """, extraObjects: ["[]"])
+            let hasValidQuads = field == "/QuadPoints \(valid)"
+            let document = try XCTUnwrap(PDFDocument(data: source))
+            let page = try XCTUnwrap(document.page(at: 0))
+            let link = try XCTUnwrap(page.annotations.first)
+            XCTAssertEqual(link.bounds, initial)
+            XCTAssertTrue(page.annotation(at: hit) === link)
+            XCTAssertEqual(page.annotation(at: gap) === link, !hasValidQuads)
+
+            link.bounds = resized
+            XCTAssertTrue(page.annotation(at: resizedHit) === link)
+            XCTAssertEqual(page.annotation(at: resizedGap) === link, !hasValidQuads)
+            let result = try document.serialized()
+            let raw = try PDFDocumentRef(data: result)
+            let entry = try XCTUnwrap(raw.page(at: 1)?.dictionary["Annots"]?[0])
+            if hasValidQuads {
+                let transformed = "20.000000 23.000000 35.000000 23.000000 35.000000 36.500000 20.000000 36.500000 "
+                    + "62.000000 41.000000 80.000000 41.000000 80.000000 53.000000 62.000000 53.000000"
+                XCTAssertTrue(String(decoding: result.dropFirst(source.count), as: UTF8.self).contains(transformed))
+            } else {
+                XCTAssertNil(entry["QuadPoints"])
+            }
+            let reopened = try XCTUnwrap(PDFDocument(data: result))
+            let saved = try XCTUnwrap(reopened.page(at: 0))
+            XCTAssertEqual(saved.annotations.first?.bounds, resized)
+            XCTAssertEqual(saved.annotations.first?.destination?.page, saved)
+            XCTAssertEqual(saved.annotation(at: resizedHit)?.type, "Link")
+            XCTAssertEqual(saved.annotation(at: resizedGap)?.type, hasValidQuads ? nil : "Link")
+        }
     }
 
     @MainActor func testJournalLinksLandAtRotatedCropOrigin() async throws {
@@ -8216,14 +8269,18 @@ final class ProgramTests: XCTestCase {
         let ink = fixture("", annotation: """
             /Annots [<< /Subtype /Ink /F 4 /Rect [10 14 45 42] /InkList [[12 16 38 32]] >>]
             """)
-        let stroke = PDFSnapshotAnnotation(page: 1, name: "edited", bounds: box, contents: "red", author: "A",
+        var stroke = PDFSnapshotAnnotation(page: 1, name: "edited", bounds: box, contents: "red", author: "A",
             modified: nil, opacity: 1, action: .ink(paths: [[CGPoint(x: 25, y: 26), CGPoint(x: 49, y: 32)]],
                                                   width: 3, color: .red))
+        stroke.explicitName = "edited-ink"
+        stroke.omitAuthor = true
         let previous = try XCTUnwrap(records(ink).first)
         let change = PDFNativeSnapshot(original: previous, redrawing: stroke)
         let redrawn = try PDFEditingDocument.snapshotting(ink, removing: [:], adding: [], native: [change])
         let resultInk = try records(redrawn)
         XCTAssertEqual(resultInk.map(\.bounds), [box])
+        XCTAssertEqual(resultInk.first?.name, "edited-ink")
+        XCTAssertNil(resultInk.first?.author)
         XCTAssertEqual(resultInk.first?.flags, 4)
         XCTAssertTrue(String(decoding: redrawn.dropFirst(ink.count), as: UTF8.self).contains("/W 3"))
         let mismatch = PDFNativeSnapshot(original: original[0], redrawing: stroke)

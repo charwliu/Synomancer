@@ -11,6 +11,36 @@ struct PDFLinkPatch: Sendable {
     var preserveBounds = false
 }
 
+/// Link quadrilaterals normalized to their annotation rectangle, in authored vertex order.
+struct PDFLinkQuadPoints {
+    static let maximumCoordinates = 32768
+    let points: [Point2D]
+    let regions: [PDFMarkupQuad]
+
+    init?(_ coordinates: [Double], in rect: Rect2D) {
+        guard !rect.isEmpty, (8...Self.maximumCoordinates).contains(coordinates.count),
+              coordinates.count.isMultiple(of: 8) else { return nil }
+        let points = stride(from: 0, to: coordinates.count, by: 2).map { offset in
+            Point2D(x: (coordinates[offset] - rect.minX) / rect.width,
+                    y: (coordinates[offset + 1] - rect.minY) / rect.height)
+        }
+        guard points.allSatisfy({ (0...1).contains($0.x) && (0...1).contains($0.y) }) else { return nil }
+        let regions = stride(from: 0, to: points.count, by: 4).compactMap { i in
+            PDFMarkupQuad(points[i], points[i + 1], points[i + 2], points[i + 3])
+        }
+        guard regions.count * 4 == points.count else { return nil }
+        self.points = points
+        self.regions = regions
+    }
+
+    func encoded(in rect: Rect2D) throws -> Data {
+        let values = try points.map {
+            try pointString(Point2D(x: rect.minX + $0.x * rect.width, y: rect.minY + $0.y * rect.height))
+        }
+        return Data(("[" + values.joined(separator: " ") + "]").utf8)
+    }
+}
+
 extension PDFReadingLink {
     @_spi(PDFRendering) public static func allowed(_ url: URL) -> Bool {
         ["http", "https"].contains(url.scheme?.lowercased() ?? "")
@@ -67,16 +97,34 @@ extension PDFLinkPatch {
 extension PDFReadingLink {
     func updating(_ fields: PDFDictionary, store: PDFObjectStore) throws -> Data {
         let (key, target) = try destination(in: store)
-        let kept = fields.filter { $0.key != "A" && $0.key != "Dest" }
+        var kept = store.linkFieldsForWriting(fields)
+        kept.removeValue(forKey: "A")
+        kept.removeValue(forKey: "Dest")
         return try PDFObjectStore.encode(kept, replacing: [key: Data(target.utf8)])
     }
 }
 
 extension PDFObjectStore {
+    fileprivate func linkFieldsForWriting(_ fields: PDFDictionary) -> PDFDictionary {
+        var kept = fields
+        if let quads = fields["QuadPoints"], (try? resolve(quads))?.array?.isEmpty == true {
+            kept.removeValue(forKey: "QuadPoints")
+        }
+        return kept
+    }
+
+    private func linkCoordinates(_ value: PDFValue, count: ClosedRange<Int>) throws -> [Double]? {
+        guard let items = try resolve(value).array, count.contains(items.count) else { return nil }
+        let coordinates = try items.compactMap { item in
+            Double(String(decoding: try resolve(item).raw, as: UTF8.self))
+        }
+        return coordinates.count == items.count ? coordinates : nil
+    }
+
     func reshapeLink(_ fields: PDFDictionary, box: Rect2D, geometry: PageGeometry,
                      target: PDFReadingLink?, landing: Point2D?, zoom: Double = 0, changes: PDFLinkPatch) throws -> Data {
         var patch = changes.fields
-        var kept = fields
+        var kept = linkFieldsForWriting(fields)
         if changes.removeContents { kept.removeValue(forKey: "Contents") }
         if patch["BS"] != nil { kept.removeValue(forKey: "Border") }
         if patch["C"] != nil || patch["BS"] != nil, fields["AP"] != nil {
@@ -99,25 +147,13 @@ extension PDFObjectStore {
             kept.removeValue(forKey: "A")
             patch[key] = Data(action.utf8)
         }
-        if !changes.preserveBounds, let quads = fields["QuadPoints"] {
-            func coords(_ value: PDFValue, stride: Int) throws -> [Double] {
-                let items = try require(resolve(value).array)
-                guard (stride...32768).contains(items.count), items.count.isMultiple(of: stride) else {
-                    throw PDFUnsupported("link points")
-                }
-                return try items.map { item in
-                    Double(try require(Double(String(decoding: resolve(item).raw, as: UTF8.self))))
-                }
+        if !changes.preserveBounds, let quads = kept.removeValue(forKey: "QuadPoints"),
+           let coordinates = try? linkCoordinates(quads, count: 8...PDFLinkQuadPoints.maximumCoordinates),
+           let oldRect = fields["Rect"], let old = try? linkCoordinates(oldRect, count: 4...4) {
+            let previous = Rect2D(x: old[0], y: old[1], width: old[2] - old[0], height: old[3] - old[1])
+            if let points = PDFLinkQuadPoints(coordinates, in: previous) {
+                patch["QuadPoints"] = try points.encoded(in: rect)
             }
-            let old = try coords(require(fields["Rect"]), stride: 4)
-            guard old.count == 4, old[0] != old[2], old[1] != old[3] else { throw PDFUnsupported("link bounds") }
-            let values = try coords(quads, stride: 8).enumerated().map { i, value in
-                let axis = i % 2
-                let lower = min(old[axis], old[axis + 2])
-                let fraction = (value - lower) / abs(old[axis] - old[axis + 2])
-                return try numberString(axis == 0 ? rect.minX + fraction * rect.width : rect.minY + fraction * rect.height)
-            }
-            patch["QuadPoints"] = Data(("[" + values.joined(separator: " ") + "]").utf8)
         }
         return try Self.encode(kept, replacing: patch)
     }
@@ -163,7 +199,7 @@ extension PDFEditingDocument {
                 skip -= 1
             }
             let i = try require(index)
-            if let target {
+            if preserveDestination || target != nil {
                 guard regions.count == 1, regions[0].page == previous.page else { throw PDFUnsupported("link replacement") }
                 edits = [.init(page: previous.page, action: .reshapeLink(index: i, in: try clipped(regions[0]),
                                                                           to: preserveDestination ? nil : target))]

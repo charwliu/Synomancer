@@ -126,10 +126,10 @@ public struct PDFNativeSnapshot: Sendable {
     public init(original: PDFCatalogAnnotation, redrawing mark: PDFSnapshotAnnotation) {
         self.page = mark.page
         self.original = original
-        self.identifier = mark.name
+        self.identifier = mark.storedName
         self.delta = .zero
         self.comment = mark.contents
-        self.author = mark.author
+        self.author = mark.omitAuthor ? nil : mark.author
         self.modified = mark.modified
         self.redraw = mark
         self.stampBounds = nil
@@ -421,11 +421,12 @@ extension PDFEditingDocument {
             guard resourceCount(list) == total else { throw PDFUnsupported("snapshot count") }
             for (offset, edit) in replacements[n] ?? [:] {
                 var entry: ResourceDict?
+                let expectedAuthor = edit.redraw == nil ? edit.author ?? edit.original.author : edit.author
                 guard resourceDictionary(list, offset, &entry), let entry,
                       (edit.redraw == nil || dict(entry, "AP") != nil),
                       string(entry, "NM") == edit.identifier, name(entry, "Subtype") == edit.original.subtype,
                       (string(entry, "Contents") ?? "") == (edit.comment ?? edit.original.contents),
-                      string(entry, "T", limit: 1024) == (edit.author ?? edit.original.author) else {
+                      string(entry, "T", limit: 1024) == expectedAuthor else {
                     throw PDFUnsupported("native snapshot reopen")
                 }
             }

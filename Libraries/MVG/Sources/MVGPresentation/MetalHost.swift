@@ -88,10 +88,11 @@ import MetalKit
         refreshLink = nil
     }
 
-    public final func acquire(_ frame: some MVGTextureFrame, using compositor: MVGMetalCompositor)
+    public final func acquire(_ frame: some MVGTextureFrame, using compositor: MVGMetalCompositor,
+                              tints: [MVGFrameTint] = [], labels: [MVGFrameLabel] = [])
         throws -> (any CAMetalDrawable, any MTLCommandBuffer) {
         guard let drawable = currentDrawable else { throw MVGMetalCompositor.MVGSurfaceError.unavailable }
-        return (drawable, try compositor.encode(frame, into: drawable.texture))
+        return (drawable, try compositor.encode(frame, into: drawable.texture, tints: tints, labels: labels))
     }
 
     public final func retryWhenVisible() {

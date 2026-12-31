@@ -1,5 +1,6 @@
 @_spi(Reader) import MVGPresentation
 import MetalKit
+import CoreText
 @_spi(PDFRendering) import PDFCore
 @_spi(PDFReplay) import PDFRenderer
 
@@ -282,6 +283,62 @@ final class PDFMetalSurface: MVGMetalHost {
         changed?()
     }
 
+    private struct LinkLabelKey: Hashable {
+        let title: String
+        let width: Int
+        let size: Int
+    }
+
+    private var linkLabelTextures = [LinkLabelKey: any MTLTexture]()
+
+    private func linkLabel(_ region: ScreenLinkRegion) -> MVGFrameLabel? {
+        guard let title = region.title, !title.isEmpty, let device else { return nil }
+        let width = Int(min(2048, region.rect.width - 6 * region.density))
+        let size = Int(min(24 * region.density, region.rect.height * 0.44))
+        guard width >= 8, size >= 6 else { return nil }
+        let key = LinkLabelKey(title: String(title.prefix(512)), width: width, size: size)
+        let texture: any MTLTexture
+        if let cached = linkLabelTextures[key] {
+            texture = cached
+        } else {
+            let attributes: [NSAttributedString.Key: Any] = [
+                .init(kCTFontAttributeName as String): CTFontCreateWithName("HelveticaNeue-Medium" as CFString, CGFloat(size), nil),
+                .init(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1),
+            ]
+            func line(_ text: String) -> CTLine {
+                CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes) as CFAttributedString)
+            }
+            let full = line(key.title)
+            let shortened = CTLineGetTypographicBounds(full, nil, nil, nil) > Double(width - 2)
+            let text = shortened ? CTLineCreateTruncatedLine(full, Double(width - 2), .middle, line("…")) ?? line("…") : full
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            let advance = CTLineGetTypographicBounds(text, &ascent, &descent, nil)
+            let w = min(width, max(1, Int(ceil(advance)) + 2))
+            let h = max(1, Int(ceil(ascent + descent)) + 2)
+            let format = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let canvas = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                                         bytesPerRow: w * 4, space: space, bitmapInfo: format),
+                  let bytes = canvas.data else { return nil }
+            canvas.textPosition = CGPoint(x: 1, y: ceil(descent) + 1)
+            CTLineDraw(text, canvas)
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h,
+                                                                      mipmapped: false)
+            descriptor.storageMode = .shared
+            descriptor.usage = .shaderRead
+            guard let rendered = device.makeTexture(descriptor: descriptor) else { return nil }
+            rendered.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: bytes, bytesPerRow: w * 4)
+            if linkLabelTextures.count >= 128 { linkLabelTextures.removeAll(keepingCapacity: true) }
+            linkLabelTextures[key] = rendered
+            texture = rendered
+        }
+        let widthInPixels = CGFloat(texture.width), heightInPixels = CGFloat(texture.height)
+        return MVGFrameLabel(rect: CGRect(x: (region.rect.midX - widthInPixels / 2).rounded(),
+                                          y: (region.rect.midY - heightInPixels / 2).rounded(),
+                                          width: widthInPixels, height: heightInPixels), texture: texture)
+    }
+
     private func retry(_ frame: ScreenFrame) {
         guard retries < 8 else { fallback(); return }
         retries += 1
@@ -296,7 +353,11 @@ final class PDFMetalSurface: MVGMetalHost {
                                  stream: continuing, drawableCount: (layer as? CAMetalLayer)?.maximumDrawableCount ?? 2,
                                  panTime: cachedPan ? CACurrentMediaTime() : nil) else { return }
         let drawTime = observe == nil ? 0 : CACurrentMediaTime()
-        guard let (drawable, buffer) = try? acquire(presentation, using: compositor) else {
+        let links = frame.linkRegions.filter { $0.rect.intersects(CGRect(origin: .zero, size: frame.size)) }
+        let tints = links.map { MVGFrameTint(rect: $0.rect, color: SIMD4(0.16, 0.61, 0.94, $0.title == nil ? 0.16 : 0.72)) }
+            + links.flatMap(\.selectionTints)
+        let labels = links.compactMap(linkLabel)
+        guard let (drawable, buffer) = try? acquire(presentation, using: compositor, tints: tints, labels: labels) else {
             retry(frame)
             return
         }

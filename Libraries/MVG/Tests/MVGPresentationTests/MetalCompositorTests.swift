@@ -65,6 +65,59 @@ final class MetalCompositorTests: XCTestCase {
         }
     }
 
+    @MainActor func testLinkTintAndPremultipliedLabelSharePageFrame() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let targetDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
+                                                                         width: 9, height: 7, mipmapped: false)
+        targetDescriptor.storageMode = .shared
+        targetDescriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        let target = try XCTUnwrap(device.makeTexture(descriptor: targetDescriptor))
+        let sample = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
+        sample.storageMode = .shared
+        sample.usage = .shaderRead
+        let paper = try XCTUnwrap(device.makeTexture(descriptor: sample))
+        let glyph = try XCTUnwrap(device.makeTexture(descriptor: sample))
+        var black: UInt32 = 0xff000000
+        var halfWhite: UInt32 = 0x80808080
+        paper.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &black, bytesPerRow: 4)
+        glyph.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &halfWhite, bytesPerRow: 4)
+        let frame = Frame(layers: [(paper, CGRect(x: 0, y: 0, width: 9, height: 7))])
+        let tint = MVGFrameTint(rect: CGRect(x: 2, y: 1, width: 4, height: 4), color: SIMD4(0, 0, 1, 0.5))
+        let label = MVGFrameLabel(rect: CGRect(x: 3, y: 2, width: 2, height: 2), texture: glyph)
+        for compute in [false, true] {
+            let engine = try MVGMetalCompositor(device: device, preferCompute: compute)
+            let buffer = try engine.encode(frame, into: target, tints: [tint], labels: [label])
+            let ok = await withCheckedContinuation { continuation in
+                buffer.addCompletedHandler { continuation.resume(returning: $0.status == .completed) }
+                buffer.commit()
+            }
+            XCTAssertTrue(ok)
+            var pixels = [UInt32](repeating: 0, count: 63)
+            pixels.withUnsafeMutableBytes {
+                target.getBytes($0.baseAddress!, bytesPerRow: 36, from: MTLRegionMake2D(0, 0, 9, 7), mipmapLevel: 0)
+            }
+            XCTAssertEqual(pixels[0], black)
+            XCTAssertEqual(pixels[1 * 9 + 2], 0xff000080)
+            XCTAssertEqual(pixels[2 * 9 + 3], 0xff8080c0)
+            XCTAssertEqual(pixels[4 * 9 + 6], black)
+
+            // The clipped handle keeps its original center and rounded edge.
+            let handle = MVGFrameTint(rect: CGRect(x: -4, y: 0, width: 8, height: 6),
+                                      color: SIMD4(0, 1, 0, 1), isEllipse: true)
+            let selected = try engine.encode(frame, into: target, tints: [handle])
+            let handleRendered = await withCheckedContinuation { continuation in
+                selected.addCompletedHandler { continuation.resume(returning: $0.status == .completed) }
+                selected.commit()
+            }
+            XCTAssertTrue(handleRendered)
+            pixels.withUnsafeMutableBytes {
+                target.getBytes($0.baseAddress!, bytesPerRow: 36, from: MTLRegionMake2D(0, 0, 9, 7), mipmapLevel: 0)
+            }
+            XCTAssertEqual(pixels[3 * 9], 0xff00ff00)
+            XCTAssertEqual(pixels[3], black)
+        }
+    }
+
     @MainActor func testInvalidPlacementRejectsEntireFrame() throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let compositor = try MVGMetalCompositor(device: device)

@@ -8729,6 +8729,43 @@ struct ReaderLibraryTests {
         precondition((changedLink.action as? PDFActionGoTo)?.destination.page === finalDoc.page(at: 1))
         print("Verified incremental deletion, movement and retargeting of overlapping links")
 
+        let richFile = root.appending(path: "Rich text and link.pdf")
+        let richPDF = makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 220 240] /Annots [4 0 R 5 0 R] >>",
+            """
+            << /Subtype /FreeText /F 4 /NM (caption) /Rect [20 70 190 106]
+               /DA (/Helv 12 Tf 0 g) /DS (font-family: Helvetica; font-size: 12pt)
+               /Q 0 /C [0.7 1 0.7] /BS << /W 0 >>
+               /Contents (Original caption) /RC (<p>Original caption</p>) >>
+            """,
+            "<< /Subtype /Link /Rect [30 30 100 48] /Dest [3 0 R /Fit] >>"
+        ])
+        try richPDF.write(to: richFile)
+        let richBook = try await library.importBook(from: richFile)
+        guard let caption = try await library.pdfMarks(for: richBook.id).first(where: { $0.kind == .textBox }) else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        var editedCaption = caption
+        editedCaption.contents = "Edited caption"
+        try await library.applyPDFMarkEdits([.init(before: caption, after: editedCaption)], for: richBook.id,
+                                            expectedGeneration: richBook.generation.number)
+        let moveWithEditedCaption = ReaderPDFPageContent.Link.moving(
+            .init(pageID: pages[0], bounds: region.bounds, occurrence: 0), to: moved.bounds)
+        let richEdit = try await library.queuePDFEdit(.link(moveWithEditedCaption), input: richFile, inserted: nil,
+            scope: richBook.generation, expectedParent: nil, pages: [pages[0]])
+        let richRevision = try await library.commitPDFEdit(richEdit).revision
+        let richOutput = try await library.file(for: richRevision)
+        let richDocument = PDFDocument(url: richOutput)!
+        let richPage = richDocument.page(at: 0)!
+        let richLink = richPage.annotations.first { $0.type == "Link" }
+        precondition(richLink?.bounds == moved.bounds && richLink?.destination?.page === richPage)
+        let savedCaption = richPage.annotations.first { $0.type == "FreeText" }
+        precondition(savedCaption?.contents == editedCaption.contents && savedCaption?.hasAppearanceStream == true)
+        guard let rawCaption = richPage.pageRef?.dictionary["Annots"]?[0] else { throw ReaderFailure.unsupportedPDFEdit }
+        precondition(rawCaption["RC"] == nil)
+
         let target = ReaderPDFRecognitionTarget(pageID: pages[0], index: 0, region: nil)
         let profile = ReaderPDFRecognition.profile(for: ["en-US"])
         let key = ReaderPDFRecognitionCacheKey(fingerprint: book.id, target: target, profile: profile)
