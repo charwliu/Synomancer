@@ -4,7 +4,7 @@
 
 - `import SVGRenderer` 录制 SVG 场景。
 - `import PDFRenderer` 使用 `PDFMetalDocument` 绘制 PDF 页面，不必链接 SwiftUI 阅读器。
-- [MVGPresentation](Presentation.md) 通过 Reader SPI 提供帧调度、透明 Metal 画布、纹理合成和实际呈现回调。
+- [MVGPresentation](DESIGN.md#shared-metal-presentation) 通过 Reader SPI 提供帧调度、透明 Metal 画布、纹理合成和实际呈现回调。
 - `import PDFViewer` 使用 SwiftUI 阅读器。文档读写可单独使用 PDF 包的 `PDFCore`。
 
 MVG 代表 Metal Vector Graphics。

@@ -6,7 +6,7 @@
 
 **目标**　直接采用 [共享文本与定位接口](#冻结接口)。统一 TextRange、TextAffinity、TextMapping 和文本绘制对象。保留 EPUB、Kindle 格式自身的原文坐标与已有用户数据。
 
-**屏幕呈现**　[EPUB 与 PDF 共享 Metal 呈现](../MVG/Presentation.md) 记录统一的三缓冲直接合成、页面请求、缓存预算、失效规则和双端 Release 实书验证。
+**屏幕呈现**　[EPUB 与 PDF 共享 Metal 呈现](../MVG/DESIGN.md#shared-metal-presentation) 记录统一的三缓冲直接合成、页面请求、缓存预算、失效规则和双端 Release 实书验证。
 
 ## 从原件到书页
 
@@ -243,7 +243,7 @@ public struct CompiledInput: Sendable {
 }
 ```
 
-阅读页使用 `EBookMetalSurface` 输出的不可变纹理。macOS 和 iPad 与 PDF 共用 [MVGPresentation 的三缓冲直接合成](../MVG/Presentation.md)。正文、已合成的高亮和动画补丁按画序覆盖，视口外的补丁不提交。挂载和视口变化按需更新，重挂载拒绝旧回调。缺少纹理或呈现失败仍可显示已有位图。
+阅读页使用 `EBookMetalSurface` 输出的不可变纹理。macOS 和 iPad 与 PDF 共用 [MVGPresentation 的三缓冲直接合成](../MVG/DESIGN.md#shared-metal-presentation)。正文、已合成的高亮和动画补丁按画序覆盖，视口外的补丁不提交。挂载和视口变化按需更新，重挂载拒绝旧回调。缺少纹理或呈现失败仍可显示已有位图。
 
 **分页正文的快照前查询**　按不可变章节布局作用域、章内页号、完整页框和输出比例查询现有纹理。仅允许静态单页或同一布局的静态双页正文命中。可见命中推进代次并更新最近使用顺序，预取查询不改变顺序或可见代次。布局实例变化后即使章号和页号相同也要重新构建。命中前不保留另一份快照。选区、批注、链接交互、图片、表格、动画及跨章组合页仍走原有核验。章末使用已排版的下一章入口；首栏由上章承接时不能再独立请求该栏。
 
