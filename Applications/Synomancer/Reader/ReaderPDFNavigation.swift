@@ -591,7 +591,7 @@ typealias ReaderArtworkView = UIView
 /// PDFKit positions this view with its page. Never apply the scroll offset or
 /// zoom to the paths a second time. Only the backing resolution tracks zoom.
 @MainActor
-final class ReaderPDFArtworkPage: ReaderPDFRasterOverlay {
+class ReaderPDFArtworkPage: ReaderPDFRasterOverlay {
     weak var page: PDFPage?
     weak var owner: ReaderPDFArtwork?
     weak var reader: PDFView?
