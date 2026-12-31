@@ -40,11 +40,11 @@ RasterProfile 在 GraphicsCore 内通过 Little CMS 按渲染意图转换 ICC �
 
 PDFPageRaster 将全页像素尺寸和分块左上角合并为一个 pageToPixels 变换。受保护打印先检查当前修订的权限和分辨率，使用 print 模式合成可打印批注。位图涂黑先展平可见批注，再以 omitted 模式取样。两者直接使用 PDFRenderer 返回的 sRGB RasterPixels。PDFPrintPages.raster 不再接收绘图闭包，PDFRedactedCopy 的 renderBody 接收 PDFPageRef 和 PDFPageRaster。驱动缺失或返回尺寸错误时停止导出。宿主调用 PDFMetalDocument.installPageDrawing() 注册驱动。
 
-普通打印用 PDFReplayTarget 回放路径、描边、渐变和图像。PDFPrintPages.pageSizes 和纸面变换采用 GraphicsCore 几何。PrintAdapter 和 PlatformOutput 将系统打印目标及 PDFPage.draw 的上下文接到回放接口。
+普通打印用 PDFReplayTarget 回放路径、描边、渐变和图像。PDFPrintPages.pageSizes 和纸面变换采用 GraphicsCore 几何。宿主从原生打印副本调用 PDFDocument.printOperation。PrintAdapter 和 PlatformOutput 将 AppKit 的打印上下文及 PDFPage.draw 的上下文接到回放接口。
 
 PDFPageEdit 关联值与 PDFOCRLine 使用 Point2D、Size2D 和 Rect2D。EditGeometry 保留旧构造调用，解构编辑动作时需使用新类型。精确涂黑需要合成局部图形时，先在内存中生成临时 PDF 并通过页面驱动取样，清除与遮盖区域相交的像素后才写入目标文档。
 
-分页调度器将正文和透明批注分块按目标行跨度复制到共享 Metal 缓冲区。旧宿主以 GraphicsCore 计算布局和分块，在视图和图层边界转换坐标。单独使用 PDF 包且未安装驱动时，未加密的简易纯色填充页可用 GraphicsCore 路径采样，其他内容需安装驱动。已安装的驱动发生错误时不切换绘制路径。系统图像输入、缩略图和部分旧接口仍涉及平台类型。
+分页调度器将正文和透明批注分块按目标行跨度复制到共享 Metal 缓冲区。旧宿主以 GraphicsCore 计算布局和分块，在视图和图层边界转换坐标。单独使用 PDF 包且未安装驱动时，未加密的简易纯色填充页可用 GraphicsCore 路径采样，其他内容需安装驱动。已安装的驱动发生错误时不切换绘制路径。普通缩略图和书库 PDF 封面直接从 Metal 取样。自定义 PDFPage、PDFAnnotation 绘制和交互预览继续通过平台回调绘制。系统图像在入口用 Accelerate 转为 sRGB RasterPixels，PDF 页和图章由原生像素写入。
 
 PDF 包和独立 MVG 构建使用 SwiftPM 6.1，关闭 GraphicsCore 的 AppleFontAccess。即使 EPUB 同时启用该选项，PDF 仍从 HBSystemFonts.pdf 读取字体文件，支持 TTC 和多语言回退。仅由系统注册且无可读字体文件的字体可能由其他字体替代。正文、批注预览和精确涂黑共用 HB 字形定位。Geometry64 处理仿射变换，RasterPixels 和 ImageDecoder 处理透明度、行跨度和 JPEG 解码。PDFGeometry 只在 PDFRendering SPI 暴露系统几何转换，公开 PDFKit 兼容签名保留平台类型。
 

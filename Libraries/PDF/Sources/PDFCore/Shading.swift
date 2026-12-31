@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 @_spi(PDFRendering) import GraphicsCore
 
@@ -595,47 +594,5 @@ extension Interpreter {
             lo = hi
             a = b
         }
-    }
-}
-
-extension Gradient {
-    /// The caller has already intersected the painted geometry with the
-    /// retained region. Rebuild the ramp from colors, without source objects.
-    func writeShading(to context: CGContext) throws {
-        let ctm = context.ctm
-        let box = context.boundingBoxOfClipPath.applying(ctm).integral
-            .intersection(CGRect(x: 0, y: 0, width: context.width, height: context.height))
-        guard !box.isEmpty else { return }
-        guard box.width <= 4096, box.height <= 4096 else { throw PDFUnsupported("print ramp dimensions") }
-        let grid = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: box.minX, ty: box.maxY)
-        let map = try Geometry64.compose(Geometry64.inverse(PDFGeometry.transform(ctm)), grid)
-        let pixels = try raster(width: Int(box.width), height: Int(box.height), pixelsToUser: map)
-        context.saveGState()
-        defer { context.restoreGState() }
-        context.concatenate(ctm.inverted())
-        try context.paintPixels(pixels, in: box, interpolate: false)
-    }
-
-    /// The restricted print path may only produce pixels. Build a DeviceGray
-    /// clip on the destination pixel grid, without a vector PDF intermediate.
-    func clipPrintRamp(to output: CGContext, paper: CGRect, bounds: CGRect,
-                       opacity: Double, pixels: inout Int) throws {
-        let sx = Double(output.width) / paper.width, sy = Double(output.height) / paper.height
-        let scale = CGAffineTransform(scaleX: sx, y: sy)
-        let box = bounds.intersection(paper).applying(scale).integral
-            .intersection(CGRect(x: 0, y: 0, width: output.width, height: output.height))
-        guard !box.isEmpty, output.width <= 4096, output.height <= 4096 else {
-            throw PDFUnsupported("print mask dimensions")
-        }
-        let width = Int(box.width), height = Int(box.height)
-        pixels -= width * height
-        guard pixels >= 0 else { throw PDFUnsupported("print mask pixel budget") }
-        let grid = Affine2D(a: 1 / sx, b: 0, c: 0, d: -1 / sy, tx: box.minX / sx, ty: box.maxY / sy)
-        let coverage = try raster(width: width, height: height, pixelsToUser: grid, luminosity: opacity)
-        let provider = try require(CGDataProvider(data: coverage.bytes as CFData))
-        let mask = try require(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8,
-            bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: [], provider: provider,
-            decode: nil, shouldInterpolate: false, intent: .defaultIntent), "print mask")
-        output.clip(to: box.applying(scale.inverted()), mask: mask)
     }
 }

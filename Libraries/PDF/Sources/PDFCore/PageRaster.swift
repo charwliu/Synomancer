@@ -33,6 +33,18 @@ import os
         driver.withLock { if $0 == nil { $0 = draw } }
     }
 
+    static var hasDriver: Bool { driver.withLock { $0 != nil } }
+
+    /// Rasterize an upright page or a selected crop with the installed renderer.
+    public static func snapshot(_ page: PDFPageRef, geometry: PageGeometry, annotations: AnnotationMode,
+                                width: Int, height: Int, opaque: Bool = true) throws -> RasterPixels {
+        guard (1...8192).contains(width), (1...8192).contains(height), width * height <= 16 << 20 else {
+            throw PDFUnsupported("snapshot dimensions")
+        }
+        return try Self(geometry, annotations: annotations, columns: width, rows: height,
+                        x: 0, y: 0, width: width, height: height, opaque: opaque).render(page)
+    }
+
     /// Measure visible marks against transparency in unrotated page coordinates.
     public static func markedBounds(_ page: PDFPageRef, in box: Rect2D) throws -> Rect2D? {
         let geometry = try PageGeometry(bounds: Geometry64.checked(box), rotation: 0)

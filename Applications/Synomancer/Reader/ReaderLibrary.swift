@@ -4,6 +4,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import ImageIO
+@_spi(PDFRendering) import class GraphicsCore.RasterPixels
 @_spi(PDFRendering) import PDFCore
 import class PDFRenderer.PDFMetalDocument
 import Synchronization
@@ -8490,28 +8491,27 @@ actor ReaderLibrary {
     fileprivate static func pdfCover(_ page: PDFPageRef, tier: ReaderCoverTier) -> Data? {
         let width = tier == .preview ? 144 : Int(tier.bounds.width)
         let height = tier == .preview ? 200 : width * 200 / 144
-        let target = CGRect(x: 0, y: 0, width: width, height: height)
-        guard let surface = CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-        ) else { return nil }
-        surface.setFillColor(CGColor(gray: 1, alpha: 1))
-        surface.fill(target)
-        if let contents = page.dictionary["Contents"], contents.kind != .null {
-            do {
-                surface.concatenate(try PDFMetalDocument.bodyTransform(page, fitting: target))
-                try PDFMetalDocument.drawBody(page, in: surface)
-            } catch { return nil }
-        }
-        guard let image = surface.makeImage() else { return nil }
-        if tier != .preview { return ReaderPublicationMetadata.encodeCoverPreview(image, tier: tier) }
-        let buffer = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(buffer, UTType.jpeg.identifier as CFString, 1, nil) else {
-            return nil
-        }
-        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.72] as CFDictionary)
-        guard CGImageDestinationFinalize(destination), buffer.length <= ReaderPublicationMetadata.maximumCoverBytes else { return nil }
-        return buffer as Data
+        do {
+            var samples = Array(repeating: UInt8(255), count: 3 * width * height)
+            if let contents = page.dictionary["Contents"], contents.kind != .null {
+                PDFMetalDocument.installPageDrawing()
+                let geometry = try PageGeometry(page)
+                let scale = min(Double(width) / geometry.pageSize.width, Double(height) / geometry.pageSize.height)
+                let w = max(1, Int((geometry.pageSize.width * scale).rounded()))
+                let h = max(1, Int((geometry.pageSize.height * scale).rounded()))
+                let pixels = try PDFPageRaster.snapshot(page, geometry: geometry, annotations: .omitted,
+                                                        width: w, height: h)
+                let (rgb, _) = try pixels.unassociatedSamples()
+                let left = (width - w) / 2, top = (height - h) / 2
+                for row in 0..<h {
+                    let destination = 3 * ((top + row) * width + left)
+                    let source = 3 * row * w
+                    samples.replaceSubrange(destination..<(destination + 3 * w), with: rgb[source..<(source + 3 * w)])
+                }
+            }
+            let data = try RasterPixels.jpeg(rgb: samples, width: width, height: height, quality: tier == .preview ? 0.72 : 0.90)
+            return data.count <= tier.byteLimit ? data : nil
+        } catch { return nil }
     }
 
     private static func copyAndHash(source: URL, destination: URL,

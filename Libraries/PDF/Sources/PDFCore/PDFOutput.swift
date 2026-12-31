@@ -305,10 +305,10 @@ protocol PDFReplayTarget: AnyObject {
         try paintRaster(sanitized, in: box)
     }
 
-    public func paintRaster(_ pixels: RasterPixels, in rect: Rect2D) throws {
+    public func paintRaster(_ pixels: RasterPixels, in rect: Rect2D, interpolate: Bool = false) throws {
         guard pixels.space == .sRGB else { throw PDFUnsupported("output image color space") }
         let (rgb, alpha) = try pixels.unassociatedSamples()
-        try paintSamples(rgb, alpha: alpha, width: pixels.width, height: pixels.height, interpolate: false, in: rect)
+        try paintSamples(rgb, alpha: alpha, width: pixels.width, height: pixels.height, interpolate: interpolate, in: rect)
     }
 
     func paintSamples(_ rgb: [UInt8], alpha: [UInt8]?, width: Int, height: Int,

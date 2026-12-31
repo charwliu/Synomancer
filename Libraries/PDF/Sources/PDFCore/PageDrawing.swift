@@ -215,9 +215,36 @@ extension PDFPage {
     }
 
     public func thumbnail(of size: CGSize, for box: PDFDisplayBox) -> PDFThumbnailImage {
-        let rect = bounds(for: box).applying(transform(for: box))
-        return PDFPagePreview.raster(size, rect: rect) { draw(with: box, to: $0) }
+        thumbnail(of: size, for: box, scale: 2)
     }
+
+    fileprivate var canRasterThumbnail: Bool {
+        guard PDFPageRaster.hasDriver, type(of: self) == PDFPage.self else { return false }
+        if !displaysAnnotations { return true }
+        guard document?.usesAnnotationFactory != true else { return false }
+        return marks?.contains(where: {
+            type(of: $0) != PDFAnnotation.self || ($0.isHighlighted && $0.sourceSlot == nil)
+        }) != true
+    }
+
+    fileprivate func thumbnail(of size: CGSize, for box: PDFDisplayBox, scale: Double) -> PDFThumbnailImage {
+        let crop = nativeBounds(for: box)
+        let rect = crop.applying(PDFPagePreview.transform(crop, rotation: rotation))
+        if canRasterThumbnail {
+            do {
+                let revision = try screenRevision()
+                let page = try require(revision.document.page(at: index + 1))
+                let geometry = try PageGeometry(bounds: crop.intersection(page.bounds2D(.mediaBox)), rotation: rotation)
+                guard let dimensions = PDFThumbnailDimensions(target: Size2D(size), page: geometry.pageSize,
+                                                               backingScale: scale) else { return PDFThumbnailImage() }
+                let pixels = try PDFPageRaster.snapshot(page, geometry: geometry, annotations: revision.mode,
+                                                        width: dimensions.width, height: dimensions.height)
+                return dimensions.platformImage(try PDFPlatformImage.make(pixels))
+            } catch { return PDFThumbnailImage() }
+        }
+        return PDFPagePreview.raster(size, rect: rect.platform, backingScale: scale) { draw(with: box, to: $0) }
+    }
+
 }
 
 /// Render a live page with the caller's crop and rotation, which can differ
@@ -229,9 +256,12 @@ extension PDFPage {
     private let crop: Rect2D
     private let matrix: Affine2D
     private let overlay: (CGContext) -> Void
+    private let livePage: PDFPage?
+    private let liveBox: PDFDisplayBox
     public var size: CGSize { crop.applying(matrix).size.platform }
 
     public init(id: ObjectIdentifier, label: String?, page: PDFPageRef?, crop: CGRect, rotation: Int,
+                livePage: PDFPage? = nil, liveBox: PDFDisplayBox = .cropBox,
                 overlay: @escaping (CGContext) -> Void) {
         self.id = id
         self.label = label
@@ -239,6 +269,8 @@ extension PDFPage {
         self.crop = Rect2D(crop)
         self.matrix = Self.transform(self.crop, rotation: rotation)
         self.overlay = overlay
+        self.livePage = livePage
+        self.liveBox = liveBox
     }
 
     fileprivate static func transform(_ rect: Rect2D, rotation: Int) -> Affine2D {
@@ -270,20 +302,18 @@ extension PDFPage {
     }
 
     public func thumbnail(of target: CGSize, scale: Double = 2) -> PDFThumbnailImage {
-        Self.raster(target, rect: CGRect(origin: .zero, size: size), backingScale: scale, draw: draw(in:))
+        if let livePage, livePage.canRasterThumbnail, livePage.nativeBounds(for: liveBox) == crop,
+           Self.transform(crop, rotation: livePage.rotation) == matrix {
+            return livePage.thumbnail(of: target, for: liveBox, scale: scale)
+        }
+        return Self.raster(target, rect: CGRect(origin: .zero, size: size), backingScale: scale, draw: draw(in:))
     }
 
     fileprivate static func raster(_ size: CGSize, rect: CGRect, backingScale: Double = 2,
                                    draw: (CGContext) -> Void) -> PDFThumbnailImage {
-        guard size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1,
-              !rect.isEmpty, !rect.isInfinite else { return PDFThumbnailImage() }
-        let fit = min(size.width / rect.width, size.height / rect.height)
-        let width = max(1, (rect.width * fit).rounded(.down))
-        let height = max(1, (rect.height * fit).rounded(.down))
-        // Bound backing storage independently of the requested logical size.
-        let scale = min(backingScale, 8192 / max(width, height), sqrt(12_000_000 / (width * height)))
-        guard scale.isFinite, scale > 0 else { return PDFThumbnailImage() }
-        let w = max(1, Int(width * scale)), h = max(1, Int(height * scale))
+        guard let dimensions = PDFThumbnailDimensions(target: Size2D(size), page: Size2D(rect.size),
+                                                       backingScale: backingScale) else { return PDFThumbnailImage() }
+        let w = dimensions.width, h = dimensions.height
         guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return PDFThumbnailImage() }
@@ -292,12 +322,37 @@ extension PDFPage {
         context.scaleBy(x: Double(w) / rect.width, y: Double(h) / rect.height)
         draw(context)
         guard let image = context.makeImage() else { return PDFThumbnailImage() }
+        return dimensions.platformImage(image)
+    }
+}
+
+private struct PDFThumbnailDimensions {
+    let width, height: Int
+    let logical: Size2D
+    let scale: Double
+
+    init?(target: Size2D, page: Size2D, backingScale: Double) {
+        guard target.width.isFinite, target.height.isFinite, target.width >= 1, target.height >= 1,
+              page.width.isFinite, page.height.isFinite, page.width > 0, page.height > 0,
+              backingScale.isFinite, backingScale > 0 else { return nil }
+        let fit = min(target.width / page.width, target.height / page.height)
+        let w = max(1, (page.width * fit).rounded(.down))
+        let h = max(1, (page.height * fit).rounded(.down))
+        scale = min(backingScale, 8192 / max(w, h), sqrt(12_000_000 / (w * h)))
+        guard scale.isFinite, scale > 0 else { return nil }
+        width = max(1, Int(w * scale))
+        height = max(1, Int(h * scale))
+        logical = Size2D(width: w, height: h)
+    }
+
+    func platformImage(_ image: CGImage) -> PDFThumbnailImage {
         #if os(macOS)
-        return NSImage(cgImage: image, size: CGSize(width: width, height: height))
+        return NSImage(cgImage: image, size: logical.platform)
         #else
         return UIImage(cgImage: image, scale: scale, orientation: .up)
         #endif
     }
+
 }
 
 extension PDFPage {

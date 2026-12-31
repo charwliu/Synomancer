@@ -1,5 +1,9 @@
 import BookCompression
 import CoreGraphics
+import struct GraphicsCore.Affine2D
+import struct GraphicsCore.Point2D
+import struct GraphicsCore.Rect2D
+import struct GraphicsCore.Size2D
 import Foundation
 @_spi(PDFRendering) import enum GraphicsCore.ImageDecoder
 @_spi(PDFRendering) import PDFCore
@@ -864,16 +868,12 @@ extension ReaderPDFPageContent {
         let drawing = Data("q \(pixelWidth) 0 0 \(pixelHeight) 0 0 cm /Image Do Q\n".utf8)
         try output.writeImageContent(drawing, resource: (resources, id.name, "Image"), on: 0)
         let bytes = try output.finish()
-        guard let imagePDF = try? PDFDocumentRef(data: bytes),
-              let imagePage = imagePDF.page(at: 1),
-              let bitmap = CGContext(data: nil, width: pixelWidth, height: pixelHeight, bitsPerComponent: 8,
-                                     bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
-                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
-            throw ReaderFailure.unsupportedPDFEdit
-        }
-        try PDFMetalDocument.drawBody(imagePage, in: bitmap, opaque: false)
-        guard let pixels = bitmap.makeImage() else { throw ReaderFailure.unsupportedPDFEdit }
-        return pixels
+        let imagePDF = try PDFDocumentRef(data: bytes)
+        guard let imagePage = imagePDF.page(at: 1) else { throw ReaderFailure.unsupportedPDFEdit }
+        PDFMetalDocument.installPageDrawing()
+        let pixels = try PDFPageRaster.snapshot(imagePage, geometry: PageGeometry(imagePage), annotations: .omitted,
+                                               width: pixelWidth, height: pixelHeight, opaque: false)
+        return try PDFPlatformImage.make(pixels)
     }
 
     static func writeImage(_ edit: Image, on index: Int, into file: URL) throws {
@@ -944,19 +944,23 @@ extension ReaderPDFPageContent {
     }
 
     private static func imagePDF(_ image: CGImage, in region: CGRect, geometry: PageGeometry?) throws -> Data {
+        let pixels = try PDFPlatformImage.pixels(image)
         let rotation = geometry?.rotation ?? 0
         let sideways = !rotation.isMultiple(of: 180)
-        let width = Double(image.width)
-        let height = Double(image.height)
-        let scale = min((sideways ? region.height : region.width) / width,
-                        (sideways ? region.width : region.height) / height)
-        let imageSize = CGSize(width: width * scale, height: height * scale)
+        let width = Double(pixels.width), height = Double(pixels.height)
+        let bounds = try PDFGeometry.rect(region)
+        let scale = min((sideways ? bounds.size.height : bounds.size.width) / width,
+                        (sideways ? bounds.size.width : bounds.size.height) / height)
+        let w = width * scale, h = height * scale
+        let angle = Double(rotation) * .pi / 180
+        let c = cos(angle), s = sin(angle)
         let canvas = try PDFOutput()
-        try canvas.drawPage(in: geometry?.userBounds ?? region) { context in
-            context.concatenate(CGAffineTransform(translationX: region.midX, y: region.midY)
-                .rotated(by: Double(rotation) * .pi / 180))
-            try context.paintImage(image, in: CGRect(x: -imageSize.width / 2, y: -imageSize.height / 2,
-                                           width: imageSize.width, height: imageSize.height))
+        try canvas.drawPage(in: geometry?.bounds2D ?? bounds) { output in
+            let center = Point2D(x: bounds.origin.x + bounds.size.width / 2,
+                                 y: bounds.origin.y + bounds.size.height / 2)
+            output.concatenate(Affine2D(a: c, b: s, c: -s, d: c, tx: center.x, ty: center.y))
+            let destination = Rect2D(origin: Point2D(x: -w / 2, y: -h / 2), size: Size2D(width: w, height: h))
+            try output.paintRaster(pixels, in: destination, interpolate: image.shouldInterpolate)
         }
         return try canvas.finish()
     }

@@ -1,6 +1,8 @@
 import PDFRenderer
 @_spi(PDFRendering) import PDFCore
 import Foundation
+import struct GraphicsCore.Rect2D
+import struct GraphicsCore.Point2D
 #if os(macOS)
 import AppKit
 typealias ReaderPrintAnchorView = NSView
@@ -14,14 +16,14 @@ typealias ReaderPrintAnchorView = UIView
     var isLocked: Bool { get }
     var isEncrypted: Bool { get }
     var allowsPrinting: Bool { get }
-    var printDPI: CGFloat { get }
+    var printDPI: Double { get }
     func printRepresentation() throws -> Data
     func printPage(at index: Int) -> PDFPageRef?
     func validatePrintBody(at index: Int) throws
 }
 
 extension PDFDocument: ReaderPrintSource {
-    var printDPI: CGFloat { protectedPrintDPI((try? serialized()) ?? Data(), matching: documentRef) }
+    var printDPI: Double { protectedPrintDPI((try? serialized()) ?? Data(), matching: documentRef) }
     func printRepresentation() throws -> Data { try serialized() }
     func printPage(at index: Int) -> PDFPageRef? { documentRef?.page(at: index + 1) }
 }
@@ -34,9 +36,7 @@ final class ReaderPDFPrintJob: NSObject {
     private let directory: URL
     private let title: String
     private var completion: (@MainActor (Error?) -> Void)?
-    #if os(macOS)
-    private var printSheet: PDFPrintSheet?
-    #else
+    #if !os(macOS)
     private static var showingPrintPanel = false
     #endif
 
@@ -87,14 +87,14 @@ final class ReaderPDFPrintJob: NSObject {
         try pages.write(to: url)
     }
 
-    private func writeBitmaps(_ document: any ReaderPrintSource, dpi: CGFloat) async throws {
+    private func writeBitmaps(_ document: any ReaderPrintSource, dpi: Double) async throws {
         PDFMetalDocument.installPageDrawing()
         let output = try PDFOutput(url: url)
         for index in 0..<document.pageCount {
             try Task.checkCancellation()
             try autoreleasepool {
                 guard let source = document.printPage(at: index) else { throw Self.preparationError }
-                let paper = CGRect(origin: .zero, size: try PageGeometry(source).size)
+                let paper = Rect2D(origin: Point2D(x: 0, y: 0), size: try PageGeometry(source).pageSize)
                 try document.validatePrintBody(at: index)
                 let printable = try PDFPrintPages.raster(source, dpi: dpi)
                 try output.drawPage(in: paper) { try $0.paintRaster(printable, in: paper) }
@@ -112,13 +112,11 @@ final class ReaderPDFPrintJob: NSObject {
         guard view.window != nil else { throw Self.preparationError }
         self.completion = completion
         #if os(macOS)
-        guard let window = view.window, let info = NSPrintInfo.shared.copy() as? NSPrintInfo else {
+        guard let window = view.window, let document = PDFDocument(url: url),
+              let operation = document.printOperation(for: nil, scalingMode: .pageScaleDownToFit,
+                                                      autoRotate: true) else {
             throw Self.preparationError
         }
-        let pages = try PDFPrintPages(Data(contentsOf: url, options: .mappedIfSafe))
-        let sheet = PDFPrintSheet(pages, size: info.paperSize)
-        printSheet = sheet
-        let operation = NSPrintOperation(view: sheet, printInfo: info)
         operation.jobTitle = title
         operation.printPanel.options.insert(.showsPageRange)
         operation.runModal(for: window, delegate: self, didRun: #selector(printDidRun(_:success:contextInfo:)),
@@ -151,7 +149,6 @@ final class ReaderPDFPrintJob: NSObject {
     #if os(macOS)
     @objc private func printDidRun(_ operation: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer) {
         let job = Unmanaged<ReaderPDFPrintJob>.fromOpaque(contextInfo).takeRetainedValue()
-        job.printSheet = nil
         job.finish(nil)
     }
     #endif

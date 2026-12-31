@@ -1,22 +1,6 @@
-import Foundation
-import CoreGraphics
-import GraphicsCore
-
-@_spi(PDFRendering) extension PDFPrintPages {
-    public var sizes: [CGSize] { pageSizes.map(\.platform) }
-
-    public convenience init(_ data: Data, sizes expected: [CGSize]?) throws {
-        try self.init(data, pageSizes: expected?.map(Size2D.init))
-    }
-
-    public func draw(_ index: Int, in paper: CGRect, context: CGContext,
-                     scalingMode: PDFPrintScalingMode = .pageScaleDownToFit, autoRotate: Bool = true) {
-        try? render(index, in: Rect2D(paper), context: context, scalingMode: scalingMode, autoRotate: autoRotate)
-    }
-}
-
 #if os(macOS)
 import AppKit
+import GraphicsCore
 
 extension PDFDocument {
     /// Capture pending annotations now so the panel cannot observe later edits.
@@ -31,13 +15,12 @@ extension PDFDocument {
     }
 }
 
-@_spi(PDFRendering) @MainActor public final class PDFPrintSheet: NSView {
+@MainActor private final class PDFPrintSheet: NSView {
     let pages: PDFPrintPages
     private let scalingMode: PDFPrintScalingMode
     private let autoRotate: Bool
-    private var completion: CheckedContinuation<Void, Never>?
 
-    public init(_ pages: PDFPrintPages, size: CGSize,
+    init(_ pages: PDFPrintPages, size: CGSize,
                 scalingMode: PDFPrintScalingMode = .pageScaleDownToFit, autoRotate: Bool = true) {
         self.scalingMode = scalingMode
         self.autoRotate = autoRotate
@@ -45,35 +28,23 @@ extension PDFDocument {
         super.init(frame: CGRect(origin: .zero, size: size))
     }
 
-    public required init?(coder: NSCoder) { nil }
+    required init?(coder: NSCoder) { nil }
 
-    public override func knowsPageRange(_ range: NSRangePointer) -> Bool {
+    override func knowsPageRange(_ range: NSRangePointer) -> Bool {
         range.pointee = NSRange(location: 1, length: pages.pageSizes.count)
         return true
     }
 
-    public override func rectForPage(_ page: Int) -> NSRect {
+    override func rectForPage(_ page: Int) -> NSRect {
         guard let info = NSPrintOperation.current?.printInfo else { return bounds }
         return CGRect(x: 0, y: 0, width: max(1, info.paperSize.width - info.leftMargin - info.rightMargin),
                       height: max(1, info.paperSize.height - info.topMargin - info.bottomMargin))
     }
 
-    public override func draw(_ dirtyRect: NSRect) {
+    override func draw(_ dirtyRect: NSRect) {
         guard let page = NSPrintOperation.current?.currentPage, let context = NSGraphicsContext.current?.cgContext else { return }
-        pages.draw(page - 1, in: rectForPage(page), context: context,
-                   scalingMode: scalingMode, autoRotate: autoRotate)
-    }
-
-    public func run(_ operation: NSPrintOperation, window: NSWindow) async {
-        await withCheckedContinuation { continuation in
-            completion = continuation
-            operation.runModal(for: window, delegate: self, didRun: #selector(done(_:success:contextInfo:)), contextInfo: nil)
-        }
-    }
-
-    @objc private func done(_ operation: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer?) {
-        completion?.resume()
-        completion = nil
+        try? pages.render(page - 1, in: Rect2D(rectForPage(page)), context: context,
+                          scalingMode: scalingMode, autoRotate: autoRotate)
     }
 }
 #endif

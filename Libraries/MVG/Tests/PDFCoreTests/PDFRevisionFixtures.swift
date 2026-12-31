@@ -1,3 +1,4 @@
+import struct GraphicsCore.Size2D
 // Test-only editing and rendering fixtures for PDFCoreTests.
 import PDFViewer
 import PDFRenderer
@@ -555,7 +556,7 @@ struct ViewerNumbering: Sendable {
 }
 extension ViewerRevision {
     func preparePrint() async throws -> sending PDFPrintPages {
-        try await PDFPrintPages(printSource(), sizes: sizes)
+        try await PDFPrintPages(printSource(), pageSizes: sizes.map { Size2D(width: $0.width, height: $0.height) })
     }
 
     /// The spooler receives drawn pages only. Protected documents are

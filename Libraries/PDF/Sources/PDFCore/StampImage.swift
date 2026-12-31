@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 import GraphicsCore
 import PDFObjectStore
@@ -13,52 +12,26 @@ public struct PDFStampImage: Sendable, Equatable {
     let mask: Data?
 
     /// Import the oriented first frame directly from CImageCodec's packed sRGB pixels.
-    @_spi(PDFRendering) public static func decode(_ data: Data) throws -> (image: Self, size: CGSize) {
+    @_spi(PDFRendering) public static func decode(_ data: Data) throws -> (image: Self, size: Size2D) {
         try Task.checkCancellation()
         guard let pixels = ImageDecoder.decode(data, maxSize: 2048)?.pixels else {
             try Task.checkCancellation()
             throw PDFUnsupported("Cannot load image")
         }
-        let (rgb, alpha) = try pixels.unassociatedSamples()
-        let image = try Self(width: pixels.width, height: pixels.height, samples: rgb, alpha: alpha)
-        return (image, CGSize(width: pixels.width, height: pixels.height))
+        return (try Self(pixels), Size2D(width: Double(pixels.width), height: Double(pixels.height)))
     }
 
-    public init(_ image: CGImage, tint: CGColor? = nil) throws {
-        let w = image.width, h = image.height
-        guard w > 0, h > 0, w <= 4096, h <= 4096, w * h <= 4_194_304 else {
+    public init(_ pixels: RasterPixels) throws {
+        try Self.checkDimensions(width: pixels.width, height: pixels.height)
+        guard pixels.space == .sRGB, !pixels.isMask else { throw PDFUnsupported("stamp pixel format") }
+        let (samples, alpha) = try pixels.unassociatedSamples()
+        try self.init(width: pixels.width, height: pixels.height, samples: samples, alpha: alpha)
+    }
+
+    static func checkDimensions(width: Int, height: Int) throws {
+        guard (1...4096).contains(width), (1...4096).contains(height), width * height <= 4_194_304 else {
             throw PDFUnsupported("stamp image dimensions")
         }
-        let (samples, alpha) = try Self.samples(image, tint: tint)
-        try self.init(width: w, height: h, samples: samples, alpha: alpha)
-    }
-
-    static func samples(_ image: CGImage, tint: CGColor? = nil) throws -> ([UInt8], [UInt8]?) {
-        let w = image.width, h = image.height
-        guard w > 0, h > 0, w < 65536, h < 65536, w <= (64 << 20) / h,
-              let space = CGColorSpace(name: CGColorSpace.sRGB) else { throw PDFUnsupported("stamp image dimensions") }
-        if tint == nil, image.colorSpace == space, image.bitsPerComponent == 8, image.bitsPerPixel == 32,
-           image.alphaInfo == .premultipliedLast, image.decode == nil,
-           [CGBitmapInfo(rawValue: 0), .byteOrder32Big].contains(image.bitmapInfo.intersection(.byteOrderMask)),
-           let data = image.dataProvider?.data,
-           let pixels = RasterPixels(width: w, height: h, bytesPerRow: image.bytesPerRow, bytes: data as Data) {
-            return try pixels.unassociatedSamples()
-        }
-        // Normalize other platform pixel layouts and profile conversions at the CGImage boundary.
-        guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
-                                      bytesPerRow: w * 4, space: space,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let buffer = context.data else { throw PDFUnsupported("stamp image dimensions") }
-        let box = CGRect(x: 0, y: 0, width: w, height: h)
-        context.setBlendMode(.copy)
-        context.draw(image, in: box)
-        if let tint {
-            context.setBlendMode(.sourceIn)
-            context.setFillColor(tint)
-            context.fill(box)
-        }
-        defer { withExtendedLifetime(context) {} }
-        return try RasterPixels.unassociatedSamples(width: w, height: h, rgba: UnsafeRawBufferPointer(start: buffer, count: w * h * 4))
     }
 
     /// Preserve unassociated samples on a PDF round trip, including the soft mask.

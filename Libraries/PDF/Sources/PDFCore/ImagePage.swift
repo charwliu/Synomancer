@@ -51,13 +51,22 @@ enum ImagePage {
         mirror = [.upMirrored, .downMirrored, .leftMirrored, .rightMirrored].contains(image.imageOrientation)
         turns %= 4
         #endif
-        let w = Double(raster.width), h = Double(raster.height)
-        let size = turns.isMultiple(of: 2) ? Size2D(width: w, height: h) : Size2D(width: h, height: w)
-        var box = Rect2D(origin: .init(x: 0, y: 0), size: size)
+        let mediaBox: Rect2D?
         if let value = options[.mediaBox] {
             guard let rect = value as? CGRect, rect.size.width > 0, rect.size.height > 0 else { throw invalid }
-            box = try PDFGeometry.rect(rect)
+            mediaBox = try PDFGeometry.rect(rect)
+        } else {
+            mediaBox = nil
         }
+        return try make(PDFPlatformImage.pixels(raster), mediaBox: mediaBox, turns: turns,
+                        mirror: mirror, upscale: upscale, quality: quality)
+    }
+
+    private static func make(_ pixels: RasterPixels, mediaBox: Rect2D?, turns: Int,
+                             mirror: Bool, upscale: Bool, quality: Double) throws -> Data {
+        let w = Double(pixels.width), h = Double(pixels.height)
+        let size = turns.isMultiple(of: 2) ? Size2D(width: w, height: h) : Size2D(width: h, height: w)
+        let box = mediaBox ?? Rect2D(origin: .zero, size: size)
         let x = box.origin.x, y = box.origin.y, width = box.size.width, height = box.size.height
         let media = try [x, y, x + width, y + height].map { try numberString(Double($0)) }.joined(separator: " ")
         let fit = min(width / size.width, height / size.height)
@@ -70,11 +79,11 @@ enum ImagePage {
         let matrix = try [a, b, c, d, tx, ty].map { try numberString(Double($0)) }.joined(separator: " ")
         let content = "q \(matrix) cm /Im1 Do Q"
         let store = try PDFObjectStore(PDFPage.blank)
-        let (samples, alpha) = try PDFStampImage.samples(raster)
+        let (samples, alpha) = try pixels.unassociatedSamples()
         let bytes = try quality < 1
-            ? RasterPixels.jpeg(rgb: samples, width: raster.width, height: raster.height, quality: quality)
+            ? RasterPixels.jpeg(rgb: samples, width: pixels.width, height: pixels.height, quality: quality)
             : PDFStampImage.compress(samples)
-        let token = try PDFStampImage.writeImage(to: store, width: raster.width, height: raster.height,
+        let token = try PDFStampImage.writeImage(to: store, width: pixels.width, height: pixels.height,
             rgb: bytes, mask: alpha.map(PDFStampImage.compress), jpeg: quality < 1)
         let page = store.pages[0]
         let fields = try store.dictionary(page.value)

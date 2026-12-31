@@ -1,3 +1,4 @@
+import struct GraphicsCore.Size2D
 import enum GraphicsCore.Geometry64
 import class GraphicsCore.RasterPixels
 import struct GraphicsCore.Point2D
@@ -7993,6 +7994,19 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try masked("/SMask 10 0 R"))
     }
 
+    func testPlatformBGRAPixelsPreserveAlphaAndRowOrder() throws {
+        let data = Data([0, 0, 128, 128, 0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0])
+        let provider = try XCTUnwrap(CGDataProvider(data: data as CFData))
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let info = CGBitmapInfo.byteOrder32Little.union(CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue))
+        let image = try XCTUnwrap(CGImage(width: 1, height: 2, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: 8, space: space, bitmapInfo: info, provider: provider,
+            decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let (rgb, alpha) = try PDFPlatformImage.pixels(image).unassociatedSamples()
+        XCTAssertEqual(rgb, [255, 0, 0, 0, 0, 255])
+        XCTAssertEqual(alpha, [128, 255])
+    }
+
     @MainActor func testTransparentImageStampAndTintedSignature() async throws {
         let context = try XCTUnwrap(CGContext(data: nil, width: 16, height: 8, bitsPerComponent: 8, bytesPerRow: 64,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
@@ -13844,8 +13858,8 @@ extension ProgramTests {
         XCTAssertEqual(try Data(contentsOf: target), previous)
         let pages = try PDFPrintPages(data)
         try pages.write(to: target)
-        let reopened = try PDFPrintPages(Data(contentsOf: target), sizes: pages.sizes)
-        XCTAssertEqual(reopened.sizes.count, 2)
+        let reopened = try PDFPrintPages(Data(contentsOf: target), pageSizes: pages.pageSizes)
+        XCTAssertEqual(reopened.pageSizes.count, 2)
         XCTAssertThrowsError(try pages.write(to: dir))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["Saved.pdf"])
     }
@@ -13859,11 +13873,11 @@ extension ProgramTests {
         for file in files {
             let revision = try await ViewerRevision.open(file)
             let data = try await capturePrint(revision)
-            let pages = try PDFPrintPages(data, sizes: revision.sizes)
-            XCTAssertEqual(pages.sizes.count, revision.reader.count)
+            let pages = try PDFPrintPages(data, pageSizes: revision.sizes.map { Size2D(width: $0.width, height: $0.height) })
+            XCTAssertEqual(pages.pageSizes.count, revision.reader.count)
             try data.write(to: URL(fileURLWithPath: output).appendingPathComponent("print-" + file.lastPathComponent),
                            options: .withoutOverwriting)
-            print("Verified print sizes", pages.sizes.count, file.lastPathComponent)
+            print("Verified print sizes", pages.pageSizes.count, file.lastPathComponent)
         }
     }
 }
@@ -13961,7 +13975,7 @@ extension ProgramTests {
             let paper = CGRect(x: 0, y: 0, width: width, height: height)
             context.setFillColor(gray: 1, alpha: 1)
             context.fill(paper)
-            pages.draw(0, in: paper, context: context, scalingMode: mode, autoRotate: rotate)
+            try pages.render(0, in: Rect2D(paper), context: context, scalingMode: mode, autoRotate: rotate)
             let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
             return (0..<(width * height)).filter { bytes[$0] < 128 }.count
         }
