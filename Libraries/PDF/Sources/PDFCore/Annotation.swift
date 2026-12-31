@@ -953,6 +953,38 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     public var interiorColor: PDFAnnotationColor?
     fileprivate var originalInterior: PDFAnnotationColor?
     private var emptyLineInterior = false
+    @_spi(PDFRendering) public fileprivate(set) var needsArrowheadFillRepair = false
+
+    /// Recognize old straight-line appearances that stroked a closed head without filling it.
+    /// Custom Forms, painted heads and an explicit empty /IC keep their authored artwork.
+    @_spi(PDFRendering) public static func needsArrowheadFillRepair(in dictionary: PDFObjectRef) -> Bool {
+        hasStrokeOnlyClosedArrow(.stored(dictionary))
+    }
+
+    fileprivate static func hasStrokeOnlyClosedArrow(_ item: ResourceDict) -> Bool {
+        guard PDFCore.name(item, "Subtype") == "Line",
+              let ends = try? PDFLineStyle.read(item),
+              ends.0 == .closedArrow || ends.1 == .closedArrow,
+              !has(item, "IC") || (list(item, "IC").map(resourceCount) ?? 0) > 0,
+              let (stream, state) = annotationStream(item, key: "N"), state == nil,
+              let info = resourceDictionary(stream), PDFCore.name(info, "Subtype") == "Form",
+              let data = try? decoded(stream, limit: 64 << 10) else { return false }
+        return (try? data.withUnsafeBytes { bytes in
+            var lexer = Lexer(data: bytes)
+            var strokes = 0
+            while let token = try lexer.next() {
+                guard case .op(let op) = token else { continue }
+                switch op {
+                case "S", "s": strokes += 1
+                case "q", "Q", "cm", "w", "J", "j", "M", "d", "gs", "ri", "i",
+                     "CS", "SC", "G", "RG", "K", "m", "l", "c", "v", "y", "h", "re", "W", "W*", "n":
+                    break
+                default: return false
+                }
+            }
+            return strokes > 0
+        }) ?? false
+    }
     public var vertices: [Point2D]?
     public var shapeStyle: PDFShapeStyle?
     fileprivate var originalVertices: [Point2D]?
@@ -1388,6 +1420,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         interiorColor = item.interiorColor
         originalInterior = item.originalInterior
         emptyLineInterior = item.emptyLineInterior
+        needsArrowheadFillRepair = item.needsArrowheadFillRepair
         supportsRedraw = item.supportsRedraw
         color = item.color
         assignedColor = item.assignedColor
@@ -2007,7 +2040,10 @@ extension PDFPage {
                 mark.supportsRedraw = icon != nil
             }
             if kind == "Line" {
-                do { try mark.loadLine(item) }
+                do {
+                    try mark.loadLine(item)
+                    mark.needsArrowheadFillRepair = PDFAnnotation.hasStrokeOnlyClosedArrow(item)
+                }
                 catch is PDFUnsupported { mark.supportsRedraw = false }
             }
             if kind == "Ink" {
@@ -2400,6 +2436,7 @@ extension PDFPage {
                     || (mark.textDirty && mark.type != "Widget") || (mark.stampDirty && !mark.opaqueStamp) || mark.forceAppearance || mark.explicitOpacity != nil
                     || (mark.type == "FreeText" && mark.supportsRedraw && mark.contents != original.contents)
                     || (mark.namedStamp && mark.stampName != mark.originalStampName)
+                    || (mark.needsArrowheadFillRepair && mark.bounds.origin != original.bounds.origin)
                     || mark.vertices != mark.originalVertices || mark.shapeStyle != mark.originalShape
                     || mark.penStyle != mark.originalPen
                     || mark.underlineStyle != mark.originalUnderline

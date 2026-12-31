@@ -2899,7 +2899,7 @@ actor ReaderLibrary {
                             guard let initial = initialMarks[name] else { throw AnnotationIssue.edition }
                             guard initial == embedded else { throw AnnotationIssue.conflict }
                             let retained = ReaderPDFAnnotations.nativeSnapshot(from: embedded, to: mark,
-                                                                               record: record, page: index + 1)
+                                                                               record: record, page: index + 1, dictionary: dictionary)
                             guard let change = try retained ?? ReaderPDFAnnotations.redrawSnapshot(
                                 from: embedded, to: mark, record: record, page: index + 1)
                             else { throw AnnotationIssue.appearance }
@@ -2949,7 +2949,7 @@ actor ReaderLibrary {
                             return
                         }
                     }
-                    let retained = ReaderPDFAnnotations.nativeSnapshot(from: old, to: mark, record: record, page: index + 1)
+                    let retained = ReaderPDFAnnotations.nativeSnapshot(from: old, to: mark, record: record, page: index + 1, dictionary: dictionary)
                     guard let change = try retained ?? ReaderPDFAnnotations.redrawSnapshot(
                         from: old, to: mark, record: record, page: index + 1) else {
                         unsupported = true

@@ -1274,8 +1274,9 @@ enum ReaderPDFAnnotations {
     }
 
     static func nativeSnapshot(from old: ReaderPDFMark, to mark: ReaderPDFMark, record: PDFCatalogAnnotation,
-                               page: Int) -> PDFNativeSnapshot? {
-        guard let delta = translationPreservingAppearance(from: old, to: mark) else { return nil }
+                               page: Int, dictionary: PDFObjectRef? = nil) -> PDFNativeSnapshot? {
+        guard let delta = translationPreservingAppearance(from: old, to: mark),
+              delta == .zero || dictionary.map(PDFAnnotation.needsArrowheadFillRepair(in:)) != true else { return nil }
         return .init(page: page, original: record, identifier: mark.id, delta: delta,
                      comment: old.contents == mark.contents ? nil : mark.contents,
                      author: mark.author, modified: mark.modifiedAt)

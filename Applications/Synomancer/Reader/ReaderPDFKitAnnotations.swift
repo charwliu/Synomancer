@@ -759,9 +759,10 @@ extension ReaderPDFAnnotations {
             original.rotation = (angle % 360 + 360) % 360
             if original.isHandwrittenSignature, let tint = mark.signatureColor { original.color = platformColor(tint) }
         } else {
-            guard translationPreservingAppearance(from: source.mark, to: mark) != nil,
+            guard let delta = translationPreservingAppearance(from: source.mark, to: mark),
                   let appearance = source.annotation.importedAppearance else { return nil }
-            original.appearance = .imported(appearance)
+            original.appearance = delta != .zero && source.annotation.needsArrowheadFillRepair
+                ? .automatic : .imported(appearance)
         }
         original.bounds = mark.bounds
         original.contents = mark.contents.isEmpty ? nil : mark.contents

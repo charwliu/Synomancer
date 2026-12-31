@@ -9367,7 +9367,7 @@ struct ReaderPDFView: View {
             if location != nil { select() }
             if location != nil { annotationStyleWrite?.cancel() }
             drawingPreview = location.flatMap(transformed)
-            if handle == nil {
+            if handle == nil, !original.needsArrowheadFillRepair {
                 // Move the original appearance, including imported stamps and signatures.
                 let offset = drawingPreview.map { moved in
                     let from = annotationFrame(initial.bounds, on: page)

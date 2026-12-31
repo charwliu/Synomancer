@@ -10003,12 +10003,16 @@ struct ReaderLibraryTests {
             }
             let appearance = try required(ReaderPDFAnnotations.annotationPreviewPixels(for: placed, on: page, authored: retained))
             if movedArrow {
-                guard case .imported = annotation.appearance else {
-                    throw ReaderFailure.storage("Moving an arrow rebuilt its original appearance")
-                }
                 let original = try required(ReaderPDFAnnotations.annotationPreviewPixels(for: mark, on: page, authored: retained))
-                guard original.bytes == appearance.bytes else {
-                    throw ReaderFailure.storage("An arrow changed its pixels after moving")
+                if retained?.annotation.needsArrowheadFillRepair == true {
+                    guard case .automatic = annotation.appearance, annotation.interiorColor != nil,
+                          appearance.bytes != original.bytes else {
+                        throw ReaderFailure.storage("A previously hollow arrow failed to pick up its default fill")
+                    }
+                } else {
+                    guard case .imported = annotation.appearance, original.bytes == appearance.bytes else {
+                        throw ReaderFailure.storage("A filled arrow changed its appearance after moving")
+                    }
                 }
             }
             expected.append(placed)
@@ -10064,9 +10068,8 @@ struct ReaderLibraryTests {
         for item in expected {
             let name = item.id
             let annotation = try required(saved.annotations.first { $0.value(forAnnotationKey: .name) as? String == name })
-            if item.kind == .arrow, item.nativeStyle?.interiorColor == nil,
-               annotation.interiorColor == nil {
-                throw ReaderFailure.storage("Saved closed arrow is missing its default interior color")
+            if item.kind == .arrow, annotation.interiorColor == nil || annotation.needsArrowheadFillRepair {
+                throw ReaderFailure.storage("Saved closed arrow is missing its filled appearance")
             }
             guard annotation.hasAppearanceStream, annotation.isHandwrittenSignature == item.isHandwrittenSignature,
                   abs(annotation.bounds.midX - item.bounds.midX) <= 0.001,
