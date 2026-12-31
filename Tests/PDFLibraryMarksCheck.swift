@@ -1,7 +1,8 @@
 import CoreGraphics
 import Foundation
 import PDFCatalogCore
-import PDFCore
+@_spi(PDFRendering) import PDFCore
+import GraphicsCore
 
 /// Exercise the production library models and writeback comparison without
 /// the application, a database, a system PDF view or any test-only adapters.
@@ -49,8 +50,63 @@ import PDFCore
         print("Verified Metal tool previews, translucent pressure joints, arrowheads and rotated hatch clipping")
     }
 
+    private static func checkStampArtwork() async throws {
+        let blue = ReaderPDFStamp.Standard.draft.color
+        let colored = ReaderPDFStamp(text: "审核ผ่าน", standard: nil, color: blue)
+        let draft = ReaderPDFStamp(text: "", standard: nil, color: blue, timestamp: .dateAndTime)
+            .applied(at: Date(timeIntervalSince1970: 0), timeZone: TimeZone(secondsFromGMT: 0)!)
+        for stamp in ReaderPDFStamp.standardStamps.map({ $0.applied() }) + [colored, draft] {
+            guard let pixels = try ReaderPDFAnnotations.stampPreviewPixels(stamp, width: 180, height: 76),
+                  pixels.bytes[3] == 0,
+                  stride(from: 3, to: pixels.bytes.count, by: 4).contains(where: { pixels.bytes[$0] > 240 }) else {
+                throw PDFUnsupported("Metal stamp preview for \(stamp.accessibleName)")
+            }
+        }
+
+        var canvas = try RasterCanvas(width: 20, height: 10)
+        let red = try RasterCanvas(width: 10, height: 5, background: SIMD4(128, 0, 0, 128))
+        try canvas.draw(red.pixels(), x: 0, y: 0)
+        let original = try canvas.pixels()
+        guard let appearance = try ReaderPDFSignatureAppearance.importingPixels(original),
+              appearance.pixels()?.bytes == original.bytes else {
+            throw PDFUnsupported("stamp image PNG round trip")
+        }
+        let rotated = try original.rotated(quarterTurns: 1)
+        guard rotated.width == 10, rotated.height == 20, rotated.bytes[4 * 9 + 3] == 128,
+              rotated.bytes[3] == 0, try rotated.rotated(quarterTurns: -1).bytes == original.bytes else {
+            throw PDFUnsupported("stamp image rotation and alpha")
+        }
+        let stamp = ReaderPDFStamp(text: "Image", standard: nil, color: blue, image: appearance, rotation: 90)
+        let bounds = CGRect(x: 0, y: 0, width: 40, height: 80)
+        let mark = ReaderPDFMark(bookID: "stamp-test", pageIndex: 0, pageID: "page", bounds: bounds, kind: .stamp,
+                                 contents: stamp.text, stamp: stamp)
+        guard let preview = try ReaderPDFAnnotations.stampPreviewPixels(stamp, width: 40, height: 80),
+              let saved = try ReaderPDFAnnotations.independentSnapshot(mark, page: 1),
+              try saved.rasterAppearance(width: 40, height: 80).bytes == preview.bytes,
+              preview.bytes[(59 * 40 + 9) * 4 + 3] == 128,
+              preview.bytes[(19 * 40 + 9) * 4 + 3] == 0 else {
+            throw PDFUnsupported("preview and saved image stamp appearance")
+        }
+        let empty = try PDFOutput()
+        try empty.drawPage(in: Rect2D(origin: .init(x: 0, y: 0), size: .init(width: 40, height: 80))) { _ in }
+        let reading = try PDFReadingDocument(data: PDFEditingDocument.snapshotting(empty.finish(), removing: [:], adding: [saved]))
+        guard let samples = try await reading.stampPixels(page: 1, index: 0), samples.bytes == original.bytes else {
+            throw PDFUnsupported("transparent stamp source pixels after save")
+        }
+        let cropped = try ReaderPDFAnnotations.croppingImageStamp(mark,
+            to: Rect2D(origin: .init(x: 0, y: 0), size: .init(width: 0.5, height: 1)), pageRotation: 0)
+        guard let kept = cropped.stamp?.image?.pixels(), kept.width == 20, kept.height == 5,
+              kept.bytes[3] == 128, kept.bytes[4 * 19 + 3] == 0,
+              abs(cropped.bounds.minX) < 0.001, abs(cropped.bounds.width - 20) < 0.001,
+              abs(cropped.bounds.height - 80) < 0.001 else {
+            throw PDFUnsupported("crop rotated image stamp")
+        }
+        print("Metal stamp previews, authored output, PNG alpha and rotated crop passed")
+    }
+
     static func main() async throws {
         try checkToolArtwork()
+        try await checkStampArtwork()
         let output = URL(fileURLWithPath: CommandLine.arguments[1])
         let originals = CommandLine.arguments.dropFirst(2)
         precondition(!originals.isEmpty)

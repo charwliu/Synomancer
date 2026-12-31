@@ -48,6 +48,58 @@ extension RasterPixels {
         return pixels
     }
 
+    /// Crop to a top-down pixel rectangle. Callers select the integer edges.
+    public func cropped(x: Int, y: Int, width: Int, height: Int) throws -> RasterPixels {
+        guard x >= 0, y >= 0, width > 0, height > 0,
+              x <= self.width - width, y <= self.height - height else { throw GraphicsValueError.outOfRange }
+        let channels = isMask ? 1 : 4
+        let row = width * channels
+        var data = Data(count: row * height)
+        try data.withUnsafeMutableBytes { dst in
+            try bytes.withUnsafeBytes { src in
+                for i in 0..<height {
+                    try Task.checkCancellation()
+                    let first = (y + i) * bytesPerRow + x * channels
+                    dst.baseAddress!.advanced(by: i * row)
+                        .copyMemory(from: src.baseAddress!.advanced(by: first), byteCount: row)
+                }
+            }
+        }
+        guard let result = RasterPixels(width: width, height: height, bytesPerRow: row, space: space,
+                                        bytes: data, isMask: isMask) else { throw GraphicsValueError.outOfRange }
+        return result
+    }
+
+    /// Rotate clockwise in top-down pixel coordinates, without resampling.
+    public func rotated(quarterTurns: Int) throws -> RasterPixels {
+        let turns = (quarterTurns % 4 + 4) % 4
+        guard turns != 0 else { return self }
+        let w = turns == 2 ? width : height, h = turns == 2 ? height : width
+        let channels = isMask ? 1 : 4
+        let row = w * channels
+        var data = Data(count: row * h)
+        try data.withUnsafeMutableBytes { dst in
+            try bytes.withUnsafeBytes { src in
+                for y in 0..<h {
+                    try Task.checkCancellation()
+                    for x in 0..<w {
+                        let (sx, sy) = switch turns {
+                        case 1: (y, height - 1 - x)
+                        case 2: (width - 1 - x, height - 1 - y)
+                        default: (width - 1 - y, x)
+                        }
+                        let offset = sy * bytesPerRow + sx * channels
+                        dst.baseAddress!.advanced(by: y * row + x * channels)
+                            .copyMemory(from: src.baseAddress!.advanced(by: offset), byteCount: channels)
+                    }
+                }
+            }
+        }
+        guard let result = RasterPixels(width: w, height: h, bytesPerRow: row, space: space,
+                                        bytes: data, isMask: isMask) else { throw GraphicsValueError.outOfRange }
+        return result
+    }
+
     /// Blend premultiplied sRGB pixels onto opaque white paper.
     public func onWhite() throws -> RasterPixels {
         guard !isMask, space == .sRGB else { throw GraphicsValueError.outOfRange }

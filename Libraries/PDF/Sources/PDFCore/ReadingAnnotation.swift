@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import struct GraphicsCore.Point2D
+import class GraphicsCore.RasterPixels
 
 public typealias PDFAnnotationReview = PDFCatalogAnnotation.Review
 public typealias PDFReviewState = PDFAnnotationReview.State
@@ -418,22 +419,11 @@ extension PDFReadingDocument {
 
 extension PDFReadingDocument {
     /// Decode only an explicitly selected authoring image, never all stamps during hit testing.
-    @_spi(PDFRendering) public func stampImage(page number: Int, index: Int) throws -> CGImage? {
+    @_spi(PDFRendering) public func stampPixels(page number: Int, index: Int) throws -> RasterPixels? {
         let page = try source(number)
         guard let data = try StampSamples.read(page: page, index: index) else { return nil }
-        let (width, height, rgb, mask) = (data.width, data.height, data.rgb, data.mask)
-        let count = width * height
-        var rgba = [UInt8](repeating: 255, count: count * 4)
-        for i in 0..<count {
-            if i.isMultiple(of: 16384) { try Task.checkCancellation() }
-            for c in 0..<3 { rgba[4 * i + c] = rgb[3 * i + c] }
-            rgba[4 * i + 3] = mask?[i] ?? 255
-        }
-        let provider = try require(CGDataProvider(data: Data(rgba) as CFData))
-        return try require(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
-            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), provider: provider,
-            decode: nil, shouldInterpolate: true, intent: .defaultIntent))
+        return try RasterPixels.premultiplied(width: data.width, height: data.height, channels: 3,
+                                              samples: Data(data.rgb), alpha: data.mask.map { Data($0) })
     }
 }
 

@@ -1,4 +1,6 @@
+@_spi(PDFRendering) import PDFCore
 import CoreGraphics
+import GraphicsCore
 import CryptoKit
 import struct PDFCatalogCore.PDFCatalogAnnotation
 import Foundation
@@ -222,13 +224,32 @@ enum ReaderPDFSignatureAppearance: Codable, Equatable, Sendable {
                 && name.utf8.count <= 1_024 && name.count <= Self.maximumNameLength
                 && !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
         case .image(let data):
-            return Self.imageSource(for: data) != nil
+            return Self.imageSize(for: data) != nil
         }
     }
 
-    func image() -> CGImage? {
-        guard case .image(let data) = self, let source = Self.imageSource(for: data) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    var imageSize: Size2D? {
+        guard case .image(let data) = self else { return nil }
+        return Self.imageSize(for: data)
+    }
+
+    func pixels() -> RasterPixels? {
+        guard case .image(let data) = self, imageSize != nil else { return nil }
+        return ImageDecoder.decode(data, mimeType: "image/png", maxSize: Self.maximumImageSide)?.pixels
+    }
+
+    static func importingPixels(_ pixels: RasterPixels) throws -> Self? {
+        let original = try PDFStampImage.pngData(for: pixels)
+        for side in [maximumImageSide, 480, 320, 240, 160] {
+            if side >= max(pixels.width, pixels.height) {
+                if original.count <= maximumImageBytes { return .image(original) }
+                continue
+            }
+            guard let reduced = ImageDecoder.decode(original, mimeType: "image/png", maxSize: side)?.pixels else { return nil }
+            let data = try PDFStampImage.pngData(for: reduced)
+            if data.count <= maximumImageBytes { return .image(data) }
+        }
+        return nil
     }
 
     static func importingImage(_ data: Data) -> Self? {
@@ -258,15 +279,12 @@ enum ReaderPDFSignatureAppearance: Codable, Equatable, Sendable {
         return nil
     }
 
-    private static func imageSource(for data: Data) -> CGImageSource? {
+    private static func imageSize(for data: Data) -> Size2D? {
         guard data.count <= maximumImageBytes,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              CGImageSourceGetType(source) as String? == UTType.png.identifier,
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              (1...maximumImageSide).contains(width), (1...maximumImageSide).contains(height) else { return nil }
-        return source
+              let size = ImageDecoder.decode(data, mimeType: "image/png")?.size,
+              (1...Double(maximumImageSide)).contains(size.width),
+              (1...Double(maximumImageSide)).contains(size.height) else { return nil }
+        return size
     }
 }
 
@@ -358,9 +376,9 @@ struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
         revisionLine.map { "\(text)\n\($0)" } ?? text
     }
     var nominalSize: CGSize {
-        if let image = image?.image() {
-            let scale = min(144 / CGFloat(image.width), 84 / CGFloat(image.height))
-            return CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+        if let image = image?.imageSize {
+            let scale = min(144 / image.width, 84 / image.height)
+            return CGSize(width: image.width * scale, height: image.height * scale)
         }
         if timestamp != nil { return CGSize(width: min(228, max(128, CGFloat(text.count) * 9)), height: 52) }
         return switch standard {

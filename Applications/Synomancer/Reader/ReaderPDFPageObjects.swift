@@ -1,3 +1,5 @@
+@_spi(PDFRendering) import PDFCore
+import GraphicsCore
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -62,15 +64,18 @@ enum ReaderPDFPageContent {
     }
 
     static func imageStamp(from image: Image, bookID: String, pageIndex: Int, pageRotation: Int) throws -> ReaderPDFMark {
-        guard let data = image.data, let pixels = decodeImage(data, maximumSide: 640) else {
+        guard let data = image.data else {
             throw ReaderFailure.storage(String(appLocalized: "Could not create an image stamp."))
         }
-        let turns = pageRotation % 360
-        let transform = CGAffineTransform(scaleX: CGFloat(pixels.width), y: CGFloat(pixels.height))
-            .concatenating(.init(rotationAngle: CGFloat(turns) * .pi / 180))
-        let placement = PlacedImage(id: .init(name: "", occurrence: 0), transform: transform)
-        let oriented = turns == 0 ? pixels : placement.preview(using: pixels, pageRotation: 0)
-        guard let oriented, let appearance = ReaderPDFSignatureAppearance.importingImage(try pngData(for: oriented))
+        let pixels: RasterPixels?
+        if let decoded = ImageDecoder.decode(data, maxSize: 640)?.pixels {
+            pixels = decoded
+        } else {
+            // Preserve formats accepted by the system pasteboard, such as HEIC.
+            pixels = try decodeImage(data, maximumSide: 640).map(PDFPlatformImage.pixels)
+        }
+        guard let pixels, let appearance = try ReaderPDFSignatureAppearance.importingPixels(
+            pixels.rotated(quarterTurns: -pageRotation / 90))
         else { throw ReaderFailure.storage(String(appLocalized: "Could not create an image stamp.")) }
         let label = String(appLocalized: "Image Stamp")
         let stamp = ReaderPDFStamp(text: label, standard: nil, color: ReaderPDFStamp.Standard.draft.color, image: appearance)

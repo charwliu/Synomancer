@@ -56,17 +56,8 @@ extension PDFStampImage {
         let space = try require(CGColorSpace(name: CGColorSpace.sRGB))
         let color = try require(tint.converted(to: space, intent: .defaultIntent, options: nil)?.components)
         guard color.count == 4, color.allSatisfy(\.isFinite) else { throw PDFUnsupported("stamp tint") }
-        let (rgb, mask) = try pixels.unassociatedSamples()
-        var samples = rgb
-        var alpha = mask ?? Array(repeating: 255, count: pixels.width * pixels.height)
-        let channels = color.prefix(3).map { UInt8(clamping: Int(($0 * 255).rounded())) }
-        for i in alpha.indices {
-            if i.isMultiple(of: 16384) { try Task.checkCancellation() }
-            alpha[i] = UInt8(clamping: Int((Double(alpha[i]) * color[3]).rounded()))
-            for c in 0..<3 { samples[3*i + c] = alpha[i] == 0 ? 0 : channels[c] }
-        }
-        try self.init(width: pixels.width, height: pixels.height, samples: samples,
-                      alpha: alpha.allSatisfy { $0 == 255 } ? nil : alpha)
+        let rgba = color.map { min(1, max(0, $0)) }
+        try self.init(pixels, tint: .init(red: rgba[0], green: rgba[1], blue: rgba[2]), opacity: rgba[3])
     }
 }
 

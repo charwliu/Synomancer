@@ -7692,7 +7692,7 @@ struct ReaderLibraryTests {
 
         let stamp = try ReaderPDFPageContent.imageStamp(from: paste, bookID: book.id, pageIndex: 1, pageRotation: 0)
         let sidewaysStamp = try ReaderPDFPageContent.imageStamp(from: rotatedPaste, bookID: book.id, pageIndex: 1, pageRotation: 90)
-        let sidewaysPixels = sidewaysStamp.stamp?.image?.image()
+        let sidewaysPixels = sidewaysStamp.stamp?.image?.pixels()
         precondition(abs(Double(sidewaysPixels?.width ?? 0) / Double(sidewaysPixels?.height ?? 1) - 0.5) < 0.06)
         precondition(stamp.kind == .stamp && stamp.hasValidGeometry)
         try await library.applyPDFMarkEdits([.init(before: nil, after: stamp)], for: book.id)
@@ -7710,7 +7710,7 @@ struct ReaderLibraryTests {
         let turnedImage = ReaderPDFAnnotations.rotatingStamp(storedStamp, by: 90, on: stampPage)!
         let cropped = try ReaderPDFAnnotations.croppingImageStamp(turnedImage,
             to: CGRect(x: 0.5, y: 0, width: 0.5, height: 1), on: stampPage)
-        let croppedPixels = cropped.stamp?.image?.image()
+        let croppedPixels = cropped.stamp?.image?.pixels()
         precondition(croppedPixels?.width == 20 && croppedPixels?.height == 10)
         precondition(abs(cropped.bounds.width - turnedImage.bounds.width / 2) < 0.001)
         precondition(abs(cropped.bounds.maxX - turnedImage.bounds.maxX) < 0.001 && cropped.stamp?.rotation == 90)
@@ -9158,7 +9158,7 @@ struct ReaderLibraryTests {
         CGImageDestinationAddImage(imageDestination, signatureImage.makeImage()!, nil)
         precondition(CGImageDestinationFinalize(imageDestination))
         let imageSignature = ReaderPDFSignatureAppearance.importingImage(imageBytes as Data)!
-        precondition(imageSignature.image() != nil && ReaderPDFSignatureAppearance.importingImage(Data([0])) == nil)
+        precondition(imageSignature.pixels() != nil && ReaderPDFSignatureAppearance.importingImage(Data([0])) == nil)
         let newSignatures: [ReaderPDFSignatureAppearance] = [.typed("River Test"), imageSignature]
         marks += newSignatures.enumerated().map { index, appearance in
             ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: "original-0",

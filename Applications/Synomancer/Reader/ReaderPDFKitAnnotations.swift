@@ -753,38 +753,7 @@ extension ReaderPDFAnnotations {
     }
 
     static func croppingImageStamp(_ mark: ReaderPDFMark, to crop: CGRect, on page: PDFPage) throws -> ReaderPDFMark {
-        guard mark.kind == .stamp, var stamp = mark.stamp, let source = stamp.image?.image() else {
-            throw ReaderFailure.unsupportedPDFEdit
-        }
-        let width = CGFloat(source.width)
-        let height = CGFloat(source.height)
-        let rotation = stamp.rotation ?? 0
-        let quarterTurns = ((rotation - page.rotation) / 90 % 4 + 4) % 4
-        let inverse: CGAffineTransform = switch quarterTurns {
-        case 1: .init(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 0)
-        case 2: .init(scaleX: -1, y: -1)
-        case 3: .init(a: 0, b: 1, c: -1, d: 0, tx: 0, ty: 0)
-        default: .identity
-        }
-        let centered = CGRect(x: crop.minX - 0.5, y: 0.5 - crop.maxY, width: crop.width, height: crop.height)
-        let sourceCrop = centered.applying(inverse)
-        let rect = CGRect(x: (sourceCrop.minX + 0.5) * width, y: (0.5 - sourceCrop.maxY) * height,
-                          width: sourceCrop.width * width, height: sourceCrop.height * height).integral
-            .intersection(CGRect(x: 0, y: 0, width: width, height: height))
-        guard !rect.isEmpty, let pixels = source.cropping(to: rect),
-              let appearance = ReaderPDFSignatureAppearance.importingImage(try ReaderPDFPageContent.pngData(for: pixels))
-        else { throw ReaderFailure.unsupportedPDFEdit }
-        let size = rotation.isMultiple(of: 180) ? mark.bounds.size : CGSize(width: mark.bounds.height, height: mark.bounds.width)
-        let retained = CGRect(x: (rect.minX / width - 0.5) * size.width,
-                              y: (0.5 - rect.maxY / height) * size.height,
-                              width: rect.width / width * size.width, height: rect.height / height * size.height)
-        var updated = mark
-        updated.bounds = retained.applying(.init(rotationAngle: CGFloat(rotation) * .pi / 180))
-            .offsetBy(dx: mark.bounds.midX, dy: mark.bounds.midY)
-        stamp.image = appearance
-        updated.stamp = stamp
-        guard updated.hasValidGeometry else { throw ReaderFailure.unsupportedPDFEdit }
-        return updated
+        try croppingImageStamp(mark, to: PDFGeometry.rect(crop), pageRotation: page.rotation)
     }
 
     static func usesNoteIcon(_ annotation: PDFAnnotation) -> Bool {

@@ -1,3 +1,5 @@
+@_spi(PDFRendering) import PDFCore
+import class GraphicsCore.RasterPixels
 import Security
 import SwiftUI
 
@@ -38,23 +40,46 @@ struct ReaderPDFAnnotationToolButton<Icon: View>: View {
 struct ReaderPDFStampPreview: View {
     let stamp: ReaderPDFStamp
 
+    @Environment(\.displayScale) private var displayScale
+    @State private var image: CGImage?
+
+    private struct RenderKey: Equatable, Sendable {
+        let stamp: ReaderPDFStamp
+        let width, height: Int
+
+        init(stamp: ReaderPDFStamp, size: CGSize, displayScale: Double) {
+            let nominal = stamp.nominalSize
+            let fit = min(size.width / nominal.width, size.height / nominal.height) * displayScale
+            let scale = min(fit, 4096 / max(nominal.width, nominal.height))
+            self.stamp = stamp
+            width = scale.isFinite && scale > 0 ? Int(ceil(nominal.width * scale)) : 0
+            height = scale.isFinite && scale > 0 ? Int(ceil(nominal.height * scale)) : 0
+        }
+
+        @concurrent
+        func render() async throws -> RasterPixels? {
+            try ReaderPDFAnnotations.stampPreviewPixels(stamp, width: width, height: height)
+        }
+    }
+
     var body: some View {
-        let preview = stamp.applied()
-        let nominalSize = preview.nominalSize
-        Canvas { context, size in
-            let scale = min(size.width / nominalSize.width, size.height / nominalSize.height)
-            let width = nominalSize.width * scale
-            let height = nominalSize.height * scale
-            context.withCGContext { graphics in
-                graphics.saveGState()
-                graphics.translateBy(x: (size.width - width) / 2, y: (size.height + height) / 2)
-                graphics.scaleBy(x: 1, y: -1)
-                ReaderPDFAnnotations.drawStamp(preview, in: CGRect(x: 0, y: 0, width: width, height: height),
-                                              context: graphics)
-                graphics.restoreGState()
+        GeometryReader { geometry in
+            let key = RenderKey(stamp: stamp.applied(), size: geometry.size, displayScale: displayScale)
+            Color.clear.overlay {
+                if let image {
+                    Image(decorative: image, scale: displayScale)
+                        .resizable()
+                        .scaledToFit()
+                }
+            }
+            .task(id: key) {
+                let pixels = try? await key.render()
+                guard !Task.isCancelled else { return }
+                image = pixels.flatMap { try? PDFPlatformImage.make($0) }
             }
         }
         .accessibilityHidden(true)
+        .allowsHitTesting(false)
     }
 }
 

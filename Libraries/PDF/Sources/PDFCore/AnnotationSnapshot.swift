@@ -182,11 +182,22 @@ public struct PDFNativeSnapshot: Sendable {
 extension PDFSnapshotAnnotation {
     /// Keep the native appearance and its dependencies without keeping an editable page alive.
     @_spi(PDFRendering) public func standaloneAppearance() throws -> PDFAnnotationAppearance {
+        .imported(PDFImportedAppearance(source: try standaloneData(), page: 0, index: 0))
+    }
+
+    /// Render the same appearance used for save, on transparent paper.
+    @_spi(PDFRendering) public func rasterAppearance(width: Int, height: Int) throws -> RasterPixels {
+        let document = try PDFDocumentRef(data: standaloneData())
+        let page = try require(document.page(at: 1))
+        return try PDFPageRaster.snapshot(page, geometry: PageGeometry(page), annotations: .single(0),
+                                          width: width, height: height, opaque: false)
+    }
+
+    private func standaloneData() throws -> Data {
         guard page == 1 else { throw PDFUnsupported("standalone annotation page") }
         let output = try PDFOutput()
         try output.drawPage(in: try PDFGeometry.rect(bounds)) { _ in }
-        let bytes = try PDFEditingDocument.snapshotting(output.finish(), removing: [:], adding: [self])
-        return .imported(PDFImportedAppearance(source: bytes, page: 0, index: 0))
+        return try PDFEditingDocument.snapshotting(output.finish(), removing: [:], adding: [self])
     }
 }
 

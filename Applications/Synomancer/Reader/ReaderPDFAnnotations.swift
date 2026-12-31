@@ -1324,23 +1324,24 @@ enum ReaderPDFAnnotations {
                          author: mark.author ?? "Synomancer", modified: mark.displayDate, opacity: ink.alpha,
                          action: .vectorStamp(in: mark.bounds, stamp: signature))
         }
-        if let stamp = mark.stamp, stamp.image == nil {
-            let name = stamp.timestamp == nil ? stamp.standard?.rawValue ?? "Custom" : "Revised"
-            let ink = stamp.color
-            let design = try PDFVectorStamp(name: name, label: stamp.text, detail: stamp.revisionLine,
-                                            rotation: stamp.rotation ?? 0,
-                                            color: .init(red: ink.red, green: ink.green, blue: ink.blue))
+        let usesStampImage = mark.kind == .stamp && mark.signatureAppearance == nil
+            && mark.signatureColor == nil && mark.signatureRotation == nil
+        if let stamp = mark.stamp, stamp.image == nil || usesStampImage {
+            guard let artwork = try stampArtwork(stamp, in: Rect2D(mark.bounds)) else { return nil }
             return .init(page: page, name: mark.id, bounds: mark.bounds, contents: mark.contents,
-                         author: mark.author ?? "Synomancer", modified: mark.displayDate, opacity: ink.alpha,
-                         action: .vectorStamp(in: mark.bounds, stamp: design))
+                         author: mark.author ?? "Synomancer", modified: mark.displayDate, opacity: artwork.opacity,
+                         action: artwork.action)
         }
         if let appearance = mark.signatureAppearance ?? mark.stamp?.image {
-            guard let image = appearance.image() else { return nil }
-            let stamp = try PDFStampImage(image, tint: mark.signatureColor?.cgColor)
-            let rotation = mark.signatureRotation ?? mark.stamp?.rotation ?? 0
+            guard let pixels = appearance.pixels() else { return nil }
+            let color = mark.signatureColor
+            let tint = color.map { PDFInkColor(red: $0.red, green: $0.green, blue: $0.blue) }
+            let image = try PDFStampImage(pixels, tint: tint, opacity: Double(color?.alpha ?? 1))
             return .init(page: page, name: mark.id, bounds: mark.bounds, contents: mark.contents,
                          author: mark.author ?? "Synomancer", modified: mark.displayDate, opacity: 1,
-                         action: .imageStamp(in: mark.bounds, image: stamp, signature: mark.kind == .signature, rotation: rotation))
+                         action: .imageStamp(in: Rect2D(mark.bounds), image: image,
+                                             signature: mark.kind == .signature,
+                                             rotation: mark.signatureRotation ?? mark.stamp?.rotation ?? 0))
         }
         let style = mark.shapeStyle
         let fallback: AnnotationColor = mark.isStickyNote && mark.color == nil ? .yellow : resolvedPreviewColor(for: mark)
@@ -1463,54 +1464,76 @@ enum ReaderPDFAnnotations {
         }
     }
 
-    static func drawStamp(_ stamp: ReaderPDFStamp, in bounds: CGRect, context: CGContext, showsFrame: Bool = true) {
-        context.saveGState()
-        defer { context.restoreGState() }
-        let bounds = stampDrawingFrame(in: bounds, rotation: stamp.rotation ?? 0, context: context)
-        if let image = stamp.image?.image() {
-            context.draw(image, in: bounds)
-            return
+    private static func stampArtwork(_ stamp: ReaderPDFStamp, in bounds: Rect2D, preview: Bool = false)
+        throws -> (action: PDFPageEdit, opacity: Double)? {
+        let rotation = stamp.rotation ?? 0
+        if let appearance = stamp.image {
+            guard let pixels = appearance.pixels() else { return nil }
+            return (.imageStamp(in: bounds, image: try PDFStampImage(pixels), signature: false, rotation: rotation), 1)
         }
-        guard bounds.width > 2, bounds.height > 2 else { return }
-        if stamp.timestamp != nil {
-            drawRevisionStamp(stamp, in: bounds, context: context)
-            return
-        }
-        if showsFrame {
-            switch stamp.standard {
-            case .check, .cross, .blackCheck, .blackCross:
-                drawStampSymbol(stamp, in: bounds, context: context)
-                return
-            case .witness, .initialHere, .signHere:
-                drawStampTag(stamp, in: bounds, context: context)
-                return
-            case .revised:
-                drawRevisionStamp(stamp, in: bounds, context: context)
-                return
-            default:
-                break
-            }
-        }
-
-        let ink = stamp.color.cgColor
-        let lineWidth = max(0.6, bounds.height * 0.045)
-        let frame = bounds.insetBy(dx: lineWidth, dy: lineWidth)
-        if showsFrame {
-            let radius = frame.height * 0.18
-            let outline = CGPath(roundedRect: frame, cornerWidth: radius, cornerHeight: radius, transform: nil)
-            drawStampFrame(outline, fill: CGColor(srgbRed: 0.97, green: 0.97, blue: 0.96, alpha: 1),
-                           border: ink, width: lineWidth, context: context)
-        }
-        drawStampText(stamp.text, size: frame.height * 0.55, color: ink,
-                      in: frame.insetBy(dx: frame.width * 0.06, dy: 0), context: context)
+        let name = stamp.timestamp == nil ? stamp.standard?.rawValue ?? "Custom" : "Revised"
+        let ink = stamp.color
+        let color = PDFInkColor(red: ink.red, green: ink.green, blue: ink.blue)
+        let design = try preview
+            ? PDFVectorStamp.preview(name: name, label: stamp.text, detail: stamp.revisionLine, rotation: rotation, color: color)
+            : PDFVectorStamp(name: name, label: stamp.text, detail: stamp.revisionLine, rotation: rotation, color: color)
+        return (.vectorStamp(in: bounds, stamp: design), ink.alpha)
     }
 
-    static func stampDrawingFrame(in bounds: CGRect, rotation: Int, context: CGContext) -> CGRect {
-        guard rotation != 0 else { return bounds }
-        context.translateBy(x: bounds.midX, y: bounds.midY)
-        context.rotate(by: CGFloat(rotation) * .pi / 180)
-        let size = rotation.isMultiple(of: 180) ? bounds.size : CGSize(width: bounds.height, height: bounds.width)
-        return CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
+    static func stampPreviewPixels(_ stamp: ReaderPDFStamp, width: Int, height: Int) throws -> RasterPixels? {
+        guard (1...4096).contains(width), (1...4096).contains(height) else { return nil }
+        let bounds = Rect2D(x: 0, y: 0, width: Double(width), height: Double(height))
+        guard let artwork = try stampArtwork(stamp, in: bounds, preview: true) else { return nil }
+        let mark = PDFSnapshotAnnotation(page: 1, name: "StampPreview", bounds: bounds.platform,
+            contents: "", author: "", modified: nil, opacity: artwork.opacity, action: artwork.action)
+        PDFMetalDocument.installPageDrawing()
+        return try mark.rasterAppearance(width: width, height: height)
+    }
+
+    static func croppingImageStamp(_ mark: ReaderPDFMark, to crop: Rect2D, pageRotation: Int) throws -> ReaderPDFMark {
+        guard mark.kind == .stamp, var stamp = mark.stamp, let source = stamp.image?.pixels() else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        let width = Double(source.width), height = Double(source.height)
+        let rotation = stamp.rotation ?? 0
+        func rotated(_ box: Rect2D, by angle: Int, offset: Point2D = .init(x: 0, y: 0)) throws -> Rect2D {
+            let turns = (angle / 90 % 4 + 4) % 4
+            let (a, b): (Double, Double) = switch turns {
+            case 1: (0, 1)
+            case 2: (-1, 0)
+            case 3: (0, -1)
+            default: (1, 0)
+            }
+            let t = Affine2D(a: a, b: b, c: -b, d: a, tx: offset.x, ty: offset.y)
+            let p = try Geometry64.apply(t, to: box.origin)
+            let q = try Geometry64.apply(t, to: Point2D(x: box.maxX, y: box.maxY))
+            return Rect2D(x: min(p.x, q.x), y: min(p.y, q.y), width: abs(p.x - q.x), height: abs(p.y - q.y))
+        }
+        guard !crop.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
+        let centered = Rect2D(x: crop.minX - 0.5, y: 0.5 - crop.maxY, width: crop.width, height: crop.height)
+        let src = try rotated(centered, by: pageRotation - rotation)
+        let left = floor((src.minX + 0.5) * width), right = ceil((src.maxX + 0.5) * width)
+        let top = floor((0.5 - src.maxY) * height), bottom = ceil((0.5 - src.minY) * height)
+        let retainedPixels = Rect2D(x: left, y: top, width: right - left, height: bottom - top)
+            .intersection(Rect2D(x: 0, y: 0, width: width, height: height))
+        guard !retainedPixels.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
+        let pixels = try source.cropped(x: Int(retainedPixels.minX), y: Int(retainedPixels.minY),
+                                        width: Int(retainedPixels.width), height: Int(retainedPixels.height))
+        guard let appearance = try ReaderPDFSignatureAppearance.importingPixels(pixels) else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        let box = Rect2D(mark.bounds)
+        let w = rotation.isMultiple(of: 180) ? box.width : box.height
+        let h = rotation.isMultiple(of: 180) ? box.height : box.width
+        let retained = Rect2D(x: (retainedPixels.minX / width - 0.5) * w,
+                              y: (0.5 - retainedPixels.maxY / height) * h,
+                              width: retainedPixels.width / width * w, height: retainedPixels.height / height * h)
+        var updated = mark
+        updated.bounds = try rotated(retained, by: rotation, offset: Point2D(x: box.midX, y: box.midY)).platform
+        stamp.image = appearance
+        updated.stamp = stamp
+        guard updated.hasValidGeometry else { throw ReaderFailure.unsupportedPDFEdit }
+        return updated
     }
 
     static func flippingArrow(_ mark: ReaderPDFMark) -> ReaderPDFMark? {
@@ -1519,125 +1542,6 @@ enum ReaderPDFAnnotations {
         var updated = mark
         updated.paths = [Array(endpoints.reversed())]
         return updated
-    }
-
-    private static func drawStampSymbol(_ stamp: ReaderPDFStamp, in bounds: CGRect, context: CGContext) {
-        let size = min(bounds.width, bounds.height)
-        context.translateBy(x: bounds.midX - size / 2, y: bounds.midY - size / 2)
-        context.scaleBy(x: size / 100, y: size / 100)
-        let symbol = CGMutablePath()
-        let color = stamp.color.cgColor
-        switch stamp.standard {
-        case .check:
-            symbol.addLines(between: [
-                CGPoint(x: 10, y: 44), CGPoint(x: 24, y: 49), CGPoint(x: 36, y: 32),
-                CGPoint(x: 77, y: 88), CGPoint(x: 92, y: 76), CGPoint(x: 35, y: 13)
-            ])
-            symbol.closeSubpath()
-            drawStampFrame(symbol, fill: CGColor(srgbRed: 0.50, green: 0.67, blue: 0.32, alpha: 1),
-                           border: color, width: 4.5, context: context)
-        case .cross:
-            symbol.addLines(between: [
-                CGPoint(x: 15, y: 26), CGPoint(x: 39, y: 50), CGPoint(x: 15, y: 74), CGPoint(x: 26, y: 85),
-                CGPoint(x: 50, y: 61), CGPoint(x: 74, y: 85), CGPoint(x: 85, y: 74), CGPoint(x: 61, y: 50),
-                CGPoint(x: 85, y: 26), CGPoint(x: 74, y: 15), CGPoint(x: 50, y: 39), CGPoint(x: 26, y: 15)
-            ])
-            symbol.closeSubpath()
-            drawStampFrame(symbol, fill: CGColor(srgbRed: 0.88, green: 0.29, blue: 0.22, alpha: 1),
-                           border: color, width: 4.5, context: context)
-        case .blackCheck:
-            symbol.move(to: CGPoint(x: 22, y: 47))
-            symbol.addQuadCurve(to: CGPoint(x: 28, y: 25), control: CGPoint(x: 22, y: 24))
-            symbol.addQuadCurve(to: CGPoint(x: 79, y: 78), control: CGPoint(x: 48, y: 42))
-            context.setStrokeColor(color)
-            context.setLineWidth(13)
-            context.setLineCap(.round)
-            context.addPath(symbol)
-            context.strokePath()
-        case .blackCross:
-            symbol.move(to: CGPoint(x: 22, y: 22))
-            symbol.addLine(to: CGPoint(x: 78, y: 78))
-            symbol.move(to: CGPoint(x: 22, y: 78))
-            symbol.addLine(to: CGPoint(x: 78, y: 22))
-            context.setStrokeColor(color)
-            context.setLineWidth(9)
-            context.addPath(symbol)
-            context.strokePath()
-        default:
-            break
-        }
-    }
-
-    private static func drawStampTag(_ stamp: ReaderPDFStamp, in bounds: CGRect, context: CGContext) {
-        let width = max(0.5, bounds.height * 0.035)
-        let frame = bounds.insetBy(dx: width, dy: width)
-        let tip = min(frame.width * 0.24, frame.height * 0.62)
-        let corner = min(frame.width * 0.16, frame.height * 0.23)
-        let outline = CGMutablePath()
-        outline.move(to: CGPoint(x: frame.minX, y: frame.midY))
-        outline.addLine(to: CGPoint(x: frame.minX + tip, y: frame.maxY))
-        outline.addLine(to: CGPoint(x: frame.maxX - corner, y: frame.maxY))
-        outline.addQuadCurve(to: CGPoint(x: frame.maxX, y: frame.maxY - corner),
-                             control: CGPoint(x: frame.maxX, y: frame.maxY))
-        outline.addLine(to: CGPoint(x: frame.maxX, y: frame.minY + corner))
-        outline.addQuadCurve(to: CGPoint(x: frame.maxX - corner, y: frame.minY),
-                             control: CGPoint(x: frame.maxX, y: frame.minY))
-        outline.addLine(to: CGPoint(x: frame.minX + tip, y: frame.minY))
-        outline.closeSubpath()
-        let fill: CGColor = switch stamp.standard {
-        case .witness: CGColor(srgbRed: 1, green: 0.92, blue: 0.53, alpha: 1)
-        case .initialHere: CGColor(srgbRed: 0.76, green: 0.71, blue: 0.93, alpha: 1)
-        default: CGColor(srgbRed: 1, green: 0.47, blue: 0.34, alpha: 1)
-        }
-        drawStampFrame(outline, fill: fill, border: stamp.color.cgColor, width: width, context: context)
-        let label = CGRect(x: frame.minX + tip, y: frame.minY, width: frame.width - tip - corner * 0.6, height: frame.height)
-        drawStampText(stamp.text, size: frame.height * 0.43, color: CGColor(gray: 0.06, alpha: 1),
-                      in: label, context: context, trailing: true)
-    }
-
-    private static func drawRevisionStamp(_ stamp: ReaderPDFStamp, in bounds: CGRect, context: CGContext) {
-        let width = max(0.5, bounds.height * 0.033)
-        let frame = bounds.insetBy(dx: width, dy: width)
-        let radius = min(frame.width, frame.height) * 0.17
-        let outline = CGPath(roundedRect: frame, cornerWidth: radius, cornerHeight: radius, transform: nil)
-        let ink = stamp.color.cgColor
-        drawStampFrame(outline, fill: CGColor(srgbRed: 0.78, green: 0.82, blue: 0.91, alpha: 1),
-                       border: ink, width: width, context: context)
-        let label = frame.insetBy(dx: frame.width * 0.09, dy: frame.height * 0.10)
-        guard let revisionLine = stamp.revisionLine else {
-            drawStampText(stamp.text, size: frame.height * 0.43, color: ink, in: label, context: context)
-            return
-        }
-        let title = CGRect(x: label.minX, y: label.midY, width: label.width, height: label.height * 0.50)
-        let time = CGRect(x: label.minX, y: label.minY, width: label.width, height: label.height * 0.42)
-        drawStampText(stamp.text, size: frame.height * 0.37, color: ink, in: title, context: context)
-        drawStampText(revisionLine, size: frame.height * 0.23, color: ink, in: time, context: context)
-    }
-
-    private static func drawStampFrame(_ path: CGPath, fill: CGColor, border: CGColor, width: CGFloat,
-                                       context: CGContext) {
-        context.setFillColor(fill)
-        context.setStrokeColor(border)
-        context.setLineWidth(width)
-        context.setLineJoin(.round)
-        context.addPath(path)
-        context.drawPath(using: .fillStroke)
-    }
-
-    private static func drawStampText(_ label: String, size: CGFloat, color: CGColor, in frame: CGRect,
-                                      context: CGContext, trailing: Bool = false) {
-        guard let line = try? PDFShapedText(label, font: "Helvetica-Bold", size: size).lines.first?.path() else { return }
-        let textBounds = line.boundingBoxOfPath
-        guard !textBounds.isEmpty, !frame.isEmpty else { return }
-        let scale = min(1, frame.width / textBounds.width, frame.height / textBounds.height)
-        context.saveGState()
-        defer { context.restoreGState() }
-        context.translateBy(x: trailing ? frame.maxX : frame.midX, y: frame.midY)
-        context.scaleBy(x: scale, y: scale)
-        context.translateBy(x: trailing ? -textBounds.maxX : -textBounds.midX, y: -textBounds.midY)
-        context.setFillColor(color)
-        context.addPath(line)
-        context.fillPath()
     }
 
     static func noteIcon(in bounds: CGRect, fill: ReaderPDFToolArtwork.Color) -> ReaderPDFToolArtwork {

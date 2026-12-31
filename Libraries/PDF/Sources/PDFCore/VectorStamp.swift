@@ -12,9 +12,19 @@ public struct PDFVectorStamp: Sendable, Equatable {
     public let color: PDFInkColor
 
     public init(name: String, label: String, detail: String? = nil, rotation: Int = 0, color: PDFInkColor) throws {
+        try self.init(name: name, label: label, detail: detail, rotation: rotation, color: color, draft: false)
+    }
+
+    @_spi(PDFRendering) public static func preview(name: String, label: String, detail: String?,
+                                                  rotation: Int, color: PDFInkColor) throws -> Self {
+        let label = label.allSatisfy(\.isWhitespace) ? "" : label
+        return try Self(name: name, label: label, detail: detail, rotation: rotation, color: color, draft: true)
+    }
+
+    private init(name: String, label: String, detail: String?, rotation: Int, color: PDFInkColor, draft: Bool) throws {
         guard (1...64).contains(name.utf8.count), name.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) }),
               [0, 90, 180, 270].contains(rotation),
-              [label, detail].compactMap({ $0 }).allSatisfy({
+              [draft && label.isEmpty ? nil : label, detail].compactMap({ $0 }).allSatisfy({
                   !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.utf8.count <= 1024 &&
                   !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
               }), detail == nil || name == "Revised",
@@ -39,6 +49,7 @@ public struct PDFVectorStamp: Sendable, Equatable {
             .translatedBy(x: -width / 2, y: -50)
         var output = try [t.a, t.b, t.c, t.d, t.tx, t.ty].map(numberString).joined(separator: " ") + " cm 1 j\n"
         func text(_ string: String, in frame: Rect2D, size: Double, trailing: Bool = false) throws {
+            guard !string.isEmpty else { return }
             let signature = name == "Signature"
             let fonts = signature ? [signatureFont, "Snell Roundhand", "SnellRoundhand", "Helvetica"].compactMap { $0 }
                                   : ["Helvetica-Bold", "Helvetica"]
