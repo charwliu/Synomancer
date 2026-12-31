@@ -764,7 +764,7 @@ extension PDFMetalDocument {
         let w = grid.width, h = grid.height
         let size = CGSize(width: grid.fullSize.width, height: grid.fullSize.height)
         let program = try PageProgram(page: page, geometry: grid.geometry, cache: PageFontCache(), pixels: size,
-                                      annotations: grid.annotations)
+                                      annotations: grid.annotations, displayZoom: grid.annotations == .screen ? 1 : nil)
         let list = try record(program, pixels: size, opaque: grid.opaque)
         return try rasterArtwork(list, pageToPixels: grid.pageToPixels, width: w, height: h)
     }
