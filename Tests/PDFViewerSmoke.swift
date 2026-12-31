@@ -176,6 +176,14 @@ import SwiftUI
         let cleared = try await coloredPixels()
         guard active > cleared + 15, host.currentPage === spoken else { throw PDFUnsupported("speech highlight") }
         print("Narration followed page", page, "and cleared", active - cleared, "highlight samples")
+        host.setCurrentSelection(selection, animate: false)
+        try await Task.sleep(for: .milliseconds(200))
+        let selected = try await coloredPixels()
+        host.clearSelection()
+        try await Task.sleep(for: .milliseconds(200))
+        let deselected = try await coloredPixels()
+        guard selected > deselected + 15 else { throw PDFUnsupported("native text selection or selection clearing") }
+        print("Text selection on page", page, "displayed and cleared", selected - deselected, "highlight samples")
     }
 
     @MainActor static func verifyLayouts(_ file: URL, window: NSWindow) async throws {

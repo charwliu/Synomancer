@@ -1,6 +1,9 @@
 @_spi(PDFRendering) import PDFCore
-import PDFRenderer
+@_spi(PDFRendering) import PDFRenderer
 import MetalKit
+import ObjectiveC
+@_spi(Rendering) import GraphicsCore
+import MVG
 #if os(macOS)
 import AppKit
 public typealias PDFPlatformView = NSView
@@ -64,6 +67,13 @@ extension Notification.Name {
 private final class PageCanvas: PDFPlatformView {
     #if os(macOS)
     override var isFlipped: Bool { true }
+    #endif
+}
+
+/// Present completed native highlight pixels without participating in hit testing.
+private final class SelectionSurface: PDFPlatformView {
+    #if os(macOS)
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
     #endif
 }
 
@@ -147,7 +157,23 @@ private final class PDFScroller: UIScrollView {
 @MainActor open class PDFView: PDFPlatformView {
     private let canvas = PageCanvas(frame: .zero)
     private let surface = PageSurface(frame: .zero)
+    private let selectionSurface = SelectionSurface(frame: .zero)
     private let postSurface = PageSurface(frame: .zero)
+    private var selectionUpdateQueued = false
+    private static let selectionResources = Result {
+        try ResourceTable(scope: .zero, images: [], fonts: nil, maxImageBytes: 0)
+    }
+
+    // Only hosts overriding a PDFKit drawing hook use the compatibility post pass.
+    private lazy var usesCompatibilityPostDrawing: Bool = {
+        var selectors = [NSSelectorFromString("drawPagePost:toContext:")]
+        #if os(macOS)
+        selectors.append(NSSelectorFromString("drawPagePost:"))
+        #endif
+        return selectors.contains {
+            class_getInstanceMethod(type(of: self), $0) != class_getInstanceMethod(PDFView.self, $0)
+        }
+    }()
     private(set) var metalSurface: PDFMetalSurface?
     /// Legacy selectors retained for source compatibility. Screen presentation
     /// always uses Metal. Explicit draw(_:to:) remains available offscreen.
@@ -205,6 +231,7 @@ private final class PDFScroller: UIScrollView {
         didSet {
             guard oldValue !== document else { return }
             metalSurface?.reset()
+            clearMetalHighlight()
             detectedLinks.removeAll()
             let center = NotificationCenter.default
             if let oldValue {
@@ -332,15 +359,21 @@ private final class PDFScroller: UIScrollView {
         canvas.addSubview(surface)
         postSurface.owner = self
         postSurface.postOnly = true
+        postSurface.isHidden = !usesCompatibilityPostDrawing
         #if os(macOS)
         surface.wantsLayer = true
         surface.layer?.masksToBounds = true
         postSurface.wantsLayer = true
+        selectionSurface.wantsLayer = true
+        selectionSurface.layerContentsRedrawPolicy = .never
         #else
+        selectionSurface.isOpaque = false
+        selectionSurface.isUserInteractionEnabled = false
         postSurface.isOpaque = false
         postSurface.backgroundColor = .clear
         postSurface.isUserInteractionEnabled = false
         #endif
+        canvas.addSubview(selectionSurface)
         canvas.addSubview(postSurface)
         scroll.frame = bounds
         addSubview(scroll)
@@ -378,10 +411,12 @@ private final class PDFScroller: UIScrollView {
     open override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         updateMetal()
+        invalidateHighlights()
     }
     open override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         updateMetal()
+        invalidateHighlights()
     }
     private var viewport: CGRect { scroll.contentView.bounds }
     #else
@@ -408,8 +443,8 @@ private final class PDFScroller: UIScrollView {
 
     func refreshSearch(on page: PDFPage? = nil) {
         if let page {
-            if visiblePages.contains(where: { $0 === page }) { postSurface.invalidate(viewport) }
-        } else { postSurface.invalidate(viewport) }
+            if visiblePages.contains(where: { $0 === page }) { invalidateHighlights() }
+        } else { invalidateHighlights() }
         findInteraction.updateResultCount()
     }
 
@@ -681,11 +716,11 @@ private final class PDFScroller: UIScrollView {
         }
         postSurface.frame = viewport
         postSurface.bounds = viewport
-        postSurface.invalidate(viewport)
         let old = visiblePages
         visiblePages = frames.keys.filter { frames[$0]!.intersects(viewport) }.sorted().compactMap { document?.page(at: $0) }
         updateMetal()
         updateOverlays()
+        invalidateHighlights()
         if visiblePages != old {
             detectedLinks = detectedLinks.filter { visiblePages.contains($0.key) }
             post(.PDFViewVisiblePagesChanged)
@@ -729,9 +764,9 @@ private final class PDFScroller: UIScrollView {
                 self.surface.invalidate(self.viewport)
             }
             #if os(macOS)
-            canvas.addSubview(view, positioned: .below, relativeTo: postSurface)
+            canvas.addSubview(view, positioned: .below, relativeTo: selectionSurface)
             #else
-            canvas.insertSubview(view, belowSubview: postSurface)
+            canvas.insertSubview(view, belowSubview: selectionSurface)
             #endif
             metalSurface = view
         }
@@ -1250,11 +1285,11 @@ private final class PDFScroller: UIScrollView {
 
     public var currentSelection: PDFSelection? {
         didSet {
-            postSurface.invalidate(viewport)
+            invalidateHighlights()
             post(.PDFViewSelectionChanged)
         }
     }
-    public var highlightedSelections: [PDFSelection]? { didSet { postSurface.invalidate(viewport) } }
+    public var highlightedSelections: [PDFSelection]? { didSet { invalidateHighlights() } }
     open func setCurrentSelection(_ selection: PDFSelection?, animate: Bool) {
         currentSelection = selection?.copy() as? PDFSelection
     }
@@ -1331,14 +1366,111 @@ private final class PDFScroller: UIScrollView {
         drawHighlights(page, to: context)
     }
 
-    private func drawHighlights(_ page: PDFPage, to context: CGContext) {
+    private func selections(on page: PDFPage) -> [PDFSelection] {
         #if os(iOS)
         let found = searchSession?.results.highlights(on: page) ?? []
         #else
         let found = [PDFSelection]()
         #endif
-        let selections = found + (highlightedSelections ?? []) + (currentSelection.map { [$0] } ?? [])
-        for selection in selections {
+        return found + (highlightedSelections ?? []) + (currentSelection.map { [$0] } ?? [])
+    }
+
+    private func invalidateHighlights() {
+        if usesCompatibilityPostDrawing {
+            postSurface.invalidate(viewport)
+            return
+        }
+        guard !selectionUpdateQueued else { return }
+        selectionUpdateQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.selectionUpdateQueued = false
+            self.updateMetalHighlights()
+        }
+    }
+
+    private func clearMetalHighlight() {
+        let layer: CALayer? = selectionSurface.layer
+        layer?.contents = nil
+    }
+
+    private struct Highlight {
+        let path: [PathElement2D]
+        let ink: SRGBA
+        let clip: CGRect
+    }
+
+    private func updateMetalHighlights() {
+        guard let window, let document, !viewport.isEmpty,
+              let sRGB = CGColorSpace(name: CGColorSpace.sRGB) else {
+            clearMetalHighlight()
+            return
+        }
+        var area: CGRect = .null
+        var highlights: [Highlight] = []
+        for page in visiblePages {
+            guard let frame = frames[document.index(for: page)], let matrix = matrix(page),
+                  let map = try? PDFGeometry.transform(matrix) else { continue }
+            let clip = frame.intersection(viewport)
+            guard !clip.isEmpty else { continue }
+            for selection in selections(on: page) {
+                let fill = selection.color ?? PDFAnnotationColor.systemBlue.withAlphaComponent(0.3)
+                guard let rgb = fill.cgColor.converted(to: sRGB, intent: .defaultIntent, options: nil)?.components,
+                      rgb.count == 4, rgb[3] > 0,
+                      let ink = try? SRGBA(rgb[0], rgb[1], rgb[2], rgb[3]) else { continue }
+                var path: [PathElement2D] = []
+                for quad in selection.highlightQuads(on: page) {
+                    guard let points = try? quad.vertices.map({ try Geometry64.apply(map, to: $0) }),
+                          let first = points.first else { continue }
+                    let left = points.reduce(first.x) { min($0, $1.x) }, right = points.reduce(first.x) { max($0, $1.x) }
+                    let top = points.reduce(first.y) { min($0, $1.y) }, bottom = points.reduce(first.y) { max($0, $1.y) }
+                    let bounds = CGRect(x: left, y: top, width: right - left, height: bottom - top).intersection(clip)
+                    guard !bounds.isEmpty else { continue }
+                    area = area.union(bounds)
+                    path.append(.move(first))
+                    path.append(contentsOf: points.dropFirst().map(PathElement2D.line))
+                    path.append(.close)
+                }
+                if !path.isEmpty { highlights.append(.init(path: path, ink: ink, clip: clip)) }
+            }
+        }
+        guard !area.isEmpty else { clearMetalHighlight(); return }
+        #if os(macOS)
+        let nativeScale = window.backingScaleFactor
+        #else
+        let nativeScale = window.screen.scale
+        #endif
+        let density = min(nativeScale, 4094 / max(area.width, area.height))
+        let left = floor(area.minX * density), top = floor(area.minY * density)
+        let w = Int(ceil(area.maxX * density) - left), h = Int(ceil(area.maxY * density) - top)
+        do {
+            let recorder = try MVGRecorder(bounds: PDFGeometry.rect(area), resources: Self.selectionResources.get())
+            for highlight in highlights {
+                let clip = PathBuffer2D()
+                clip.rectangle(try PDFGeometry.rect(highlight.clip))
+                try recorder.save()
+                try recorder.clip(clip.elements, rule: .nonZero)
+                try recorder.draw(path: highlight.path, paint: GraphicsCore.Paint(fill: .solid(highlight.ink)))
+                try recorder.restore()
+            }
+            let transform = Affine2D(a: density, b: 0, c: 0, d: density, tx: -left, ty: -top)
+            let image = try PDFPlatformImage.make(PDFMetalDocument.rasterArtwork(
+                recorder.finish(), pageToPixels: transform, width: w, height: h), interpolate: false)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            selectionSurface.frame = CGRect(x: left / density, y: top / density, width: Double(w) / density,
+                                            height: Double(h) / density)
+            let layer: CALayer? = selectionSurface.layer
+            layer?.contents = image
+            layer?.contentsScale = density
+        } catch {
+            clearMetalHighlight()
+        }
+    }
+
+    private func drawHighlights(_ page: PDFPage, to context: CGContext) {
+        for selection in selections(on: page) {
             let fill = selection.color ?? PDFAnnotationColor.systemBlue.withAlphaComponent(0.3)
             guard fill.cgColor.alpha > 0 else { continue }
             let quads = selection.highlightQuads(on: page)

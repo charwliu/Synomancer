@@ -13379,6 +13379,8 @@ private struct ReaderPDFBodyTextEditor: NSViewRepresentable {
         editor.allowsUndo = true
         editor.drawsBackground = false
         editor.focusRingType = .none
+        // The host sizes this view from the original paragraph or edited text.
+        editor.isVerticallyResizable = false
         editor.textContainerInset = .zero
         editor.textContainer?.lineFragmentPadding = 0
         editor.textContainer?.widthTracksTextView = true
@@ -13404,8 +13406,7 @@ private struct ReaderPDFBodyTextEditor: NSViewRepresentable {
         editor.sourceScale = scale
         editor.showsSource = showsSource
         editor.caretColor = color
-        let insertionColor = showsSource && sourceLayout != nil ? NSColor.clear : color
-        if editor.insertionPointColor != insertionColor { editor.insertionPointColor = insertionColor }
+        editor.updateSourceFeedback()
         editor.needsDisplay = true
     }
 
@@ -13413,12 +13414,25 @@ private struct ReaderPDFBodyTextEditor: NSViewRepresentable {
         var text: Binding<String>?
 
         func textViewDidChangeSelection(_ notification: Notification) {
-            (notification.object as? Editor)?.needsDisplay = true
+            (notification.object as? Editor)?.updateSourceFeedback()
         }
 
         func textDidChange(_ notification: Notification) {
-            guard let editor = notification.object as? NSTextView else { return }
+            guard let editor = notification.object as? Editor else { return }
             text?.wrappedValue = editor.string
+            editor.updateSourceFeedback()
+        }
+    }
+
+    final class SourceFeedback: ReaderPDFRasterOverlay {
+        var rects: [CGRect] = []
+        var ink: ReaderPDFToolArtwork.Color?
+
+        override func renderOverlay() {
+            guard let ink else { present([]); return }
+            var artwork = ReaderPDFToolArtwork()
+            for rect in rects { artwork.fill(ReaderPDFToolArtwork.boxPath(rect), ink) }
+            present((try? artwork.raster(in: bounds, scale: rasterScale)).map { [$0] } ?? [])
         }
     }
 
@@ -13429,6 +13443,8 @@ private struct ReaderPDFBodyTextEditor: NSViewRepresentable {
         var sourceScale: CGFloat = 1
         var caretColor = NSColor.textColor
         private var anchor: Int?
+        private lazy var sourceFeedback = SourceFeedback(frame: .zero)
+        private var usesSource: Bool { showsSource && sourceLayout != nil && !hasMarkedText() }
 
         override func scrollWheel(with event: NSEvent) {
             // This editor overlays PDFKit outside its scroll view's responder chain.
@@ -13442,20 +13458,55 @@ private struct ReaderPDFBodyTextEditor: NSViewRepresentable {
         }
 
         override func draw(_ dirtyRect: NSRect) {
-            guard showsSource, !hasMarkedText() else { super.draw(dirtyRect); return }
-            // Leave the original PDF and its annotation layers in place.
-            guard let sourceLayout, window?.firstResponder === self else { return }
+            // The unedited glyphs stay on the PDF page. AppKit still owns the
+            // editor whenever text changes or an input method is composing.
+            if !usesSource { super.draw(dirtyRect) }
+        }
+
+        func updateSourceFeedback() {
+            let insertionColor = usesSource ? NSColor.clear : caretColor
+            if insertionPointColor != insertionColor { insertionPointColor = insertionColor }
+            guard usesSource, let sourceLayout, window?.firstResponder === self, !bounds.isEmpty
+            else { sourceFeedback.removeFromSuperview(); return }
+
+            if sourceFeedback.superview !== self { addSubview(sourceFeedback) }
+            sourceFeedback.frame = bounds
             let transform = CGAffineTransform(scaleX: sourceScale, y: sourceScale)
             let range = selectedRange()
             if range.length == 0 {
                 var caret = sourceLayout.caret(at: range.location).applying(transform)
                 caret.size.width = 1
-                caretColor.setFill()
-                caret.fill()
+                sourceFeedback.rects = [caret]
+                sourceFeedback.ink = ReaderPDFAnnotations.components(caretColor)
             } else {
-                NSColor.selectedTextBackgroundColor.withAlphaComponent(0.35).setFill()
-                for rect in sourceLayout.selection(range) { rect.applying(transform).fill() }
+                sourceFeedback.rects = sourceLayout.selection(range).map { $0.applying(transform) }
+                sourceFeedback.ink = ReaderPDFAnnotations.components(NSColor.selectedTextBackgroundColor.withAlphaComponent(0.35))
             }
+            sourceFeedback.invalidateRaster()
+        }
+
+        override func becomeFirstResponder() -> Bool {
+            let accepted = super.becomeFirstResponder()
+            if accepted { DispatchQueue.main.async { [weak self] in self?.updateSourceFeedback() } }
+            return accepted
+        }
+
+        override func resignFirstResponder() -> Bool {
+            let accepted = super.resignFirstResponder()
+            if accepted { sourceFeedback.removeFromSuperview() }
+            return accepted
+        }
+
+        override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+            super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+            updateSourceFeedback()
+            needsDisplay = true
+        }
+
+        override func unmarkText() {
+            super.unmarkText()
+            updateSourceFeedback()
+            needsDisplay = true
         }
 
         override func characterIndexForInsertion(at point: NSPoint) -> Int {
@@ -13491,6 +13542,9 @@ private struct ReaderPDFBodyTextEditor: NSViewRepresentable {
 
         override func layout() {
             super.layout()
+            if sourceFeedback.frame != bounds || (usesSource && sourceFeedback.superview == nil) {
+                updateSourceFeedback()
+            }
             guard let click = initialClick, !bounds.isEmpty, let window else { return }
             initialClick = nil
             DispatchQueue.main.async { [weak self, weak window] in
@@ -13498,6 +13552,7 @@ private struct ReaderPDFBodyTextEditor: NSViewRepresentable {
                 if let textContainer { layoutManager?.ensureLayout(for: textContainer) }
                 let offset = initialInsertionOffset ?? characterIndexForInsertion(at: click)
                 setSelectedRange(NSRange(location: min(offset, (string as NSString).length), length: 0))
+                updateSourceFeedback()
             }
         }
 

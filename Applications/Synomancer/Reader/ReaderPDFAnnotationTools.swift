@@ -1,5 +1,5 @@
 @_spi(PDFRendering) import PDFCore
-import class GraphicsCore.RasterPixels
+@_spi(Rendering) import GraphicsCore
 import Security
 import SwiftUI
 
@@ -263,139 +263,145 @@ enum ReaderPDFToolCursor: String, CaseIterable {
     case rectangle, ellipse, line, arrow, doubleArrow, stamp, signature
     case editText, image, link, redact, linkDestination
 
-    private var symbol: String {
-        switch self {
-        case .highlight: "highlighter"
-        case .underline: "underline"
-        case .squiggly: "waveform.path"
-        case .strikeOut: "strikethrough"
-        case .pen: "pencil.tip"
-        case .text: "textformat"
-        case .note: "note.text"
-        case .rectangle: "rectangle"
-        case .ellipse: "oval"
-        case .line: "line.diagonal"
-        case .arrow: "arrow.up.right"
-        case .doubleArrow: "arrow.up.right.and.arrow.down.left"
-        case .stamp: "seal"
-        case .signature: "signature"
-        case .editText: "text.cursor"
-        case .image: "photo"
-        case .link: "link"
-        case .redact: "rectangle.fill"
-        case .linkDestination: "scope"
-        }
-    }
-
     private var isTextSelection: Bool {
         self == .highlight || self == .underline || self == .squiggly || self == .strikeOut || self == .text || self == .editText
     }
 
-    private static let cursors = Dictionary(uniqueKeysWithValues: allCases.map { ($0, $0.makeCursor()) })
+    private static var cursors: [Self: NSCursor] = [:]
     private static var eraserCursors: [CGFloat: NSCursor] = [:]
+    private static let black = ReaderPDFToolArtwork.Color(red: 0, green: 0, blue: 0, alpha: 1)
+    private static let white = ReaderPDFToolArtwork.Color(red: 1, green: 1, blue: 1, alpha: 1)
 
-    var cursor: NSCursor { Self.cursors[self] ?? .crosshair }
-
-    static let outlineDestination: NSCursor = {
-        let style = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
-            .applying(.init(paletteColors: [.white]))
-        guard let scope = NSImage(systemSymbolName: "scope", accessibilityDescription: nil)?
-            .withSymbolConfiguration(style) else { return .crosshair }
-        let size = scope.size
-        let image = NSImage(size: size, flipped: true) { bounds in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            // Keep the white reticle visible on light PDF pages.
-            context.setShadow(offset: .zero, blur: 1.5, color: NSColor.black.withAlphaComponent(0.85).cgColor)
-            scope.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-            return true
-        }
-        return NSCursor(image: image, hotSpot: CGPoint(x: size.width / 2, y: size.height / 2))
-    }()
-
-    static func eraser(diameter: CGFloat) -> NSCursor {
-        if diameter <= 1 { return .crosshair }
-        if let cursor = eraserCursors[diameter] { return cursor }
-        let padding: CGFloat = 2
-        let imageSide = diameter + 2 * padding
-        let outline = CGRect(x: padding, y: padding, width: diameter, height: diameter)
-        let image = NSImage(size: CGSize(width: imageSide, height: imageSide), flipped: true) { _ in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            // Keep the border outside the brush footprint so the smallest square stays hollow.
-            context.setFillColor(NSColor.white.cgColor)
-            context.addRect(outline.insetBy(dx: -padding, dy: -padding))
-            context.addRect(outline)
-            context.drawPath(using: .eoFill)
-            context.setFillColor(NSColor.black.cgColor)
-            context.addRect(outline.insetBy(dx: -1, dy: -1))
-            context.addRect(outline)
-            context.drawPath(using: .eoFill)
-            return true
-        }
-        let cursor = NSCursor(image: image, hotSpot: CGPoint(x: imageSide / 2, y: imageSide / 2))
-        eraserCursors[diameter] = cursor
+    var cursor: NSCursor {
+        if let cached = Self.cursors[self] { return cached }
+        let cursor = makeCursor()
+        Self.cursors[self] = cursor
         return cursor
     }
 
-    private func makeCursor() -> NSCursor {
-        if self == .stamp { return ReaderPDFStampToolIcon.placementCursor }
-        let hotspot = CGPoint(x: 8, y: 9)
-        let symbol = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium).applying(.init(paletteColors: [.black])))
-        let textSelection = isTextSelection
-        let image = NSImage(size: CGSize(width: 26, height: 26), flipped: true) { _ in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            let pointer = CGMutablePath()
-            pointer.move(to: CGPoint(x: 8, y: 2))
-            pointer.addLine(to: CGPoint(x: 8, y: 16))
-            if textSelection {
-                for y in [2, 16] {
-                    pointer.move(to: CGPoint(x: 4, y: y))
-                    pointer.addLine(to: CGPoint(x: 12, y: y))
-                }
-            } else {
-                pointer.move(to: CGPoint(x: 1, y: 9))
-                pointer.addLine(to: CGPoint(x: 15, y: 9))
+    static let outlineDestination: NSCursor = {
+        let size = CGSize(width: 20, height: 20)
+        let center = CGPoint(x: 10, y: 10)
+        var artwork = ReaderPDFToolArtwork()
+        let circle = ReaderPDFToolArtwork.boxPath(CGRect(x: 4, y: 4, width: 12, height: 12), round: true)
+        let axes = path([(2, 10), (7, 10)]) + path([(13, 10), (18, 10)])
+            + path([(10, 2), (10, 7)]) + path([(10, 13), (10, 18)])
+        artwork.stroke(circle + axes, black, width: 3)
+        artwork.stroke(circle + axes, white, width: 1.25)
+        return cursor(for: artwork, size: size, hotSpot: center)
+    }()
+
+    static func eraser(diameter: CGFloat) -> NSCursor {
+        guard diameter.isFinite, diameter > 1 else { return .crosshair }
+        if let cursor = eraserCursors[diameter] { return cursor }
+        let side = diameter + 4
+        let outline = CGRect(x: 2, y: 2, width: diameter, height: diameter)
+        var artwork = ReaderPDFToolArtwork()
+        // The interior stays transparent, including at the smallest brush size.
+        for (width, ink) in [(2.0, white), (1.0, black)] {
+            let outer = outline.insetBy(dx: -width, dy: -width)
+            for strip in [CGRect(x: outer.minX, y: outer.minY, width: outer.width, height: width),
+                          CGRect(x: outer.minX, y: outline.maxY, width: outer.width, height: width),
+                          CGRect(x: outer.minX, y: outline.minY, width: width, height: outline.height),
+                          CGRect(x: outline.maxX, y: outline.minY, width: width, height: outline.height)] {
+                artwork.fill(ReaderPDFToolArtwork.boxPath(strip), ink)
             }
-            context.setLineCap(.round)
-            context.setStrokeColor(NSColor.white.cgColor)
-            context.setLineWidth(3)
-            context.addPath(pointer)
-            context.strokePath()
-            context.setStrokeColor(NSColor.black.cgColor)
-            context.setLineWidth(1)
-            context.addPath(pointer)
-            context.strokePath()
-            if let symbol {
-                let badge = CGRect(x: 11, y: 11, width: 14, height: 14)
-                let background = CGPath(roundedRect: badge, cornerWidth: 3, cornerHeight: 3, transform: nil)
-                context.setFillColor(NSColor.white.cgColor)
-                context.addPath(background)
-                context.drawPath(using: .fillStroke)
-                symbol.draw(in: badge.insetBy(dx: 1.5, dy: 1.5), from: .zero, operation: .sourceOver,
-                            fraction: 1, respectFlipped: true, hints: nil)
-            }
-            return true
         }
-        return NSCursor(image: image, hotSpot: hotspot)
+        let result = cursor(for: artwork, size: CGSize(width: side, height: side),
+                            hotSpot: CGPoint(x: side / 2, y: side / 2))
+        eraserCursors[diameter] = result
+        return result
+    }
+
+    private func makeCursor() -> NSCursor {
+        if self == .stamp { return Self.stampCursor }
+        let hotspot = CGPoint(x: 8, y: 9)
+        var pointer = Self.path([(8, 2), (8, 16)])
+        if isTextSelection {
+            pointer += Self.path([(4, 2), (12, 2)]) + Self.path([(4, 16), (12, 16)])
+        } else {
+            pointer += Self.path([(1, 9), (15, 9)])
+        }
+        var artwork = ReaderPDFToolArtwork()
+        artwork.stroke(pointer, Self.white, width: 3)
+        artwork.stroke(pointer, Self.black, width: 1)
+        let badge = PathBuffer2D()
+        badge.rectangle(Rect2D(origin: .init(x: 11, y: 11), size: .init(width: 14, height: 14)), radius: 3)
+        artwork.fill(badge.elements, Self.white)
+        artwork.stroke(badgePath, Self.black, width: 1.15)
+        return Self.cursor(for: artwork, size: CGSize(width: 26, height: 26), hotSpot: hotspot)
+    }
+
+    private var badgePath: [PathElement2D] {
+        func line(_ points: [(Double, Double)], closed: Bool = false) -> [PathElement2D] {
+            Self.path(points.map { ($0.0 + 13, $0.1 + 13) }, closed: closed)
+        }
+        func box(_ x: Double, _ y: Double, _ w: Double, _ h: Double, round: Bool = false) -> [PathElement2D] {
+            ReaderPDFToolArtwork.boxPath(CGRect(x: x + 13, y: y + 13, width: w, height: h), round: round)
+        }
+        let glyph: [PathElement2D]
+        switch self {
+        case .highlight: glyph = line([(1, 9), (2, 6), (7, 1), (9, 3), (4, 8)], closed: true)
+        case .underline: glyph = line([(2, 1), (2, 5), (4, 7), (6, 7), (8, 5), (8, 1)]) + line([(1, 9), (9, 9)])
+        case .squiggly: glyph = line([(0, 6), (2, 3), (4, 6), (6, 3), (8, 6), (10, 3)])
+        case .strikeOut: glyph = line([(8, 2), (6, 1), (2, 2), (2, 4), (8, 6), (8, 8), (4, 9), (2, 8)])
+            + line([(0, 5), (10, 5)])
+        case .pen: glyph = line([(1, 9), (2, 6), (7, 1), (9, 3), (4, 8)], closed: true) + line([(6, 2), (8, 4)])
+        case .text: glyph = line([(1, 2), (9, 2)]) + line([(5, 2), (5, 9)])
+        case .editText: glyph = line([(2, 1), (8, 1)]) + line([(5, 1), (5, 9)]) + line([(2, 9), (8, 9)])
+        case .note: glyph = line([(1, 1), (9, 1), (9, 6), (6, 9), (1, 9)], closed: true)
+            + line([(6, 9), (6, 6), (9, 6)]) + line([(3, 3), (7, 3)])
+        case .rectangle: glyph = box(1, 2, 8, 6)
+        case .ellipse: glyph = box(1, 2, 8, 6, round: true)
+        case .line: glyph = line([(1, 9), (9, 1)])
+        case .arrow: glyph = line([(1, 9), (9, 1), (9, 5)]) + line([(9, 1), (5, 1)])
+        case .doubleArrow: glyph = line([(1, 5), (1, 9), (9, 1), (9, 5)]) + line([(9, 1), (5, 1)]) + line([(1, 9), (5, 9)])
+        case .stamp: glyph = []
+        case .signature: glyph = line([(0, 7), (3, 1), (5, 2), (2, 9), (7, 5), (9, 7), (10, 6)])
+        case .image: glyph = box(0, 1, 10, 8) + line([(1, 7), (4, 4), (6, 6), (8, 4), (9, 6)])
+        case .link: glyph = line([(4, 3), (5, 1), (8, 1), (9, 2), (9, 4), (7, 6)])
+            + line([(6, 7), (5, 9), (2, 9), (1, 8), (1, 6), (3, 4)]) + line([(3, 7), (7, 3)])
+        case .redact: glyph = line([(1, 3), (9, 3)]) + line([(1, 5), (9, 5)]) + line([(1, 7), (9, 7)])
+        case .linkDestination: glyph = box(2, 2, 6, 6, round: true) + line([(0, 5), (3, 5)])
+            + line([(7, 5), (10, 5)]) + line([(5, 0), (5, 3)]) + line([(5, 7), (5, 10)])
+        }
+        return glyph
+    }
+
+    private static func path(_ points: [(Double, Double)], closed: Bool = false) -> [PathElement2D] {
+        guard let first = points.first else { return [] }
+        var path: [PathElement2D] = [.move(.init(x: first.0, y: first.1))]
+        path += points.dropFirst().map { .line(.init(x: $0.0, y: $0.1)) }
+        if closed { path.append(.close) }
+        return path
+    }
+
+    private static let stampCursor: NSCursor = {
+        let size = CGSize(width: 22, height: 22)
+        let handle = (try? PDFGeometry.path(ReaderPDFStampToolIcon.handle.cgPath)) ?? []
+        let base = (try? PDFGeometry.path(ReaderPDFStampToolIcon.base.cgPath)) ?? []
+        var artwork = ReaderPDFToolArtwork()
+        artwork.stroke(handle + base, black, width: 1.65)
+        return cursor(for: artwork, size: size, hotSpot: CGPoint(x: 11, y: 11))
+    }()
+
+    private static func cursor(for artwork: ReaderPDFToolArtwork, size: CGSize, hotSpot: CGPoint) -> NSCursor {
+        let image = NSImage(size: size)
+        let bounds = CGRect(origin: .zero, size: size)
+        for scale in [1.0, 2.0] {
+            let width = ceil(size.width * scale), height = ceil(size.height * scale)
+            guard width <= 4096, height <= 4096,
+                  let (tile, frame) = try? artwork.raster(in: bounds, scale: scale),
+                  var canvas = try? RasterCanvas(width: Int(width), height: Int(height)) else { continue }
+            do {
+                try canvas.draw(tile, x: Int((frame.minX * scale).rounded()), y: Int((frame.minY * scale).rounded()))
+                let representation = NSBitmapImageRep(cgImage: try PDFPlatformImage.make(canvas.pixels()))
+                representation.size = size
+                image.addRepresentation(representation)
+            } catch { continue }
+        }
+        return image.representations.isEmpty ? .crosshair : NSCursor(image: image, hotSpot: hotSpot)
     }
 }
 
-extension ReaderPDFStampToolIcon {
-    static let placementCursor: NSCursor = {
-        let size = NSSize(width: 22, height: 22)
-        let image = NSImage(size: size, flipped: true) { _ in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            let outline = CGMutablePath()
-            outline.addPath(handle.cgPath)
-            outline.addPath(base.cgPath)
-            context.setLineJoin(.round)
-        context.setLineWidth(1.65)
-        context.setStrokeColor(CGColor(gray: 0, alpha: 1))
-            context.addPath(outline)
-            context.strokePath()
-            return true
-        }
-        return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
-    }()
-}
 #endif
