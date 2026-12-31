@@ -3,6 +3,7 @@ import Foundation
 import GraphicsCore
 @_spi(PDFRendering) import PDFCore
 import Metal
+import class PDFRenderer.PDFMetalDocument
 
 /// The lease keeps the MVG tile out of the reuse pool until GPU completion.
 struct ReaderTurnPage {
@@ -72,6 +73,27 @@ struct ReaderPageTurnScene {
         }
         guard let pixels = try? scene.pixels(scale: scale, maximumDimension: maximumDimension) else { return nil }
         return (pixels, area)
+    }
+
+    /// Isolate one native annotation on its page's display grid. Clip the
+    /// translated artwork against the stationary paper and scrolling viewport.
+    @MainActor
+    static func annotationPixels(_ annotation: PDFAnnotation, on page: PDFPage, box: PDFDisplayBox,
+                                 paper: CGRect, visible: CGRect, offset: CGSize = .zero,
+                                 scale: CGFloat) -> (RasterPixels, CGRect)? {
+        PDFMetalDocument.installPageDrawing()
+        let isolated = page.rasterPreview(for: box, foreground: { [annotation] }, overlaysOnly: true)
+        let moved = paper.offsetBy(dx: offset.width, dy: offset.height)
+        let size = isolated.pageSize
+        let outset = max(8, annotation.border?.lineWidth ?? 0)
+        guard size.width > 0, size.height > 0,
+              let bounds = try? PDFGeometry.rect(annotation.bounds.insetBy(dx: -outset, dy: -outset)),
+              let ink = isolated.previewBounds(for: bounds) else { return nil }
+        let x = moved.width / size.width, y = moved.height / size.height
+        let mark = CGRect(x: moved.minX + ink.origin.x * x, y: moved.minY + ink.origin.y * y,
+                          width: ink.size.width * x, height: ink.size.height * y)
+        return pagePixels(isolated, frame: moved, visible: visible.intersection(paper).intersection(mark),
+                          scale: scale, opaque: false)
     }
 
 }

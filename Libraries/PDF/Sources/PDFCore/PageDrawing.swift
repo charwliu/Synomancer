@@ -345,6 +345,11 @@ extension PDFPage {
         }
     }
 
+    /// Project PDF user coordinates onto this preview's top-down page axes.
+    public func previewBounds(for userBounds: Rect2D) -> Rect2D? {
+        layout.map { userBounds.applying($0.pageTransform) }
+    }
+
     /// Paint a subsection of the page into a bounded pixel surface. Keep the
     /// phase of the full page transform when the viewport crops it.
     public func draw(into canvas: inout RasterCanvas, frame: Rect2D, opaque: Bool = true) throws {

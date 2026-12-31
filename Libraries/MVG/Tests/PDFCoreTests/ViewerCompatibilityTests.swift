@@ -3,6 +3,8 @@ import AppKit
 #endif
 import CoreGraphics
 import enum GraphicsCore.ImageDecoder
+import struct GraphicsCore.RasterCanvas
+import struct GraphicsCore.Rect2D
 import XCTest
 @_spi(PDFRendering) @testable import PDFRenderer
 @testable import PDFViewer
@@ -250,6 +252,31 @@ final class ViewerCompatibilityTests: XCTestCase {
         let invalid = try XCTUnwrap(PDFDocument(data: fixture("1 0 0 rg 22 24 8 8 re f /Missing Do")))
         let page = try XCTUnwrap(invalid.page(at: 0))
         XCTAssertTrue(try pixels(page, .cropBox).allSatisfy { $0 == 0 })
+    }
+
+    func testNativeAnnotationPreviewMapsCropAndKeepsHiddenArtwork() throws {
+        PDFMetalDocument.installPageDrawing()
+        for angle in [0, 90, 180, 270] {
+            let file = try XCTUnwrap(PDFDocument(data: fixture("", rotation: angle)))
+            let page = try XCTUnwrap(file.page(at: 0))
+            let bounds = CGRect(x: 34, y: 33, width: 18, height: 12)
+            let annotation = PDFAnnotation(bounds: bounds, forType: .square, withProperties: nil)
+            annotation.interiorColor = .red
+            page.addAnnotation(annotation)
+            annotation.shouldDisplay = false
+            let preview = page.rasterPreview(for: .cropBox, foreground: { [annotation] }, overlaysOnly: true)
+            let projected = try XCTUnwrap(preview.previewBounds(for: PDFGeometry.rect(bounds)))
+            var canvas = try RasterCanvas(width: Int(preview.pageSize.width), height: Int(preview.pageSize.height))
+            let frame = Rect2D(origin: .init(x: 0, y: 0), size: preview.pageSize)
+            try preview.draw(into: &canvas, frame: frame, opaque: false)
+            let raster = try canvas.pixels()
+            let x = Int(projected.origin.x + projected.size.width / 2)
+            let y = Int(projected.origin.y + projected.size.height / 2)
+            let center = y * raster.bytesPerRow + x * 4
+            XCTAssertEqual(Array(raster.bytes[center..<center + 4]), [255, 0, 0, 255])
+            XCTAssertEqual(raster.bytes[3], 0)
+            XCTAssertFalse(annotation.shouldDisplay)
+        }
     }
 
     func testNativePageScreenshotMatchesCompatibleImageAndPNG() async throws {

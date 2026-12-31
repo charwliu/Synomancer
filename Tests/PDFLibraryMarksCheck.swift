@@ -22,6 +22,15 @@ import GraphicsCore
                 return pixel.bytes[y * pixel.bytesPerRow + 4 * x + 3]
             }
         }
+        let selection = ReaderPDFToolArtwork.selectionOutline(
+            boxes: [CGRect(x: 20, y: 20, width: 180, height: 120)], solid: [],
+            handles: [(CGPoint(x: 60, y: 80), false), (CGPoint(x: 120, y: 80), true)],
+            handleSize: 12, markup: false, accent: red, blue: .init(red: 0, green: 0.4, blue: 1, alpha: 1))
+        let corners = [CGPoint(x: 54, y: 74), CGPoint(x: 114, y: 74), CGPoint(x: 120, y: 80)]
+        let samples = try alpha(selection, at: corners)
+        guard samples[0] > 240, samples[1] < 10, samples[2] == 255 else {
+            throw PDFUnsupported("Metal selection handles and rounded corners")
+        }
         let centers = [CGPoint(x: 80, y: 80), CGPoint(x: 120, y: 80), CGPoint(x: 160, y: 80)]
         let stroke = ReaderPDFPenDrawing.artwork([[points[0]] + centers + [points[1]]], style: pen)
         guard try alpha(stroke, at: centers) == [102, 102, 102] else {

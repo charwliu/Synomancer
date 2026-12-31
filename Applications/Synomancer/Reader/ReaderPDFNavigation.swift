@@ -1,5 +1,6 @@
 import EBookSystemRenderer
 import Foundation
+import GraphicsCore
 import PDFRenderer
 import PDFViewer
 @_spi(PDFRendering) import PDFCore
@@ -358,148 +359,203 @@ final class ReaderPDFNavigationInput {
 }
 
 #if os(macOS)
-private typealias ReaderPDFOCRHighlightHost = NSView
+typealias ReaderPDFOCRHighlightHost = NSView
 private typealias ReaderPDFNativeScrollView = NSScrollView
 #else
-private typealias ReaderPDFOCRHighlightHost = UIView
+typealias ReaderPDFOCRHighlightHost = UIView
 private typealias ReaderPDFNativeScrollView = UIScrollView
 #endif
 
+/// Install readback images as layer contents. The platform view owns placement
+/// and clipping, while the raster passed here is already drawn.
 @MainActor
-private final class ReaderPDFOCRHighlightView: ReaderPDFOCRHighlightHost {
+class ReaderPDFRasterOverlay: ReaderPDFOCRHighlightHost {
+    private var tiles: [ReaderPDFOCRHighlightHost] = []
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        configure()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configure()
+    }
+
+    private func configure() {
+        #if os(macOS)
+        wantsLayer = true
+        #else
+        isUserInteractionEnabled = false
+        isOpaque = false
+        #endif
+        let backing: CALayer? = layer
+        backing?.masksToBounds = true
+    }
+
+    #if os(macOS)
+    override var isFlipped: Bool { true }
+    override var wantsUpdateLayer: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func updateLayer() { renderOverlay() }
+    override func setFrameSize(_ newSize: NSSize) {
+        let changed = frame.size != newSize
+        super.setFrameSize(newSize)
+        if changed { invalidateRaster() }
+    }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        invalidateRaster()
+    }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        invalidateRaster()
+    }
+    #else
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        renderOverlay()
+    }
+    #endif
+
+    func invalidateRaster() {
+        #if os(macOS)
+        needsDisplay = true
+        #else
+        setNeedsLayout()
+        #endif
+    }
+
+    func renderOverlay() {}
+
+    var rasterScale: CGFloat {
+        let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+        #if os(macOS)
+        return convertToBacking(unit).width
+        #else
+        return traitCollection.displayScale * convert(unit, to: window).width
+        #endif
+    }
+
+    typealias RasterTile = (RasterPixels, CGRect)
+    func present(_ rasters: [RasterTile]) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        while tiles.count > rasters.count { tiles.removeLast().removeFromSuperview() }
+        for (index, raster) in rasters.enumerated() {
+            if index == tiles.count {
+                let tile = ReaderPDFOCRHighlightHost(frame: raster.1)
+                #if os(macOS)
+                tile.wantsLayer = true
+                tile.layerContentsRedrawPolicy = .never
+                #else
+                tile.isUserInteractionEnabled = false
+                tile.isOpaque = false
+                #endif
+                addSubview(tile)
+                tiles.append(tile)
+            }
+            let tile = tiles[index]
+            if tile.frame != raster.1 { tile.frame = raster.1 }
+            let layer: CALayer? = tile.layer
+            layer?.contents = try? PDFPlatformImage.make(raster.0)
+            layer?.contentsScale = Double(raster.0.width) / raster.1.width
+        }
+    }
+}
+
+@MainActor
+private final class ReaderPDFOCRHighlightView: ReaderPDFRasterOverlay {
     private var regions: [CGRect] = []
-    private var contour: CGPath?
+    private var contour: [PathElement2D] = []
     private var selecting = false
     private var handles: [CGRect] = []
     var narration = false
     var cursor = false
 
-    func setRegions(_ regions: [CGRect], selecting: Bool, handles: [CGRect], contour: CGPath? = nil) {
+    func setRegions(_ regions: [CGRect], selecting: Bool, handles: [CGRect], contour: [PathElement2D] = []) {
         guard self.regions != regions || self.selecting != selecting || self.handles != handles
             || self.contour != contour else { return }
         self.contour = contour
         self.handles = handles
         self.regions = regions
         self.selecting = selecting
-        #if os(macOS)
-        needsDisplay = true
-        #else
-        setNeedsDisplay()
-        #endif
+        invalidateRaster()
     }
 
-    #if os(macOS)
-    override func hitTest(_ point: CGPoint) -> NSView? { nil }
-    #endif
-
-    override func draw(_ dirtyRect: CGRect) {
-        #if os(macOS)
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        #else
-        guard let context = UIGraphicsGetCurrentContext() else { return }
-        #endif
-        if let contour {
-            // A narrow halo follows the ink, including counters and curved edges.
-            context.setLineJoin(.round)
-            context.setLineWidth(2.5)
-            context.setStrokeColor(selecting ? CGColor(red: 0.05, green: 0.39, blue: 0.85, alpha: 0.75)
-                                             : CGColor(red: 1, green: 0.69, blue: 0, alpha: 0.8))
-            context.setFillColor(selecting ? CGColor(red: 0.15, green: 0.51, blue: 0.94, alpha: 0.35)
-                                           : CGColor(red: 1, green: 0.79, blue: 0.05, alpha: 0.42))
-            context.addPath(contour)
-            context.drawPath(using: .fillStroke)
+    override func renderOverlay() {
+        typealias Ink = ReaderPDFToolArtwork.Color
+        let selectionFill = Ink(red: 0.15, green: 0.51, blue: 0.94, alpha: 0.35)
+        var artwork = ReaderPDFToolArtwork()
+        if !contour.isEmpty {
+            artwork.fill(contour, selecting ? selectionFill : Ink(red: 1, green: 0.79, blue: 0.05, alpha: 0.42))
+            artwork.stroke(contour, selecting ? Ink(red: 0.05, green: 0.39, blue: 0.85, alpha: 0.75)
+                : Ink(red: 1, green: 0.69, blue: 0, alpha: 0.8), width: 2.5)
         }
-        if cursor {
-            context.setFillColor(CGColor(red: 0.05, green: 0.46, blue: 0.98, alpha: 1))
-            context.fill(regions)
-            return
-        }
-        if narration {
-            context.setFillColor(CGColor(red: 0.15, green: 0.51, blue: 0.94, alpha: 0.30))
-            context.fill(regions)
-            return
-        }
-        let fill = selecting ? CGColor(red: 0.15, green: 0.51, blue: 0.94, alpha: 0.24)
-            : CGColor(red: 1, green: 0.77, blue: 0.12, alpha: 0.23)
-        let stroke = selecting ? CGColor(red: 0.05, green: 0.39, blue: 0.85, alpha: 0.9)
-            : CGColor(red: 0.8, green: 0.55, blue: 0, alpha: 0.9)
-        context.setFillColor(fill)
-        context.setStrokeColor(stroke)
+        let fill: Ink
+        if cursor { fill = Ink(red: 0.05, green: 0.46, blue: 0.98, alpha: 1) }
+        else if narration { fill = Ink(red: 0.15, green: 0.51, blue: 0.94, alpha: 0.30) }
+        else if selecting { fill = Ink(red: 0.15, green: 0.51, blue: 0.94, alpha: 0.24) }
+        else { fill = Ink(red: 1, green: 0.77, blue: 0.12, alpha: 0.23) }
+        let stroke = selecting ? Ink(red: 0.05, green: 0.39, blue: 0.85, alpha: 0.9)
+            : Ink(red: 0.8, green: 0.55, blue: 0, alpha: 0.9)
         for rect in regions {
-            context.fill(rect)
-            context.stroke(rect, width: 1)
+            let path = ReaderPDFToolArtwork.boxPath(rect)
+            artwork.fill(path, fill)
+            if !cursor && !narration { artwork.stroke(path, stroke, width: 1, join: .miter, cap: .butt) }
         }
-        context.setFillColor(stroke)
-        for handle in handles {
-            context.fill(handle)
-            let cap = handle.height > handle.width
-                ? CGPoint(x: handle.midX, y: handle.maxY)
-                : CGPoint(x: handle.maxX, y: handle.midY)
-            context.fillEllipse(in: CGRect(x: cap.x - 4, y: cap.y - 4, width: 8, height: 8))
+        if !cursor && !narration {
+            for handle in handles {
+                artwork.fill(ReaderPDFToolArtwork.boxPath(handle), stroke)
+                let cap = handle.height > handle.width
+                    ? CGPoint(x: handle.midX, y: handle.maxY)
+                    : CGPoint(x: handle.maxX, y: handle.midY)
+                artwork.fill(ReaderPDFToolArtwork.boxPath(CGRect(x: cap.x - 4, y: cap.y - 4, width: 8, height: 8),
+                                                          round: true), stroke)
+            }
         }
+        present((try? artwork.raster(in: bounds, scale: rasterScale)).map { [$0] } ?? [])
     }
 }
 
 #if os(macOS)
 @MainActor
-private final class ReaderPDFAnnotationSurface: NSView {
+final class ReaderPDFAnnotationSurface: ReaderPDFRasterOverlay {
     struct Page: Equatable {
         let source: PDFPage
         let frame: CGRect
-        let scale: CGSize
         let annotations: [PDFAnnotation]
     }
 
-    var pages: [Page] = [] { didSet { needsDisplay = true } }
+    var pages: [Page] = [] { didSet { invalidateRaster() } }
     var displayBox: PDFDisplayBox = .cropBox
-    var annotationMove: (annotation: PDFAnnotation, offset: CGSize)? { didSet { needsDisplay = true } }
+    var annotationMove: (annotation: PDFAnnotation, offset: CGSize)? { didSet { invalidateRaster() } }
     var drawingPreview: (original: PDFAnnotation, replacement: PDFAnnotation)? {
-        didSet { needsDisplay = true }
+        didSet { invalidateRaster() }
     }
 
-    override var isFlipped: Bool { true }
-    override func hitTest(_ point: CGPoint) -> NSView? { nil }
-
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        needsDisplay = true
-    }
-
-    // PDFKit can magnify the document without changing page frames. AppKit
-    // supplies the backing scale, so invalidate without scaling the path twice.
     private var lastPixelScale: CGFloat = 0
     func refreshPixelScale() {
-        let scale = convertToBacking(NSRect(x: 0, y: 0, width: 1, height: 1)).width
+        let scale = rasterScale
         guard abs(scale - lastPixelScale) > 0.0001 else { return }
         lastPixelScale = scale
-        needsDisplay = true
+        invalidateRaster()
     }
 
-    override func draw(_ dirtyRect: CGRect) {
-        let dirtyViewport = bounds.intersection(dirtyRect)
-        guard !dirtyViewport.isEmpty, let context = NSGraphicsContext.current?.cgContext else { return }
-        context.setAllowsAntialiasing(true)
-        context.setShouldAntialias(true)
-        for page in pages where page.frame.intersects(dirtyViewport) {
-            context.saveGState()
-            context.clip(to: page.frame.intersection(dirtyViewport))
-            for original in page.annotations {
+    func previewTiles() -> [RasterTile] {
+        let scale = rasterScale
+        return pages.filter { $0.frame.intersects(bounds) }.flatMap { page in
+            page.annotations.compactMap { original in
                 let annotation = drawingPreview.flatMap { $0.original === original ? $0.replacement : nil } ?? original
-                context.saveGState()
-                context.translateBy(x: page.frame.minX, y: page.frame.maxY)
-                if let move = annotationMove, move.annotation === annotation {
-                    context.translateBy(x: move.offset.width, y: move.offset.height)
-                }
-                context.scaleBy(x: page.scale.width, y: -page.scale.height)
-                // Detached previews use unrotated PDF user space.
-                if annotation.page == nil { page.source.transform(context, for: displayBox) }
-                annotation.draw(with: displayBox, in: context)
-                context.restoreGState()
+                let offset = annotationMove.flatMap { $0.annotation === annotation ? $0.offset : nil } ?? .zero
+                return ReaderPageTurnScene.annotationPixels(annotation, on: page.source, box: displayBox,
+                                                             paper: page.frame, visible: bounds, offset: offset, scale: scale)
             }
-            context.restoreGState()
         }
     }
 
+    override func renderOverlay() { present(previewTiles()) }
 }
 #endif
 
@@ -535,77 +591,24 @@ typealias ReaderArtworkView = UIView
 /// PDFKit positions this view with its page. Never apply the scroll offset or
 /// zoom to the paths a second time. Only the backing resolution tracks zoom.
 @MainActor
-class ReaderPDFArtworkPage: ReaderArtworkView {
+final class ReaderPDFArtworkPage: ReaderPDFRasterOverlay {
     weak var page: PDFPage?
     weak var owner: ReaderPDFArtwork?
     weak var reader: PDFView?
-    #if os(macOS)
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        needsDisplay = true
-    }
-    #else
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        refreshScale()
-    }
 
-    func refreshScale() {
-        guard let reader, bounds.width > 0, bounds.height > 0 else { return }
-        let pixels = reader.traitCollection.displayScale * reader.scaleFactor
-        let scale = min(max(1, pixels), 4096 / max(bounds.width, bounds.height))
-        if abs(contentScaleFactor - scale) > 0.001 {
-            contentScaleFactor = scale
-            setNeedsDisplay()
+    override func renderOverlay() {
+        guard let page, let reader, let owner, page.displaysAnnotations else {
+            present([])
+            return
         }
-    }
-    #endif
-
-    override func draw(_ rect: CGRect) {
-        guard let page, let reader, let owner, page.displaysAnnotations else { return }
         let box = reader.displayBox
-        let paper = page.bounds(for: box)
-        guard !paper.isEmpty, !bounds.isEmpty else { return }
-        #if os(macOS)
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        #else
-        guard let context = UIGraphicsGetCurrentContext() else { return }
-        #endif
-        context.saveGState()
-        defer { context.restoreGState() }
-        context.setAllowsAntialiasing(true)
-        context.setShouldAntialias(true)
-        context.concatenate(drawingTransform(for: paper, in: reader, on: page))
-        for original in owner.visible(on: page) {
+        let frame = convert(reader.convert(page.bounds(for: box), from: page), from: reader).standardized
+        let scale = rasterScale
+        present(owner.visible(on: page).compactMap { original in
             let annotation = owner.preview(for: original) ?? original
-            context.saveGState()
-            if annotation.page == nil { page.transform(context, for: box) }
-            annotation.draw(with: box, in: context)
-            context.restoreGState()
-        }
-    }
-
-    // Map the displayed page axes back into this view so PDFAnnotation.draw can
-    // apply the page transform exactly once, including nonzero crop origins.
-    func drawingTransform(for paper: CGRect, in reader: PDFView, on page: PDFPage) -> CGAffineTransform {
-        let frame = reader.convert(paper, from: page).standardized
-        #if os(macOS)
-        let bottom = reader.isFlipped ? frame.maxY : frame.minY
-        let top = reader.isFlipped ? frame.minY : frame.maxY
-        #else
-        let bottom = frame.maxY
-        let top = frame.minY
-        #endif
-        let origin = convert(CGPoint(x: frame.minX, y: bottom), from: reader)
-        let right = convert(CGPoint(x: frame.maxX, y: bottom), from: reader)
-        let up = convert(CGPoint(x: frame.minX, y: top), from: reader)
-        let sideways = !page.rotation.isMultiple(of: 180)
-        let width = sideways ? paper.height : paper.width
-        let height = sideways ? paper.width : paper.height
-        return CGAffineTransform(a: (right.x - origin.x) / width, b: (right.y - origin.y) / width,
-                                 c: (up.x - origin.x) / height, d: (up.y - origin.y) / height,
-                                 tx: origin.x, ty: origin.y)
+            return ReaderPageTurnScene.annotationPixels(annotation, on: page, box: box,
+                                                         paper: frame, visible: bounds, scale: scale)
+        })
     }
 }
 
@@ -628,11 +631,7 @@ final class ReaderPDFArtwork: NSObject, PDFPageOverlayViewProvider {
         guard managed.contains(original) else { return }
         replacement = preview.map { (original, $0) }
         for overlay in views.allObjects where overlay.page === original.page {
-            #if os(macOS)
-            overlay.needsDisplay = true
-            #else
-            overlay.setNeedsDisplay()
-            #endif
+            overlay.invalidateRaster()
         }
     }
 
@@ -659,12 +658,7 @@ final class ReaderPDFArtwork: NSObject, PDFPageOverlayViewProvider {
 
     func refresh() {
         for overlay in views.allObjects {
-            #if os(macOS)
-            overlay.needsDisplay = true
-            #else
-            overlay.refreshScale()
-            overlay.setNeedsDisplay()
-            #endif
+            overlay.invalidateRaster()
         }
     }
 
@@ -848,7 +842,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     var refreshViewportHover: (() -> Void)?
     private let annotationSurface = ReaderPDFAnnotationSurface(frame: .zero)
     #if READER_LIBRARY_TESTS
-    var dragPreviewSurface: NSView { annotationSurface }
+    var dragPreviewSurface: ReaderPDFAnnotationSurface { annotationSurface }
     #endif
     private var markupPreview: [PDFPage: [PDFAnnotation]] = [:]
     private var pendingMarkup: [String: (page: PDFPage, annotation: PDFAnnotation)] = [:]
@@ -912,8 +906,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
             let size = page.rotation.isMultiple(of: 180) ? box.size : CGSize(width: box.height, height: box.width)
             let frame = host.convert(convert(box, from: page), from: self).standardized
             guard size.width > 0, size.height > 0, !frame.isEmpty else { continue }
-            pages.append(.init(source: page, frame: frame, scale: CGSize(width: frame.width / size.width, height: frame.height / size.height),
-                               annotations: displayedAnnotations))
+            pages.append(.init(source: page, frame: frame, annotations: displayedAnnotations))
         }
         if pages.isEmpty {
             annotationSurface.pages = []
@@ -941,7 +934,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         annotationSurface.displayBox = displayBox
         let positionedPages = pages.map {
             ReaderPDFAnnotationSurface.Page(source: $0.source, frame: annotationSurface.convert($0.frame, from: host).standardized,
-                                             scale: $0.scale, annotations: $0.annotations)
+                                             annotations: $0.annotations)
         }
         if changesHost || changesDisplayBox || redraw || annotationSurface.pages != positionedPages {
             annotationSurface.pages = positionedPages
@@ -2069,10 +2062,11 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
                 overlay.convert(convert(CGPoint(x: x, y: y), from: page), from: self)
             }
             let origin = point(0, 0), x = point(1, 0), y = point(0, 1)
-            var map = CGAffineTransform(a: x.x - origin.x, b: x.y - origin.y, c: y.x - origin.x,
-                                        d: y.y - origin.y, tx: origin.x, ty: origin.y)
+            let map = Affine2D(a: x.x - origin.x, b: x.y - origin.y, c: y.x - origin.x,
+                               d: y.y - origin.y, tx: origin.x, ty: origin.y)
+            let outline = (try? Geometry64.apply(map, to: PDFGeometry.path(path))) ?? []
             overlay.setRegions(hostRects.map { overlay.convert($0, from: host) }, selecting: selecting,
-                               handles: [], contour: path.copy(using: &map))
+                               handles: [], contour: outline)
         } else {
             overlay.setRegions(hostRects.map { overlay.convert($0, from: host) }, selecting: selecting,
                                handles: hostHandles.map { overlay.convert($0, from: host) })

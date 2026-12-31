@@ -238,10 +238,12 @@ struct ReaderPDFToolArtwork {
     }
 
     mutating func stroke(_ path: [PathElement2D], _ color: Color, width: Double,
-                         dash: [Double] = [], opacity: Double = 1, clip: [PathElement2D]? = nil) {
+                         dash: [Double] = [], opacity: Double = 1, clip: [PathElement2D]? = nil,
+                         join: LineJoin = .round, cap: LineCap = .round) {
         guard !path.isEmpty, (0...1).contains(opacity),
               let ink = try? SRGBA(color.red, color.green, color.blue, color.alpha * opacity),
-              let stroke = try? ReaderPDFToolGeometry.pen(width, dash: dash),
+              let stroke = try? GraphicsCore.StrokeStyle(width: width, join: join, startCap: cap, endCap: cap,
+                                                        miterLimit: join == .miter ? 4 : 1, dash: dash),
               let paint = try? GraphicsCore.Paint(fill: nil, stroke: .solid(ink), style: stroke) else { return }
         layers.append(Layer(path: path, paint: paint, clip: clip))
     }
@@ -301,6 +303,30 @@ struct ReaderPDFToolArtwork {
         var result = Self()
         result.stroke(ReaderPDFShapeDrawing.cloudPath(points.map(Point2D.init), spacing: spacing), color, width: 1.25)
         return result
+    }
+
+    static func boxPath(_ rect: CGRect, round: Bool = false) -> [PathElement2D] {
+        round ? ReaderPDFToolGeometry.ellipse(Rect2D(rect)) : ReaderPDFToolGeometry.rectangle(Rect2D(rect))
+    }
+
+    static func selectionOutline(boxes: [CGRect], solid: [CGRect], handles: [(CGPoint, Bool)],
+                                 handleSize: Double, markup: Bool, accent: Color, blue: Color) -> Self {
+        var artwork = Self()
+        for box in boxes {
+            artwork.stroke(boxPath(box), accent, width: markup ? 1 : 1.5,
+                           dash: markup ? [4, 3] : [5, 3], join: .miter, cap: .butt)
+        }
+        for box in solid {
+            artwork.stroke(boxPath(box), accent, width: 1, join: .miter, cap: .butt)
+        }
+        let radius = handleSize / 2
+        for (point, round) in handles {
+            let path = boxPath(CGRect(x: point.x - radius, y: point.y - radius, width: handleSize, height: handleSize),
+                               round: round)
+            artwork.fill(path, .init(red: 1, green: 1, blue: 1, alpha: 1))
+            artwork.stroke(path, blue, width: 1.5, join: .miter, cap: .butt)
+        }
+        return artwork
     }
 
     static func rectangle(_ rect: CGRect, color: Color, width: Double, oval: Bool = false) -> Self {

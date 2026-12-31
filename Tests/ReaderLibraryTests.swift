@@ -6847,13 +6847,16 @@ struct ReaderLibraryTests {
             precondition(view.artwork.visible(on: page).isEmpty && !mark.shouldDisplay && mark.bounds == start)
             let center = view.convert(CGPoint(x: start.midX, y: start.midY), from: page)
             let target = CGPoint(x: center.x + offset.width, y: center.y + (view.isFlipped ? offset.height : -offset.height))
-            let image = layer.bitmapImageRepForCachingDisplay(in: layer.bounds)!
-            layer.cacheDisplay(in: layer.bounds, to: image)
-            func alpha(_ location: CGPoint) -> CGFloat {
+            let rasters = layer.previewTiles()
+            func alpha(_ location: CGPoint) -> Double {
                 let point = layer.convert(location, from: view)
-                let x = Int(point.x * CGFloat(image.pixelsWide) / layer.bounds.width)
-                let y = Int(point.y * CGFloat(image.pixelsHigh) / layer.bounds.height)
-                return image.colorAt(x: x, y: y)!.alphaComponent
+                return rasters.compactMap { raster, frame -> Double? in
+                    guard frame.contains(point) else { return nil }
+                    let x = Int((point.x - frame.minX) * Double(raster.width) / frame.width)
+                    let y = Int((point.y - frame.minY) * Double(raster.height) / frame.height)
+                    guard x < raster.width, y < raster.height else { return nil }
+                    return Double(raster.bytes[y * raster.bytesPerRow + x * 4 + 3]) / 255
+                }.max() ?? 0
             }
             precondition(alpha(center) < 0.05 && alpha(target) > 0.95, "Missing or duplicated drag preview")
         }
@@ -6879,6 +6882,9 @@ struct ReaderLibraryTests {
         resized.interiorColor = .blue
         view.previewDrawing(mark, as: resized)
         precondition(layer.superview != nil && view.artwork.visible(on: page).isEmpty)
+        let target = view.convert(CGPoint(x: resized.bounds.midX, y: resized.bounds.midY), from: page)
+        let tiles = layer.previewTiles()
+        precondition(tiles.count == 1 && tiles[0].1.contains(layer.convert(target, from: view)) && mark.bounds == start)
         view.previewDrawing(mark, as: nil)
         view.artwork.previewDrawing(mark, as: resized)
         precondition(view.artwork.preview(for: mark) === resized && mark.bounds == start)

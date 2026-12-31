@@ -542,32 +542,17 @@ private struct ReaderPDFSelectionOutline: NSViewRepresentable {
     let pdfView: PDFView
     let geometry: @MainActor () -> Geometry
 
-    final class Outline: NSView {
+    final class Outline: ReaderPDFRasterOverlay {
         var geometry = Geometry(boxes: [])
-        override var isFlipped: Bool { true }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-        override func draw(_ dirtyRect: NSRect) {
-            guard let context = NSGraphicsContext.current?.cgContext else { return }
-            context.saveGState()
-            defer { context.restoreGState() }
-            context.setShouldAntialias(true)
-            context.setStrokeColor((geometry.blueOutline ? NSColor.systemBlue : .controlAccentColor).cgColor)
-            context.setLineWidth(geometry.markup ? 1 : 1.5)
-            context.setLineDash(phase: 0, lengths: geometry.markup ? [4, 3] : [5, 3])
-            for box in geometry.boxes { context.stroke(box) }
-            context.setLineDash(phase: 0, lengths: [])
-            context.setLineWidth(1)
-            for box in geometry.solidBoxes { context.stroke(box) }
-            context.setLineWidth(1.5)
-            context.setStrokeColor(NSColor.systemBlue.cgColor)
-            context.setFillColor(NSColor.white.cgColor)
-            let radius = geometry.handleSize / 2
-            for handle in geometry.handles {
-                let rect = CGRect(origin: handle.point, size: .zero).insetBy(dx: -radius, dy: -radius)
-                if handle.round { context.addEllipse(in: rect) } else { context.addRect(rect) }
-                context.drawPath(using: .fillStroke)
-            }
+        override func renderOverlay() {
+            let blue = ReaderPDFAnnotations.components(NSColor.systemBlue)
+                ?? .init(red: 0.05, green: 0.46, blue: 0.98, alpha: 1)
+            let accent = geometry.blueOutline ? blue : ReaderPDFAnnotations.components(NSColor.controlAccentColor) ?? blue
+            let artwork = ReaderPDFToolArtwork.selectionOutline(boxes: geometry.boxes, solid: geometry.solidBoxes,
+                handles: geometry.handles.map { ($0.point, $0.round) }, handleSize: geometry.handleSize,
+                markup: geometry.markup, accent: accent, blue: blue)
+            present((try? artwork.raster(in: bounds, scale: rasterScale)).map { [$0] } ?? [])
         }
     }
 
@@ -599,10 +584,11 @@ private struct ReaderPDFSelectionOutline: NSViewRepresentable {
             outline.layer?.zPosition = 3
         }
         if outline.frame != frame { outline.frame = frame }
-        if outline.bounds.size != area.size { outline.bounds = CGRect(origin: .zero, size: area.size) }
-        if outline.geometry != shape {
+        let sizeChanged = outline.bounds.size != area.size
+        if sizeChanged { outline.bounds = CGRect(origin: .zero, size: area.size) }
+        if sizeChanged || outline.geometry != shape {
             outline.geometry = shape
-            outline.needsDisplay = true
+            outline.invalidateRaster()
         }
     }
 
@@ -7571,18 +7557,18 @@ struct ReaderPDFView: View {
     }
 
     private func pageImageOutline(_ frame: CGRect?) -> some View {
-        Canvas { context, _ in
+        Canvas { context, size in
+            let accent = context.pdfToolColor(.accentColor)
             if let frame {
-                context.stroke(Path(Self.drawingOutlineFrame(frame)), with: .color(.accentColor),
-                               style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
-                for (_, point) in Self.edgeHandles(in: frame) {
-                    let square = Path(CGRect(x: point.x - 4.5, y: point.y - 4.5, width: 9, height: 9))
-                    context.fill(square, with: .color(.white))
-                    context.stroke(square, with: .color(.blue), lineWidth: 1.5)
-                }
+                let artwork = ReaderPDFToolArtwork.selectionOutline(boxes: [Self.drawingOutlineFrame(frame)], solid: [],
+                    handles: Self.edgeHandles(in: frame).map { ($0.1, false) }, handleSize: 9,
+                    markup: false, accent: accent, blue: context.pdfToolColor(.blue))
+                context.drawPDFTool(artwork, size: size)
             } else if let pageContentDrag {
-                context.stroke(Path(pageContentDrag), with: .color(.accentColor),
-                               style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                var artwork = ReaderPDFToolArtwork()
+                artwork.stroke(ReaderPDFToolArtwork.boxPath(pageContentDrag), accent, width: 1.5,
+                               dash: [4, 3], join: .miter, cap: .butt)
+                context.drawPDFTool(artwork, size: size)
             }
         }
         .allowsHitTesting(false)
