@@ -1094,6 +1094,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     private static let ocrWordPressMenu = "OCRWordPress"
     private static let markupColorMenu = "PDFMarkupColor"
     private var chooseMarkupColor: ((ReaderPDFAnnotations.MarkupColor) -> Void)?
+    private var annotationActions: (id: String, rect: CGRect, items: [UIMenuElement])?
     #endif
     private(set) var fitMode: PDFFitMode?
     private weak var spreadDocument: PDFDocument?
@@ -2353,6 +2354,22 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         recognizedWordMenu.presentEditMenu(with: .init(identifier: Self.markupColorMenu as NSString, sourcePoint: point))
     }
 
+    func presentAnnotationActions(_ items: [UIMenuElement], at target: CGRect) {
+        let rect = target.intersection(bounds)
+        guard !rect.isEmpty, !items.isEmpty else { return }
+        let id = UUID().uuidString
+        annotationActions = (id, rect, items)
+        if recognizedWordMenu.view == nil { addInteraction(recognizedWordMenu) }
+        recognizedWordMenu.presentEditMenu(with: .init(identifier: id as NSString,
+                                                       sourcePoint: CGPoint(x: rect.midX, y: rect.midY)))
+    }
+
+    func dismissAnnotationActions() {
+        guard annotationActions != nil else { return }
+        annotationActions = nil
+        recognizedWordMenu.dismissMenu()
+    }
+
     func updateSelectionMenu(_ builder: any UIMenuBuilder) {
         guard builder.system == .context, let document, !document.isLocked, document.allowsCopying,
               currentSelection?.string?.isEmpty == false else { return }
@@ -2414,7 +2431,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         }
     }
 
-    private func lookUpReaderWord(_ word: String) {
+    func lookUpReaderWord(_ word: String) {
         guard let document, !document.isLocked, document.allowsCopying else { return }
         var responder = next
         while let current = responder {
@@ -4889,10 +4906,14 @@ extension ReaderPDFNavigationView: @preconcurrency UIEditMenuInteractionDelegate
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, willDismissMenuFor configuration: UIEditMenuConfiguration,
                              animator: any UIEditMenuInteractionAnimating) {
         if (configuration.identifier as? String) == Self.markupColorMenu { chooseMarkupColor = nil }
+        if let actions = annotationActions, (configuration.identifier as? String) == actions.id { annotationActions = nil }
     }
 
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
                              suggestedActions: [UIMenuElement]) -> UIMenu? {
+        if let actions = annotationActions, (configuration.identifier as? String) == actions.id {
+            return UIMenu(children: actions.items)
+        }
         if (configuration.identifier as? String) == Self.markupColorMenu {
             guard let chooseMarkupColor else { return nil }
             return UIMenu(children: ReaderPDFAnnotations.MarkupColor.allCases.map { color in
@@ -4954,6 +4975,7 @@ extension ReaderPDFNavigationView: @preconcurrency UIEditMenuInteractionDelegate
     }
 
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration) -> CGRect {
+        if let actions = annotationActions, (configuration.identifier as? String) == actions.id { return actions.rect }
         if (configuration.identifier as? String) == Self.nativeReadingMenu, let selection = currentSelection,
            let page = page(for: configuration.sourcePoint, nearest: false) {
             return convert(selection.bounds(for: page), from: page).intersection(bounds)
