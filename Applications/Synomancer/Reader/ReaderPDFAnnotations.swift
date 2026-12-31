@@ -380,7 +380,11 @@ enum ReaderPDFShapeDrawing {
         let width = mark.shapeStyle?.width ?? mark.nativeStyle?.lineWidth ?? 2
         if mark.kind == .arrow {
             guard let endpoints = mark.paths?.first?.map(Point2D.init), endpoints.count == 2 else { return false }
-            let heads = arrowheads(endpoints, ends: style(for: mark, stroke: nil).ends, width: width)
+            let style = style(for: mark, stroke: nil)
+            if let arrow = straightArrow(endpoints, style: style),
+               let outline = try? arrow.outline(dashes: style.line.dashes.map { Double($0) }),
+               ReaderPDFToolGeometry.contains(point, in: outline) { return true }
+            let heads = arrowheads(endpoints, ends: style.ends, width: width)
             return heads.contains { ReaderPDFToolGeometry.contains(point, in: $0) }
                 || ReaderPDFToolGeometry.contains(point, in: ReaderPDFToolGeometry.path(endpoints) + heads.flatMap { $0 },
                                                    stroke: width + 2 * tolerance)
@@ -422,8 +426,14 @@ enum ReaderPDFShapeDrawing {
 
     static func artwork(_ kind: ReaderPDFMark.Kind, style: ReaderPDFShapeStyle,
                         bounds: CGRect, endpoints: [CGPoint] = [], vertex: ReaderPDFVertexShape? = nil) -> ReaderPDFToolArtwork {
-        let geometry = contours(kind, style: style, bounds: Rect2D(bounds), endpoints: endpoints.map(Point2D.init), vertex: vertex)
         var result = ReaderPDFToolArtwork()
+        let points = endpoints.map(Point2D.init)
+        if kind == .arrow, let color = style.stroke, let arrow = straightArrow(points, style: style),
+           let outline = try? arrow.outline(dashes: style.line.dashes.map { Double($0) }) {
+            result.fill(outline, color, opacity: style.opacity)
+            return result
+        }
+        let geometry = contours(kind, style: style, bounds: Rect2D(bounds), endpoints: points, vertex: vertex)
         if geometry.closed {
             if let color = style.fill { result.fill(geometry.path, color, opacity: style.opacity) }
             if style.pattern != .none, let bounds = ReaderPDFToolGeometry.bounds(geometry.path) {
@@ -447,6 +457,12 @@ enum ReaderPDFShapeDrawing {
             }
         }
         return result
+    }
+
+    static func straightArrow(_ endpoints: [Point2D], style: ReaderPDFShapeStyle) -> PDFStraightArrow? {
+        guard style.line != .scalloped, endpoints.count == 2 else { return nil }
+        return PDFStraightArrow(from: endpoints[0], to: endpoints[1], width: style.width,
+                                startHead: style.ends == .doubleArrow, endHead: style.ends != .none)
     }
 
     static func cloudRectangle(in bounds: CGRect, style: ReaderPDFShapeStyle) -> CGRect {
@@ -769,6 +785,11 @@ enum ReaderPDFAnnotations {
     }
 
     static func drawingBounds(for mark: ReaderPDFMark) -> CGRect {
+        if mark.kind == .arrow, let endpoints = mark.paths?.first,
+           let arrow = ReaderPDFShapeDrawing.straightArrow(endpoints.map(Point2D.init),
+               style: ReaderPDFShapeDrawing.style(for: mark, stroke: nil)) {
+            return mark.bounds.union(arrow.bounds.platform)
+        }
         if let shape = mark.vertexShape {
             let style = mark.shapeStyle ?? ReaderPDFShapeDrawing.style(for: mark, stroke: nil)
             if let bounds = ReaderPDFToolGeometry.bounds(vertexOutline(shape, style: style)) {

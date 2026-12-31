@@ -406,7 +406,7 @@ extension ReaderPDFAnnotations {
         let nativeShape = usesNativeShape(mark)
         let nativePen = mark.kind == .ink && mark.penStyle != nil
         let waveRegions = mark.kind == .squiggly ? markupTextRegions(for: mark) : []
-        let bounds = if mark.callout != nil || mark.vertexShape != nil {
+        let bounds = if mark.callout != nil || mark.vertexShape != nil || (mark.kind == .arrow && shapeStyle != nil) {
             drawingBounds(for: mark)
         } else if let textStyle, let page {
             inlineTextBounds(for: mark.contents, style: textStyle, anchor: mark.bounds,
@@ -562,7 +562,7 @@ extension ReaderPDFAnnotations {
             if mark.kind == .arrow {
                 annotation.startLineStyle = style.ends == .doubleArrow ? .closedArrow : .none
                 annotation.endLineStyle = style.ends == .none ? .none : .closedArrow
-                annotation.interiorColor = style.stroke.map(platformColor)
+                annotation.interiorColor = style.stroke.map { platformColor($0).withAlphaComponent(style.opacity * $0.alpha) }
             }
             if nativeShape {
                 annotation.opacity = Double(style.opacity * (style.stroke?.alpha ?? 1))

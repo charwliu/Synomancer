@@ -115,3 +115,54 @@ public struct PDFSnapshotDrawing: Sendable {
         return try outputPath(elements, number: numberString, separator: " ")
     }
 }
+
+/// The filled appearance of a straight line with one or two closed heads.
+@_spi(PDFRendering) public struct PDFStraightArrow {
+    public let bounds: Rect2D
+    private let shaft: [PathElement2D]
+    private let heads: [[PathElement2D]]
+    private let width: Double
+
+    public init?(from start: Point2D, to end: Point2D, width: Double,
+                 startHead: Bool, endHead: Bool) {
+        let length = hypot(end.x - start.x, end.y - start.y)
+        guard startHead || endHead, width.isFinite, width > 0, length.isFinite, length > 0 else { return nil }
+        self.width = width
+        let x = (end.x - start.x) / length, y = (end.y - start.y) / length
+        let depth = min(length / 3, width * 6)
+        let halfSpan = max(width * 0.55, depth * 0.35)
+        // Overlap the shaft slightly before taking the union. The resulting
+        // single fill has no antialiasing seam or double opacity at either joint.
+        let inset = depth - min(width / 2, depth / 4)
+        let shaftStart = startHead ? Point2D(x: start.x + x * inset, y: start.y + y * inset) : start
+        let shaftEnd = endHead ? Point2D(x: end.x - x * inset, y: end.y - y * inset) : end
+        shaft = [.move(shaftStart), .line(shaftEnd)]
+        var extent = Rect2D(origin: start, size: .zero).union(Rect2D(origin: end, size: .zero))
+            .insetBy(dx: -width / 2, dy: -width / 2)
+        func triangle(tip: Point2D, direction: Double) -> [PathElement2D] {
+            let baseX = tip.x - direction * x * depth, baseY = tip.y - direction * y * depth
+            let left = Point2D(x: baseX - y * halfSpan, y: baseY + x * halfSpan)
+            let right = Point2D(x: baseX + y * halfSpan, y: baseY - x * halfSpan)
+            extent = extent.union(Rect2D(origin: left, size: .zero)).union(Rect2D(origin: right, size: .zero))
+            return [.move(tip), .line(left), .line(right), .close]
+        }
+        var heads: [[PathElement2D]] = []
+        if startHead { heads.append(triangle(tip: start, direction: -1)) }
+        if endHead { heads.append(triangle(tip: end, direction: 1)) }
+        self.heads = heads
+        bounds = extent
+    }
+
+    init?(from start: Point2D, to end: Point2D, width: Double, ends: (PDFLineStyle, PDFLineStyle)) {
+        guard (ends.0 == .none || ends.0 == .closedArrow), (ends.1 == .none || ends.1 == .closedArrow) else { return nil }
+        self.init(from: start, to: end, width: width, startHead: ends.0 == .closedArrow, endHead: ends.1 == .closedArrow)
+    }
+
+    public func outline(dashes: [Double] = []) throws -> [PathElement2D] {
+        let style = try StrokeStyle(width: width, join: .miter, startCap: .butt, endCap: .butt,
+                                    miterLimit: 1, dash: dashes)
+        var outline = try style.strokeOutline(style.dashedPath(shaft))
+        for head in heads { outline = try PathBoolean.combine(outline, head) }
+        return outline
+    }
+}

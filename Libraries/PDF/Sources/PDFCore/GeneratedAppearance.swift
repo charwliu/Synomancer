@@ -255,14 +255,17 @@ struct GeneratedAppearance {
         let stroke = !tint.isEmpty && width > 0 && pen?.hidden != true
         let cloudWidth = pen?.width ?? PDFAnnotationStroke.toolWidth(item, width: width)
         var body = try paint(tint, stroke: true) + paint(fill) + "\(numberString(width)) w 1 J 1 j\n"
+        var dashLengths: [Double] = []
         if let pen, !pen.dash.isEmpty {
-            body += try AnnotationStroke(width: width, dash: pen.dash).pattern + " 0 d\n"
+            dashLengths = pen.dash
         } else if dashed {
             let count = dash.map(resourceCount) ?? 1
             guard (1...32).contains(count) else { throw PDFUnsupported("dash size") }
-            let lengths = try dash.map { try numbers($0, count) } ?? [3]
-            guard lengths.allSatisfy({ (0.01...10000).contains($0) }) else { throw PDFUnsupported("dash") }
-            body += try "[" + lengths.map { try numberString($0) }.joined(separator: " ") + "] 0 d\n"
+            dashLengths = try dash.map { try numbers($0, count) } ?? [3]
+            guard dashLengths.allSatisfy({ (0.01...10000).contains($0) }) else { throw PDFUnsupported("dash") }
+        }
+        if !dashLengths.isEmpty {
+            body += try AnnotationStroke(width: width, dash: dashLengths).pattern + " 0 d\n"
         }
         // A larger pen or new caps can extend beyond the old /Rect. Grow
         // the form and annotation together without scaling the path.
@@ -519,6 +522,16 @@ struct GeneratedAppearance {
                 for point in vertices { include(point, radius: width / 2) }
             }
             guard kind != "Line" || vertices.count == 2 else { throw PDFUnsupported("line endpoints") }
+            let ends: (PDFLineStyle, PDFLineStyle)? = if stroke, !closed, pen != nil || has(item, "LE") {
+                try pen.map { ($0.start, $0.end) } ?? PDFLineStyle.read(item)
+            } else { nil }
+            if kind == "Line", cloud == nil, !fill.isEmpty, fill == tint, fillAlpha == alpha, let ends,
+               let arrow = PDFStraightArrow(from: vertices[0], to: vertices[1], width: width, ends: ends),
+               let outline = try? arrow.outline(dashes: dashLengths), !outline.isEmpty {
+                if pen != nil { paintBox = paintBox.union(arrow.bounds) }
+                body += try PDFSnapshotDrawing.encode(outline) + "f"
+                break
+            }
             if let cloud {
                 let border = try PDFCloudBorder(vertices: vertices, width: cloudWidth, intensity: cloud)
                 let extent = border.bounds
@@ -530,8 +543,7 @@ struct GeneratedAppearance {
             } else {
                 body += try path(vertices, closed: false) + (stroke ? "S" : "n")
             }
-            if pen != nil || has(item, "LE"), stroke, !closed {
-                let ends = try pen.map { ($0.start, $0.end) } ?? PDFLineStyle.read(item)
+            if let ends {
                 let last = vertices.count - 1
                 includeEnd(ends.0, from: vertices[1], tip: vertices[0])
                 includeEnd(ends.1, from: vertices[last - 1], tip: vertices[last])

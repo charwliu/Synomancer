@@ -294,6 +294,7 @@ struct AnnotationWriter {
         let border = try stroke?.dictionary
         var inset: String?
         var bounds = Rect2D.null
+        var arrowBounds: Rect2D?
         func convert(_ p: Point2D) throws -> Point2D {
             let q = p.applying(map)
             guard q.x.isFinite, q.y.isFinite else { throw PDFUnsupported("edit coordinates") }
@@ -449,6 +450,17 @@ struct AnnotationWriter {
                 body += " \(interior.rgb) rg"
             } else if snapshot?.emptyLineInterior == true {
                 extra += " /IC []"
+            }
+            let strokeRGB = try tint.checkedComponents().map(numberString).joined(separator: " ")
+            let lineOpacity = snapshot?.opacity ?? toolStyle?.annotationOpacity ?? alpha
+            if let interior, interior.rgb == strokeRGB,
+               abs(interior.alpha - lineOpacity) < 1e-6,
+               let arrow = PDFStraightArrow(from: first, to: last, width: width, ends: ends),
+               let outline = try? arrow.outline(dashes: stroke?.dash ?? pen?.dash ?? []), !outline.isEmpty {
+                body = try PDFSnapshotDrawing.encode(outline) + "f"
+                arrowBounds = arrow.bounds
+                bounds = bounds.union(arrow.bounds)
+                break
             }
             for (style, a, b) in [(ends.0, end, start), (ends.1, start, end)] {
                 switch style {
@@ -632,7 +644,10 @@ struct AnnotationWriter {
             if kind != "Text", kind != "FreeText", !snapshot.contents.isEmpty {
                 extra += try " /Contents \(stringToken(snapshot.contents))"
             }
-            if styled == nil { bounds = Rect2D(snapshot.bounds) }
+            if styled == nil {
+                let frame = Rect2D(snapshot.bounds)
+                bounds = arrowBounds.map { frame.union($0) } ?? frame
+            }
         }
         let box = try "[\(pointString(bounds.origin)) \(pointString(Point2D(x:bounds.maxX,y:bounds.maxY)))]"
         if pen != nil, let opacity = toolStyle?.annotationOpacity {

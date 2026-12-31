@@ -91,4 +91,49 @@ final class AnnotationStrokeTests: XCTestCase {
             XCTAssertEqual(unchanged, source)
         }
     }
+
+    @MainActor func testSolidArrowheadsStaySharpAndFilledAfterMoving() throws {
+        PDFMetalDocument.installPageDrawing()
+        for double in [false, true] {
+            let doc = try XCTUnwrap(PDFDocument(data: fixture("")))
+            let page = try XCTUnwrap(doc.page(at: 0))
+            let arrow = PDFAnnotation(bounds: CGRect(x: 10, y: 38, width: 76, height: 4), forType: .line)
+            arrow.startPoint = CGPoint(x: 0, y: 2)
+            arrow.endPoint = CGPoint(x: 76, y: 2)
+            arrow.startLineStyle = double ? .closedArrow : .none
+            arrow.endLineStyle = .closedArrow
+            arrow.color = PDFAnnotationColor(red: 1, green: 0, blue: 0, alpha: 1)
+            arrow.interiorColor = PDFAnnotationColor(red: 1, green: 0, blue: 0, alpha: 0.5)
+            arrow.opacity = 0.5
+            let border = PDFBorder()
+            border.lineWidth = 4
+            arrow.border = border
+            page.addAnnotation(arrow)
+
+            func read(_ data: Data, offset: Int) throws -> PDFDocument {
+                let ref = try PDFDocumentRef(data: data)
+                let page = try XCTUnwrap(ref.page(at: 1))
+                let geometry = try PageGeometry(page, box: .mediaBox)
+                let raster = try PDFPageRaster.window(page, geometry: geometry, annotations: .screen,
+                    pageToPixels: .identity, width: 96, height: 80, opaque: true)
+                func green(_ x: Int, _ y: Int) -> UInt8 {
+                    raster.bytes[(79 - y - offset) * raster.bytesPerRow + x * 4 + 1]
+                }
+                let ink = green(48, 40)
+                XCTAssertLessThan(ink, 200)
+                XCTAssertEqual(green(64, 40), ink) // The shaft and head share one fill.
+                XCTAssertEqual(green(63, 46), ink)
+                XCTAssertEqual(green(83, 44), 255) // The tip tapers to a point.
+                XCTAssertEqual(green(31, 46), double ? ink : 255)
+                return try XCTUnwrap(PDFDocument(data: data))
+            }
+
+            let saved = try read(doc.serialized(), offset: 0)
+            let moved = try XCTUnwrap(saved.page(at: 0)?.annotations.first)
+            XCTAssertEqual(moved.startLineStyle, double ? .closedArrow : .none)
+            XCTAssertEqual(moved.endLineStyle, .closedArrow)
+            moved.bounds = moved.bounds.offsetBy(dx: 0, dy: 12)
+            _ = try read(saved.serialized(), offset: 12)
+        }
+    }
 }

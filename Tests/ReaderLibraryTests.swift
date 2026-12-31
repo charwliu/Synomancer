@@ -10068,12 +10068,21 @@ struct ReaderLibraryTests {
         for item in expected {
             let name = item.id
             let annotation = try required(saved.annotations.first { $0.value(forAnnotationKey: .name) as? String == name })
-            if item.kind == .arrow, annotation.interiorColor == nil || annotation.needsArrowheadFillRepair {
-                throw ReaderFailure.storage("Saved closed arrow is missing its filled appearance")
+            let placed: Bool
+            if item.kind == .arrow {
+                guard annotation.interiorColor != nil, !annotation.needsArrowheadFillRepair else {
+                    throw ReaderFailure.storage("Saved closed arrow is missing its filled appearance")
+                }
+                let endpoints = try required(item.paths?.first)
+                placed = endpoints.count == 2 && zip(endpoints, [annotation.startPoint, annotation.endPoint]).allSatisfy { expected, local in
+                    abs(annotation.bounds.minX + local.x - expected.x) <= 0.001 &&
+                    abs(annotation.bounds.minY + local.y - expected.y) <= 0.001
+                }
+            } else {
+                placed = abs(annotation.bounds.midX - item.bounds.midX) <= 0.001 &&
+                    abs(annotation.bounds.midY - item.bounds.midY) <= 0.001
             }
-            guard annotation.hasAppearanceStream, annotation.isHandwrittenSignature == item.isHandwrittenSignature,
-                  abs(annotation.bounds.midX - item.bounds.midX) <= 0.001,
-                  abs(annotation.bounds.midY - item.bounds.midY) <= 0.001 else {
+            guard annotation.hasAppearanceStream, annotation.isHandwrittenSignature == item.isHandwrittenSignature, placed else {
                 throw ReaderFailure.storage("Saved PDF lost an appearance or annotation placement")
             }
         }
