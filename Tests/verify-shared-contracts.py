@@ -104,22 +104,31 @@ PROBES = [
 ]
 
 
+def document_anchors(text):
+    anchors = set(re.findall(r'<a\s+id="([^"]+)"', text))
+    counts = {}
+    for title in re.findall(r"^#{1,6} (.+)$", text, re.M):
+        slug = re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
+        count = counts.get(slug, 0)
+        anchors.add(f"{slug}-{count}" if count else slug)
+        counts[slug] = count + 1
+    return anchors
+
+
 def check_links(path, *, designs_only=False):
     text = path.read_text()
+    module_docs = {"DESIGN.md", "IMPLEMENTATION.md"}
     for ref in re.findall(r"\]\(([^)]+)\)", text):
         if "://" in ref:
             continue
         name, _, anchor = unquote(ref).partition("#")
         target = path.parent / name if name else path
-        if designs_only and target.name != "DESIGN.md":
+        if designs_only and target.name not in module_docs:
             continue
-        if not target.is_file():
+        if not target.exists() or (anchor and not target.is_file()):
             raise ValueError(f"{path}: unresolved link {ref}")
-        if anchor and target.name == "DESIGN.md":
-            titles = re.findall(r"^#{1,6} (.+)$", target.read_text(), re.M)
-            slugs = [re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-") for title in titles]
-            if slugs.count(anchor) != 1:
-                raise ValueError(f"{path}: missing or ambiguous heading {ref}")
+        if anchor and target.name in module_docs and anchor not in document_anchors(target.read_text()):
+            raise ValueError(f"{path}: missing heading {ref}")
     return text
 
 
@@ -220,12 +229,15 @@ def extract():
             check_links(root / "README.md")
         path = root / "DESIGN.md"
         text = check_links(path)
+        check_links(root / "IMPLEMENTATION.md")
         headings = re.findall(r"^## (.+)$", text, re.M)
         if (headings.count("冻结接口") != 1 or headings.count("实施进展") != 1
                 or headings[-1] != "实施进展"):
             raise ValueError(f"{path}: expected one frozen interface and a final progress section")
-        snippets = re.findall(r"^```swift\n(.*?)^```$", text, re.M | re.S)
-        if len(snippets) != text.count("```swift\n"):
+        # Integration examples may use Swift fences outside the frozen contract.
+        frozen = re.split(r"^## ", text.split("\n## 冻结接口\n", 1)[1], maxsplit=1, flags=re.M)[0]
+        snippets = re.findall(r"^```swift\n(.*?)^```$", frozen, re.M | re.S)
+        if len(snippets) != frozen.count("```swift\n"):
             raise ValueError(f"{path}: malformed Swift fence")
         for snippet in snippets:
             header = snippet.partition("\n")[0]

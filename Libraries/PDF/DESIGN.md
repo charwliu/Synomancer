@@ -2,11 +2,11 @@
 
 **首版接口**　[九包接口契约](../GraphicsContracts.md) · Swift 6 · macOS 14 / iOS 17
 
-**屏幕呈现**　[EPUB 与 PDF 共享 Metal 呈现](../MVG/DESIGN.md#shared-metal-presentation) 记录统一的三缓冲直接合成、页面请求、缓存预算、失效规则和双端 Release 实书验证。
+**屏幕呈现**　[EPUB 与 PDF 共享 Metal 呈现](../MVG/DESIGN.md#shared-metal-presentation) 定义三缓冲直接合成、页面请求、缓存预算和失效规则。双端 Release 实书结果见[共享呈现实施记录](../MVG/IMPLEMENTATION.md#共享呈现实施记录)。
 
 当前设计目标是与系统 PDFKit 的 Swift 公开接口保持源码兼容。宿主已采用 PDFViewer、PDFRenderer 和 PDFCore。旧版模块拆分、绘制路径和阶段编号供查阅历史设计，当前优先级以接口核查为准。
 
-[Swift 公开接口兼容](#swift-公开接口兼容) · [从文档修订到显示帧](#从文档修订到显示帧) · [独立 PDF 引擎与 MVG 绘制](#独立-pdf-引擎与-mvg-绘制) · [分阶段验收](#分阶段验收) · [冻结接口](#冻结接口) · [迁移验收](#迁移验收) · [实施进展](#实施进展)
+[Swift 公开接口兼容](#swift-公开接口兼容) · [从文档修订到显示帧](#从文档修订到显示帧) · [独立 PDF 引擎与 MVG 绘制](#独立-pdf-引擎与-mvg-绘制) · [分阶段验收](#分阶段验收) · [冻结接口](#冻结接口) · [迁移验收](#迁移验收) · [实施进展](IMPLEMENTATION.md#实施进展)
 
 ## Swift 公开接口兼容
 
@@ -84,22 +84,7 @@ PDFCatalogCore 依赖 PDFCore，并重新导出批注、表单与检查结果类
 
 13 份文件均已移除系统 PDFKit 导入。打印复用 ReaderPDFPrinting 的协议实现。核对正式构建时，分别检查 macOS 与 iPad 的 SwiftFileList、主程序及嵌套可执行文件。书库测试目标仍包含对照适配器，不能用它的链接结果代替正式应用审计。
 
-#### 迁移验证记录
-
-下表按文件列出已验证的行为和范围。用例名对应 [ReaderLibraryTests](../../Tests/ReaderLibraryTests.swift) 的 `--pdf-` 参数。macOS 的独立验证另由 `python3 Scripts/build.py pdf` 执行，覆盖三本样书共 352 页。iPad 只编译。
-
-| 文件（省略 ReaderPDF 前缀） | 验证依据与范围 |
-| --- | --- |
-| PageContent、Editing | `editing-gaps`、`group`、`grid-library` 和 `insertion` 核对重叠链接、分组撤销、涂黑、插页与目录目标。重排允许保留命名引用，核对解析后的页和视图参数。 |
-| WordSelection、KitSelection | `label-selection`、`list-copy`、`citation-books` 与 `recognition` 核对重印去重、跨栏引用、中英文识别范围与换行。 |
-| Speech | `narration` 和 `independent-narration` 核对朗读分段、图页跳过、扫描页与文字选区。 |
-| KitAnnotations | `annotation-snapshots`、`original-drawings`、`native-import` 和 `annotation-extras` 核对签名、旧墨迹、图章、引线、重名批注和审阅链。越过边框的旧墨迹由输入文件提供，保留新建墨迹的边界校验。 |
-| TextLayer | `body-text`、`outline`、`save` 和 `calculated-form` 核对正文编辑、交叉引用流样书的目录增量保存、书库冲突和表单重开。 |
-| Replay、Navigation | 两个平台对 Replay 原文件执行 Swift 6 类型检查。macOS 的 `opening`、`confirmed-navigation`、`search-document`、`vertical-paging` 和 `zoom-viewport` 验证窗口定位、取消、跨页搜索、连续翻页与缩放锚点。 |
-| PanZoom、TrackpadSlide | `zoom-viewport` 覆盖主视图接收浮窗目标的路径。`previews` 检查四种旋转、偏移裁切、Retina 像素和托管批注前景。实体触控板手势与浮窗拖动仍需界面验收。 |
-| IPadContentEditor、View | 以正式编译清单和入口检查为准。独立 Metal 窗口覆盖四种显示模式、双视图与密集批注缩放。宿主菜单、另存为面板和 Pencil 交互不在该窗口测试范围内。 |
-
-本次分批运行的 36 个书库 PDF 测试入口均通过。其中 `print` 单独复测。测试用 qpdf 给已保存的副本设置密码与打印权限，再核对 150 和 300 DPI 的受限打印、禁止打印、旋转裁切和墨迹可见性。三本样书逐页核对打印尺寸并比较原件字节。PDFCore 的原生加密写出另由 [Swift 对照客户端](../../Tests/PDFAPIClient.swift) 和 [加密测试](../MVG/Tests/PDFCoreTests/EncryptionTests.swift) 验证。
+见[迁移验证记录](IMPLEMENTATION.md#迁移验证记录)。
 
 ### 自定义批注的原生扩展方案
 
@@ -535,13 +520,266 @@ Metal 预览先批量绘制第一个自定义批注之前的内容，之后按�
 
 每页使用从零开始的 `PDFDocumentPageIndexKey`。反向搜索倒序访问页面，页内按输入关键词顺序搜索。代理实现 `didMatchString` 时独占命中回调，否则通过 `.PDFDocumentDidFindMatch` 的 `PDFDocumentFoundSelectionKey` 交付当前文档的选区。结束通知发出前清除 `isFinding`。系统样例行尾词的范围可包含换行，PDFCore 的 UTF-16 范围只包含命中文字。此接口按页搜索，跨页检索沿用阅读器现有索引。
 
-### 独立绘制问题记录
+见[独立绘制问题记录](IMPLEMENTATION.md#独立绘制问题记录)。
 
-在 `dfc86154` 的隔离诊断构建中，按文件逐页调用 `PDFMetalDocument.pageImage(page:width:)`，宽度 1,224 像素，含屏幕批注。14 份样书共 4,721 页，4,720 页返回图像，唯一失败为 466 页版《缠浪分析.pdf》第 150 页的 `capacityExceeded`。三份各 6 页的带批注版本均完成。这里只核对图像返回和尺寸，未逐页核对视觉正确性。
+### PDF Swift 源码兼容接口
 
-该页主内容流只有 581 字节，引用 `/Fm88`。在 [Metal 分配计划](../MVG/Sources/MVG/MetalWork.swift) 中，输出纹理计 8.75 MiB，1,402 个中间表面合计预估 831.33 MiB，首个方案总计 846.75 MiB，超过 512 MiB 默认 GPU 预算。该值是提交前预估，不能当作实测常驻内存。此例未触发解释器指令上限。
+在 SwiftPM 中添加本地包 `Libraries/PDF`，在调用方目标的 `dependencies` 中声明 `.product(name: "PDFCore", package: "PDF")`。阅读、批注和保存只需该产品。绘制页面时引入 `Libraries/MVG` 包的 `PDFRenderer` 产品。SwiftUI 阅读器使用同一个包里的 `PDFViewer` 产品。
 
-同一页在 1,224 × 1,732 像素网格上按 512 像素边长调用 `render(page:pixels:region:)`，12 块全部返回，MVG 统计的 GPU 峰值约 79.87 MiB。后续绘制工作先验证中间纹理复用、分块拼接与整页像素一致性，再处理合成页中空图形状态和指令计数。该项独立于 Swift 接口兼容验收。
+在仅使用下列接口的 Swift 文件中，把 `import PDFKit` 改为 `import PDFCore`。同时链接两个模块时，用 `PDFKit.PDFDocument` 或 `PDFCore.PDFDocument` 指定类型。自研模块没有系统 PDFKit 的二进制或 Objective-C 类身份。
+
+```swift
+import Foundation
+import PDFCore
+
+func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
+    guard let document = PDFDocument(url: input), document.allowsDocumentChanges,
+          let hit = document.findString(query, withOptions: [.caseInsensitive]).first else {
+        return false
+    }
+    for line in hit.selectionsByLine() {
+        guard let page = line.pages.first else { return false }
+        let mark = PDFAnnotation(bounds: line.bounds(for: page), forType: .highlight, withProperties: nil)
+        mark.contents = query
+        page.addAnnotation(mark)
+    }
+    return document.write(to: output)
+}
+```
+
+#### 调用约定
+
+- 文档、页面、选区和批注在同一隔离域内同步使用。通过 `page(at:)` 和 `index(for:)` 使用从零开始的页索引。保留文档以维持页面与文档之间的关系。加密文件可通过 `unlock(withPassword:)` 解锁阅读，当前编辑器拒绝写入加密文件的修改。
+- `PDFPage` 的点和矩形使用未旋转的 PDF 用户空间。字符位置和 `NSRange` 按 UTF-16 计数。选区按页面对象身份匹配。字符、单词、行和矩形选择均使用原生文字层。跨页选择支持字符索引和坐标两种形式。
+- `PDFPage.rotation` 可读写。角度按顺时针设置，接受 90 度的整数倍，负数和多圈角度归一到 0、90、180、270。无效角度或只读文档保留原值，使用 `try page.setRotation(angle)` 可取得错误。旋转后页面、选区和批注仍使用原页面对象，绘制与缩略图采用新角度。恢复所有页面的原始角度不会额外写入旋转记录。
+- `PDFPage.transform(for:)` 和 `transform(_:for:)` 将 PDF 用户空间映射到指定页面框的旋转后坐标。调用 `draw(with:to:)` 时无需预先应用此变换。绘制会裁切到页面框，保留背景和调用方图形状态。`thumbnail(of:for:)` 按比例生成白底缩略图。
+- `displaysAnnotations` 默认为真，绘制时包含当前页可序列化的未保存批注。若无法生成批注外观，绘制仅保留页面正文。预览不会写入文件。以上接口使用 Core Graphics，Metal 绘制继续使用独立的 `PDFRenderer`。
+- `PDFReadingPage.taggedRuns` 按结构树顺序返回本页的段落标识和原始 UTF-16 范围。读取时区分页面与 Form 内的同名 MCID，跳过明确标记的 Artifact。结构缺失、标识冲突或正文映射不完整时返回 `nil`，仍可按几何行读取。独立阅读器按页朗读，跨页仍沿用物理页序。
+- `PDFPage.attributedString` 和 `PDFSelection.attributedString` 按 UTF-16 范围提供字体和允许打开的链接。跨页选区用 U+000C 分隔。缺少本机字体时使用系统字体，并尝试保留粗体、斜体和字号。SwiftTextPDF 从 PDFCore 提取原生行，独立样书测试逐页核对纯文本、富文本、分块和锚点。
+- `PDFSelection(document:)` 创建空选区。用 `add(_:)` 合并同文档选区，重叠和相邻范围合并，间隔保留。支持 `copy()`、`color`、`extend(atStart:)`、`extend(atEnd:)` 和 `extendForLineBoundaries()`。正数可跨页扩选，负数按已选 UTF-16 单元缩选。全文选择使用 `selectionForEntireDocument`。
+- 选区的 `string` 在不同页之间插入换行符，`attributedString` 使用换页符 U+000C，暂未还原字体、字号或颜色属性。
+- 读取文字时，若同一组可见字形连续叠印以模拟粗体，`PDFCore` 按文字、变换矩阵和位置合并重复项。单次匹配最多检查 128 个字形。搜索、复制和选区共用合并后的文本位置，原始绘制指令保持不变。不同位置的同名标签、不可见 OCR 层和 `ActualText` 替代文本保留独立内容。系统 PDFKit 的字符偏移可能不同，跨引擎定位需结合页面坐标核对。
+- Type 0 字体支持 `Identity-H`、`Identity-V` 和嵌入的横排、竖排 CMap。嵌入式映射可用 `begincidchar`、`begincidrange` 描述无歧义的 1 至 4 字节编码。允许不同码长共用首字节，但较短的完整编码不能是较长编码的前缀。编码空间按区间保存，编码映射和 Unicode 映射各最多 262144 项。读取和搜索通过原字符码查询 `ToUnicode`，字宽和字形通过 CID 查询，正文替换会按目标字符码的实际字节数写回。不完整的编码及未映射字符仍会报错。
+- 字体 CMap 支持 `beginnotdefchar` 和 `beginnotdefrange`。缺字区间内的字符共用一个替代 CID，普通 CID 和 Identity 映射优先。子表可以覆盖父表的部分缺字区间。字符码落在声明的编码范围内且没有普通映射和显式缺字映射时，使用后代字体的 CID 0。只有编码范围的映射表也按此规则处理。空表、截断的多字节字符和范围外的编码仍会报错。每张表合并后最多保留 262144 个缺字区间，四字节范围不会逐码展开。横排字宽和竖排度量按实际选中的 CID 读取，文字提取仍按原始字符码查询 `ToUnicode`。编辑保存时会把继承的缺字区间写入独立映射表。
+- 正文编辑和对象移动支持顶层的 `Tj`、`TJ`、单引号和双引号指令。修改引号指令时，先按原行距换行，再显示或移动文字。双引号指令的词距、字符间距按原始数值写回，即使删空该段文字，后续文字仍沿用这些间距。
+- 三、四字节混合编码写回时保留原始码长和前导零。编辑使用内嵌或继承 CMap 的正文时，对三、四字节编码以及去掉前导零后与其他码长发生文字冲突的短编码，在单条文字显示指令外写入 UTF-16BE `ActualText`。同页共用该字体的其他可编辑指令也会按需补充替代文字，保留原指令字节和字距，重复保存不会嵌套已有标记。PDFCore 仅在带有 `SynomancerText` 标记的替代文字与逐字解码结果完全一致时恢复逐字选区和编辑范围。移动已核对的文字对象时，位移和复位指令放在标记范围之外，保留内部的单条文字指令。保存重开后仍可逐字选择和再次编辑。作者提供的普通替代文字仍按整体处理。
+- 对于混合码长及继承 UTF-8 映射的两个回归样例，Poppler 能提取修改后的“😀ECBA”和“文𠂇”，仍会报告宽字符 `ToUnicode` 映射警告。当前测试环境中系统 PDFKit 对这两份文件均返回空字符串。
+- `ToUnicode` 支持覆盖整个基本多文种平面或按 256 个码位分块的双字节恒等映射。单独的 UTF-16 代理码位不生成字符，显式映射仍须提供有效的 UTF-16 序列。
+- 页面正文、Form 和图像 XObject 支持默认可选内容配置（`OCProperties/D`）下的图层。按 OCG 引用应用 `BaseState`、`ON`、`OFF`，支持 OCMD 的四种组合策略和嵌套 `VE` 表达式。隐藏内容仍执行图形状态变更和文字推进，不参与绘制、提取、搜索和正文对象选择。跨越隐藏内容的 `ActualText` 改用可见字形提取。普通正文修改保留原图层和隐藏内容，隐藏不能代替永久涂黑。配置和图层的 `Intent` 均支持单个名称或名称数组，省略时按 `View` 处理。仅用途与配置有交集的图层参与可见性判断。配置的 `Intent` 为空数组时，所有图层内容均可见。参见 [ISO 32000-1 第 8.11 节](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf#page=233)。
+- 隐藏图层中 `Tr` 为 4 到 7 的文字仍会更新裁剪区域。轮廓字体和位图字体的裁剪在 `ET` 时与同一文字对象内的其他字形一起生效。隐藏字形不直接着色，也不加入可搜索文字。原生涂黑会移除与选区相交的整个裁剪字形，避免保留部分轮廓。
+- 默认配置中的 `AS` 规则支持 `View`、`Print` 事件及 `View`、`Print`、`Zoom`、`Export`、`Language` 类别。同一事件中，图层满足所有适用条件才显示。省略 `OCGs` 时规则不影响任何图层。用户身份等其他类别暂不支持。
+- `Language` 按应用首选语言判断，进程内使用同一语言以保持页面和文字缓存一致。每条规则独立选择所有完整匹配的图层，忽略标签大小写。没有完整匹配时，只选主语言相同且 `Preferred` 为 `ON` 的候选图层。未声明语言的图层不受该类别影响。参见 [ISO 32000-1 第 8.11.4.4 节](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf#page=242)。
+- 阅读器用页面显示宽度（点）除以旋转后裁切框宽度计算缩放比例，包含 `min` 下限，排除 `max` 上限。正文、批注显示与命中、搜索、选词和拖选使用同一比例，设备像素密度不参与判断。打印使用打印规则，正文编辑和未指定显示宽度的读取接口按 1 倍处理。保存时保留图层规则和隐藏内容。
+- Quartz 绘制分层页面时使用临时解析的矢量页面。打印正文依赖图层的文档时会将文字转成轮廓，打印文件不保留原文字层。普通保存仍保留文字、原始图层和规则。受保护文档仅在获准打印时按权限输出位图。分层页面的位图打印支持顶层及隔离透明组内的轴向和径向亮度渐变软蒙版，按打印像素网格为可见区域生成灰度遮罩，不创建未加密的中间 PDF。页面长边上限 4096 像素，每页遮罩累计不超过 256 × 1024² 像素。
+- 字体编码和 `ToUnicode` 可通过 `/UseCMap` 继承文档内嵌的映射流。先读取父映射，子映射可覆盖同一字符码。子表用 `usecmap` 重复引用父表时，优先核对父流字典里的 `/CMapName`。若字典未命名，也识别流正文中的 `/CMapName /名称 def`。名称只用于核对，字符映射仍取自父流。`ToUnicode` 还可通过字典中的 `/UseCMap` 或流中的 `usecmap` 引用随包提供的 `Adobe-GB1-UCS2`、`Adobe-CNS1-UCS2`、`Adobe-Japan1-UCS2` 和 `Adobe-Korea1-UCS2`，按双字节源字符码查表。对于复合字体，也接受直接将上述四个名称写入 `/ToUnicode` 的文件，包括只有度量信息的不可见 OCR 文字层。编辑正文后会为修改过的字体嵌入独立的 Unicode 映射流。正文替换时优先使用本页同一字体已用过的唯一字符码。若已用过多个字符码表示同一字符，则拒绝将其他字符替换为该字符。字体编码还可用 `Identity-H`、`Identity-V` 和下列预定义编码作为命名基表。未内嵌且未随包提供的其他命名资源无法解析。继承链最多 8 层，解码后的映射流总计最多 4 MiB。循环引用、同层重复映射或基表名称冲突均会报错。单次或批量替换正文时，仅为目标页中参与编辑的字体展开继承映射。保存时把连续的字符码和目标值合并成范围，保留单独覆盖项、连字和代理对。每份展开后的映射仍限制在 4 MiB 以内。同页 `/Font` 字典中指向该间接字体对象的多个名称共用一份展开结果。其他页面保留原始映射，`/ExtGState` 中的字体绑定独立处理。
+- PDFCore 随包提供 138 张 Adobe 编码表，清单见 `Libraries/PDF/Sources/PDFCore/CMaps/Encodings.json`。覆盖 GB1、CNS1、Japan1 和 Korea1 的横排、竖排及部分单字节编码，包括 GBK2K、HKscs-B5、UniJIS2004 和 KSCms-UHC。GBK2K 可在同一字符串内混用单、双和四字节字符。支持直接命名及内嵌映射的 `usecmap` 继承。显式 `ToUnicode` 优先。缺少该表时，UCS2 和 UTF 系列按源字符码解码，其他编码可按 Adobe 的 GB1、CNS1、Japan1 和 Korea1 字符集从 CID 查找 Unicode。编辑继承 Unicode 编码的正文时，展开基表并写出对应的 `ToUnicode`，以保留自定义 CID 对应的源字符。字体仍须提供可用的字形才能绘制可见正文。资源及版权声明位于 `Libraries/PDF/Sources/PDFCore/CMaps`，可用 `Libraries/PDF/Tools/import_adobe_cmaps.py` 从本地 poppler-data 的 cMap 目录重新打包。
+- 复合字体的 `ToUnicode` 只覆盖部分字符时，保留每条显式映射。缺项在已知 Unicode 编码中按原始字节解码，其他受支持的 Adobe 字符集按实际 CID 补全。不会根据缺字替代项、隐式 CID 0 或未知字符集推测正文。编辑时把读取到的缺项写入页面字体的本地映射。继承 Unicode 编码的字体在展开映射时也保留未使用的普通字符码。
+- 竖排识别 `WMode 1`，按 `DW2`、`W2` 计算每个字形的原点和纵向位移。搜索和选区沿列定位。替换较短的竖排正文会保留后续文字位置，超出原列长度的替换会被拒绝。移动竖排文字对象时，若同一行混排造成游标同时偏离两轴，无法安全恢复行矩阵时会拒绝写入。
+- 简单字体缺少对应的 `ToUnicode` 映射时，支持按 [Adobe 字形名规则](https://github.com/adobe-type-tools/agl-specification)解析 `Differences` 和内嵌字形名。识别点号后缀、下划线组合、`uni00660069` 这类连续的 BMP 码位和 `u1F600` 这类补充平面字符。保留单个 `uniXXXX` 的小写十六进制兼容性，以及专家字体中数字、小型大写等已有的文字映射。多字符字形在选区中保持完整。绘制 Type 3 字形时继续使用原始名称查找绘制程序。
+- `PDFCore/CMaps/glyphlist.txt` 随包提供 [Adobe Glyph List 2.0](https://github.com/adobe-type-tools/agl-aglfn)，共 4281 条。数据取自 TeX Live 2026 的原始文件，版权声明保留在文件头，许可全文见同目录 `Apache-2.0.txt`。
+- 内嵌简单 TrueType 省略 `Encoding` 或描述符设置符号标志时，先查字体内的 Windows 符号子表 (3, 0)，其次查 Macintosh Roman 子表 (1, 0)。支持 cmap 格式 0、2、4、6、8、10、12 和 13。对[格式 8](https://learn.microsoft.com/en-us/typography/opentype/spec/cmap#format-8-mixed-16-bit-and-32-bit-coverage)，简单字体只查找独立的 16 位字符码，跳过 `is32` 标为 32 位字符起始字的值。符号字体存在上述字节表时，即使另有已知基础编码或 `Differences`，仍按字节表选择字形。Windows 符号表按声明字宽的覆盖情况选择 00、F0、F1 或 F2 前缀，Macintosh 表直接使用原始字节。即使有 Unicode 子表，绘制也按选定的字形编号取轮廓。提取时优先使用 `ToUnicode`，缺失时尝试字形名。两种字节表都不存在时，符号字体保留已有的显式基础编码，没有基础编码时沿用 HarfBuzz 默认映射。
+- 内嵌简单 TrueType 和标准 Helvetica、Times、Courier 系列支持编码字典中的 `BaseEncoding` 和 `Differences`。已知字形名可通过 Unicode 字符表定位轮廓，内嵌字体还可按原始字形名查找。提取文字优先使用 `ToUnicode`，绘制时独立解析字形。TrueType 编码字典未指定基础编码时，仅解码显式映射的字符，不推测其余字符的编码。
+- 非标准的 Type 1 和 TrueType 简单字体未嵌入字体程序时，PDFCore 可通过 HBSystemFonts 按 PostScript 名匹配已安装字体。要求提供字体描述符、明确的基础编码和完整的字宽范围。字形使用本机轮廓，字符映射采用 PDF 的编码和 `Differences`，推进采用 PDF 字宽。编辑保存保留原字体引用，不把本机字体嵌入文件。跨设备显示仍取决于字体是否安装。仅有家族名、描述符名称冲突或嵌入程序损坏时不走此路径。
+- Type 1 和 TrueType 简单字体中，字符码超出宽度表范围时使用字体描述符的 `MissingWidth`，未提供时按 0 推进。文字定位、绘制和正文编辑使用同一宽度。字形仍须能通过原字体编码解析。符号字体的表外字形沿用同一映射区段。复合字体仍使用 `W` 和 `DW`。
+- 对于不可见 OCR 文字（`3 Tr`），`CIDFontType0` 和 `CIDFontType2` 可以只使用字符映射、字宽、竖排度量和字体描述符。缺少内嵌字体，或提供了 `ToUnicode` 但内嵌轮廓无法加载时，仍可搜索、选择和复制文字。可见文字或文字裁剪仍需有效轮廓。
+- 支持 `FontFile3` 中带 TrueType 或 CFF1 轮廓的 OpenType 字体，也支持裸 `Type1C` 和 `CIDFontType0C`。CID 字体按内嵌字符集查找字形。简单 CFF 字体可按 Standard、WinAnsi、MacRoman、PDF 指定的 `MacExpertEncoding`、字体内置的 `ExpertEncoding`、自定义编码和 PDF `Differences` 查找字形。提取文字时优先使用 `ToUnicode`，缺失时按已知字形名解码。裸 CFF1 的顶层 `FontMatrix` 可指定缩放、斜切、旋转和平移。绘制与文字裁剪共享这项变换，字距和选区继续使用 PDF 声明的字宽和字体度量。`ExpertEncoding` 的 165 个编码项均按原字形名选取轮廓。缺少 `ToUnicode` 时，小型大写字母和旧式数字提取为对应的大写字母和数字。裸 `CIDFontType0C` 支持 `FDArray` 子字体矩阵和格式 0、3 的 `FDSelect`。先把 CID 映射为字形索引，再按索引选择子字体。缺少子字体矩阵时继承顶层矩阵。两层都指定矩阵时先应用子字体矩阵，再应用顶层矩阵。混用不同矩阵时保持连续坐标，不对整行统一做像素对齐或笔画加粗。
+- 对 PDF 声明为 TrueType 或 CIDFontType2、实际内嵌 OpenType CFF1 的字体，按 PDF 声明解析编码。简单字体使用字符映射和 Differences，复合字体使用显式 CIDToGIDMap 或直接字形索引，不再套用 CFF 的 CID 字符集。要求 maxp 字形数与 CharStrings 条目数一致。正文编辑保留内嵌字体程序。对于明确指定基础编码的非符号简单字体，若 CFF1 按名称组织，且字宽表和 Differences 中的所有编码按名称与按原映射得到相同的非零字形索引，编辑页会将字体声明修正为 Type1。遇到未声明字宽的字符或名称冲突时保留原声明。
+- 兼容声明为 `CIDFontType0`、实际内嵌按名称组织的 OpenType CFF1 的文件。这类字体的 charset 存放字符串编号。读取时先核对 `maxp` 和 `CharStrings` 的字形数，再按显式 `CIDToGIDMap` 或直接索引选字。拒绝越界索引和截断映射。真正按 CID 组织的字体仍按 charset 选字。
+- 正文编辑保存时，按名称组织的 OpenType CFF1 复合字体若直接按索引选字，可在编辑页修正为 `CIDFontType0`。带显式映射的 Adobe Identity 横排字体可将 `CIDToGIDMap` 转入独立编码 CMap，按新索引重排字宽，保留原字体程序、字符码和 `ToUnicode`。该转换要求 `Identity-H`、映射覆盖所有声明的文字与字宽、字形索引有效、共用同一字形的字宽一致且非默认字宽为整数。遇到不满足条件的映射保留原声明。
+- 内嵌 OpenType CFF2 字体使用 HarfBuzz 绘制默认轴值的字形。简单字体优先按名称查找，缺少字形名时按单个 Unicode 标量查找。复合字体使用显式 `CIDToGIDMap` 或直接字形索引。正文编辑保留原始字体程序。对使用 Type1 声明、`post` 格式为 3 且编码名称可唯一映射的 CFF2 简单字体，编辑页使用补上字形名的 OpenType 副本。其他页面保留原字体。当多个编码名称（例如 `/A` 与 `/uni0041`）对应相同 Unicode 标量及字形索引时，统一编辑页的 `Differences` 名称，保留原 `ToUnicode` 和字符码。带 DSIG、超过 32511 个字形或不同标量的名称冲突时保留原绑定。
+- 为兼容无法显示部分 CFF2 复合字体的阅读器，编辑正文时可为当前页生成默认轴值的静态 OpenType CFF1 副本。增量保存保留原 CFF2 字体。副本沿用原字形顺序、字符映射和水平度量。简单字体沿用已核对的字形名，复合字体按上面的索引映射规则处理。每个字形的轮廓均由 HarfBuzz 读取并在转换后逐项核对。
+- 静态转换仅处理每 em 1000 单位、2 至 8192 个字形、输入和输出各不超过 16 MiB 的字体。字形程序总计最多 8 MiB。拒绝转换带 DSIG、嵌入标志不适用、字形名冲突、度量表不完整或轮廓不一致的字体。不能转换时，复合字体保持原绑定，简单字体仍可使用带名称的可变字体副本。此类文件在其他阅读器中仍可能出现字体警告或缺字。
+- `MacExpertEncoding` 与 CFF 内置的 `ExpertEncoding` 使用不同的码位排列。Type 3 字体也支持直接指定 `/MacExpertEncoding` 或通过 `/BaseEncoding` 配合 `/Differences` 指定字形。
+- Type 3 字体可通过 `CharProcs` 绘制彩色字形（`d0`）和继承文字颜色的模板字形（`d1`）。支持可逆的 `FontMatrix`，包括旋转、镜像、倾斜和平移，以及路径、局部资源和一位图像模板。字形绘制和选区使用完整矩阵，文字只按字宽的水平投影推进。字宽投影为零时仍校验原始宽度。反向推进的正文替换可调整水平缩放并补偿后续位置。部分阅读器忽略字体矩阵的平移分量。编辑正文时，PDFCore 在目标页创建局部字体副本，把平移换算到字形空间，写在每个 `d0` 或 `d1` 之后，并同步移动字体和模板边界。当 `FontBBox` 四项全为零时，保存保留全零值，搜索和选区使用各字形的有效 `d1` 边界。没有逐字边界的 `d0` 字形仍按常规文字度量估算选区。字体边界有效时，原始选区几何保存在 `SynomancerType3Cell`，重开时与新边界核对。其他页面继续引用原字体。字体边界退化且非全零、字形程序超过 256 个、无法完整解析或超出转换预算时保留原绑定。可搜索、选择和替换有字符映射的文字。保存正文编辑前会重建目标页绘图指令，拒绝无法绘制的替换字形。字形指令可嵌套文字、其他 Type 3 字形及标记内容。内部文字和标记只用于绘图，搜索、选择、正文编辑和页面标记范围使用外层字符。嵌套字形计入页面的 50,000 字形预算，循环引用会报错。
+- 图像 XObject 支持 DeviceGray、DeviceRGB、DeviceCMYK 的 1、2、4、8、16 位分量，以及以这些颜色空间为基础的 1、2、4、8 位 Indexed 图像。颜色表可为字符串或流。数组形式的 `Mask` 在解码映射和查表前匹配原始样本。显式硬遮罩流支持 1 位 ImageMask 和反转 Decode，DeviceGray 软遮罩支持上述五种位深。主图与遮罩分辨率可以不同，合成时按各自的 Interpolate 采样。SMask 优先于 Mask。DeviceGray、DeviceRGB、DeviceCMYK 和 ICCBased 主图支持等尺寸软遮罩的 Matte 去底色。CMYK 和 ICCBased 在源颜色空间中还原分量，再转换至 sRGB 并预乘透明度。
+- `Separation` 单色专色支持路径、文字、图像 XObject 和引用命名颜色空间的内联图像。按 PDF 的替代颜色空间合成显示，支持设备灰度、RGB、CMYK、CalGray、CalRGB 和 ICCBased。初始墨量为 1，图像先按原始位深和 Decode 计算墨量，再转换成替代色。色调函数复用渐变的 Type 0、2、3、4 解析器和采样预算，非线性结果采用分段线性近似。正文编辑保留原专色定义，原生涂黑副本使用转换后的颜色。`/Separation /None` 使对应填充、描边、模板图像或专色图像不着墨，仍保留路径与文字裁切、文字位移和普通图像的不透明度。暂不支持多色 DeviceN 或独立印版输出。
+- 路径和文字可通过 `cs/CS` 选择命名的 Indexed 调色板，分别通过 `sc/scn` 和 `SC/SCN` 设置填充、描边索引。初始索引为 0，输入取最近整数并限制到调色板范围。底色支持 DeviceGray、DeviceRGB、DeviceCMYK、CalGray、CalRGB 和 ICCBased，查表数据可用字符串或流表示。选择颜色时使用当前透明度和渲染意图。渐变和透明组的工作空间不接受 Indexed。
+- Indexed 图像 XObject 的底色可直接使用 CalGray、CalRGB 或 ICCBased 数组。内联图像可以引用资源字典中的上述颜色空间和 Indexed 调色板，也可以在直接写入的 Indexed 数组中引用命名底色。调色板按底色的分量范围展开，再按渲染意图转换为 sRGB。图像的 Decode 只调整索引，透明色仍按原始样本匹配。
+- 内联图像 `BI … ID … EI` 支持 DeviceGray、DeviceRGB、DeviceCMYK 的 1、2、4、8、16 位分量，以及以这三种颜色空间为基础、直接提供颜色表的 1、2、4、8 位 Indexed。支持原始字节、最多 8 层 Flate、ASCIIHex、ASCII85 或 RunLength 串联解码，按行长或过滤器结束位置读取，保留 `Decode` 和插值设置。顶层内联图像可移动、替换或删除。Flate 支持 TIFF 水平差分和 PNG 预测器，过滤器数组中的参数按顺序匹配，允许用 null 占位。每页过滤器累计输出上限为 256 MiB。内联图像支持以 DCTDecode 结束的过滤器链，JPEG 限 8 位灰度、RGB 或 CMYK，单个压缩流最多 32 MiB。按 JPEG 解码器实际消耗的字节定位后续指令，拒绝截断数据。
+- 8 位 DeviceCMYK 外部图像对象支持原始样本和 JPEG。内联和外部 CMYK 图像先应用 PDF 的 `Decode`，再按设备 CMYK 色彩空间转换至 sRGB。黑色分量参与颜色转换，透明度由绘图状态或独立软遮罩控制。
+- 一位图像模板支持外部 XObject 和内联 `BI … ID … EI`。内联模板与普通内联图像共用过滤器和预测器，按行补齐字节并遵循 `Decode` 反向设置。原生涂黑根据绘图范围整字移除 Type 3 的路径、图像和嵌套文字轮廓。无法取得嵌套文字轮廓时，原生涂黑会报错。
+- 字形没有可用轮廓时，GraphicsCoreHB 支持从 OpenType 的 `EBLC` 和 `EBDT` 表读取 1、2、4、8 位灰度字形。也支持使用相同布局的第 2 版 `bloc` 和 `bdat` 表。优先选择含该字形的 `EBLC` 记录，复合字形始终使用同组索引表、数据表和字号。支持图像格式 1、2、5、6、7、8、9，按目标像素数选择包含该字形的字号。复合字形只引用同一字号内的部件，单个字形最多访问 1024 个节点、嵌套 16 层，重叠部件取较高覆盖率。MVG 按文字填充色显示遮罩，打印与原生涂黑使用相同的着色和定位。混合字体优先使用已有矢量轮廓。
+- EBDT、bdat 和 CBDT 的原始位图格式 1、2、6、7 支持仅含度量信息的空字形。宽或高为零且记录恰好在度量信息后结束时，保留字符和 PDF 指定的前进宽度。空字形不产生可见笔画，也不扩大文字裁切范围。非空字形缺少像素时仍报错。
+- 轮廓字体支持 `Tr` 0 至 7 的填充、描边、隐藏、裁切及组合模式。文字裁切在 `ET` 时统一生效，合并同一文字对象内多次显示的字形。仅裁切的文字仍可搜索和编辑。描边宽度按页面变换计算。内嵌 `sbix` 支持 JPEG 和单页 TIFF 位图字形及其 `dupe` 引用，按目标像素大小选择字形并应用其原点偏移。内嵌 `CBDT` 支持 PNG 格式 17、18、19 和未压缩格式 1、2、5、6、7、8、9，支持 `CBLC` 索引格式 1 至 5。32 位预乘 BGRA 保留原色，1、2、4、8 位覆盖率采用文字填充色。组合字形在同一字号内按有符号偏移放置，彩色分量按记录顺序叠加。若某一字号缺少目标字形，PNG、JPEG、TIFF 均优先使用含该字形且不小于目标的最小字号，否则使用含该字形的最大字号。内嵌 PNG 位图字形支持非隔行和 Adam7 隔行扫描，支持 1、2、4、8 位索引色、1 至 16 位标准灰度位深以及 8、16 位 RGB 和带透明度的灰度或 RGB。透明色按原始位深比较，再转换成预乘 RGBA8。位图字形按峰值透明度的一半确定轮廓，描边和裁切共用该轮廓。原生涂黑会整字删除命中的字形，包括只用于裁切的字形。描边命中也会移除对应的裁切轮廓。
+- `gs` 可通过 `ExtGState` 设置线宽、线帽、连接样式、斜接限制、虚线、渲染意图及字体与字号。平坦度提示与 `i` 指令一样校验范围。`SM` 校验 0 到 1 的平滑度提示，MVG 沿用固定精度。支持 `TR`、`TR2` 的 `Identity` 及四通道恒等数组，支持 `TR2`、`BG2`、`UCR2` 和 `HT` 的 `Default`。新旧字段同时存在时优先使用带 2 的版本。自定义输出函数和半色调仍会报错。支持 `SA true` 和 `SA false`，可通过 `q`、`Q` 保存和恢复。启用自动描边调整时，MVG 按整页设备像素网格分别取整笔宽的水平和垂直投影，最小为一像素。直线子路径中的水平和竖直边会调整中心线位置。含曲线的子路径保留原中心线。虚线间距按原用户坐标计算，填充、裁剪与原生涂黑导出保留原几何。通过 `gs` 选取的字体与 `Tf` 共用缓存和编辑逻辑。编辑继承映射的字体时保留图形状态中的其他参数及未编辑的共享引用。
+- 路径和文字描边支持非等比缩放与斜切。MVG 在描边时的用户坐标系中计算虚线和线宽。零宽线（`0 w`）按输出设备的一像素宽绘制，虚线间距仍由用户坐标决定。原生涂黑副本保留未命中的零宽线，命中的文字整字移除。零宽路径支持矩形裁切和多个重叠遮罩。局部切除前先按原用户坐标展开虚线，保留的各段仍是零宽线。曲线按控制点范围细分，边界处无法确定归属且不超过 0.0001 点的小段会舍弃。超出细分预算或输出器未保留预期的描边数量时拒绝导出。
+- MVG 可在同一行绘制矢量轮廓和 HarfBuzz 能读取的 PNG 位图字形。原生涂黑按页面点大小选择字体内的 PNG 字形，保留其像素尺寸和颜色。遮罩碰到字形位图或描边时整字移除，保留的相邻矢量字形继续使用轮廓。
+- Type 0 采样函数默认使用线性插值。`Order 3` 使用 Catmull-Rom 三次样条，端点外重复最近样本。每个输入维度独立处理，不足四个样本的维度保持线性。所有维度插值完成后再应用 `Decode` 和 `Range`。轴向和径向渐变在每个采样区间内自适应细分，单分量与线性近似的偏差控制在 1/1024 以内，仍受色标预算限制。
+- MVG 可绘制 `sh` 指令引用的轴向渐变和径向渐变，支持反向半径、端点延伸、边界框及仿射变换。单输入采样函数支持线性和三次样条插值，可读取 1、2、4、8、12、16、24 和 32 位采样值，可独立设置渐变与函数的定义域，并支持反向 `Encode`、分量 `Decode` 和 `Range` 截断。正指数函数和由指数函数拼接的分段渐变支持独立定义域、分量限幅及嵌套拼接。每段 `Encode` 可正向、反向、截取子区间或固定到单点。每棵函数树最多 12 层、1024 个节点，每层单个拼接函数最多 256 段。颜色转换到 sRGB 后插值，非线性指数段用 256 个区间近似。单个渐变至多 16384 个色标。两圆严格嵌套时使用矢量渐变。相交、相切或分离时按原始绘制方向求解每个像素的交点，选择符合半径和延伸条件的最后一个交点。此时与网格渐变共用局部图像预算，CPU 按目标尺寸采样后由 MVG 合成。未指定输出尺寸时（含原生涂黑）每点采样 2 像素。
+- `sh` 支持 Type 4 自由三角网格、Type 5 规则三角网格、Type 6 Coons 曲面和 Type 7 张量积曲面。曲面按目标像素尺度与控制点偏移量细分，每边最多 128 段，连续复用边的曲面共享细分密度。当前在 CPU 上按目标像素网格插值，MVG 合成局部图像。未指定尺寸时（含原生涂黑）每点生成 2 像素，导出后放大网格可能看到像素。每页最多 262144 个顶点，局部图像与其他图像共享 64 MiB 预算。网格可直接指定 DeviceGray、DeviceRGB、DeviceCMYK 或 ICCBased 颜色，也可先插值单个参数再应用颜色函数或函数数组。ICC 转换在插值和函数求值后按 8 位分量分批执行。
+- 路径和文字的填充与描边、渐变、图像 XObject 及亮度遮罩支持 `CalGray` 和 `CalRGB`。按白点、黑点、伽马和 RGB 矩阵转换至 sRGB，普通透明组支持 CalRGB 工作空间，仍在 sRGB 中合成。对轴向和径向渐变，在源分量空间按每步不超过 1/128 的变化量补采样，再转换颜色。每个页面解释器最多缓存 64 个校准颜色空间。
+- 灰度、RGB、CMYK 的 ICCBased 配置支持每分量在 `[0 1]` 内的自定义 `Range`。普通绘色和渐变在转换前限幅。1、2、4、8、16 位 ICCBased 图像 XObject 支持颜色键和显式遮罩，JPEG 限 8 位。未指定 `Decode` 时，按配置的 `Range` 映射样本。显式指定时先按 `Decode` 映射再限幅，支持反向映射。
+- 渐变可通过 `/Function` 数组为每个颜色分量指定一个单输出函数。支持混用上述采样、指数、拼接函数和下述计算器函数。各分量在原颜色空间合并，保留各自的分段边界和突变，再进行颜色转换。
+- `sh` 支持 Type 1 二维函数着色。按 `Matrix` 和页面变换定位函数域，支持 `BBox`、每分量独立函数、Type 4 双输入计算器及 Type 0 双线性和双三次采样。采样支持 1、2、4、8、12、16、24、32 位，横向样本优先排列，支持两轴反向 `Encode`、分量 `Decode` 和 `Range`。与网格渐变共用局部图像预算和采样尺寸，原生涂黑按每点 2 像素生成局部图像。
+- 轴向和径向渐变支持单输入 Type 4 计算器函数，支持算术、逻辑、栈操作及 `if`、`ifelse` 条件分支。结果按 `Range` 截断。绘制时以 256 个区间为基础，按中点误差最多再细分 12 层，极窄的色带可能无法采到。每个函数最多 64 KiB、4096 条指令、32 层过程和 100 个栈元素，整页共享求值预算。
+- 页面和 Form XObject 可使用透明度组。MVG 以 RGB 合成，支持 DeviceRGB、RGB ICC 配置和继承的颜色空间。源颜色转换到 sRGB 后再混合，使用其他 RGB 工作空间时可能与原稿有色差。支持 Normal、Multiply、Screen、Overlay、Darken、Lighten、ColorDodge、ColorBurn、HardLight、SoftLight、Difference、Exclusion、Hue、Saturation、Color 和 Luminosity。混合模式数组按声明顺序选择第一个可识别的名称。数组为空、含非名称对象或没有可识别的模式时会报错。组透明度只作用于合成结果，组内填充和描边的初始透明度均为 1。图像支持非描边透明度。
+- RGB 合成预览接受描边套印 `OP`、填充套印 `op` 和套印模式 `OPM`（0 或 1），不模拟印刷分色。图像的 `SMask` 支持 8 位 DeviceGray JPEG，按蒙版自身的尺寸解码后应用 `Decode`。
+- 简单字体的 `ToUnicode` 映射允许单字节源编码带一个前导零字节。归一化后仍会拒绝重复映射，复合字体保留原有编码宽度规则。
+- MVG 支持图形状态软蒙版的 Alpha 和 Luminosity 模式。蒙版坐标在执行 `gs` 时固定，可作用于文字、路径、图像及透明组。蒙版中的文字不计入正文。亮度蒙版需指定颜色空间，支持灰度、RGB 和 RGB ICC 背景色（`BC`），默认黑色。嵌套最多 8 层。
+- 软蒙版合成后对覆盖率应用 `TR`。支持 Identity、单通道 Type 2 正指数函数、Type 0 线性和三次样条采样函数、Type 3 分段函数和单输入单输出的 Type 4 计算函数。Type 4 可以用作分段函数的子函数，必须提供输出范围。采样支持 1、2、4、8、12、16、24、32 位及自定义 `Encode` 和 `Decode`，包括反向映射。每页最多解析 4096 个函数节点，采样数据与计算函数代码合计不超过 16 MiB，嵌套最多 8 层。计算函数与渐变共享页面指令预算。
+- 顶层输入输出限定于 [0, 1]。蒙版边界外的 Alpha 初值为零，亮度初值来自背景色。MVG 在绘制前验证全部 256 个覆盖率输入并查表。原生涂黑对恒定区域按实际覆盖率求值，对连续亮度渐变按下文的采样规则重建，不复制原函数。计算出错时停止导出。
+- 原生涂黑在重建透明组时仍会裁除遮罩覆盖的图形，命中的文字整字删除。页面或 Form 的挖空组（`/K true`）支持正常混合的不透明纯色路径、文字和不透明图像，组外仍可整体设置透明度。纯色路径和文字共用同一透明度时，在组上统一应用一次透明度。不同透明度的纯色填充和描边按裁剪后的形状挖空下层，虚线和描边在画笔坐标系中展开，完全透明的填充也会挖空。混合透明度的轮廓文字支持填充、描边、文字裁剪及其组合。原生涂黑先移除命中的完整字形，再计算挖空区域，以免背景留有字形轮廓。MVG 按完整页面的输出像素网格处理混合透明度下的发丝线和自动对齐描边，分块时沿用同一网格。原生涂黑没有像素网格，遇到需要展开为轮廓的混合透明度发丝线仍会报错。挖空组内的单个纯色路径或文字可使用软蒙版。蒙版只改变不透明度，完全透明的部分也会按裁剪后的轮廓挖空下层。普通混合模式下，嵌套透明组按子对象裁剪后轮廓的并集挖空背景，保留组内叠加顺序，组透明度和软蒙版各应用一次。挖空组内的图像支持混合透明度。软蒙版图像按整幅图像的裁剪范围挖空，最近邻采样的二值硬遮罩只按可见像素挖空。原生涂黑保存时会清除被后续挖空操作完全裁掉的图像样本。隔离挖空组的直接子对象以透明背景混合，普通子组内仍保留正片叠底、滤色等混合效果。非隔离挖空组在调用时使用普通混合、外层不需要重建背景时，可按裁剪后的轮廓分开子对象，将组透明度和组软蒙版分别应用到各子对象，再与原背景混合。子对象重置自己的蒙版不会清除组蒙版。色键遮罩、显式硬遮罩和模板图像在直接绘制或共用同一透明度时保留插值边缘。模板图像在画笔完全透明时仍保留原始覆盖范围。原生涂黑副本对插值图像和从中分离的灰度软蒙版同时启用插值，透明像素的颜色仍清零。不同读取器在透明边缘的颜色可能略有差异。不同透明度叠加且需要按插值边缘挖空下层的硬遮罩、叠印及其余需要重建外部背景的组内混合仍会报错。
+- 页面解释器支持标记点 `MP` 和 `DP`、平坦度提示 `i` 和嵌套的 `BX`、`EX` 兼容区段。兼容区段允许跳过未知扩展指令。已知但未实现的绘制操作、错误参数和未闭合区段仍会报错。
+- `findString` 逐页搜索。`findString(_:fromSelection:withOptions:)` 从已选范围之后查找首个匹配，指定 `.backwards` 时从范围之前向前查找。需要跨页匹配、异步读取或流式检索时使用 `PDFReadingDocument`。底层阅读和编辑接口使用从一开始的页码，页面显示坐标原点在左上角。
+- `PDFPage.annotations` 包含暂存的修改。`dataRepresentation()` 和 `write(to:)` 合并批注后生成增量更新。旋转页面或修改已有表单字段后，重新获取 `pageRef` 和 `documentRef` 即可读取新版本。普通批注和目录改动在序列化时合并。增量保存保留历史字节，不适用于安全涂黑。
+- 支持新建文本便签、自由文本、矩形、圆形、直线、手写笔迹及高亮、下划线、删除线和波浪线。已有可编辑批注支持修改备注、平移和移除，受原文件权限及关联对象限制。平移会同步更新页面坐标中的顶点和笔迹，可同时修改 `contents`。文字标记、直线、矩形和圆形还支持修改 `bounds` 尺寸和 `color`。保存时重建标准外观并保留批注标识、作者、弹窗和回复。移出页面、修改受保护批注或重绘不支持的复杂样式时，序列化失败。需要详细错误时使用 `try document.serialized()`。
+- 批注自身的 `/OC` 可引用图层或图层组合。屏幕与打印分别检查批注标志、图层状态及外观流的图层条件。`PDFPage.annotations` 保留隐藏批注，`shouldDisplay` 仍反映 NoView 位。`annotation(at:)` 和阅读器交互列表跳过隐藏图层中的批注、链接及表单控件，保留可见项的原始索引。移动或修改已有批注后保留原图层引用。
+- 批注、链接和表单控件支持独立设置 `shouldDisplay` 和 `shouldPrint`。新建时默认两者均为真，可通过 `PDFAnnotationKey.flags` 指定初值。读取未提供 `/F` 的批注时默认显示、不打印。两个开关只改变 NoView 和 Print 位，保留锁定等标志。关闭显示后仍能从 `annotations` 读取并恢复显示，`annotation(at:)` 会跳过该批注。
+- 通过 `PDFAnnotation.popup` 关联 `.popup` 批注，用它的 `bounds`、`isOpen` 保存位置及开关状态。页面列表和父批注共用弹窗对象。将 `popup` 设为 `nil` 或单独移除弹窗会保留父批注及回复。编辑外部文件时，仅当页面列表与外部引用中的两份父子字典字段完全一致且配对唯一时，才会修正重复引用。
+- 使用 `PDFAnnotation(bounds:forType:withProperties:)` 和 `.stamp` 创建印章。`stampName` 可以带前导斜杠，写入时按 PDF 名称转义，重开后如 `/Approved`。也能读取外部文件用字符串保存的印章名。名称限 1 至 127 个 UTF-8 字节，不能含控制字符。新建印章未指定名称时使用 Draft。自研命名印章改名时重绘矢量标签，`contents` 单独保存备注。外部印章改名时保留原有外观流，避免覆盖自定义图片或签名。
+- 普通标记批注通过 `userName` 和 `modificationDate` 读写作者与修改时间。新建时也可用 `PDFAnnotationKey.textLabel` 和 `.date` 传入字符串和 `Date`。默认不填入系统用户名或当前时间。作者最多 1024 个 UTF-8 字节，写入日期使用 UTC，精确到秒。设为 `nil` 可删除已读取的相应字段。仅修改这两个字段会保留原有外观、创建时间与回复。链接和表单控件仅支持修改时间，控件的 `/T` 仍由 `fieldName` 表示。
+- 文字标记可通过 `PDFAnnotation.markupType` 切换 `.highlight`、`.underline` 和 `.strikeOut`。扩展属性 `markupStyle` 还支持 `.squiggly`。与系统枚举一致，读取波浪线的 `markupType` 得到 `.highlight`，需要区分时读取 `markupStyle`。仅对已有文字标记提供转换。设置 `.redact` 后保存会报错，永久删除内容请使用涂黑功能。
+- 阅读器可修改文字标记、便签、手绘、矩形、椭圆、直线、折线和多边形的颜色。`PDFReadingAnnotation.annotationColor` 给出可供编辑的 RGB 颜色，灰度与 CMYK 在读取时转换。使用 `PDFEdit` 的 `.comment` 操作设置 `annotationColor`，可以在一次保存中同时修改评论和颜色。单独换色保留原来的不透明度和图形内部填充色，重新生成标准外观。自定义外观中的额外装饰可能不会保留。
+- 用 `PDFReadingAnnotation.annotationOpacity` 读取批注不透明度，用 `interiorColor` 和 `interiorOpacity` 读取填充。阅读器可分别调整描边与填充的不透明度，也能为矩形、椭圆和多边形添加或移除填充。对已有填充的线端也可以调色。
+- 对 `.comment` 编辑设置 `PDFEdit.annotationOpacity`，范围为 0 到 1，显式值优先于标记切换的默认值。用 `edit.interior = .fill(color: .yellow, opacity: 0.25)` 添加填充，传入 `nil` 颜色可保留已有灰度、RGB 或 CMYK 分量，`.clear` 移除填充。若原填充继承描边不透明度，单独调整描边时会把原值显式写入 `/ca`，同步更新标准外观。
+- 通过 `PDFReadingAnnotation.annotationStroke` 读取手绘、直线、折线、多边形、矩形和椭圆的线型。对 `.comment` 编辑设置 `PDFEdit.annotationStroke` 可一次更新线宽、虚线数组和端点。空数组表示实线。阅读器提供虚线、点线和恢复导入图案的选项。
+- 直线和折线各端可选无装饰、方形、圆形、菱形、开放或闭合箭头。增粗或添加端点时按需扩展批注边界及外观流边界。矩形和椭圆相应调整内缩值，保持原来的描边中心线。缩小线宽时保留已有边界。
+- 在批注编辑面板选择审核状态，可选填审阅者。用 `PDFPageEdit.review(index:state:author:)` 追加一条隐藏的标准审核回复，支持接受、拒绝、取消、完成和重置。审阅者上限为 512 个 UTF-8 字节，省略时不写入用户名。审核时间使用当前 UTC 时间。单独审核不会更改原评论、作者或外观。可以与评论、样式或普通回复一起提交并撤销。
+- `PDFReadingAnnotation.reviewHistory` 汇总直接或链式审核回复，按修改时间排序，同一秒内按页面批注顺序排列。`review` 是最新状态。重置会追加一条 `None` 记录。删除批注会同时移除其审核记录，普通回复保留并解除关联。书库通过 `reviewHistory` 保存和导出各次审核的状态、作者与时间，只有最新状态为 `Completed` 时显示已完成。旧书库仍可读取完成标记。切换完成标记时会追加 `Completed` 或 `None`，保留既有历史。
+- 阅读器编辑标记时可同时切换样式和修改评论。仅切换样式会保留原选区的坐标顺序、标识符、作者和讨论关系，重新生成外观。转为高亮时不透明度最高为 0.32，默认高亮转为线条时恢复不透明。带动作、旋转或复杂外观状态的批注可能拒绝转换。
+- 便签（`.text`）的 `iconType` 支持 `.comment`、`.key`、`.note`、`.help`、`.newParagraph`、`.paragraph` 和 `.insert`，默认值为 `.note`。可在初始化时传入 `[PDFAnnotationKey.iconName: PDFAnnotationTextIconType.help]`。阅读器可在新建和编辑便签时选择图标，保存时同步写入 `/Name` 和矢量外观。只改备注会保留已有外观。导入的自定义图标不提供标准图标选择器。
+- 直线批注使用 `.line`。相对批注矩形左下角设置 `startPoint` 和 `endPoint`，两个端点须在矩形内且不能重合。用 `startLineStyle` 和 `endLineStyle` 分别设置 `PDFLineStyle` 的 `.none`、`.square`、`.circle`、`.diamond`、`.openArrow` 或 `.closedArrow`。可调用 `PDFAnnotation.name(for:)` 和 `PDFAnnotation.lineStyle(fromName:)` 转换带斜杠的名称。线端外观受批注矩形裁剪，请为装饰留出空间。暂不支持重绘带引线、测量或说明文字的复杂直线。
+- 矩形、圆形和直线的封闭线端可以读写 `interiorColor`。设为 `nil` 清除填充，填充与描边可分别指定透明度。已有的灰度、RGB 和 CMYK 填充在只修改边框时保留原颜色数组。写出时同步更新 `/IC`、透明度和标准外观。
+- 手写、直线、矩形、圆形和链接批注可通过 `border` 读写 `PDFBorder`。支持 `lineWidth`、`style` 和 `dashPattern`，可以原地修改。实线与虚线均可保存，其他样式会报错。线宽范围为 0.01 至 100 点，链接、矩形和圆形另允许 0 点隐藏边框。虚线接受 1 至 32 个正数，每段 0.01 至 10000 点。读取时兼容普通 `/Border` 数组与 `/BS` 字典。
+- 手写批注使用 `.ink`、`paths`、`add(_:)` 和 `remove(_:)`。macOS 接受 `NSBezierPath`，iOS 接受 `UIBezierPath`，坐标相对批注矩形左下角。可原地修改路径、移除单笔、调整颜色和备注。保存时按 0.025 点容差把曲线转成 `/InkList` 折线，每个子路径单独成笔，同时更新外观。重绘要求路径落在批注范围内，最多 2048 笔、65536 个点。删除整条批注请调用 `page.removeAnnotation(_:)`，空笔迹不能保存。
+- 新建文字标记时可设置 `PDFAnnotation.quadrilateralPoints`。每组四个 `NSValue` 按左上、右上、左下、右下排列，坐标相对批注矩形左下角。未设置时使用整个矩形。重新打开后可读取和改写各行顶点。仅改变批注矩形大小或位置时相对坐标不变，要改变每行形状需显式设置新顶点。
+- 可通过 `PDFDocument.outlineRoot` 读取或替换目录，用 `PDFOutline` 编辑标题、折叠状态和子节点。移动时先调用 `removeFromParent()`，再调用 `insertChild(_:at:)`。目录根节点作为容器使用。目录项和链接批注支持 `PDFDestination(page:at:)`、`PDFActionGoTo` 和 `PDFActionURL`。目标页须属于当前文档，网址限无凭据的 HTTP 和 HTTPS。
+- `.link` 批注支持新增、调整矩形、更换目标、移除。可同时更新链接目标、矩形、颜色和备注，设为 `contents = nil` 可删除备注。新链接默认无边框，只设置颜色时创建 1 点边框。已有链接保留边框样式和宽度，改色不会显示原本隐藏的边框。只改备注保留原有点击区域和外观，带自定义外观的链接不支持改色或修改边框。保留未改动的命名目标和适配模式，显式设置新坐标时写入 XYZ 目标。读取时缺省坐标按页面显示原点推算。
+- `PDFDisplayMode` 的四个枚举值与系统一致。SwiftUI 端使用 `PDFViewer.displayMode($mode).displaysAsBook($cover)` 绑定单页、双页、连续滚动及封面选项。默认单页连续滚动。双页模式下前后翻页按页组移动，跳转和编辑仍按物理页定位。
+- 视图层继续使用 SwiftUI 的 `PDFViewer`。当前公开接口尚未覆盖系统的 `PDFView`、缩略图视图、完整表单、委托、通知和所有批注属性。页面重排、正文修改、历史管理等操作由 `PDFEditingDocument` 提供。
+
+#### 通过 PDFAnnotation 填写已有表单
+
+从 `page.annotations` 读取已有的 Widget。可使用 `fieldName`、`widgetFieldType`、`widgetControlType`、`isReadOnly`、`isPasswordField`、`isMultiline`、`hasComb`、`maximumLength`、`widgetDefaultStringValue`、`isListChoice`、`choices`、`values`、`buttonWidgetStateString`、`allowsToggleToOff` 和 `radiosInUnison` 查询属性。对已有控件，这些元数据在当前实现中只读。
+
+```swift
+if let page = document.page(at: 0) {
+    for widget in page.annotations where widget.fieldName == "Amount" {
+        if widget.widgetFieldType == .text && !widget.isReadOnly {
+            widget.widgetStringValue = "15"
+        }
+    }
+}
+```
+
+`widgetStringValue` 可写普通文本、可编辑下拉框的自定义值和单个选项。选择字段优先匹配显示名，其次匹配导出值。多选时请通过 `PDFReadingField.choice` 读取全部索引。`buttonWidgetState` 可切换复选框和单选按钮。每次成功修改会创建一份内存增量版本，跨页控件、计算结果、页面预览、`dataRepresentation()` 和 `write(to:)` 共用这个版本。校验失败时属性保持原值。批量修改、需要错误信息或指定重名选项索引时，请使用 `PDFEditingDocument.apply(_:expected:)`。已有控件的字段结构属性仍为只读，暂不支持设置签名。
+
+#### 新建表单控件
+
+```swift
+let item = PDFAnnotation(bounds: CGRect(x: 20, y: 130, width: 160, height: 24),
+                         forType: .widget, withProperties: nil)
+item.widgetFieldType = .text
+item.fieldName = "City"
+item.maximumLength = 32
+item.widgetStringValue = "上海"
+page.addAnnotation(item)
+```
+
+保存前可设置新控件的字段名、类型、只读状态、文本长度及多行标记、选项与导出值、按钮类型及选中状态。支持文本框、复选框、单选按钮、单选列表和下拉框。相同字段名的单选按钮组成同一组，可分布在多个页面。用 `buttonWidgetStateString` 指定各自的选项名。每组只选中一个选项，除非开启同值联动。
+
+新字段使用不含句点的非空名称，不能与已有根字段重名。新增控件会写入页面批注和 AcroForm 字段树，并保存可独立绘制的正常外观。无效名称、冲突选项、超长文字或不支持的控件会使 `serialized()` 抛出错误。暂不支持新建签名、密码、推送按钮和脚本控件。
+
+#### 删除表单控件
+
+对已保存的文本框、复选框、单选按钮和选择框调用 `page.removeAnnotation(item)`，保存时会同步更新页面批注和 AcroForm 字段树。跨页共享字段保留其余控件，删除单选项时同步裁剪选项列表。若剩余控件不再提供原选项，对应的当前值或默认值会改为 `/Off`。删除最后一个字段后移除空表单。
+
+只读、密码、签名、脚本控件以及带 XFA 或计算顺序的表单不支持此操作。请检查 `serialized()` 抛出的错误或 `write(to:)` 的返回值。增量保存会保留旧版本中的数据，删除控件不能用于保密涂黑。
+
+#### 跨页共享表单字段
+
+`PDFEditingDocument.apply(_:expected:)` 的 `setText` 和 `setChecked` 可从任意一个控件修改同一终端字段。按父字段的 `Kids` 关联控件，支持嵌套字段继承。父字段只保存一份值，各页文本框按自身尺寸和对齐方式生成外观，复选框同步选中状态。整个操作对应一次撤销或重做。
+
+单个字段最多支持 4096 个间接引用的控件。共享控件必须可编辑，复选框的选中导出名必须一致。重复控件、同一批多次写入同一字段、冲突状态和受保护控件会使整批修改失败。通过公式检查的计算表单支持多页共享输入和结果控件。按名称编辑时使用页面顺序中的第一个控件，直接编辑可指定任一输入控件。每次事务按计算顺序求值，各结果同步到全部控件。缺失、重复、隐藏或附带额外动作的共享控件会使计算表单保持只读。
+
+#### 批量整理页面
+
+在独立阅读器的缩略图面板中选择多页，输入移动后第一张选中页的物理页码即可移动。可以按印刷页码筛选并追加选择。切换筛选条件会保留之前的选择。批量旋转或删除也作用于全部已选页面。删除前需要确认，至少保留一页。
+
+```swift
+func movePages(in editor: PDFEditingDocument) async throws {
+    let revision = await editor.revision
+    try await editor.organize(.move(to: 1), pages: [2, 4], expected: revision)
+}
+```
+
+在四页文档中，上例生成的顺序为 2、4、1、3。页码从 1 开始，选中页保持原有顺序。每批变更产生一个可撤销修订。目标顺序未变时不产生修订。过期修订、无效页码和删除全部页面会被拒绝。删除会清理指向被删除页的导航，文件历史仍可能包含原内容。
+
+单选组通过 `PDFReadingField.isRadioButton`、`isSelected` 和 `allowsDeselect` 读取当前控件状态。阅读器与 `setChecked(index:value:)` 共用同一条写入路径。选中一个控件时更新父字段 `/V` 及各页控件的 `/AS`，保留已有的开关外观和选项名。缺少外观时生成空心圆和实心圆点，优先保留已有的非 Off 状态名，其余按 `/Kids` 的零基索引命名。支持禁止取消（NoToggleToOff）和相同导出名联动（RadiosInUnison）。仅允许取消当前选中的选项。
+
+#### 下拉框与列表框
+
+`PDFReadingField.choice` 可读取选项的导出值、显示名、零基选中索引和自定义文本。阅读器与 `setChoice(index:indices:)` 支持单选、多选和清空。可编辑下拉框还可以用 `setText(index:value:)` 输入自定义文字。共享控件按各自的尺寸重建外观。索引排序后写入 `/I`，相应导出值写入 `/V`，以区分导出值相同的选项。列表用 `/TI` 指定起始行，选中项显示蓝底白字。
+
+每个字段最多 4096 个选项，单个字符串最多 8192 字节，选项及数组值的解码输入合计最多 1 MiB。列表最多绘制 256 个可见行。选项和索引不一致时不提供选择编辑。
+
+#### 插入文件与导出选页
+
+在独立阅读器的页面整理菜单中选择“在此页后插入 PDF”，将所选文件的全部页面插入当前页后。对应的 `PDFEditingDocument.insertPages(from:after:expected:)` 接收 PDF 数据、从 1 开始的物理页码和当前修订。整次插入可一次撤销。输入文档的目录不会覆盖当前目录。
+
+在缩略图面板选择页面后，使用编辑菜单导出。对应的 `exportPages(_:expected:)` 按文档顺序生成独立文件，不改变编辑会话或原文件的保存状态。选中第 2 页或之后的单个页面，可以在该页之前拆分。`split(before:expected:)` 使用从 1 开始的物理页码，按同一版本生成前后两份副本。拆分与选页导出会移除已丢弃页面的表单控件。如果单选组的当前值或默认值只对应已移除的按钮，该值会重置为 `/Off`。裁减页面时，若保留的文本或选择控件、祖先字段和 AcroForm 都没有 `/DA`，会在表单默认资源中补充 Helvetica（WinAnsi），使用自动字号和黑色。已有字体和默认外观保留。此默认字体不覆盖中文等 WinAnsi 以外的字符。
+
+拆分和选页导出（含全选）时，普通文本框若包含 WinAnsi 以外的字符且没有 `/AP`，会用 HarfBuzz 生成独立的字形轮廓外观，并保留原有的可编辑字段值。轮廓不会添加页面文字层。密码框、XFA、已有外观和无法生成外观的复杂字段保持原状。
+
+导出会重建可达对象并去除增量历史，仍可能保留共享资源和元数据，不适用于安全涂黑。受保护的文档或无法安全重写的页面结构可能拒绝插入或导出。
+
+#### 涂黑与擦除副本
+
+独立阅读器的选区菜单可生成涂黑或擦除副本。导出前逐页核对遮罩，特别是斜体、组合附标、扫描件和定位不准的 OCR 文字。遮罩按选中文字的几何区域计算。文档中其他位置的相同内容不会自动处理。
+
+`PDFRedactedCopy` 接受从 1 开始的物理页码和原 PDF 用户空间中的矩形。各模式都先合并可见批注外观，再新建文档。输出不保留原文字层、链接、表单、可编辑批注或增量历史。文件达到 512 MiB 时拒绝导出。
+
+独立阅读器和 PDFRedactedCopy 默认使用 Native，对应 `resolution: .native`。导出按页面绘制指令重建，不设整页 DPI。遮罩向外扩 0.01 点，碰到遮罩的字形整体删除，其余文字转为矢量轮廓，无法搜索或复制。实色路径与遮罩外区域求交，描边先转成轮廓。位图按原像素尺寸解码，清除命中像素的颜色和透明度，再重新编码。支持嵌套路径和文字裁剪，按保留的轮廓对实色路径求交，并清除裁剪范围外完全不可见的图像采样。轴向和嵌套圆径向渐变按裁剪、扣除遮罩后的可见区域重建。只保留影响可见区域的色标及边界插值，隐藏区间用相邻的可见颜色重新插值。保留的区域仍使用矢量渐变，重新采样可能产生细微色差。遇到无法分解的软遮罩、斜切图像、非矩形裁剪下的零宽描边或超出复杂度限制的路径时，整份原生导出失败。此时可以手动选择位图模式。
+
+原生模式可以将实色路径、描边、轮廓文字和图像组成的 Alpha 或亮度软遮罩拆成互不重叠的等透明度区域。支持嵌套的矢量软遮罩和隔离透明度组内的 16 种 PDF 混合模式。组内对象先合成，组透明度只应用一次。Alpha 遮罩只取合成后的透明度。亮度遮罩在混色时保留预乘 RGB，合成结束后再计算亮度并应用传递函数。遮罩下的路径、图像和渐变按区域分别重建。亮度遮罩中的文字命中涂黑范围时，整字边界框会从可见区域中扣除，避免删除暗色字形后露出下方内容。遮罩图像按最近邻采样，将相同遮罩采样值的连续像素合并为矩形（涉及混色的亮度遮罩按 RGBA 区分），扣除涂黑区域后仅输出可见部分，不复制遮罩原图。每张图像最多允许 256 种采样组合和 50,000 个合并矩形，仍受整页复杂度限制。开启插值时仅支持遮罩采样值恒定的图像。软遮罩内的 Type 3 和 PNG 位图字形按整字处理。只要涂黑区域与该字形绘制内容的联合边界框相交，导出时就移除整组绘制指令，包括填充、描边和内部透明度组。保留的字形沿用遮罩的图像采样和复杂度限制。遮罩内使用文字裁切时，原生导出会在 ET 处合并同一文字对象保留的字形，再与已有裁切相交。命中描边也会删除对应裁切轮廓。全部字形被删除时，后续绘制受空裁切约束，直到恢复图形状态。
+
+原生涂黑支持 Alpha 遮罩内透明度恒定的轴向和嵌套径向渐变。亮度遮罩支持恒亮度渐变和分段恒亮度的阶梯渐变，涉及非普通混合时要求每段 RGB 恒定。按轴向分界线或径向分界圆拆分可见区域，保留变换、延伸范围及裁切，不复制原渐变函数。单独使用一条连续亮度渐变时，先从裁切区域扣除涂黑范围，再用可见区间的亮度值重建灰度矢量软遮罩。导出前会替换临时遮罩并压实文件，不保留临时图像、原始颜色表或历史版本。遮罩内部允许连续亮度渐变与恒定覆盖区域相乘，支持外层 Alpha 或亮度遮罩、隔离组透明度及裁切。每个区域最多含一个连续变化因子，最多 256 个区域，每条渐变最多 256 个有效分段。页面可在隔离透明组内使用连续渐变遮罩，也可以对整组应用遮罩。组内对象先合成，重叠部分只应用一次组遮罩。父子组各自的遮罩可逐层生效，导出时递归检查各层资源并重建灰度渐变。同一遮罩内部仍不支持多个连续渐变相乘或在连续渐变上叠画。依赖非隔离组外部背景的混合和遮罩中的零宽描边仍会拒绝原生导出。
+
+原生涂黑和受限位图打印支持连续亮度渐变上的传递函数。先把组透明度和渐变透明度计入亮度，再对每段按不大于 1/256 的亮度间隔采样，保留原渐变的跳变点。仅当所有中间采样点的覆盖率与直线插值相差不超过 1/2048 时才合并分段。采样点之间的尖峰或突变可能被平滑。渐变外的零输入单独求值，因此反相函数可以使原本透明的区域可见。
+
+原生模式保留连续的轮廓坐标，不把屏幕字形的加粗和像素对齐写入文件。阅读器对路径和字体的抗锯齿处理可能不同，小字号在屏幕上可能显得偏细。逐字写入轮廓也会增大文件体积。
+
+手动选择位图模式时可按 300、600、1200 DPI 或自定义正整数 DPI 输出。预览根据视口宽度、屏幕倍率和缩放比例重新渲染，超过整页预览预算时按可见区域分块细化，导出独立计算。按同一像素网格分块处理，每块长边最多 2048 像素，遮罩在分块前统一向外取整并外扩一个像素。单页超过 256 × 1024² 像素时拒绝导出。全部页面都会失去矢量内容。
+
+宿主提供识别服务时，原生和位图两种模式都可勾选 OCR 搜索层，默认关闭。导入 `PDFViewer` 后调用 `copy.searchableData(backend:using:progress:)`，识别器只接收已清除内容的副本渲染图和空的原文列表。写入前排除包围框与遮罩相交的整行，倾斜文字和相邻行也可能被排除。无可用文字或识别出错时不导出搜索版，可关闭 OCR 导出普通副本。OCR 可能误识别，分享前请重新打开副本核对搜索和复制结果。
+
+涂黑副本与原件分开保存。原件、书库历史、缓存和已有备份仍可能包含原文。普通矩形批注、删除页面、增量保存和导出选页都不能替代涂黑。对外提供文件前应检查生成的副本。
+
+#### 打印
+
+macOS 客户端可以在主线程调用 `document.printOperation(for: info, scalingMode: .pageScaleDownToFit, autoRotate: true)`。返回的 `NSPrintOperation` 使用创建任务时的批注快照。它按裁剪框和页面旋转绘制，忽略隐藏或未设打印标志的批注。`.pageScaleNone` 保留原尺寸，超出可打印区域的内容会被裁剪。`.pageScaleToFit` 允许放大或缩小，`.pageScaleDownToFit` 只缩小。
+
+文档锁定、禁止打印或无法构建打印外观时，上述接口返回 `nil`。已解锁的加密文档可按权限逐页栅格化打印。加密页含需打印的批注时，直接调用上述接口返回 `nil`，请使用独立阅读器的打印入口绘制批注。普通文档的只读预览也使用矢量打印。独立阅读器对受保护的未加密表单使用 300 DPI 位图，避免把表单对象传给打印系统。对已解锁且允许打印的加密文件，阅读器从原文件核对标准安全处理程序的打印权限。允许高质量打印时按 300 DPI 生成位图，仅允许低质量打印或无法确认质量时按 150 DPI 生成。宿主使用所有者权限打开时按 300 DPI 生成。位图长边最多 4096 像素，大幅面页面的实际分辨率可能更低。打印中间数据可能含有历史内容，只能用于绘制，不能作为导出或涂黑副本。
+
+#### 书库编辑队列
+
+`ReaderPDFCommands.swift` 定义书库持久化命令和页面操作。`ReaderPDFEditing.organize` 根据稳定页标识解析页码，调用 PDFCore 处理旋转、移动、重排、保留、删除、插入空白页、目录和链接。插入空白页时使用编辑记录的 UUID 作为新页标识，重复标识会导致操作失败。提取与拆分使用 `exportPages`。正文、图片和旧版平移命令的内容已在入队时生成，恢复时直接使用快照，避免重复应用。宿主仍负责文件身份核验、插入外部文档、事务和版本管理。
+
+`ReaderPDFContentWriter.swift` 在书库工作副本上写入正文、图片和组合对象的修改。它使用 PDFCore 读取文字、检查页面与修改权限，通过 BookCompression 解码内联图片。写入前先重开候选数据，检查文字或对象位置，再原子替换工作副本。正文排字仍使用 Core Text。该增量写入器要求传统交叉引用表，保留历史内容，不能用于安全涂黑。旧阅读器的页面对象适配、拖拽预览与系统序列化修复仍在 `ReaderPDFTextLayer.swift` 中。
+
+#### 书库批注回写
+
+独立阅读器从打开时的书库快照生成可编辑副本。保存文件和把批注更新到书库是两步操作。回写前，宿主核对保存文件、书籍版本和批注版本，再由 `ReaderPDFAnnotationChanges` 按原始页标识与批注名称比较记录。页面重排后批注跟随原页，删除整页不会删除书库中的批注。文件中仍有同名条目却无法读取、名称重复或新标识已被占用时，宿主拒绝回写。
+
+`ReaderPDFMarks`、`ReaderPDFAnnotations` 和 `ReaderPDFAnnotationChanges` 这三个源文件可以独立于系统 PDFKit 编译。旧阅读器使用的系统批注对象和页面适配保留在 `ReaderPDFKitAnnotations.swift`。这些旧适配文件仅供系统对照测试，应用目标通过 `Configurations/App.xcconfig` 排除它们。
+
+#### 宿主集成
+
+macOS 和 iPad 应用的阅读标签、分屏和翻译预览统一使用 `PDFViewer`。原来的阅读器切换设置不再生效。正文、缩略图、书库封面、OCR、图片编辑和指定 DPI 的涂黑副本统一使用 MVG Metal。旧绘制偏好不再生效。页面绘制失败会报告错误，后续页仍可独立绘制。阅读器按批注左上角定位，独立处理 `NoZoom` 和 `NoRotate`，支持已有外观流和自动生成的外观。页面缓存区分阅读缩放比例和输出像素尺寸。指定 DPI 的 `PDFRedactedCopy` 初始化方法由 `PDFRenderer` 提供，原生矢量涂黑仍可单独使用 `PDFCore`。每个标签的两个窗格共用一个 `PDFViewerComparison`。启用同步后，聚焦窗格发送物理页码、旋转后裁切框内的相对中心和绘制比例。另一侧将位置映射回自身页面，页码超出范围时停在最后一页，缩放受本窗格的 50% 至 400% 限制。标签关闭由宿主统一核对两个窗格的未保存编辑，翻译预览仍可单独关闭。
+
+Metal 屏幕预览支持路径的渐变图案和有色平铺图案填充，按路径填充规则裁剪，并分别绘制描边。每页最多展开 4096 个图块。旧书库修订的批注带有 `/SynomancerHatch /weave`，且同时缺失 `/CS2` 与 `/P1` 时，按原有 24 点编织单元、旋转角度和 RGB 操作数恢复矢量纹理。原始 PDF 保持不变。独立预览没有视图缩放值时按 100% 定位固定大小的便签。批注外观引用缺失的图案资源时，屏幕预览会略过这一处填充，保留其余图形和文字。正文、打印和原生编辑仍严格检查图案资源。
+
+SwiftPM 的 `PDF` 产品保留页码、侧栏布局、目录读取和绘制调度等共享功能。原来依赖 PDFKit 的页面缓冲、选区适配和布局扩展仅参与独立对照测试。调用方可通过 `PDFPageLabels.read(pageCount:pageAt:)` 传入 Core Graphics 页面。系统阅读器专用的接口不在该产品中。
+
+#### 验证
+
+构建后执行 `bash Tests/check-pdf-host.sh path/to/Synomancer.app`。脚本递归扫描应用包内所有 Mach-O 文件的各个架构，包括主程序、调试动态库、内嵌框架、辅助进程、扩展和 XPC 服务，检查直接链接与未解析符号。可在应用路径之后传入对应应用目标的一个或多个 `Synomancer.SwiftFileList`。脚本会按 Xcode 的编译清单核对独立阅读器入口，并在发现 PDFKit 导入时退出失败。请使用与产物对应的构建目录，保留 Xcode 生成的 Swift 源文件。该检查不涵盖系统框架内部依赖、动态加载和运行时交互。
+
+在 macOS 项目根目录执行 `bash Tests/run-pdf-core.sh`，用仅包含 PDF 和 GraphicsCore 两个包的客户端验证选区、搜索、批注和目录保存重开。执行 `bash Tests/run-pdf-independent.sh` 可继续验证渲染器和样书。脚本需要本地 `output/pdf/*.pdf`、Metal 和 qpdf。它将 `Tests/PDFAPIClient.swift` 分别与系统 PDFKit 和独立模块编译，比较相同调用的结果，并让双方读取、修改和删除对方写入的高亮批注。目录与链接使用独立模块写入，再由两个客户端分别检查层级、跳转坐标及网址。本机系统 PDFKit 在测试文件中未保存新建目录，未将系统写入目录列为通过项。独立客户端还会接受链接库与未解析符号检查。测试只覆盖实际执行的调用，不保证其他系统接口可直接替换。
+
+`Tests/PDFLibraryMarksCheck.swift` 由独立测试脚本编译并检查链接。它使用三本测试书中写入的高亮、便签、墨迹、文本框、椭圆、箭头、折线和多边形，验证导入、编码、保存重开、审阅状态和冲突处理。另从每本样书提取前三页，重放编辑命令，保存后重开并核对重排后的目录与链接目标，再拆分文档。数据库事务及书库重开另由 `Tests/run-reader-library-tests.sh` 的 `--pdf-native-import`、`--pdf-annotation-snapshots` 和 `--pdf-save` 用例验证。
+
+`Tests/PDFContentWriterCheck.swift` 在独立客户端里对三份重排后的副本执行正文插入、中文替换、图片插入、图文组合移动和图片删除。测试重开每个阶段的结果，检查坐标、文字和图片像素尺寸，并验证过期的文字替换和移动请求不会改写文件。测试使用各副本新增的空白页，不代表每种原始页面都支持改写。
 
 ## 从文档修订到显示帧
 
@@ -885,580 +1123,4 @@ import PDF
 
 ## 实施进展
 
-[PDF](Package.swift) 承接 Reader 的页组、视口、渲染调度、Metal 呈现、翻页缓冲、标签与结构化选区，以及 PDF 表单计算。保留原有平台编译条件。Reader 负责书库、窗口、导航、编辑会话和错误映射。表单计算只处理 PDF 字段表达式，与数学公式排版分开。冻结声明描述目标分层，现有包尚未完成全部产品拆分。
-
-### Swift 客户端的页序与单页导出
-
-[PDFDocument.documentAttributes](Sources/PDFCore/DocumentAttributes.swift) 读写文档信息字典 `/Info` 的八个标准属性。键支持 `PDFDocumentAttribute` 和对应的字符串。标题、作者、主题、创建程序和生成程序用字符串，创建与修改时间用 `Date`，关键词用字符串数组。普通关键词保存为文本和 Apple 数组。含逗号、空项或首尾空白时沿用 PDFKit 的数组写法，仅识别文本的阅读器可能不显示这些关键词。属性变更和批注、目录、页面几何一起提交。赋值 `nil` 清除当前修订的标准属性，保留其他字段。增量保存保留历史字节，不用于隐私脱敏。书库的独立书籍详情不会由这个接口自动改写。
-
-[文档 XMP](Sources/PDFCore/DocumentXMP.swift) 补充 `/Info` 缺少的属性。编辑文档属性时，如果目录已有 `/Metadata`，同一次增量更新会写入独立的 XML 流并切换目录引用。修改标题或主题时更新 `x-default`，保留其他语言。未改动的作者序列保留原有分项。清除属性会移除相应字段的所有语言。没有 XMP 的文件继续仅写 `/Info`。支持不超过 4 MiB 的 UTF-8 RDF/XML，拒绝 DTD、外部实体和无法解析的元数据。对于声明单层 Flate 且无解码参数的文档元数据流，可识别实际为明文、单层或双层压缩的内容。重写保留第三方 RDF 字段，不保证字节、注释或排版不变。
-
-[增量写入器](Sources/PDFObjectStore/ObjectStore.swift) 根据最后一次 `startxref` 实际指向的表或流选择追加格式。线性化文件的首页目录可向后指向主目录，需核对首对象位置、文件长度和主目录偏移，并保留循环检查。Flate 交叉引用流支持单通道 8 位 PNG 预测器和五种逐行滤波。
-
-[文档权限](Sources/PDFCore/Document.swift) 提供 `majorVersion`、`minorVersion`、`permissionsStatus` 和 `accessPermissions`。新建空文档的版本为 0.0。未加密文档报告 owner，锁定时报告 none 和零权限。加密文档经平台解锁后默认报告 user。只有标准安全处理器 R2 至 R6 的所有者认证、权限验证和可编辑对象图检查均通过后才报告 owner。不会用全部权限位推定所有权。
-
-`PDFAccessPermissions` 保留底层报告的八个权限位，供文档、阅读快照和异步阅读器查询。编辑相关的 `allowsDocumentChanges`、`allowsDocumentAssembly`、`allowsCommenting` 和 `allowsFormFieldEntry` 还受独立写入器能力约束。加密文件的普通用户会话只读。辅助功能权限不会授予复制权限。低质量打印文件的系统权限可能同时包含两个打印位，实际打印继续核对文件中的打印权限并限制分辨率。
-
-[带选项保存](Sources/PDFCore/Document.swift) 提供 `dataRepresentation(options:)`、`write(to:withOptions:)` 和 `write(toFile:withOptions:)`。默认保留可编辑批注。`PDFDocumentWriteOption.burnInAnnotationsOption` 为真时，将当前修订在 1× 下可见的批注和表单外观作为矢量 Form 合入页面，清空批注数组并移除表单目录，原文档内存中的批注仍可编辑。隐藏批注和无外观的链接不会变成可交互对象。缺失彩色背景图案的印章在导出副本里使用透明图案，保留边框和文字。烧录不能用于脱敏。启用 OCR 或图像重编码、未知选项或无效值会返回 nil 或 false，已有目标文件保持不变。
-
-**加密保存**使用 PDFKit 的 Swift 选项名。密码由调用者提供，示例允许低分辨率打印与无障碍读取。
-
-```swift
-func saveProtected(_ document: PDFDocument, to url: URL, user: String, owner: String) -> Bool {
-    let mask = PDFAccessPermissions.allowsLowQualityPrinting.rawValue
-        | PDFAccessPermissions.allowsContentAccessibility.rawValue
-    let options: [PDFDocumentWriteOption: Any] = [
-        .userPasswordOption: user,
-        .ownerPasswordOption: owner,
-        .accessPermissionsOption: NSNumber(value: mask)
-    ]
-    return document.write(to: url, withOptions: options)
-}
-```
-
-- 新建保护时只传所有者密码，文档可以免密阅读。只传非空用户密码时生成随机所有者凭据，不提供可找回的所有者密码。需再次编辑时应同时传入两组不同密码。显式所有者密码不能为空。密码采用已完成 NFKC 规范化、无控制字符的 UTF-8，最多 127 字节，超限拒绝保存。
-- 权限默认全部允许。支持 `NSNumber`、整数、`PDFAccessPermissions` 或 `CGPDFAccessPermissions` 的八位掩码。新建时只给权限而未提供密码会失败。权限限制由阅读器执行，保护打开操作需要非空用户密码。
-- [写入器](Sources/PDFObjectStore/ProtectedCopy.swift) 从当前目录和文档信息重新遍历引用，保留共享资源，重建交叉引用表。使用 [标准安全处理器](Sources/PDFObjectStore/StandardSecurity.swift) 和系统密码库为新文件写出 PDF 2.0 AES-256（V5、R6、AESV3），逐个加密字符串和数据流，包括元数据。不会追加旧明文修订或创建明文临时 PDF。加密与烧录组合时先烧录再加密。输出副本不改变原文档的保护状态。
-- 用 `unlock(withPassword:)` 验证所有者后可在内存中编辑。普通保存和 `serialized()` 会保留两组密码和权限。只传权限可更改权限并保留密码。换密码需同时提供两组新凭据，未传权限时保留原限制。调用者应检查 `permissionsStatus == .owner`，解锁成功也可能只获得阅读权限。
-- [旧版处理器](Sources/PDFObjectStore/LegacySecurity.swift) 接收 R2、R3 的 RC4 和 R4 的 RC4 或 AES-128。普通保存升级为 R6，按 R2 的打印、修改、复制和批注权限映射新增权限位。旧密码有效长度最多 32 字节，可使用空用户密码。R5 普通保存保留 R5 的 AES-256 凭据，同时指定两组新密码可升级为 R6。普通整份文档保护会在保存时一并加密 XMP。
-- [对象流](Sources/PDFObjectStore/ObjectStore.swift) 按交叉引用定位，先解密容器再解压，成员中的字符串直接读取。交叉引用流保持明文。支持无过滤器或单层 Flate、单元素过滤器数组、直接或独立间接长度。保存时展开成员并重新加密，保留引用共享关系。签名和无法完整验证的对象图不进入编辑模式。平台直接打开的文件仍可按平台权限阅读。
-- 标准密码保护的 R2–R6 文档若将目录或页树根放入加密对象流，PDFCore 在创建 `CGPDFDocument` 前先用对象存储验证凭据，避免系统提前读取页树时找不到默认加密过滤器。空用户密码允许自动阅读。普通用户使用受原权限约束的内存阅读副本，原密文保留用于导出和所有者认证。此路径要求对象图能完整重建。页面绘制仍由 MVG/Metal 完成。
-- [旧密码编码](Sources/PDFObjectStore/LegacyPassword.swift) 由 `PDFDocument.unlock(withPassword:)` 和阅读快照共用。对同一输入先按 UTF-8 认证，失败后仅对 Standard R2–R4 尝试可无损表示的 PDFDocEncoding。编辑时按认证成功的编码验证所有者权限。迁移用户密码时，若所有者以 PDFDocEncoding 认证就按该编码解释，否则优先采用有效 UTF-8，无法解码时使用 PDFDocEncoding。旧格式没有记录字符编码，两个密码混用编码或字节存在多种解释时无法保证自动判断正确。已知原密码时可用两组写入选项明确指定新密码。迁移必须满足 R6 的规范化和密码约束。
-- [加密过滤器](Sources/PDFObjectStore/CryptFilters.swift) 分别处理字符串 `/StrF`、普通流 `/StmF` 和附件 `/EFF`。流字典里的字符串仍由 `/StrF` 决定。支持 `/Identity`、文档打开时认证的命名过滤器和首位显式 `/Crypt`，包括对象流中的 `[/Crypt /FlateDecode]`。移除已处理的过滤器和对应参数，保留后续解码顺序。普通密码保护保存时统一加密字符串、XMP 和附件。仅保护附件的文档和公钥文档保留各自的加密范围。未知名称、重复或非首位 `/Crypt` 不进入编辑模式。
-- [回归测试](../../Tests/run-pdf-independent.sh) 用 qpdf 构造六种加密组合，检查旧批注、明文或加密的元数据、密码轮换和权限。对样书副本生成 AES-128 加密对象流，编辑批注并保存，以自研接口和系统 PDFKit 交叉重开，最后用 qpdf 检查输出。[扩展用例](../../Tests/pdf-crypt-fixtures.py) 覆盖 PDFDocEncoding、中文 UTF-8、混合加密流与未知过滤器。当前测试机的系统 PDFKit 无法用 `café€` 解锁 qpdf 生成的 R6 对照文件，这组改由 PDFCore 重开并用 qpdf 按精确 UTF-8 字节复核。中文与混合流继续由系统 PDFKit 交叉重开。
-
-**独立附件认证和公钥文档**
-
-`PDFDocument` 保留 PDFKit 的密码、权限与保存接口。证书解锁使用 PDFCore 扩展，由调用者提供 `Security` 身份或配对的证书和私钥。PDFCore 不搜索钥匙串，也不导出私钥。
-
-```swift
-import PDFCore
-import Security
-
-func saveReview(_ document: PDFDocument, identity: SecIdentity, to url: URL) -> Bool {
-    guard document.unlock(withIdentity: identity),
-          document.permissionsStatus == .owner,
-          document.allowsCommenting, let page = document.page(at: 0) else { return false }
-    let mark = PDFAnnotation(bounds: .init(x: 30, y: 30, width: 24, height: 24), forType: .text)
-    mark.contents = "Review"
-    page.addAnnotation(mark)
-    return document.write(to: url)
-}
-```
-
-- `/EFOpen` 支持一个独立的附件过滤器，正文的 `/StmF` 和 `/StrF` 均为 `/Identity`。此时 `isLocked` 为假，`areEmbeddedFilesLocked` 为真。预览只提供公开页面，嵌入文件流为空。认证失败不替换预览，认证成功后重新绑定原页面对象。标准 R4 至 R6 的 `unlock(withPassword:)` 可用用户密码读取附件，再用所有者密码编辑。保存时保持正文公开并为附件写回 `/Crypt` 和 `/EFF`，R4 密码附件升级为 R6。若嵌入文件声明了 `/Params/Size`，对原始数据或单层 Flate 解码后的数据校验长度及可选的 `/CheckSum`，最大 64 MiB。校验失败时保留原预览，禁止编辑。已登录用户的只读副本始终导出原始受保护字节。
-- [公钥处理器](Sources/PDFObjectStore/PublicKeySecurity.swift) 通过有效 trailer 识别 `/Adobe.PubSec`。按 [ISO 32000-2 §7.6.5 勘误](https://pdf-issues.pdfa.org/32000-2-2020/clause07.html) 区分不带过滤器的 `adbe.pkcs7.s3/s4` 和带过滤器的 `s5`。V1/V2 旧文件只读入 RC4，编辑后复用原始 CMS 授权信封并升级为 s5 AES-256。旧 CMS 内容算法仍限 AES-CBC。
-- [CMS](Sources/PDFObjectStore/CMS.swift) 处理以签发者和序列号寻址的 DER EnvelopedData。RSA 接受 PKCS#1 v1.5 和 OAEP（SHA-256/384/512，MGF1 同摘要、空标签）。新增 RSA 收件人使用至少 2048 位的公钥和 OAEP SHA-256。ECDH 支持 P-256、P-384、P-521 的临时公钥、X9.63 SHA-2、AES Key Wrap。证书信任、用途和有效期由调用者核验。
-- [扩展收件人](Sources/PDFObjectStore/ExtendedKey.swift) 用 [OpenSSL 4.1.1](https://github.com/krzyzanowskim/OpenSSL/releases/tag/4.1.1000) 的 EVP 接口处理 X25519、X448 和 SM2。SwiftPM 按清单中的 SHA-256 校验预编译动态框架，首次解析需要联网或命中缓存。宿主应嵌入并签名框架，PDFCore 资源包含 Apache 2.0 许可。原有 RSA 和 NIST 曲线私钥仍通过 Security 使用。
-- [X25519 和 X448](https://datatracker.ietf.org/doc/rfc8418/) 使用 CMS KeyAgree、临时公钥、X9.63 SHA-2 和 AES Key Wrap。SM2 使用 CMS KeyTrans，密钥传输 OID 为 `1.2.156.10197.1.301.3`，密文为 ASN.1 SM2Cipher。默认的 Adobe.PubSec 配置继续使用 AES。SM2 密文只接受 ASN.1 编码。
-- `unlock(withCertificate:privateKeyPKCS8:)` 接收 X.509 证书和未加密的 PKCS#8 DER。调用者负责私钥安全存储和解封装。验证密钥类型、配对及完整 DER 消费后才进入 CMS 认证。文档不会保存传入的私钥。可以使用 `PDFRecipientIdentity(certificate:privateKeyPKCS8:)` 和 `PDFRecipientIdentity(certificate:privateKey:)` 组合新旧身份，并调用 `unlock(withRecipientIdentities:)`。追加和更换收件人只需要公钥证书，沿用下文所有写入选项。
-- `unlock(withCertificate:privateKey:)` 和 `unlock(withIdentity:)` 可传单个身份。`unlock(withIdentities:)` 接受 1 至 16 个身份。s5 的 `/StrF`、`/StmF`、`/EFF` 按名称分别选用 AESV2 或 AESV3 密钥。必须一次解开所有声明的过滤器，正文权限取交集。仅全部操作和更改加密均获准时可编辑。保留每个过滤器原有的 CMS 顺序和权限。支持最多 32 个过滤器。显式流通过首位 `/Crypt` 和对应 `/DecodeParms /Name` 选择非默认密钥。工作副本使用会话内标记跟踪流，保存时恢复选择器及后续解码参数并去掉标记。标记丢失、显式加密的公钥对象流、混用独立 EFOpen 与 DocOpen 均拒绝，避免重写时改变访问范围。
-- [PDF MAC](Sources/PDFObjectStore/PDFMAC.swift) 支持独立 `/AuthCode /Standalone` 的 SHA-256 规范 DER 配置。解锁前验证完整 ByteRange、密钥包、内容、属性与 HMAC，保存时在最终 xref 和文件长度确定后签发新令牌。适用于 R6 密码、AESV3 公钥和下述 SM4 扩展。多密钥文档用默认流密钥验证 MAC，替换该密钥时重新派生 MAC 密钥。修改密码及权限保留认证。密码新建可传 `.requiresMACOption: true`。其他摘要未支持。
-- [签名内嵌 MAC](Sources/PDFObjectStore/SignedMAC.swift) 通过 `/AttachedToSig` 和 `/SigObjRef` 找到签名。要求单签名者、分离式 CMS、签发者与序列号标识及内嵌证书。支持 SHA-256 配合 RSA PKCS#1 v1.5 或 ECDSA，以及 SM3 配合 SM2。先核验完整 ByteRange、签名属性和签名，再核验唯一的 pdfMacData 与签名值绑定。证书链信任、吊销状态与时间戳验证由调用者负责。解锁后只读，普通保存直接保留原始签名字节，拒绝变更收件人或重写签名。
-- 新签名导出使用 `.macSignerOption: PDFMACSigner(identity: identity)`，可与新建 R6 密码或公钥名单组合，也可用于已有 MAC 的可编辑文档。只创建一个不可见签名域，原有非空表单、已有签名、超过 16 KiB 的 CMS 均不写出。身份只在本次导出使用。
-
-#### SM2 签名、SM4 文档与独立数字信封
-
-沿用 `PDFDocument.dataRepresentation(options:)` 和 `write(to:withOptions:)`。以下选项与类型属于 PDFCore 的 Swift 扩展。默认保存策略不变。
-
-- 通过 `PDFSM2Signer(certificate:privateKeyPKCS8:)` 创建签名凭据，传给 `.sm2SignerOption`。普通文件只签名，受保护文件同时写入签名内嵌 PDF MAC。两种签名选项互斥。SM3 对完整 ByteRange 求摘要，SM2 签署 CMS 属性，显式使用 [OpenSSL SM2](https://docs.openssl.org/master/man7/EVP_SIGNATURE-SM2/) 标识 `1234567812345678`。沿用单个不可见签名域和 16 KiB 限制。
-- `PDFSM2Signer.verify(_:certificate:)` 对单个签名核验调用方指定的证书、签名属性和完整文件覆盖范围。加密文件还需解锁以核验 PDF MAC。证书链、吊销和用途由调用方确认。普通文件须显式验签。
-- `.sm4EncryptionOption: true` 与 `.recipientsOption` 同用，创建私有处理器 `/Synomancer.SM4`，子过滤器为 `/Synomancer.GM1`。仅允许 SM2 证书、一个文档级过滤器及强制 PDF MAC。第三方阅读器需要单独支持此格式。密码加密继续使用原有处理器。
-- 每个收件人的国密信封包含 20 字节种子和 4 字节大端权限，权限位 13 清零。种子和有序信封字节拼接后取 SHA-256，前 16 字节作为 SM4 密钥，完整摘要用于已有的 PDF MAC 密钥派生。字符串和流使用 `/Synomancer.SM4GCM`，依次存放随机 12 字节 nonce、密文、16 字节认证标签。先验证文档 MAC，再验证每个对象的标签。普通保存、追加收件人和替换名单均保留 SM4。替换名单会更换种子。
-
-#### GB/T 35275 独立容器
-
-[PDFGMEnvelope](Sources/PDFCore/WriteOptions.swift) 是 PDFCore 的 Swift 扩展。先通过 `PDFDocument.dataRepresentation(options:)` 获得最终 PDF 字节，再封装。验签或解封返回的字节可以直接交给 `PDFDocument(data:)`。编辑保存后需要显式重新签名、封装。容器签名覆盖原文件，不创建 PDF 签名域，也不改变原文件的权限。
-
-| 容器 | 写入 | 读取 |
-| --- | --- | --- |
-| SignedData | `sign(_:using:detached:)` | `verify(_:certificate:detachedContent:)` |
-| EnvelopedData | `seal(_:for:cipher:)` | `open(_:with:cipher:)` |
-| SignedAndEnvelopedData | `signAndSeal(_:using:for:cipher:)` | `openAndVerify(_:with:certificate:cipher:)` |
-
-- [签名容器](Sources/PDFObjectStore/GMSignedData.swift) 支持版本 1、1 至 16 个 SM2 签名者、SM3 摘要和签发者加序列号标识。生成 SignedData 时签署内容类型及消息摘要属性，读取时也接受直接签名。默认内嵌原文，只有分离签名允许传入外部原文。单证书入口仅验证指定证书的签名。要验证证书链与吊销状态，可使用离线 `.trusted` 策略或下述异步验证接口。
-- [数字信封](Sources/PDFObjectStore/GMEnvelope.swift) 采用 SM2 密钥传输，支持 1 至 128 个收件人和合计 2 MiB 的收件人信息。保留原有两参数接口，默认 SM4-GCM，使用 12 字节 nonce 与 16 字节认证标签。收发双方都须显式选择 `.sm4CBC` 才能使用 CBC，采用随机 16 字节 IV 和 PKCS#7 填充。普通 CBC 信封不验证完整性，建议优先选择 GCM 或签名联合容器。PDF 文档处理器仍只接受 GCM。
-- 联合容器使用独立的 SignedAndEnvelopedData 结构，直接签署明文。解密后必须验证签名才能返回内容。普通解封入口拒绝联合容器。签名不覆盖外层收件人名单。当前 DER 子集不支持 BER 不定长编码。
-- 样书回归对每本书执行 SM4 导出、解锁、签名、封装、解封及批注重开，比较两种联合容器还原后的原始字节。独立脚本用 OpenSSL 验证 PDF 内嵌签名，用 Python cryptography 和 ASN.1 解密 CBC、GCM 信封与 PDF 批注。
-- 可选的 [Go 互操作测试](../../Tests/GMInterop.go) 使用 [gmsm v0.45.7](https://pkg.go.dev/github.com/emmansun/gmsm@v0.45.7/pkcs7) 双向验证内嵌签名、分离签名、双签名及两种加密模式。Go 还检查 Swift 输出的链和 CRL、未签名属性的数量。在临时 Go 模块中固定该版本，编译该单文件，将可执行文件的绝对路径传给 `PDF_GM_INTEROP`，与下文的 `PDF_RECIPIENT_PYTHON` 一同运行。没有设置该变量时只运行 Swift 与 Python 测试。Go 不参与产品构建。
-
-#### 本地文件与非可定位流
-
-[文件接口](Sources/PDFCore/GMFileAPI.swift) 沿用 Swift 的 URL 和 `to:` 参数。已有 `Data` 调用方式保持兼容。独立容器属于 PDFCore 扩展，使用 `PDFDocument.write(to:)` 保存的文件可直接作为输入。
-
-```swift
-try PDFGMEnvelope.signAndSeal(pdfURL, to: containerURL, using: signer, for: [recipient])
-let signers = try PDFGMEnvelope.openAndVerify(
-    containerURL, to: restoredURL, with: identity,
-    policy: .trusted(signers: [author], anchors: [root], crls: lists)
-)
-```
-
-- `seal(_:to:for:cipher:)` 和 `open(_:to:with:cipher:)` 处理数字信封。签名接口接受 `using:` 或 `options:`。分离签名使用 `sign(_:to:using:detached:)`，验证时将原文 URL 传给 `detachedContent:`。两种验签接口都返回签名者信息数组，省略输出 URL 时只验证。异步重载会等待在线吊销检查成功才导出。
-- [流接口](Sources/PDFCore/GMStreamAPI.swift) 沿用上述方法名，输入和输出分别换为 Foundation 的 `InputStream` 和 `OutputStream`。分离原文同样可用输入流。适用于阻塞式管道，调用方已打开的流保持打开，库自行打开的流在返回或抛错时关闭。异步验签只在吊销检查时挂起，读写本身会阻塞。短读和短写继续处理，读到零字节视为 EOF，写入零字节视为失败。
-- `try PDFGMEnvelope.seal(input, to: output, for: [recipient], contentLength: count)` 精确读取指定字节数，提前结束会抛错。要连续传输多帧，请事先打开输入流。没有提供长度时读取至 EOF。解封、验签要求每条输入流恰好包含一个容器，拒绝尾随字节。全部检查通过后才向输出流写明文。流写出失败时可能留下部分结果，需要原子替换时使用 URL 接口。
-- [DER 读写](Sources/PDFObjectStore/GMStream.swift) 使用确定长度编码和溢出检查。[顺序读取](Sources/PDFObjectStore/GMSequential.swift) 只预读一个标签字节，在密文之后读取 GCM 标签。内容以 256 KiB 为一块。SM3、SM2 及 SM4 的 OpenSSL 上下文跨块保持，GCM 每条消息只有一个认证标签。取消原文 512 MiB 和容器 530 MiB 固定上限，实际容量取决于平台整数范围、算法实现和可用存储。证书、CRL、签名属性等元数据仍需内存。`Data` 入口仍会持有输入和输出。
-- [文件输出](Sources/PDFObjectStore/GMFile.swift) 对内嵌签名和联合容器先固定原文快照，防止计算签名和写出过程中原文变化。未知长度的普通信封也需暂存原文。已知长度的普通加密和分离签名无需暂存。原文快照或待验证明文在 1 MiB 以内使用内存，超出后转入一个已取消目录链接的私有临时文件。文件和 Foundation 流在省略验签输出时直接增量验证，不暂存正文。URL 解封或验签通过后，在目标目录从尾部逐块写出，同时截短暂存文件，最后原子替换，支持原地转换。实际磁盘峰值受文件系统稀疏文件支持和空间回收影响。生成附带内容的签名文件仍需同时容纳快照和目标文件。单独使用 CBC 解封仍不能证明内容真实性。
-- 独立进程默认对 531 MiB 加 17 字节的合成内容执行联合容器往返，逐块比对并记录峰值 RSS。设置 `PDF_GM_WIDE_DER=1` 改测 4 GiB 加 17 字节，覆盖五个长度字节。三本样书覆盖内嵌、分离、联合签名，两种 SM4 模式、吊销失败、损坏标签、截断、原地写入及失败时保留旧文件。
-
-#### 异步读写与背压
-
-[异步接口](Sources/PDFCore/GMAsyncAPI.swift) 继续使用 `PDFGMEnvelope` 的 `seal`、`open`、`sign`、`verify`、`signAndSeal` 和 `openAndVerify`，保留证书、离线策略和在线吊销检查重载。容器属于 PDFCore 扩展，Swift 参数标签沿用文件接口。已有的 `Data`、URL 和阻塞式 Foundation 流调用保持兼容。
-
-```swift
-func transmit(_ read: @escaping PDFGMEnvelope.AsyncRead,
-              to write: PDFGMEnvelope.AsyncWrite,
-              length: Int, recipient: SecCertificate) async throws {
-    try await PDFGMEnvelope.seal(read, to: write, for: [recipient], contentLength: length)
-}
-```
-
-- `AsyncRead` 是 `@Sendable (Int) async throws -> Data`。每次最多请求 256 KiB，允许短读。上游暂时无数据时应挂起，空块表示 EOF。提供长度的普通加密只消费对应帧。其余操作读至 EOF，每条容器流只允许一个完整值。
-- `AsyncWrite` 是 `@Sendable (Data) async throws -> Void`。下游接收完整块后返回，库再发送下一块。调用方负责传输层的就绪通知、部分写入重试、取消和关闭。等待期间应响应任务取消。抛错后已交付的字节无法撤回。加解密与验证计算沿用调用方的隔离上下文，大负载可从非 UI 隔离上下文调用。
-- [顺序解码](Sources/PDFObjectStore/GMAsyncInput.swift) 检查 DER 边界、长度及尾随数据。已知长度加密、分离签名和省略输出的验签无需暂存正文。签名者信息位于正文之后，因此按指定证书提前建立 SM2 校验上下文并同步计算 SM3 摘要。只有完成全部配置的检查才交付明文。单独的 CBC 解封仍不提供真实性保证。
-- [暂存](Sources/PDFObjectStore/GMReplay.swift) 在独立串行队列中读写匿名文件，每 256 KiB 选择原块、LZ4 和 LZFSE 中最小的结果。按编码后的大小保留最多 1 MiB 的数据和最多 1024 个完整块。首个溢出块会利用剩余预算，只将超出的部分写入文件。最后不足 256 KiB 的原文单独留在内存。每个磁盘块另用四字节记录带符号长度。文件按原文 256 KiB、512 KiB、1 MiB 等依次分段，消费完一段就关闭该段。单份快照的逻辑磁盘用量至多为超过 1 MiB 部分向下取整到 256 KiB 的大小。证书、CRL 等元数据另占内存。文件系统的实际分配量可能不同。
-
-#### 原生异步序列
-
-[序列重载](Sources/PDFCore/GMSequenceAPI.swift) 接受元素为 `Data` 的 Swift `AsyncSequence`，默认输出是单次消费的 [`PDFGMEnvelope.ContentStream`](Sources/PDFCore/GMContentStream.swift)。元素为 `UInt8` 时先用 `PDFGMEnvelope.chunks(of:)` 聚合为最多 64 KiB 的块。验签结果 `VerifiedStream` 包含 `signers` 和 `content`。传入 `exportContent: false` 时只验签，内容流为空。
-
-```swift
-let sealed = try await PDFGMEnvelope.signAndSeal(source, using: signer, for: [recipient])
-let result = try await PDFGMEnvelope.openAndVerify(sealed, with: identity, certificate: certificate)
-for try await chunk in result.content {
-    try await write(chunk)
-}
-```
-
-- 输入跳过空数据块，只有迭代器返回 `nil` 才表示结束。分离签名的容器和原文可使用不同的异步序列类型，均以 `Data` 为元素。证书、离线策略和在线吊销检查均可使用，原有可选参数调用仍然有效。已知长度加密只处理指定长度的前缀，最后取到的输入块若跨越帧边界，多余部分不会交还调用方。需要保留下一帧时用按长度读取的回调。
-- [按需输出](Sources/PDFObjectStore/GMOutput.swift) 每次 `next()` 最多返回 256 KiB。已知长度加密先交付头部，之后按需读取原文。需要计算长度或签名时先读完输入。解封、验签与在线吊销检查完成后才返回内容流。上游自己的预取和队列容量由上游控制。
-- 只有第一个迭代器能消费内容。循环 `break`、`return` 或抛错后，迭代器释放时会丢弃未读数据，即使仍持有流副本或验签结果也会关闭暂存文件。手工持有迭代器时可调用 `iterator.cancel()`。流副本共享状态，`stream.cancel()`、`result.cancel()` 和 `result.content.cancel()` 可重复调用，已验证的签名者信息仍然可读。
-- 每次请求最多有一次读取在途。显式取消会取消该次读取，无需取消消费任务。当前或下次读取抛出 `CancellationError`，之后返回 `nil`。正在等待的外部数据源需要响应任务取消。流创建完成前取消调用任务即可停止准备工作。
-- `content.throwingStream` 默认返回 `ThrowingStreamAdapter`。适配器按需创建标准 `AsyncThrowingStream<Data, Error>.Iterator`，自身不保留迭代器。正常遍历、提前退出或消费方抛错后，即使继续持有适配器及其副本，也会随循环迭代器释放未读内容。
-- 明确要求标准流类型的接口可使用 `content.withThrowingStream` 或 `result.withThrowingStream`。闭包返回或抛错时关闭该次读取，即使外部保存了原始标准流也会释放资源。以下两段示例各自使用新的单次消费结果。
-
-```swift
-let adapter = result.content.throwingStream
-for try await part in adapter {
-    try await inspect(part)
-    break
-}
-```
-
-```swift
-try await result.withThrowingStream { (raw: AsyncThrowingStream<Data, Error>) in
-    try await consumer.readPrefix(from: raw)
-}
-```
-
-- 为保留 Swift 源码兼容，显式声明为 `PDFGMEnvelope.ByteStream` 的旧调用仍可直接获取标准流。Swift 标准流与迭代器共享上下文，裸流长期保存时无法单靠 `break` 确定是否还要继续读取。要求提前释放时采用以上任一写法。调用方自行创建的标准流仍负责自己的生产任务。
-- 外部 Swift 客户端在 `O_NONBLOCK` 管道上验证短读短写、背压、上游取消、提前退出、损坏容器和分段释放。使用随机数据强制落盘，在保留适配器和原始流时核对临时文件描述符。样书覆盖三类容器的文件、同步流、异步回调、原生序列和标准流适配，检查双签名、分离原文、在线验证、吊销失败和两种 SM4 模式。大文件用文件、回调和原生序列执行无输出验签。
-
-#### 多签名与离线验证
-
-`SigningOptions` 同时用于 `sign(_:options:detached:)` 和 `signAndSeal(_:options:for:cipher:)`。所有签名者签署同一份内容。证书集合按签发者和序列号去重，重复签名者或同一标识对应不同证书时拒绝写入。证书最多 32 张，合计 2 MiB。多签名只作用于独立国密容器，PDF 内嵌签名域仍沿用单签名流程。
-
-```swift
-let options = PDFGMEnvelope.SigningOptions(
-    signers: [.init(author), .init(reviewer)],
-    certificates: [intermediate],
-    crls: [issuerCRL, rootCRL]
-)
-let container = try PDFGMEnvelope.sign(pdfBytes, options: options)
-let policy = PDFGMEnvelope.VerificationPolicy.trusted(
-    signers: [authorCertificate, reviewerCertificate], anchors: [root]
-)
-let verified = try PDFGMEnvelope.verify(container, policy: policy)
-let document = PDFDocument(data: verified.data)
-```
-
-- `verify(_:policy:detachedContent:)` 和 `openAndVerify(_:with:policy:cipher:)` 都要求签名者集合与预期证书完全一致。缺失、重复、额外或无效签名均使整份验证失败。返回的 `VerifiedContent.signers` 按容器中的 DER 顺序排列，按证书识别各签名者。
-- `.pinned` 仅核对证书和签名，返回空的 `verifiedChain`。原有 `certificate:` 重载继续使用此模式。`.trusted` 使用 [OpenSSL 路径验证](Sources/PDFObjectStore/GMTrust.swift)，只信任调用方指定的根。验证时间默认为调用时刻，允许指定 `date`。每位签名者的 `verifiedChain` 从叶证书到信任锚。系统证书库和网络均不参与。
-- [完整 CRL 检查](https://docs.openssl.org/master/man3/X509_VERIFY_PARAM_set_flags/) 覆盖叶证书和中间证书。传入非空 `crls` 会整体替代内嵌清单，便于使用本地最新数据。可传入不同版本的完整 DER 清单及增量清单，顺序不限。缺少所需清单、过期、签名无效或发生吊销时拒绝验证。同步接口不发起网络请求。
-- [未签名属性](Sources/PDFObjectStore/GMAttributes.swift) 使用 `[String: [Data]]`，键为点分 OID，值为完整 ASN.1 DER 编码的集合。每人最多 128 个属性，每个属性最多 128 个值，合计不超过 256 KiB。读取结果位于 `SignerInfo.unsignedAttributes`。属性不受当前签名保护，不参与身份、信任、时间或吊销判定，也不自动验证时间戳或会签。
-- 样书回归使用共享中间证书的两位签名者和两份 CRL，检查 SignedData 与两种联合容器。合成用例覆盖分离签名、签名者集合不符、缺失中间证书、缺失或损坏清单、过期清单、叶证书与中间证书吊销。
-
-#### 在线吊销检查与清单更新
-
-[异步验证](Sources/PDFCore/GMOnline.swift) 适用于 SignedData、分离签名和 SignedAndEnvelopedData。宿主为每个签发者配置服务，包括签发中间证书的根。先核对预期签名者和证书路径，再检查路径上的每张非根证书。全部通过后才返回原文。在线策略以配置的服务为准，不使用容器内嵌的清单替代失败的请求。
-
-```swift
-let service = try PDFGMEnvelope.RevocationService(sources: [
-    .init(issuer: intermediate, ocsp: responderURL, crl: fullURL, deltaCRL: deltaURL),
-    .init(issuer: root, crl: rootURL)
-])
-let result = try await PDFGMEnvelope.verify(
-    container, signers: [authorCertificate, reviewerCertificate],
-    anchors: [root], revocation: service
-)
-```
-
-- `openAndVerify(_:with:signers:anchors:revocation:cipher:isolation:)` 使用相同服务。可以单独配置 OCSP 或 CRL。同时配置时两项都必须成功。请求只发往宿主指定的 HTTPS 地址，允许本机测试用的 127.0.0.1 HTTP。拒绝重定向，不跟随文件中的 AIA 或分发点。OCSP 会向响应者发送证书标识，PDF 内容、私钥和批注留在本地。
-- [OCSP](Sources/PDFObjectStore/GMOCSP.swift) 使用 POST、SHA-256 CertID 和每次生成的 32 字节随机数。通过 [OpenSSL](https://docs.openssl.org/master/man3/OCSP_resp_find_status/) 校验响应者签名与授权，要求单一匹配结果、随机数回显、good 状态和有效的 thisUpdate、nextUpdate、producedAt。响应时间和状态更新时间最多距今 24 小时。响应上限为 1 MiB。不支持省略随机数或 nextUpdate 的服务。
-- [增量清单](Sources/PDFObjectStore/GMRevocation.swift) 支持直接、间接和按原因分区的完整 DER CRL 与 delta CRL。按 [RFC 5280 第 5.2.4 节](https://www.rfc-editor.org/rfc/rfc5280.html#section-5.2.4) 核对基准编号、增量编号和签发者，校验签名及时间，应用新增吊销和解除暂停。要求编号可表示为 UInt64，增量指示器为关键扩展。增量与在线清单限 SM3 或 SHA-256/384/512 签名摘要。
-- 每个服务实例按签发者在内存中缓存带编号的清单。默认每小时或到期前 60 秒按需刷新。设置 `refreshInterval: 0` 每次验证刷新。可调用 `try await service.refresh()` 主动更新，或在宿主管理的 Task 内执行 `await service.runAutomaticUpdates()` 定时刷新，取消任务即可停止。刷新失败后不能继续使用旧快照。编号回退、同编号内容变化都会被拒绝。应用挂起时不保证运行。
-- 间接和分区清单使用 [OpenSSL 扩展 CRL 校验](https://docs.openssl.org/master/man3/X509_VERIFY_PARAM_set_flags/)。离线时通过 `SigningOptions.certificates` 携带委托签发者，在容器或 `VerificationPolicy.trusted` 中提供完整清单组。在线时通过 `CRLPartition` 指定下载地址和可选签发者。委托签发者也要验证证书链和吊销状态。按 [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280.html#section-5.3.3) 匹配分发点、证书类型和原因覆盖，按条目继承 certificateIssuer。同一范围的各版清单共用编号序列。
-- 分区端点要求关键 issuingDistributionPoint。每个分区可独立指定 `deltaCRL` 或多个 `deltaCRLs`，上级和委托签发者也可各自使用完整和增量清单。离线验签按签发者和 issuingDistributionPoint 的 DER 配对，不依赖输入顺序。完整和增量清单必须由同一密钥签名，缺少匹配基准、范围不同或同编号内容冲突均拒绝。只允许解除暂停，永久吊销不能解除。
-- 混合验签由 OpenSSL 选择覆盖目标证书的完整清单并验证签发授权，随后对所选清单和对应增量按证书签发者与序列号检查状态。在线校验要求上级证书链提供完整 CRL。仅配置上级 OCSP 时无法完成分区检查。
-- [版本选择](Sources/PDFObjectStore/GMVersions.swift) 按签发者名称和分发点范围归组。离线按验证时间排除尚未发布的清单，选择编号最大的完整清单。若更新的增量存在，只应用最新的累积增量，要求其基准编号不超过完整清单编号。较新的完整清单覆盖旧增量。允许历史版本过期，拒绝编号与发布时间倒序、缺号的多版本、同号不同内容或最新版本过期、验签失败。完全相同的副本可重复出现。
-- 清单数量和 DER 总量取消单独的 32 份和 8 MiB 上限。证书及信任锚限制保持不变。在线服务按签发者累计全部下载版本，默认预算为物理内存的 1/32，可用 `maximumCRLBytes` 指定字节数，磁盘重开遵从相同预算。OCSP 响应上限仍为 1 MiB。
-- 同一范围的多个 URL 代表不同版本，必须全部可访问、通过签名校验且类型和范围一致。按配置区分完整与增量。多版本快照保留下载的原始 DER，重开时重新选择，调整同组内版本 URL 顺序不重置历史编号。
-- [持久化缓存](Sources/PDFCore/GMCache.swift) 由调用方传入私有文件目录启用。默认只使用内存。按签发者、完整与增量端点顺序及委托证书区分清单组。逐分区检查完整和增量编号，以整组最早到期时间决定刷新。文件锁和原子替换保护整组更新。存储清单 DER、获取时间和失效标记，重开复核签名、范围、编号和时效。OCSP 响应不落盘。损坏时拒绝使用，清除缓存或更改配置会失去该组历史编号。摘要检测意外损坏，无法防止有本地写权限者恢复旧快照。
-
-以下 Swift 接口是 PDFCore 的国密扩展，保留原有 `PDFDocument` 和单清单调用方式。
-
-```swift
-let partitions = try PDFGMEnvelope.RevocationSource(issuer: intermediate, partitions: [
-    .init(urls: [olderFullURL, latestFullURL], signer: crlSigner,
-          deltaCRLs: [olderDeltaURL, latestDeltaURL]),
-    .init(url: signerStatusURL)
-])
-let service = try PDFGMEnvelope.RevocationService(
-    sources: [partitions, .init(issuer: root, crls: [priorRootURL, rootURL])],
-    cacheDirectory: privateCacheDirectory,
-    maximumCRLBytes: 64 << 20
-)
-```
-
-- [回归服务](../../Tests/pdf-recipient-fixtures.py) 只监听本机随机端口，以一次性 SM2 身份签发 OCSP 响应和 CRL。覆盖旧响应重放、错误签发者、未知状态、服务错误、拒绝重定向、定时更新、缓存复用、编号回退及增量吊销。以独立进程验证重开和损坏拒绝。覆盖 39 份内嵌清单、含 10 MiB 非关键扩展的签名清单、历史过期与最新失效。三本样书均验证多版本间接分区与增量混用的 SignedData 和 SignedAndEnvelopedData。
-
-#### PDF 收件人选项
-
-收件人选项沿用 PDFKit 的 `write(to:withOptions:)` 和 `dataRepresentation(options:)`。选项名及多身份解锁是 PDFCore 扩展。它们只影响导出副本。
-
-```swift
-let manager = PDFEncryptionRecipient(certificate: ownerCertificate)
-let reviewer = PDFEncryptionRecipient(certificate: reviewerCertificate,
-                                      permissions: .allowsContentCopying)
-let options: [PDFDocumentWriteOption: Any] = [.recipientsOption: [manager, reviewer]]
-let saved = document.write(to: url, withOptions: options)
-```
-
-- `.recipientsOption` 新建或整表替换，生成新种子和 MAC，未列入的旧收件人不能打开新文件。省略权限表示管理员，显式权限掩码只授予读取端权限。至少保留一位管理员。`.additionalRecipientsOption` 追加并保留旧信封，沿用原 MAC 策略。两者都重加密可达对象，不改源文件。整表选项仅用于单密钥整份公钥文档。禁止与密码选项混用。
-- `encryptionFilterNames` 列出可编辑公钥会话的过滤器名，不含前导斜杠。`.filterRecipientsOption` 按名称替换并轮换对应种子，`.additionalFilterRecipientsOption` 追加收件人。两者传入 `[String: [PDFEncryptionRecipient]]`，同次导出仅选一种操作。未指定过滤器保留原信封。非默认过滤器的单个 CMS 信封只包含种子，收件人不可指定独立的正文权限。默认过滤器替换至少保留一个管理员。未知名称、重复收件人、空名单、混用整表选项或密码均拒绝。
-
-```swift
-let changes = ["Review": [PDFEncryptionRecipient(certificate: reviewerCertificate)]]
-let updated = document.dataRepresentation(options: [
-    PDFDocumentWriteOption.additionalFilterRecipientsOption: changes
-])
-```
-
-- [独立验证](../../Tests/pdf-recipient-fixtures.py) 使用装有 pyHanko 0.38.2 的 Python 和支持 SM2 的 OpenSSL CLI（可用 `PDF_OPENSSL` 指定可执行文件），运行 `PDF_RECIPIENT_PYTHON=/path/to/python python3 Scripts/build.py pdf`。脚本在临时目录生成测试证书，通过 [Swift 客户端](../../Tests/PDFRecipientCheck.swift) 交叉验证旧子过滤器、独立密钥、名单变更、附件字节、密码轮换、独立和签名内嵌 MAC 损坏、非默认流的过滤器链、按名称更换收件人及样书签名重开。三本样书各自加入 X25519、X448 和 SM2 身份，逐一验证解锁和保存后读回。pyHanko 未内置 SM2 收件人，测试用 OpenSSL CLI 和 asn1crypto 单独封装和读取 SM2 密钥。s3 由 V1 无过滤器样例改写子过滤器名。未设置该环境变量时仅运行原有 PDF 回归。
-
-组页后的保存和烧录导出会同步发送 `PDFDocumentDidBeginWrite`、每页配对的 `PDFDocumentDidBeginPageWrite` 与 `PDFDocumentDidEndPageWrite`、最后的 `PDFDocumentDidEndWrite`。通知对象为原文档，逐页通知的 `PDFDocumentPageIndexKey` 从 0 开始。组页时页面树已提前构建，通知覆盖对输出快照的逐页校验。烧录时通知覆盖逐页处理批注。单纯增量保存和内部 `serialized()` 快照不发进度通知。回调中对同一文档递归保存会失败。结束通知只表示页面处理结束，文件写入是否成功仍以 `write` 返回值为准。
-
-独立阅读器通过导出工具栏和 macOS 文件菜单提供 `Export Flattened Copy`。确认时锁定修订号，在后台从当前副本生成扁平化数据，重开核对页数。过期修订、未确认的输入、只读文件和计算表单不允许导出。该操作不调用原件或书库写入接口，保留未保存状态和撤销历史。要继续编辑批注或保留交互链接，请使用普通存储副本。
-
-[PDFDocument.copy()](Sources/PDFCore/Document.swift) 通过 `NSCopying` 复制内存中的编辑状态。副本保留来源 URL，保存到其他位置时请指定新 URL。副本与原件共享只读源数据，分别管理读取缓存、页面、批注、弹窗、墨迹、目录和待保存的元数据。内部链接指向副本中的对应页面。复制不要求草稿已经满足写出条件。已锁定文档的副本独立解锁，已解锁文档的副本保留当前读取权限。
-
-对从文件载入的批注，`PDFPage.removeAnnotation(_:)` 后将同一实例加回原页，可恢复原有绘制顺序、弹窗、回复关系和外观资源。临时移除期间可以写出不含该批注的快照。加回时保留期间发生的字段编辑，未改动时无需重写原对象。页面只弱引用移除的实例。删页导致内部链接被清理时，同步调整仍存在的批注位置。文档副本独立保留删除结果。
-
-[PDFAnnotation.copy()](Sources/PDFCore/Annotation.swift) 创建尚未附加到页面的新批注。副本有独立的标识、边框、墨迹和弹窗，文档内链接仍指向原目标页。跨文档插入内部链接前需重新设置目标。表单副本保留原字段名，同一表单中新增独立字段前请指定未占用的名称。复制密码字段时清空当前值和默认值。写入范围仍受新建批注和表单类型支持情况限制。
-
-用 `PDFDocument()` 创建零页文档，用 `PDFPage()` 创建 612 × 792 点的独立空白页。插入前可以调整页面框、旋转和添加批注。第一张导入页通过页面复制器写入新的目录，不带入来源文件的目录动作和历史修订。移除最后一页会清空内存中的页面树、选区和目录，允许继续插页。空文档没有可保存的 PDF 数据，`write(to:)` 返回 `false` 并保留已有文件。
-
-[PDFDocument.insert(_:at:)](Sources/PDFCore/Document.swift) 接收从零到 `pageCount` 的插入位置。需要具体错误时调用 `try insertPage(_:at:)`。插入仍属于其他文档或本书的页面时，原页保留在原位置，新页独立编辑。若需保留传入页面的对象身份，先用 `page.copy() as! PDFPage` 创建副本，或先从原文档移除该页。副本在插入前可以独立旋转、修改页面框和批注。插入已移除页会重新加载其批注。单页导出会清理指向未导出页的链接，导入时重新分配已有的批注名称，避免与原页尚未保存的批注冲突。无法导出时，`copy()` 仅提供已提交页面的快照，插入会失败。整本合并沿用原有批注名称。
-
-[PDFDocument](Sources/PDFCore/Document.swift) 的 `exchangePage(at:withPageAt:)` 和 `removePage(at:)` 使用从零开始的页索引。写入器先生成新修订，重开校验页树和几何，再更新已取得的页面对象。批注和文字选区跟随页面。删除页会移除指向该页的链接，保留页上的批注按新的数组位置写回。删除会重建目录，调用方需要重新读取 `outlineRoot`。越界、权限不足或不能安全修改时，文档保持原状。
-
-`PDFPage.dataRepresentation` 包含当前页尚未保存的批注，导出时重建可达对象图，排除旧修订历史。共享资源和元数据仍可能保留。普通删页采用增量写入，历史修订里仍有被删页面。需要永久删除敏感内容时应使用脱敏功能。
-
-### P2 与 P4 的文件编辑会话（历史记录）
-
-已移除的 SwiftUI 阅读器曾持有一份不可变阅读快照和一个编辑会话。阅读、选词、跨页拖选、搜索与批注使用从 1 开始的页码，坐标以裁切和旋转后的页面左上角为原点。字符位置只对创建它的修订有效。点击目录和链接可以跳到页对象对应的当前页，外部链接只开放 HTTP 与 HTTPS，由用户点击打开。选择 MVG 时绘制失败直接报告错误，不自动切换到 Quartz。
-
-[PDFLabelCore](Sources/PDFLabelCore/PDFPageLabels.swift) 组合原生页码规则，旧阅读器与独立阅读器共享解析规则。独立阅读器的页码按钮打开当前绘制后端生成的缩略图，输入物理页序或完整印刷页码可筛选。页码重复或印刷页码与物理页序冲突时列出全部匹配页。无效页码树不阻止按物理页序阅读。
-
-宿主的页面显示菜单提供当前文件副本入口。ReaderBookView 直接创建 PDFViewer。选中修订时，宿主先取得本地或云端修订文件，按稳定页面标识换算起始页。目标页被删除时按阅读进度定位。窗口保留打开时的书库版本，收到其他窗口的修订切换通知时不会更改编辑会话的写入目标。即使新旧修订的内容相同，旧窗口也不能向新修订写入。工具栏可切换绘制后端。文件编辑使用 PDF 内的批注和书库批注快照。译稿底本预览按已核对的版本只读打开，不创建编辑器，也不提供写回和批注同步。
-
-宿主和独立阅读器使用 MVG Metal 绘制正文和缩略图。已安装页面驱动时，绘制失败不会切换到系统 PDF 栅格器。PDFCore 独立使用时，将自研页面程序的路径、字形和图像回放到调用方提供的 CGContext。Quartz 页面绘制只用于测试对照，见 [ReferencePage.swift](../MVG/Tests/PDFCoreTests/ReferencePage.swift)。
-
-交互显示根据页面缩放比例计算可选内容。带 NoZoom 和 NoRotate 的 Text 便签使用已有的普通外观，保持左上角锚点与屏幕点尺寸，抵消页面旋转。颜色数组和外观字典均为空的透明链接仅参与命中。未知混合、可选内容与无法安全解析的外观仍报错，不能通过省略批注来显示页面。打印、原生遮盖、导出及直接指定后端的测试不走显示兼容逻辑。
-
-验收覆盖混合透明组 PDF 的单页重试、邻页恢复、取消及无效请求、便签旋转和缩放。三本标准样书共 352 页在 macOS 和 iPad 真机均逐页完成 MVG 和 Quartz 绘制。六页批注样书的第 4、6 页由 MVG 绘制，其余页走 Quartz。该结果仅证明交互显示可用，不能据此推断所有字形轮廓、打印或原生遮盖都受支持。
-
-独立阅读器支持书库进度、书签增删和跳转，以及继续阅读请求。宿主先核对文件摘要，再核对增量文件开头是否完整保留选定版本的字节。通过验证后，[页面映射](Sources/PDFCore/Editing.swift) 使用原页面对象编号和代次，双向换算当前页序与书库页序。撤销、重做和保存重开都会重建映射。书库进度和读完状态沿用选定版本的页数，编辑本身不提交新进度。新增空白页、复制页以及无法核实来源的重写文件不写入书库进度，也不能添加书库书签。跳转到已删除的页面会提示该页不可用。页内位置取视口与纸面交集的中心，经裁切和旋转的逆变换还原到 PDF 用户坐标。书签、继续阅读和首次打开按该点定位，窗口缩放和同页编辑尽量保留当前焦点。目标点超出裁切框时按页定位。只有确认目标区域进入视口后才回报页内位置，同页滚动也会更新进度。
-
-独立阅读器打开文件时，ReaderLibrary 以校验过的磁盘字节为基础，在内存中合入书库批注。原生批注沿用已有外观，书库新增的标记写入对应页面。查看和关闭不写文件。保存时校验打开时的磁盘内容、修订标识和书库批注版本，另存副本包含当前显示的批注。保存 PDF 本身不会修改书库批注。重开时，若书库版本未变化，保留文件中修改后的备注和删除结果。发生书库更新时按页面标识合入新版本。无法核实来源或无法安全合入批注时，查看器提示用户，保留原文件阅读和副本导出，关闭原位保存。
-
-保存后可单独选择“更新书库批注”。确认后，ReaderLibrary 核对磁盘内容、当前修订、批注清单和书库版本，按原页对象匹配稳定的页面标识。支持同步已有批注的备注、移动和删除，以及独立编辑器创建的便签、文字标记、文本框、图形和手绘。新增图章和回复只保留在文件内。插入页、复制页不参与同步，移除整页不会删除对应书库记录。识别到批注标识冲突或受保护的清单条目时停止更新。更新后重新读取快照，防止后续保存沿用旧版本。
-
-直接打开时，宿主通过 PDFViewerFileAccess 提供读取和写入方法。在 Synomancer 中，“保存”提交当前草稿并直接写回。“另存为”在 macOS 使用保存面板，在 iPad 使用文件选择器。写出成功后打开新文件，普通单文档窗口关闭来源，分屏保留原会话。“导出 PDF 副本”不切换窗口，也不清除来源的未保存状态。独立 PDFViewer 的覆盖按钮仍要求确认。ReaderLibrary 在协调写入期间校验来源、修订、上次保存的摘要和当前磁盘内容，文件已改变时拒绝覆盖，保留编辑会话。首次保存会保留原件供书库定位与引用继续使用，保存记录同时标明来源修订。独立阅读器重开同一修订时读取上次写出的版本。切换到其他修订时读取对应的不可变文件，独立编辑器拒绝覆盖另一分支的输出，可另存副本。旧保存记录按未选修订处理。独立编辑器内再调整页序后，不会将这些变更写入书库修订的页面标识表。另存副本通过系统文件选择器完成。从原阅读器弹出的副本编辑器不提供覆盖原文件的操作。运行 `bash Tests/run-reader-library-tests.sh --pdf-save output/pdf/*.pdf` 检查样书修订的连续写入、重开和切换保护。
-
-[引用原文预览](../../Applications/Synomancer/Reader/ReaderCitedPDFView.swift) 使用 MVG 显示只读快照。打开前校验文件指纹、书库版本、页标识和复制权限。文本引用按 UTF-16 范围映射到独立引擎的字形簇，保留连字、组合字符和隐藏 OCR 层的四角坐标。扫描区域和纯位置引用从 PDF 用户空间变换到裁剪、旋转后的页面。首个目标区域进入视口且该页图像准备好后才显示内容。纯位置引用不增加高亮。
-
-非加密 PDF 的整书摘要正文和对照表按页取证通过 [ReaderCitedPDFSource](../../Applications/Synomancer/Reader/ReaderCitedPDFResolution.swift) 生成引用。快照读取前核对文件指纹和物理页标识，按 UTF-16 保存范围，回读文字及可见四边形后才接收证据。摘要分段失败时保留已核验片段并降低覆盖等级，无法解析正文时仍可提供已核验的 OCR 区域。旧窗口的选区、加密会话和依赖原有搜索索引的取证仍使用 PDFKit。运行 `bash Tests/run-reader-library-tests.sh --pdf-summary-citations output/pdf/*.pdf` 检查逐页摘要、对照表保存和引用重开。
-
-[旧引用校验](../../Applications/Synomancer/Reader/ReaderCitedPDFResolution.swift) 优先使用原页原范围。只有单页单范围且校验失败时，才在受限窗口内核对旧分隔符、脚注和连字规则。移动后的片段须通过文本摘要检查并在同页唯一。无法确认时报告原文不可用。校验不改写正文或既有引用。运行 `bash Tests/run-reader-library-tests.sh --pdf-confirmed-navigation` 验证预览定位，使用 `bash Tests/run-reader-library-tests.sh --pdf-citation-books output/pdf/*.pdf` 逐页生成旧引用并对比文字和选区位置。
-
-笔记摘录保存、写作来源复核、原文提取与跨版本重新定位共用 PDFReadingSnapshot，按字节数和指纹校验同一份数据。同步事务内独占阅读快照，异步阅读器在 actor 内持有同样的实现。重新定位按新版本的 UTF-16 页内范围记录候选，跨页保留有限的前文。OCR 缺页中断检索，已识别为空的页可跨过。重复文字由读者选择。运行 `bash Tests/run-reader-library-tests.sh --pdf-excerpt` 检查摘录保存、重新分页、重复内容与扫描页。
-
-云端修订安装与备份恢复在写入书库前用 PDFCatalogSource 检查页数和嵌入批注清单。按页标识还原物理页号，从 Annots 读取 NM，要求清单中的每个名称只出现一次且位于指定页，批注类型和矩形必须有效。检查不修改页面，也不从文件中删除批注。运行 `bash Tests/run-reader-library-tests.sh --pdf-annotation-snapshots` 核对批注的版本、删除顺序和恢复结果。
-
-笔记内嵌 PDF 页以原始版本或指定修订的页标识绑定。PDFCatalogSource 检查页数、加密与复制权限。预览在阅读租约内读取已核验的文件快照，按旋转后的裁切区调用 PDFMetalDocument 输出 PNG。返回前复核书库分区、笔记状态、文件标识和页序。下载历史页时只接受绑定版本。运行 `bash Tests/run-reader-library-tests.sh --pdf-embeds` 验证裁切旋转、权限、替换文件、重排与备份恢复。运行 `bash Tests/run-reader-library-tests.sh --pdf-embed-books output/pdf/*.pdf` 核对样书首页、中间页和末页在重开后生成相同的图片。
-
-整书翻译的目录、正文和原文定位使用 PDFReadingDocument 和 PDFPageRef。ReadingLines 依据字形和 ActualText 聚合行片段，按裁切区过滤，在栏间留白处拆分，逆变换回未旋转的 PDF 用户坐标。宿主再按栏分组、匹配题注。没有可用正文时才使用 OCR 缓存或 Vision。原阅读器的选区翻译和翻译结果显示仍有 PDFKit 依赖。运行 `bash Tests/run-reader-library-tests.sh --pdf-translation-books output/pdf/*.pdf` 可检查有文字的整书样本。
-
-独立阅读器可用 Identity-H、ToUnicode 和字体描述符读取未嵌入字形的 CIDFontType2 隐藏 OCR 层。不可见文字参与搜索与选择，绘制时仅推进文字矩阵。缺失轮廓的可见文字仍报告错误。
-
-独立阅读器的“识别当前页”使用 MVG 生成不含批注的页面位图，按当前修订的原生词框去重。[OCR 写入器](Sources/PDFCore/OCRTextLayer.swift) 按未旋转的 PDF 坐标追加隐藏文字，保留原有资源和批注。重开验证后才进入撤销记录。加密只读会话不提供写入。
-
-阅读器的 OCR 通过 PDFReadingSnapshot 打开文件并检查复制权限。加密文档只在解锁会话中识别。独立解析器按字形位置和词间距提取原生词框，供 Vision 区域结果去重。遇到无法解释的页面时保留识别结果，可能与原生文字重复。OCR 输入位图由 PDFMetalDocument 绘制。缓存版本 4 保留旧版读取能力，按页与区域刷新。运行 `bash Tests/run-reader-library-tests.sh --pdf-recognition` 验证真实 Vision 识别、缓存升级和加密文档权限。
-
-[全文搜索](../../Applications/Synomancer/Reader/ReaderPDFSearch.swift) 使用 PDFReadingSnapshot 提取原生文字。索引版本升为 4，旧偏移不会用于新查询。行和词携带原页的 UTF-16 区间，覆盖重复文字、跨行 ActualText 和补充平面字符。分栏投影保留不连续片段，阻止跨栏误匹配。曲线文字的跨页搜索只在带结构树的文件中扫描轮廓页。带字宽、描述符和 ToUnicode 的内嵌 Type 1 字体可以独立提取文字，显示可见字形仍需可用轮廓。
-
-书内 AI 和知识库使用独立页面核对原文、页标识、指纹和复制权限，生成带区域的引用。旧阅读窗口仍使用 PDFSelection 显示选区，如果两个引擎的页文字仅有空白差异，按非空白字符顺序映射。多栏页面内容顺序不同时，在同页匹配原文，再用独立引擎的首字形中心核对候选选区。没有唯一命中时拒绝跳转。跨行引用保存去除排版间隙后的原始区间，重开时核对文字摘要。运行 `bash Tests/run-reader-library-tests.sh --pdf-search-pages` 验证换行、分栏、跨页和旧窗口定位，使用 `--pdf-citation-books output/pdf/*.pdf` 逐页核对样书的搜索命中、上下文、引用重开和旧引用兼容性。
-
-书库知识索引和书内 AI 搜索共用 PDFDocumentRef 的 OCR 缓存读取路径。读取前检查复制权限、加密状态、页数及页标识唯一性。按原始用户坐标过滤不属于当前页或超出裁切框的文字，只在确定阅读顺序时使用页面旋转角。知识库引用重新核对文字、区域及修订后直接使用 OCR 坐标。原生文字选区和旧窗口显示仍依赖 PDFKit。运行 `bash Tests/run-reader-library-tests.sh --pdf-cached-ocr output/pdf/*.pdf` 验证四种旋转、偏移裁切框、无效页映射、知识库引用和样书逐页模拟缓存。真实识别另由 `--pdf-recognition` 检查。
-
-[PDFCatalogCore](Sources/PDFCatalogCore/PDFCatalogSource.swift) 是独立的 SwiftPM 产品，通过 PDFCore 使用 PDFObjectStore。书库和独立阅读器共享[文档检查](Sources/PDFCore/NativeFields.swift)。书库检查元数据、加密状态、封面权限与逐页批注类型。只有链接或静态控件的普通 PDF 可直接完成批注检查。书库导入原生批注、补录旧版几何数据和将修订替换为原件时，使用同一个 PDFDocumentRef读取批注。
-
-[原生批注导入](Sources/PDFCore/PDFCatalogAnnotation.swift) 在过滤控件、链接、锁定条目和审阅回复前，统计整页 Annots 数组中的 NM。唯一且非空的名称作为标识，其余使用原始数组下标。导入保留未旋转 PDF 用户坐标，按回复链的时间和原始下标选取最新审阅状态。未支持的条目不转换为书库标记。宿主读取文字标记、便签、墨迹、图形、文字框、引线及印章，保留已有记录与删除历史。替换原件时先按修订清单匹配，再按旧物理页和原始标识查找来源。文字框仅从 DA 和 DS 恢复基础字体、大小和颜色，缺少字体时可能和原作者设置不同。旧阅读窗口的批注对象和导出仍使用 PDFKit。
-
-运行 `bash Tests/run-reader-library-tests.sh --pdf-native-import` 核对混合批注、重复名称、编辑删除与回复，`--pdf-version-management` 检查版本替换。独立目录客户端也会重新打开样书批注副本并检查八类标记。
-
-检查同时遍历 AcroForm 字段树与页面控件的父链，识别无可见控件的签名字段和未登记的控件。只读取动作字典，不执行动作。签名标记、XFA、无法解析的计算顺序、未支持的脚本、表单提交或导入等会使独立阅读器进入只读状态，书库不将其标记为已迁移。循环、损坏或超过遍历预算的字段也按只读处理。检查不验证数字签名。旧阅读器仍保留受限表单计算、引用创建、朗读和打印等 PDFKit 路径。运行 `bash Tests/run-reader-library-tests.sh --pdf-calculated-form` 核对导入、保护和旧计算路径。
-
-[计算表单](Sources/PDFCore/FormTransaction.swift) 支持最多 64 步 CO 计算，要求每个具名顶层文本字段只有一个页面控件。可使用合并控件或单独的子控件。检查字段与页面的对应关系，确认字段名称唯一、公式引用存在、所有计算动作都在 CO 中。仅运行应用内置的 [PDFFormula 解析器](Sources/PDFCore/PDFFormula.swift)，将 PDF 中的表达式作为数据传入。支持受限算术、字段引用、汇总函数、定点格式和两位小数输入检查。其他动作、密码控件、共享控件及复杂层级的计算表单保持只读。
-
-计算表单只允许填写输入字段。保存前按 CO 顺序更新结果和外观，重新读取并核对字段位置、公式和全部字段值，成功后发布单次可撤销修订。编辑器拒绝直接修改结果、旋转、页面重组、正文纠错和 OCR 写入。普通表单保留原有编辑能力。
-
-书库的 `.saveForm` 在入队和重放时使用独立目录检查，只有保存表单允许通过受支持的计算规则。重放直接复制已核对的输入，保留增量历史、字段外观和原始字节。旧窗口从具名、无重名的文本控件收集值，在没有待分离的快照批注时用独立引擎打开已核对身份的源文件，写入变化的输入字段，重开并比对全部值。混合控件、已有快照批注和不支持的文本外观仍可能使用 PDFKit 生成输入，复杂样式的书库批注合并仍使用 PDFKit。`--pdf-calculated-form` 验证两次增量保存、受保护文档拒绝和合计值，`--pdf-insertion` 同时验证按钮快照在队列重放前后逐字节一致。
-
-[批量脚本](../../Applications/Synomancer/Reader/ReaderPDFScript.swift) 通过独立编辑器读取可见文本字段、写权限和页面方向。仅用户主动运行的脚本获得独立上下文。预览生成候选文件，导出复用已核对的字节，源文件保持不变。脚本不接收隐藏控件和密码值。增量副本仍包含历史字节。运行 `bash Tests/run-pdf-independent.sh` 通过独立脚本客户端核对两次填写、预览、导出和链接依赖，宿主的 `--pdf-calculated-form` 同时验证旧阅读器的互操作性。
-
-独立阅读器的书库选区可保存到笔记或发送到收件箱。调用 [摘录校验](../../Applications/Synomancer/Reader/ReaderCitedPDFResolution.swift) 时，将当前物理页映射回打开时的版本。书库重新核对文件、版本和不可变前缀，逐页比对全文，再把 UTF-8 字节范围换算为 UTF-16 引用范围。引用须在原版本中解析出同一段文字和可见高亮区域。没有原页的插页、无法定位的重写文件、选中页正文变化、加密或禁止复制的文档不创建文字摘录。直接打开文件和译稿底本不提供此书库操作。旧窗口的 PDFKit 选区转换集中在 [ReaderPDFKitSelection](../../Applications/Synomancer/Reader/ReaderPDFKitSelection.swift)，共享 OCR 和段落排序无需导入 PDFKit 或 SwiftTextPDF。
-
-独立阅读器按当前修订向宿主提供查找、跳页、高亮、朗读、撤销、重做、保存和另存命令。分栏只发布活动窗格的菜单命令，关闭检查则保留各标签两侧的编辑状态。关闭标签、替换对照页或通过接力阅读替换主文档前检查受影响的修订。正在编辑批注或写入时阻止关闭。仅有一个修改且能写回时可以保存并关闭，写入失败、账户或修订变化时保留视图。多个修改需逐一保存或明确放弃。文件离线时保留未保存的页面以便导出。macOS 关窗和退出时检查窗口内所有标签和分栏。若有未保存的修改或正在执行的操作，取消关闭并允许返回对应标签。保存和放弃仍通过标签页的修订检查执行。
-
-[独立阅读器朗读](../../Applications/Synomancer/Reader/ReaderPDFNarration.swift) 从当前修订按页提取正文和已写入的 OCR 文字。禁止复制的文档不开放朗读。可从本页连续朗读，或只朗读当前选区。跨页选区按页裁剪，跳过没有文字的页面。SwiftText 按句子或段落分段，按语言切分。选区的 UTF-8 字节范围转换到朗读流的 UTF-16 位置，字形位置使用页面左上角坐标，横排和旋转文字分别合并相邻字框。宿主负责播放、暂停、继续和停止。独立窗口单独绘制朗读高亮，离开窗口或修改修订会停止该会话。当前按内容流顺序阅读，未套用旧窗口的图表和重复页眉过滤。运行 `bash Tests/run-reader-library-tests.sh --pdf-independent-narration output/pdf/*.pdf` 检查中文样书的文字与高亮位置。窗口检查模拟播放状态，验证跟随和清除高亮。
-
-[独立阅读器打印](../MVG/Sources/PDFViewer/ViewerPrinting.swift) 使用当前修订，包括未保存的编辑。Mac 工具栏与文件菜单共享活动标签页的命令。普通文档在内存中把带有打印标记且未隐藏的静态批注外观合并进页面内容，保留页面矢量指令。合并后的内部数据含旧版本，只对系统打印上下文绘制指定页，不把原始字节交给打印服务。无法生成所需外观或无法安全合并时报告错误。
-
-只读文档（包括加密或受保护的表单）先检查打印权限，允许打印时使用 MVG 逐页生成最高 150 dpi 的图像，长边最多 4096 像素，每页最多约 1200 万像素。打印用的 PDF 缓存在内存中，按页检查 256 MiB 上限。屏幕、打印和识别的批注规则分别参与 MVG 缓存匹配。禁止打印时不提供命令，准备阶段也会拒绝。
-
-[外部批注外观](Sources/PDFCore/GeneratedAppearance.swift) 优先读取作者提供的 AP。没有 AP 时，按 PDF 用户空间中的矩形、端点、顶点、四边形或墨迹路径生成矢量指令。支持常用几何批注、便签、文字标记、简单链接边框和左对齐的普通文字框。文字框从 DA 提取字号和颜色，使用 HB 系统字体生成轮廓。便签使用统一图标，字体与图标可能和原应用不同。屏幕与打印复用相同指令，编辑批注时写入标准 AP/N 外观流。只读打开不修改文件。富文本、测量、特殊线端、混合模式、无外观的签章等仍可能报告不支持。
-
-普通 AcroForm 文本框和复选框缺少 AP 时也能显示和打印。文本框沿 Parent 链查找字段值、标志、字号、颜色与对齐方式，DA 和 Q 可以使用 AcroForm 默认值。使用 HB 系统字体生成轮廓，支持 MK 背景和边框。密码框不提供明文值或备注，也不从密码生成轮廓。增量保存保留源字节，不能用于删除原文件中的敏感信息。
-
-填写支持合并控件或仅有一个子控件的直接父字段。文本值写入字段 V，外观写入控件 AP/N。复选框保留原有状态流，缺少 AP 时生成 Off 和选中两种状态，优先沿用已有导出名，未知时使用 Yes。字段 V 和控件 AS 一起更新。只读、密码、带动作的控件以及共享或多层父字段拒绝填写。单选组、组合框、复杂富文本和旋转控件仍有外观生成限制。
-
-宿主书库保存修订时对已复制的文件检查页标识、页数、签名、加密和表单保护。旋转、分组移动、缩略图重排和插入空白页按页标识解析为物理页序，使用独立编辑器追加一次增量更新，保留原对象与旧字节。正文、图片、位移和尺寸命令在入队时已写入快照，恢复时直接复制。发布前通过 CGPDF 重新核对页数、可编辑性及批注清单。旧窗口的内容编辑工具、表单和其它结构变更还没有全部迁移。运行 `bash Tests/run-reader-library-tests.sh --pdf-journal output/pdf/*.pdf` 检查样书旋转、逆序后的逐页文字与标签、空白页、链接、批注、恢复、写入失败和重复提交。
-
-重排时只替换每个父节点的 Kids 数组一次，保留页对象和内部跳转目标。跨分支移动时将原页继承的页面框、旋转和资源写入页字典。页码标签按原页顺序映射到新位置。某些旧快照中的链接同时包含有效的 Dest 和以名称代替目标页对象的 GoTo 数组。重排时仅在 Dest 指向保留页且两种视图类型一致时，用 Dest 修复该间接批注的 GoTo 目标。书库插入的空白页沿用前一页的 MediaBox 和旋转角度，以编辑操作 ID 标识新页。带结构树的文档可通过保留页集合导出或删除其他页面。单页导入空白文档时沿用原页的结构树和语言。
-
-带标签文档可在首尾和页间插入，按插入点两侧分别保留各自的结构元素顺序。导入元素的顶层父引用指向宿主结构树，原文档语言下移到未指定语言的导入顶层元素。合并 ParentTree 时重新编号导入页面、表单流和批注的父键，保留流内 MCID。ClassMap 重名时为导入样式分配独立名称并更新结构元素中的 C。仅一方有标签时保留已有结构并将 MarkInfo 的 Marked 设为 false。
-
-合并 RoleMap 前分别在两份文档中解析别名链，同时检查结构元素直接使用的角色。两边同名异义，或一方的别名占用另一方的最终角色时，给冲突的别名分配新名称，并更新所属结构元素的 S。链接动作的 S 和批注颜色 C 保留原值。读取遇到循环映射时放弃标签顺序并保留页面文字，合并时拒绝循环或超过 64 层的映射。
-
-[页间插入](Sources/PDFObjectStore/StructureSplice.swift) 按页面归属拆分跨界的结构节点，更新子元素的 P 引用和跨页段落中标记内容及批注的反向索引。含 ActualText 或 Alt 的跨页节点保留整棵子树，插入内容在结构顺序上排在该节点之后，原有页面的物理顺序不变。原结构元素仍直接拥有原页内容时，沿用宿主 ParentTree 的分支，按新键范围追加导入的叶节点，避免展开稀疏数组。
-
-结构元素同时有 ActualText 和 Alt 时优先取 ActualText，外层描述覆盖内层描述。连续朗读在遇到该元素的首个可见文字片段时读一次描述，定位区域使用该页对应的字形。从后续页面重新开始朗读可再次读出描述。选区朗读、查找和复制使用页面文字。部分导出或删除页使元素丢失部分内容引用时，清除不再适用于剩余内容的整段描述。带 MCID 和结构描述的图片通过 narrationRuns 进入朗读序列，使用页面变换、矩形裁剪和 Form 边界定位高亮，跳过装饰图片。图片没有可选文字范围，纯图片页的描述也不会写入页面文字或 taggedRuns。非矩形裁剪只取外接框，未对透明像素进行轮廓分析。
-
-[结构元素 ID](Sources/PDFObjectStore/StructureIDs.swift) 按字节比较，十六进制和字面量写法可以指向相同的 ID。合并时保留宿主 ID，导入元素重名时分配新 ID，同步改写表格属性中的 Headers。拆分跨页元素时原 ID 留在前半段，后半段使用新 ID。按保留的结构元素重建 IDTree，每个叶节点最多 128 项，分支边界按 ID 字节序写入。
-
-[页面裁剪](Sources/PDFObjectStore/PageRemoval.swift) 按原顺序保留结构元素、标记内容引用和批注引用，按原 MCID 重建 ParentTree，编号空位写为 null。对带交叉引用 Ref 的结构树拒绝裁剪。分离部分页面为独立副本时保留链接外观，去除链接的 JavaScript 主动作，避免副本执行针对源文档的导航脚本。原文档删除页时继续拒绝残留脚本。
-
-书库的删除页和仅保留选中页通过 [PageRemoval](Sources/PDFObjectStore/PageRemoval.swift) 一次提交一个增量修订。保留页延续原来的页对象、页标识和标签，清单只保留仍在文档中的批注。移除指向已删页的打开动作、命名目标、内部链接和目录叶项，有保留子项的目录标题保留层级并取消失效跳转。重开后遍历当前目录可达对象，发现仍指向已删页或其批注的引用时拒绝发布。删除含表单控件、页面动作或文章线程的页面暂不支持。增量修订保留原始字节，不能用作脱敏或安全删除。独立窗口的单页删除仍采用较严格的拒绝悬空引用策略。
-
-[书库批注快照](Sources/PDFCore/AnnotationSnapshot.swift)在入队时按页标识和 NM 名称核对上次修订，等待同步的批注沿用原对象。已有删除记录时移除旧对象的页面引用，其余批注按书库顺序写入。保存后核对页对象、批注数量、名称、作者、内容和外观，发布前再检查清单。锁定、重名、跨页错配和带关联回复的条目拒绝直接移除。增量删除不擦除历史字节。
-
-便签、四种文字标记、固定及可变宽度笔迹和手写签名、文字及图片印章、键入及图像签名、矩形、椭圆、箭头、折线和多边形、普通及带样式的文本框、行内便签和引线批注使用独立写入器。页面旋转、移序、插入、保留、删除、目录和链接编辑在无表单且可核对原生批注来源时直接使用已核对身份的源文件。图形和笔迹复用阅读器的矢量路径生成外观流，另存端点、顶点、线宽、虚线、云线和填充色等标准字段。变宽笔迹保留中心线和标称宽度，其他软件重新生成外观时可能丢失宽度变化和图案。批注合并由独立写入器完成。无法安全解析或匹配的编辑会停止入队。运行 `bash Tests/run-reader-library-tests.sh --pdf-annotation-snapshots` 验证两种阅读器的重开结果、版本冲突和删除。独立样书测试还会新增和删除便签、保存重开虚线填充椭圆，保存重开透明签名，并核对已有链接及正文。
-
-[原生批注合并](Sources/PDFCore/AnnotationSnapshot.swift) 首次保存时核对原文件指纹、长度、导入版本和页序，按原始 Annots 下标匹配已导入记录，包括无名、同名批注。复核类型、标志、名称、矩形和正文后，为当前页生成引用原有 AP 与资源的新批注字典，保留未知字段和数组位置。只修改备注或平移时沿用原始图案，并同步移动原生几何。后续修订用清单标识和版本复用未改动的对象。只删除有明确删除记录的原生批注。链接、锁定项和等待同步的记录不参与替换。缩放图章时修改 Rect 并复用原始 AP。手绘和图形修改线宽、颜色或几何时重新生成外观，沿用当前页分配的批注对象引用，保留弹窗及讨论关系。旧窗口交付的快照若已移除书库图章，按校验过的原书、页标识和批注身份查找外观，复制所需资源并重新编号。对于旧窗口遗漏 Length 的未压缩 FontFile2 字体流，使用 Length1 后必须能在相应位置验证流及对象的结束标识。运行 `bash Tests/run-reader-library-tests.sh --pdf-original-drawings` 检查带签名的图章、手绘和窗口快照。
-
-外部 FreeText 改字和缺少 AP 时共用[外观生成器](Sources/PDFCore/GeneratedAppearance.swift)。只解析 DA 中的字体、字号及灰度、RGB、CMYK 颜色指令，按系统字体匹配，无法保证还原嵌入字体。支持 Q 对齐、直角旋转、RD 边距、虚线边框及 CL 两点或三点引线，箭头可为空、开放或闭合。改字后使用 HB 生成文字轮廓，保留其他字典字段。独立编辑器遇到 RC 富文本或 DS 样式会拒绝重建，书库也会阻止无法重建的文本编辑。
-
-[带样式文本框](Sources/PDFCore/StyledText.swift) 使用 HarfBuzz 排版多行文字。行内便签按裁剪框和旋转方向计算尺寸。引线保存标准的 IT、CL、LE、RD 和 BS 字段，Rect 包围文字、折点、箭头和线宽。移动时同步平移 Rect 和 CL，保留相对边距。独立编辑器重新打开本应用写入的批注后，使用保存的字体、字号、旋转角度、前景色、背景色及边框透明度重新生成矢量外观。批注内使用统一文字样式，未解析外部 RC 富文本。窗口提供字号、旋转、文字和底色选项，按可用边距选择引线朝向。样书测试保存、重开、移动、改字后再次保存并核对批注标识和正文。
-
-[矢量印章](Sources/PDFCore/VectorStamp.swift) 通过 HarfBuzz 排版文字并按字形轮廓边界缩放，保存标准名称和矢量外观。支持普通印章、勾叉符号、标签、修订日期、键入签名和四分之一圈旋转。独立窗口新建的自定义文字章和键入签名将标签放在 Contents，使用 SynomancerStampAngle 记录相对 PDF 用户空间的角度，重开改字时同时更新外观。标准章、书库快照和其他阅读器生成的印章将备注与外观分开，编辑备注不覆盖原有图案。字形轮廓不计入页面正文，字库缺失可能影响重新编辑时的字形。
-
-[图片印章和图像签名](Sources/PDFCore/StampImage.swift) 使用 Stamp 批注、Form 外观和 Flate 压缩的 RGB 图像。透明度单独写入同尺寸的 8 位灰度 SMask。MVG 解析 Decode 后将颜色预乘，拒绝嵌套蒙版、Matte 和不同尺寸的蒙版。签名图像按比例居中，保留透明背景、着色及四分之一圈旋转。此功能只添加可见签名图案，不创建证书签名。独立阅读器的工具菜单可在当前页插入图片或签名，随后进入移动模式。PDFViewer 通过 GraphicsCore 的 ImageDecoder 调用 CImageCodec，支持 PNG、JPEG、TIFF、GIF、BMP、WebP、JP2 和 J2K，暂不支持 HEIC。文件上限为 32 MiB，首帧按方向校正并缩至最长边不超过 2048 像素，直接从预乘 sRGB RGBA8 拆出 RGB 和软蒙版。
-
-书库的[链接编辑](Sources/PDFCore/LinkEditing.swift)在恢复队列时按稳定页标识、PDF 用户空间矩形和同位置序号找到原链接。新建页内链接按目标页旋转方向和裁切框左上角写入 XYZ，网址只接受不带凭据的 HTTP 或 HTTPS。改写目标时保留批注位置和层叠次序，移动或缩放同步调整 Rect 与 QuadPoints，保持原始动作和命名目标。锁定、隐藏、带附加动作或结构树关联的链接拒绝修改。无需分离批注或保存表单时，窗口直接提交已核对身份的源文件。运行 `bash Tests/run-reader-library-tests.sh --pdf-editing-gaps` 核对重叠链接，`bash Tests/run-pdf-independent.sh` 逐页核对样书链接和重开结果。
-
-书库的[目录编辑](Sources/PDFCore/OutlineEditing.swift)使用编辑前的路径、预期标题和插入位置，支持同级插入、改名、删除子树、指定目标页或位置、上移、下移、缩进、减少缩进和跨层拖放。原始对象保留命名目标、动作、显示参数和样式，内嵌目录项在需要引用时分配对象编号。写入时重建父子和兄弟引用，按展开状态计算可见条目数，保存重开后核对页对象、标题、目录结构和目标字段。拒绝过期路径、循环引用、将节点拖入自身子树，以及深度超过 128 或总数超过 50,000 的目录。删除保留历史字节。
-
-所有书库编辑命令的重放已脱离 PDFKit。ReaderLibrary 的入队批注合并已移除 PDFKit。旧窗口交付输入文件和部分内容编辑仍依赖旧实现。运行 `bash Tests/run-reader-library-tests.sh --pdf-outline output/pdf/*.pdf` 检查目录编辑、队列恢复和两个阅读器的重开结果。独立样书检查还会对原文件追加目录并改名，逐项核对原目录。
-
-书库合并导出由 [PDFEditingDocument.merging](Sources/PDFCore/PageInsertion.swift) 完成。按选定修订读取各书的批注快照，核对页序、权限和清单，再按顺序追加页面。每本书的目录归到同名分组，分组跳转到对应的首页。导入目录与链接共享页面映射，同名目标按来源文档解析，保留嵌套结构、折叠状态和视图参数。首本文档提供目录以外的主文档设置。导出时从当前 Root、Info 和 ID 遍历对象并重新编号，写入全新的交叉引用表，排除旧修订和不可达对象。仍被引用的元数据及附件会保留，合并不提供脱敏保证。合并沿用插页的对象及资源限制，不支持的文档或批注快照会明确报错。
-
-审阅状态通过指向批注的 IRT 回复保存。替换批注时将原审阅链合并为最新状态，保留审阅者和时间，删除批注时同步移除审阅链。未修改的云端快照继续保留原回复，普通讨论回复和弹窗按页维护。
-
-[关联批注](Sources/PDFCore/AnnotationMove.swift) 按当前页的 Annots 下标追踪 IRT、Popup 和 Parent。独立查看器可回复、继续回复、修改备注和移动批注。回复写入 Text 批注并附带关闭的 Popup。列表展示被回复的内容，弹窗本身不参与点击命中。编辑或书库保存时复制受影响的整组对象，重连引用，其他页共享的原对象保持不变。明确删除父项时一并移除弹窗和审阅状态，普通回复成为独立批注，其子回复保持原有层级。底层快照调用默认拒绝分离回复，调用方须显式开启。遇到锁定关联、循环引用、弹窗双向引用不一致或需要拆散分组时停止写入。
-
-运行 `bash Tests/run-pdf-independent.sh` 验证样书合并、重开后逐页文字和目录分组，运行 `bash Tests/run-reader-library-tests.sh --pdf-journal output/pdf/*.pdf` 检查修订选择和合并期间的版本变更。
-
-[纸张尺寸调整](Sources/PDFCore/PageResize.swift) 接收旋转后显示的宽高，单位为点，每边限制在 1 至 14400 点。独立窗口可调整当前页或全部页面，书库队列按稳定页标识选择任意多页。写入器保留页面对象、旋转和原内容流，通过前后两个流等比缩放、居中并裁切到原可见范围。新媒体框与裁切框一致，移除页面原有的 TrimBox、BleedBox 和 ArtBox。同步变换批注矩形、标记四边形、顶点、引线、内边距和墨迹点。外观流由新矩形定位。根据目标页的变换更新批注链接、目录、打开动作和命名目标中的 XYZ、FitH、FitBH、FitV、FitBV、FitR 坐标，保留未指定的坐标及缩放倍率。即使链接位于未选页面也会更新目标位置。远程跳转不参与变换。独立窗口点击链接和目录时将目标页的用户坐标映射到视口，矩形目标取中心，未指定的轴按显示页左上角定位。窗口沿用当前缩放倍率。遇到共享批注、非标准页面单位、测量标记或不支持的视口时拒绝修改。导出后再次校验页序和尺寸，整个操作只生成一次撤销记录。运行 bash Tests/run-reader-library-tests.sh --pdf-grid-library output/pdf/*.pdf 检查链接、原始文件、未选页面和旋转裁切。
-
-书库的跨文档插页使用 [PageInsertion](Sources/PDFObjectStore/PageInsertion.swift) 复制另一份文档的全部页面和引用对象。先为页面保留编号，再按引用复制资源、批注和表单，循环引用与共享资源沿用同一份编号映射。流数据按声明的长度原样复制，支持间接长度。导入页保留自己的继承属性，命名目标转换为指向新页面的显式跳转，重建组合页码标签。表单根字段同名时为导入字段分配独立名称。保留宿主目录和打开动作，不导入另一份文档的目录和打开动作。不同表单的默认资源冲突尚未全面处理。不兼容的结构树、文章线程和外部文件流仍会限制插入。旧窗口的剪贴板仍有 PDFKit 路径。运行 `bash Tests/run-reader-library-tests.sh --pdf-insertion output/pdf/*.pdf` 检查样书、链接参数、标签、表单和队列重开。
-
-[PDFEditingDocument](Sources/PDFCore/Editing.swift) 要求调用方提供当前修订 ID。写入先通过 [PDFObjectStore](Sources/PDFObjectStore/ObjectStore.swift) 解析交叉引用和页树，按对象追加修改，再用对象解析器和 CGPDF 重开校验。验证成功才发布新修订。撤销和重做复用增量数据，导出通过系统文件选择器保存副本。
-
-- 支持高亮、下划线、波浪下划线、删除线、便签、墨迹、矩形、椭圆、直线、箭头、折线、多边形、可见文字框，以及有限的文本字段和复选框。文字外观使用 HB 字形轮廓，语义文字保留在批注内容或字段值中。修改文字框不会替换原页面正文。
-- 图形工具支持拖画椭圆、直线和开放箭头。折线与多边形逐点绘制，可撤回末点或取消，确认后生成一条批注。保存时同时写入标准几何字段和矢量外观流，批注可添加说明、移动、删除和打印。带有自定义路径或测量数据的批注不支持平移。
-- 链接工具显示已有链接边框，拖动空白区域可建立链接，点击链接可修改目标或删除。书内目标输入物理页序，写入页面对象引用，重排后仍指向原页。网址限 HTTP 和 HTTPS，禁止用户信息和密码，只有主动点击才打开。锁定链接、带附加动作或结构树关联的链接不支持修改。
-- 移动工具按批注叠放顺序命中，拖动范围限制在可见页面内。保存时把屏幕位移转换到 PDF 用户空间，同步平移矩形、标记四边形、墨迹路径、引线、线段端点和多边形或折线的顶点，保留原有外观流。锁定批注、关联弹窗和表单控件不能拖动。
-- [正文纠错](Sources/PDFCore/Correction.swift) 处理页面顶层 Tj 和 TJ 指令，替换前检查字符数、字形可用性与字宽，重开后逐字核对文字和四角坐标。跳过由 ActualText 覆盖的文字、隐藏文字及共享 Form 内的文字。标准西文字体通过 HarfBuzz 和系统 PostScript 名称匹配，未提供字宽时使用本机字体度量。
-- 支持旋转、相邻移动、插入空白页、复制简单页面和受限删除。跨分支移动保留页对象标识并固定继承的资源、页面框和方向。遇到可能悬空的目录、表单或链接等引用时拒绝删除。
-- [对象索引](Sources/PDFObjectStore/ObjectStore.swift) 支持混合交叉引用。按修订从新到旧读取，同一修订内用 `/XRefStm` 指向的补充流覆盖传统表的占位记录，再沿传统表尾的 `/Prev` 读取历史。新增修订使用传统表保存修改过的对象，避免旧流覆盖新的批注。拒绝补充流的嵌套索引、加密声明和冲突的根引用。
-- 增量保存保留旧字节。删除不提供安全擦除或脱敏。加密、签名、XFA、复杂表单和未支持的编码会限制编辑。页面内容和字体仍受解释器支持范围约束，尚未实现 P3 的独立内容解码。
-
-在仓库根目录运行 `bash Tests/run-pdf-independent.sh`。脚本读取 `output/pdf` 中的样书，在 `.build` 中创建副本并校验页序、目录、搜索、选择、批注、OCR、打印稿尺寸和重开结果，运行 qpdf 结构检查及 macOS 窗口像素测试。链接和符号审计覆盖独立书目、阅读命令行程序与窗口测试客户端。使用 `bash Tests/run-reader-library-tests.sh --pdf-catalog output/pdf/*.pdf` 和 `--pdf-save` 分别检验书库导入与保存。样书测试不替代宿主集成、逐页绘制对照或完整 PDF 兼容性验证。
-
-### P0 与 P1 的实现边界
-
-[PDF 包](Package.swift) 提供 PDFCore、PDFCatalogCore、PDFLabelCore 和旧阅读器使用的 PDF 产品。PDFObjectStore 是包内目标。PDFCore 的独立调用方只需检出 PDF 和 GraphicsCore 两个包。运行 `bash Tests/run-pdf-core.sh` 可在隔离目录验证这一依赖关系、保存重开和 PDFKit 链接检查。
-
-[PDFRenderer](../MVG/Package.swift) 是 MVG 包的可选渲染产品。它通过 PDFRendering SPI 访问页面命令缓存、批注模式和打印操作。PDFCore 通过 PDFObjectStore 读取页面和嵌套资源流，页面入口统一使用 PDFPageRef。受限词法器逐条检查操作符。页面命令、字形定位和带 MCID 或 ActualText 原始字节的标记区间可独立检查。嵌入式 WinAnsi 或 MacRoman TrueType、Identity-H CIDFontType2 和样书使用的 CIDFontType0C 通过 GraphicsCoreHB 按字形编号读取轮廓。普通 JPEG 和 JPEG 2000 均通过 GraphicsCore 解码。未指定 Decode 的 8 位 ICC 灰度与 RGB 图像可直接转换为 sRGB 上传到 MVG。图像 Intent 优先于图形状态中的 ri。图像和画笔共享页内 ICC 缓存和预算。独立阅读器提供页面标签、链接和批注编辑，旧阅读器的交互仍依赖 PDFKit。
-
-PDFMetalDocument 按修订持有文档，按页码、裁切框、旋转和输出像素尺寸缓存最近一页的编译结果。MVG 直接栅格化路径与源图像。两个库 target 都不导入 PDFKit 或 Core Text。旧 PDF 包仍可单独构建。旧阅读器曾默认使用 Quartz。旧阅读器选择 MVG 后，PDFView 保留布局、手势和命中，原生瓦片暂停正文绘制。视口的所有页完成后一起提交，跨页边界或大范围跳转可能短暂显示底色。不支持的指令、字体或设备错误会显示诊断并提供手动切回 Quartz 的按钮。动态表单、复杂透明组、竖排字体、Type 3、加密文件解锁和全部交互高亮尚未达到替换原路径的条件。
-
-### P1 初版离屏基线与实测
-
-在项目根目录运行 `bash Tests/run-pdf-replay.sh`，或追加逗号分隔的页码。脚本在本地 .build/PDFReplayQA 中保存每本书的源文件 SHA-256、Quartz BGRA、系统文字、MVG BGRA 和逐页日志。运行 `swift test --package-path Libraries/MVG -c release --filter PDFCoreTests` 检查合成页和 Metal 分块。GPU 不可用时不能计为通过。
-
-本次使用 macOS arm64 Release，依赖快照 dc43b5f8 加本次改动。《如何阅读一本书》160 页、《怎样记好笔记》77 页和《打造第二大脑》115 页均按 CropBox、原始旋转、白底和 sRGB 输出。样书无须绘制额外批注外观。每本书、倍率、后端单独启动进程。首绘包含本页准备和绘制，进程初始化单列。热绘取随后三次的中位数。MVG 计到 GPU 完成，排除测试读回与文件写入。下表按每倍率 352 页汇总，RSS 取三个进程中的最大值，包含测试缓冲。MVG 自管 GPU 峰值与 RSS 不相加。
-
-| 倍率 | 后端 | 首绘 P50 / P95 毫秒 | 热绘 P50 / P95 毫秒 | 峰值 RSS MiB | MVG GPU 峰值 MiB |
-| --- | --- | --- | --- | --- | --- |
-| 1× | Quartz | 5.33 / 11.74 | 2.66 / 3.71 | 90.3 | — |
-| 1× | MVG | 16.51 / 24.91 | 5.33 / 9.77 | 334.0 | 220.1 |
-| 2× | Quartz | 5.14 / 13.44 | 3.10 / 3.96 | 191.1 | — |
-| 2× | MVG | 15.81 / 21.39 | 5.74 / 9.21 | 365.2 | 127.4 |
-
-704 组对照全部生成，拒绝 0 页。以 Quartz 为参考，1×、2× 的逐页平均 RGB 通道绝对误差分别为 6.96 和 6.12（满量程 255）。任一通道差值大于 32 的像素分别占 8.43% 和 7.17%。1× 最差为《怎样记好笔记》第 24 页，平均绝对误差 11.69。抽查正文可见 MVG 的部分中文笔画更细。这些数值用于比较输出差异，不能证明两者视觉等价，也不代表阅读器屏幕帧率。
-
-### MVG 文字精度与缓存复测
-
-PDFCore 保留原始文本矩阵和字符码。屏幕绘制单独生成定位字形，使用整页物理像素计算水平与垂直采样格，瓦片沿用整页相位。对正向水平、每 em 不超过 64 个物理像素的 CID CFF 文字，HarfBuzz 以独立绘制实例做 0.013 em 的笔画补偿。旋转、斜切与高倍率轮廓保留原始位置。该参数来自样书对照，其他字体的显示效果仍需验证。
-
-页面复杂度和 GPU 资源分开计量。解释器沿整页和嵌套 Form 共享计数，所有操作合计最多 60 万条。路径构造按 200 万个单位计量，矩形占 5 个单位，其他构造指令各占 1 个。没有待生效裁剪的 n 直接丢弃当前路径并归还对应额度。固定大小的线型、灰度、RGB 和文本定位等状态更新只计入总数。其余操作另受 20 万条上限约束，诊断仍按原始操作顺序编号。零边框链接不生成外观，显式 BS 优先于 Border。允许一位模板冗余声明 DeviceGray。拼接渐变支持以采样流为子函数，沿子区间映射 Encode 和 Range。
-
-屏幕绘制遇到超过 16 Mi 像素的无蒙版、最近邻、8 位 Flate 图像时，先读取原始分量，再按设备尺寸和剩余预算选取样本，最后进行调色板展开或 ICC 转换。源图上限为 64 Mi 像素。[图片流读取](Sources/PDFCore/PageImageSource.swift) 按文档修订延迟建立对象索引。未加密页面直接引用的 8 位 Flate 图像达到 65,536 像素且无需预测器时，可从原始数据按行解压。每批使用至多 256 KiB 的行缓冲，超大图直接按目标采样位置写入输出，仍校验完整流和解压长度。嵌套 Form、继承资源和其他过滤器保留原有解码路径，可能需要容纳完整源分量。整页 RGBA 图像总预算仍为 64 MiB。无目标尺寸的语义导出不缩减原图。
-
-局部屏幕重放可向 [PageProgram](Sources/PDFCore/Program.swift) 提供整页设备像素坐标中的可见窗口。窗口向外保留两个设备像素，再换算到页面坐标。解释器仍解析内容流、计入操作预算、执行状态与裁剪，页级绘制路径用已变换的控制点包围盒判断，描边按笔宽、连接限制和仿射矩阵投影保守外扩。确定不相交时跳过路径转换和录制。普通图片 XObject 按变换后单位方框判断，在解码前排除，拼接页保留图框参与整页对齐判定。
-
-普通 [Form](Sources/PDFCore/XObject.swift) 先合成调用位置与 Matrix，再以变换后的 BBox 外接矩形判断是否需要读取内容流。相交时把页面窗口传入下一层，保留原始裁剪。带 Group 的 Form、图案单元、Type 3 字形、软蒙版和挖空组内绘制、带裁剪操作的路径、零宽或自动调整描边及批注沿用原路径。打印、语义读取和整页导出不依赖屏幕窗口。
-
-[解释器](Sources/PDFCore/Interpreter.swift)先处理字符码、字距、词距、竖排原点、TJ 位移和文本矩阵推进，再按实际字形轮廓的控制点包围盒排除不可见填充。简单字体和具有独立子字体矩阵的字形按实际变换即时查询。整页仍按原批次并行取得 CID 轮廓。描边文字、文字裁剪和位图字形保留原逻辑。
-
-局部 CID 填充使用[窗口字形查询](Sources/PDFCore/Font.swift)。对同一字节串内的首次缺失，从当前字符起最多读取 64 个编码，按解析后的 CID 和加粗状态去重。macOS 复用整页的并行轮廓读取，iOS 局部短批次留在调用线程上，避免每行都要等待工作线程汇合。两端共享不可变的 HarfBuzz 绘图回调表，字形路径互相独立。预读使用独立游标，不推进 PDF 文本矩阵，也不越过 TJ 数字项。工作线程仅读取不可变字面，解释器按原顺序判断可见性并写入缓存。
-
-对于带 CID 字符集的 CFF 字体，局部批次先通过 [GraphicsCoreHB](../GraphicsCore/Sources/GraphicsCoreHB/HBFonts.swift) 查询实际绘制字面的字形范围。普通字面与加粗字面各自缓存查询函数。若存在 glyf、CFF2、VARC、位图或彩色表，或范围缺失、退化、出现饱和值，沿用轮廓查询。简单字体、独立子字体矩阵和整页批次不走此筛选。不能根据 PDF 字宽、字体描述符或字形原点排除越界笔画。
-
-HarfBuzz 的纵轴取反，在各侧留两个字体单位的整数取整余量，再按实际文字变换投影。首次不相交时仅保存保守范围。后续相交时若缺少轮廓，读取完整路径并用控制点范围复核，原位替换边界，不重复计费。未通过复核的路径不进入跨窗口缓存。测试统计在创建 Swift 轮廓前排除的首次查询次数，不把后续边界缓存命中计入。
-
-控制点范围直接从轮廓点求得，避免为每个字形创建 CGPath。边界使用字形局部坐标，每次绘制时重新投影。跨窗口缓存按字面归属，边界按每项 96 字节计，与可见轮廓共用 1 MiB 记账上限。临时批次和字典实际分配量另计。命中不可见边界时跳过轮廓查询，平移进入窗口时重新取得缺失的轮廓。空轮廓与位图不作为不可见边界缓存。
-
-[内联图片](Sources/PDFCore/StencilImage.swift)必须正确定位下一条操作。[流读取](Sources/PDFCore/InlineFilter.swift)对不可见普通图片按长度跳过原始样本，单层无预测 Flate 以至多 64 KiB 缓冲流式校验长度和校验和，直接 JPEG 按原分辨率读行并只保留一个样本。其他滤镜链保留常规解码校验，跳过 RGBA 展开及上传。源像素和滤镜预算仍然有效，不搜索二进制数据中的 EI。
-
-屏幕目标明确时，[图片解释器](Sources/PDFCore/XObject.swift)对页级单名称 DCTDecode 和 FlateDecode 的 8 位灰度或 RGB 最近邻图像优先做精确取样。要求无蒙版、无特殊色彩空间、轴对齐且原点与跨度落在设备像素网格上。源图至少 512 × 512 个像素，每轴至多 16384，目标每轴取源尺寸与绘制跨度的较小值，总面积不超过原图一半和 16 Mi 像素。每轴按 ⌊((2i+1)N−1)/(2D)⌋ 从源长度 N 选出目标长度 D 的第 i 个样本，与 Metal 在交界处取低侧的规则一致。语义导出、插值、分数平移和旋转沿用原路径。
-
-JPEG 按原分辨率逐行解码，仅暂存一行和目标分量，读到流尾再校验。超过 16 Mi 像素的多扫描 JPEG 可能分配完整系数面，拒绝进入该路径。可直接访问的 Flate 流按 256 KiB 行块解压并校验，无法直接取得压缩流时系统可能先解开全部原始分量。两条路径均在目标网格上展开 RGBA，源像素总预算仍按原尺寸扣减。
-
-MVG 为每个 PDF 绘制批次记录 GPU 返回的溢出阶段。重试时仅扩容该批次的对应区域。命令列表和混合栈共用一个错误位，各自用 GPU 计数器确定所需空间。资源池在提交前核对预留总量，预留量不等同于进程 RSS，也不等同于页面输出纹理大小。
-
-MVG 用 Metal Compute 生成字形图集，大幅放大的字形走 MVG 矢量路径。每个文档最多缓存 8 个嵌入字体、16 MiB 字体数据，每个字体至多保留约 2 MiB 常用轮廓。页间清除编译缓存与图集，保留 Metal 管线。相同视口复用准备结果，每次仍提交 GPU 并生成新纹理。切换文档时销毁对应缓存。
-
-使用 7051120b 的独立依赖快照，先测原版，再仅加入本次改动，复用相同的 Quartz 参考像素。三本书两个倍率共 704 组，全部完成。下表沿用 P1 的离屏口径，误差为 RGB 平均绝对误差，超差为任一通道差值大于 32 的像素比例。
-
-| 倍率 | 后端 | 误差 | 超差 | 首绘 P50 / P95 毫秒 | 热绘 P50 / P95 毫秒 | RSS 峰值 MiB | MVG GPU 峰值 MiB |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 1× | Quartz | — | — | 5.30 / 13.75 | 2.65 / 3.83 | 89.9 | — |
-| 1× | 初版 MVG | 6.962 | 8.432% | 16.37 / 25.59 | 5.61 / 9.81 | 327.3 | 220.1 |
-| 1× | 优化后 MVG | 0.761 | 0.259% | 8.23 / 14.82 | 1.12 / 5.83 | 123.8 | 35.0 |
-| 2× | Quartz | — | — | 5.33 / 15.02 | 3.07 / 4.15 | 190.7 | — |
-| 2× | 初版 MVG | 6.118 | 7.173% | 15.97 / 21.32 | 5.80 / 8.64 | 364.7 | 127.4 |
-| 2× | 优化后 MVG | 0.580 | 0.104% | 8.75 / 16.30 | 1.93 / 6.30 | 145.0 | 52.6 |
-
-测试工具额外累加各 RGB 通道与白色的差值，用于检查墨量。以《如何阅读一本书》第 44 页为例，1× 墨量由 Quartz 的 78.28% 提升至 99.72%，2× 由 77.44% 提升至 99.48%。该页另测 0.75×、1.25×、1.5×、1.75×、2.25×、2.5×、3×、3.5× 和 4×，平均通道误差均低于 1.11。整页墨量包含图像和线条。全书 1× 误差最高的页面为《打造第二大脑》第 59 页，平均误差 3.85。首绘和热绘 P95 仍有优化空间，保持 Quartz 默认设置。
-
-### PDF 页内字形图集与首绘复测
-
-PDF 为每页创建独立字体作用域，复用同一视口时由文档持有已准备的绘制任务。页内图集先按字形、线性变换和实际亚像素相位去重，再分批并行细分轮廓，按原槽位顺序交给 Metal 计算覆盖率。纹理按实际装箱尺寸分配。跨页的 EPUB 图集保留原有缓存策略。PDF 内容流在有效期内直接读取字节，默认 Decode 的 8 位灰度与 RGB 图像直接展开到 RGBA。
-
-在 cd580a87 的独立依赖快照上对照三本样书，共 352 页，每页测 1× 和 2×。首绘记录各页第一次绘制，热绘取随后三次的中位数。MVG 计时到 GPU 完成，不含像素读回。峰值取三次分书进程中的最大值，GPU 一栏为 MVG 资源计数。Quartz 仅提供独立基准和参考像素。
-
-| 倍率 | 后端 | 首绘 P50 / P95 毫秒 | 热绘 P50 / P95 毫秒 | RSS 峰值 MiB | MVG GPU 峰值 MiB |
-| --- | --- | --- | --- | --- | --- |
-| 1× | Quartz | 5.08 / 12.25 | 2.65 / 3.65 | 90.3 | — |
-| 1× | 上版 MVG | 8.36 / 14.82 | 1.14 / 5.78 | 126.2 | 35.0 |
-| 1× | 页内图集 MVG | 5.64 / 13.02 | 1.15 / 5.62 | 125.1 | 18.0 |
-| 2× | Quartz | 5.03 / 13.83 | 3.03 / 3.96 | 191.7 | — |
-| 2× | 上版 MVG | 8.66 / 15.92 | 1.96 / 6.56 | 143.2 | 52.6 |
-| 2× | 页内图集 MVG | 6.10 / 13.71 | 1.95 / 6.39 | 138.0 | 36.8 |
-
-704 组 BGRA 读回均与上版逐字节相同，另跑每页只绘一次的检查，首绘均与热绘一致。相对 Quartz 的 RGB 平均绝对误差为 0.761 和 0.580，任一通道差值超过 32 的像素占比为 0.259% 和 0.104%。
-
-本次 1× 有 105 页、2× 有 92 页首绘快于 Quartz，两个倍率的中位数仍慢于 Quartz。文档初始化另计，MVG 为 32–41 毫秒。六次进程首次绘制第一页耗时 34–58 毫秒，Quartz 为 14–24 毫秒。系统着色器缓存状态未固定，不能据此推算全冷启动耗时。
-
-### Metal 启动与首次提交
-
-PDFMetalDocument 解析文档后异步创建设备和队列，首个页面可以同步解释和记录内容，编译显示列表时才等待设备。无效或加密文档仍由构造器拒绝。设备或队列创建错误通过 render 抛出，无法创建驱动时 usage 返回零，不自动切换绘制后端。
-
-[经典 Type 1 字体](Sources/PDFCore/ClassicType1.swift) 支持有字宽、ToUnicode 和内置编码的二进制 FontFile 子集。仅解析千单位矩阵的填充字形，将直线、三次曲线和边距转换为 CFF，由 HarfBuzz 读取轮廓。保留 PDF 字宽和 Unicode 映射。不执行 PostScript。遇到子程序调用、复合字形或不支持的矩阵时仍可读取文本度量，可见绘制会报告缺少轮廓。
-
-普通 JPEG 图像对象和内联图像共用 GraphicsCore 的 `ImageDecoder.jpegSamples`。图像对象在解码时校验尺寸、位深和分量数，按 DCT 过滤器的 `ColorTransform` 读取样本。随后沿用原始样本的 PDF 处理流程，应用 `Decode`、色彩配置和蒙版。RGB 和灰度 JPEG 也支持反向映射。
-
-[JPEG 2000 图像](Sources/PDFCore/XObject.swift) 支持不透明图像对象和独立的 DeviceGray 软蒙版。`/JPXDecode` 可以是单一名称，也可以是滤镜数组的最后一项。PDFCore 解开前置传输编码后，将压缩数据交给 OpenJPEG，无需 ImageIO。位深取自码流，不应用 PDF 的 `/Decode` 数组。省略 `/ColorSpace` 时使用图像内嵌的 RGB、灰度或 CMYK 色彩空间。解码前核对像素尺寸和图像预算。GraphicsCore 的 OpenJPEG 适配层处理 JP2 和 J2K。若 PDF 指定色彩空间，返回归一化的八位分量供 PDF 使用，否则根据内嵌色彩空间生成 sRGB。暂不支持内嵌透明度、颜色键、索引调色板或带 Matte 的 JPEG 2000 图像。
-
-每个文档使用独立队列，以一个 1×1 空字形和清屏预热计算与渲染。进程内分别缓存最近设备的字形和矢量管线，按设备对象身份匹配，文档不会共享页内容、图集或输出纹理。MVG 自有的 PDF sRGB 矢量输出直接写入 BGRA 纹理，外部目标保留原来的转换流程。无蒙版的 PDF 原始图像为不透明 RGBA，JPEG 解码已预乘，上传时都可以跳过逐像素预乘和临时缓冲。
-
-在 51ed2b39 依赖快照上分别运行 Quartz、上版和本版，三本样书每个倍率各 352 页。新旧 MVG 在两个倍率交替执行顺序。使用独立进程，复用系统常规着色器缓存，未清空驱动缓存。首张为三本书的初始化加第一页绘制耗时中位数，不含文件读取、公共 PDF 打开和页面几何查询。逐页首绘含每页首次提交到 GPU 完成，热绘取其后三次的中位数，读回在计时外。GPU 峰值为 MVG 资源计数，不含驱动内部管线缓存。
-
-Quartz 测一轮。两个 MVG 版本各测两轮，第二轮反转先后顺序，汇总两轮样本后取分位数和峰值。耗时单位为毫秒，内存单位为 MiB。
-
-| 倍率 | 后端 | 首张 | 逐页首绘 P50 / P95 | 热绘 P50 / P95 | RSS 峰值 | MVG GPU 峰值 |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1× | Quartz | 16.83 | 5.07 / 11.69 | 2.62 / 3.61 | 90.5 | — |
-| 1× | 上版 MVG | 82.69 | 5.69 / 13.36 | 1.15 / 6.52 | 123.3 | 18.0 |
-| 1× | 本版 MVG | 50.13 | 5.58 / 9.97 | 1.09 / 1.66 | 110.3 | 15.8 |
-| 2× | Quartz | 23.60 | 5.16 / 13.60 | 3.07 / 4.04 | 190.7 | — |
-| 2× | 上版 MVG | 90.33 | 6.21 / 14.49 | 1.94 / 6.98 | 140.4 | 36.8 |
-| 2× | 本版 MVG | 48.65 | 6.30 / 11.60 | 1.84 / 2.66 | 131.1 | 28.7 |
-
-首张耗时下降约 39% 和 46%。逐页首绘 P95 均快于 Quartz，首张与逐页中位数仍慢于 Quartz。2× 首绘 P50 第一轮比上版慢 0.23 毫秒，反序复测快 0.06 毫秒，合并后慢 0.09 毫秒。新旧版本的 704 组输出逐字节相同，另用 97c7a11b 的绘制依赖只读回首绘，704 组同样一致。相对 Quartz 的 RGB 平均绝对误差为 0.761 和 0.580，任一通道差值大于 32 的像素占比为 0.259% 和 0.104%。
-
-### 提前准备设备与 2× 首绘
-
-阅读器仅在选择 MVG 且确认打开 PDF 时提前请求设备。已知标签页格式时可与资料库查询并行，直接打开时可与文件读取并行。进程内复用 Metal 设备及管线，最多保留一个未绑定文档的待用渲染器。每个文档独占自己的命令队列、字体、图集和页面资源。设备不可用时仍通过 render 报错，保留手动切换选项。
-
-屏幕绘制按页去重 CID 字形，分批并行提取未缓存的 HB 轮廓，每次出现都计入原轮廓预算。空轮廓保留文本位移。每个字体的跨页轮廓缓存从 2 MiB 降至 1 MiB。较小的文字页按绘制顺序筛选可见内容，省去空间树构建。封面分块预留计入图像和装饰层，PDF 矢量线段首次按较小容量分配，溢出仍可重试。
-
-在 2848636d 的独立依赖快照上对比三本共 352 页。1× 跑一轮，2× 反转新旧 MVG 执行顺序再跑一轮，汇总两轮取分位数和峰值。首张为文档初始化加第一页绘制的中位数。设置 PDF_BENCH_PREWARM=1 可测设备和管线就绪后的等待时间，并独立打印预热开销。耗时单位为毫秒，峰值单位为 MiB，GPU 为 MVG 资源计数。
-
-| 倍率 | 后端 | 首张 | 逐页首绘 P50 / P95 | 热绘 P50 / P95 | RSS 峰值 | GPU 峰值 |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1× | Quartz | 16.66 | 5.01 / 11.77 | 2.66 / 3.64 | 89.9 | — |
-| 1× | 上版 MVG | 48.45 | 5.43 / 9.77 | 1.06 / 1.54 | 112.4 | 15.80 |
-| 1× | 本版 MVG 预热后 | 16.00 | 4.53 / 8.89 | 1.05 / 1.58 | 106.5 | 15.81 |
-| 2× | Quartz | 23.25 | 5.13 / 13.92 | 3.05 / 4.01 | 191.2 | — |
-| 2× | 上版 MVG | 50.67 | 6.02 / 10.45 | 1.82 / 2.41 | 126.0 | 28.70 |
-| 2× | 本版 MVG 预热后 | 15.61 | 5.10 / 9.57 | 1.81 / 2.37 | 128.1 | 23.77 |
-
-预热本身中位数为 36.55 / 39.74 毫秒。若串行等待全部预热再打开，首张总耗时为 55.79 / 55.52 毫秒。不提前准备的独立进程实测为 43.69 / 48.10 毫秒，仍慢于 Quartz。实际阅读器不会阻塞等待预热，收益随文件准备和设备初始化的重叠程度变化。没有清空系统着色器缓存。2× 逐页首绘两轮分别为 4.96 / 5.24 毫秒，Quartz 为 5.01 / 5.26 毫秒，两者中位数接近。2× GPU 峰值降低约 17%，但 RSS 峰值增加约 2.2 MiB。
-
-704 组页面与上版 BGRA 逐字节一致。另用 c0ae329a 的绘制依赖单独读回首绘，704 组也全部一致。相对 Quartz 的 RGB 平均绝对误差为 0.761 / 0.580，任一通道差值大于 32 的像素占比为 0.259% / 0.104%。
-
-### 单设备冷启动与整页合成
-
-macOS 下仅在枚举到唯一一块支持显示输出且不可移除的 Metal 设备时直接使用它。其他配置仍由系统选择默认设备。进程内复用设备和不可变管线，文档各自持有队列和缓存。矢量管线创建与首次小尺寸 GPU 提交重叠。底层 MVG 接口保留设备或管线错误。页面兼容重试只在 PDFViewer 的交互显示入口生效。
-
-带页眉横线等矢量内容的页面仍走 MVG 矢量合成。如果两层外部裁剪和不透明白纸恰好覆盖整个像素画布，内部裁剪栈独立闭合，则用白色背景代替这三次覆盖计算。分数边界、局部裁剪和非白纸张保留原绘制顺序。页内字形图集用独立页标识和有序坐标数组复用纹理，不再为每张图集保留跨页散列表。文档字体缓存按最近使用顺序淘汰，轮廓按数组容量计费。JPEG 转换后释放解码缓存。
-
-以 6bc03d91 为基线，Release 离屏测试使用三本 PDF 共 352 页。每本书、倍率和后端独立进程，关闭应用预热，保留系统着色器缓存。冷首张单独重复五次，统计每个倍率 15 次初始化加第一页绘制时间，不含文件读取、像素读回或屏幕呈现。逐页首绘统计每页第一次绘制，热绘取随后三次的中位数。表中时间单位为毫秒，内存为 MiB。RSS 包含基准程序的读回和比对开销，GPU 列为 MVG 自身的资源峰值。
-
-| 倍率 | 后端 | 冷首张 P50 | 逐页首绘 P50 / P95 | 热绘 P50 / P95 | RSS 峰值 | GPU 峰值 |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1× | Quartz | 21.10 | 7.29 / 20.74 | 2.92 / 6.10 | 89.67 | — |
-| 1× | 上版 MVG | 58.30 | 5.66 / 12.25 | 1.17 / 2.15 | 110.52 | 15.81 |
-| 1× | 本版 MVG | 28.67 | 5.36 / 13.90 | 1.06 / 2.56 | 109.48 | 15.78 |
-| 2× | Quartz | 26.18 | 6.50 / 18.99 | 3.22 / 5.93 | 191.33 | — |
-| 2× | 上版 MVG | 57.72 | 5.79 / 12.35 | 1.91 / 3.26 | 136.59 | 28.32 |
-| 2× | 本版 MVG | 27.13 | 5.60 / 12.16 | 1.68 / 2.90 | 131.63 | 28.53 |
-
-1× 合并两轮，2× 合并四轮并交替后端顺序。第一组全书测试与测试包编译部分重叠。2× 四轮首绘 P50 分别为 6.81、5.87、5.34、4.95，Quartz 分别为 8.93、7.62、5.61、5.02。逐页配对有 799 / 1408 次快于 Quartz。单独统计编译结束后两轮，首绘 P50 为 5.15，接近上版 5.14，Quartz 为 5.30。两轮 RSS 峰值为 131.63，上版为 122.19。全部轮次最高 RSS 有所降低，但不能认定内存稳定改善。冷首张仍未稳定领先 Quartz，1× 首绘 P95 较上版回升。
-
-独立读回首次绘制，704 组 BGRA 与上版逐字节相同，所有轮次热绘也一致。1× / 2× 相对 Quartz 的 RGB 平均绝对误差为 0.761 / 0.580，任一通道差值大于 32 的像素占比为 0.259% / 0.104%。所有样书页面均由 MVG 绘制，无拒绝或自动切换。
+阶段记录、验证结果和复测入口见[PDF 实施文档](IMPLEMENTATION.md)。

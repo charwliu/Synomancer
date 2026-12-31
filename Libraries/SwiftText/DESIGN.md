@@ -11,7 +11,7 @@
 
 格式包不依赖 SwiftText。现有书籍由宿主打开，传入惰性章节加载器，避免再解析一份容器、样式和权限信息。独立调用者可通过 DocumentText 的异步加载闭包接入其他格式。包级依赖解析需要相邻的 [PDF](../PDF/Package.swift)、[EBook](../EBook/Package.swift) 及其依赖 [SwiftMath](../SwiftMath/Package.swift)、[CSS](../CSS/Package.swift)、[GraphicsCore](../GraphicsCore/Package.swift)，核心 Target 可独立编译。[跨包客户端](../../Tests/TextContractClient.swift)验证后续按 BookSession 或 PDFSnapshot 接入的调用方向，纳入[九包冻结清单](../GraphicsContracts.md)。
 
-[提取与投影](#提取与投影) · [调用](#调用) · [PDF 结构](#pdf-结构) · [引用与富文本](#引用与富文本) · [冻结接口](#冻结接口) · [验证](#验证) · [实施进展](#实施进展)
+[提取与投影](#提取与投影) · [调用](#调用) · [PDF 结构](#pdf-结构) · [引用与富文本](#引用与富文本) · [冻结接口](#冻结接口) · [验证](#验证) · [实施进展](IMPLEMENTATION.md#实施进展)
 
 ## 提取与投影
 
@@ -176,4 +176,4 @@ PDFTextSource 使用 PDFPageText.source、lines 和 nativeProjection，策略独
 
 ## 实施进展
 
-核心、PDF、EBook 和 Markdown 预览适配已有独立产品。Mac 和 iPad 的 PDF、EPUB 和 Markdown 预览通过 TextSegmenter 提取翻译和朗读正文。现有 PDF 与 EPUB Chat 入口使用相同的来源投影。核心契约由源码直接校验。上文的目标格式接口规定统一快照、出版物会话及 Markdown 页面的接入方向。具体产品以[包清单](Package.swift)为准，调用示例与冻结声明分开验证。
+阶段记录、验证结果和复测入口见[SwiftText 实施文档](IMPLEMENTATION.md)。

@@ -4,7 +4,7 @@
 
 [EBook](../EBook/DESIGN.md#数学公式与嵌入对象) 提交 Presentation MathML，[SwiftMarkdown](../SwiftMarkdown/DESIGN.md) 提交去掉定界符的 LaTeX。两者提供原文 TextRange、字体环境与可用宽度。PDF 公式工具由宿主将公式结果转为独立批注外观，PDF 不解析数学语言。宿主持有源码、附件、无障碍焦点和缩放状态。
 
-[从语法树到公式盒](#从语法树到公式盒) · [冻结接口](#冻结接口) · [迁移验收](#迁移验收) · [实施进展](#实施进展)
+[从语法树到公式盒](#从语法树到公式盒) · [冻结接口](#冻结接口) · [迁移验收](#迁移验收) · [实施进展](IMPLEMENTATION.md#实施进展)
 
 ## 从语法树到公式盒
 
@@ -122,4 +122,4 @@ public enum MathRecorder {
 
 ## 实施进展
 
-[SwiftMathCore](Package.swift) 承接共享的 EBookMathExpression。SwiftMath 导出核心模块并负责 LaTeX 解析和笔记字体选择。EBook 的 EBookStyles 负责 MathML 解析，EBookLayout 继续负责电子书公式布局。宿主提供字体资源。冻结声明描述目标分层，现有包尚未完成全部产品拆分。
+阶段记录、验证结果和复测入口见[SwiftMath 实施文档](IMPLEMENTATION.md)。

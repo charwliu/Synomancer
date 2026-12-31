@@ -4,7 +4,7 @@
 
 Reader 笔记、独立文档和聊天共用语法树。SwiftMarkdown 内部分 MarkdownCore、MarkdownParser、MarkdownEditing、MarkdownLayout，按产品提供统一入口。模块名避开 Markdown。布局依赖 [SwiftMath](../SwiftMath/DESIGN.md) 和共享图形值，内部使用共享 CT 桥。无需导入 EBookLayout。原始 HTML 只作文本，禁止脚本、自动联网与任意路径读取。首版不解释网页 CSS 或直接加载 SVG。
 
-[从源码到预览](#从源码到预览) · [冻结接口](#冻结接口) · [迁移验收](#迁移验收) · [实施进展](#实施进展)
+[从源码到预览](#从源码到预览) · [冻结接口](#冻结接口) · [迁移验收](#迁移验收) · [实施进展](IMPLEMENTATION.md#实施进展)
 
 ## 从源码到预览
 
@@ -155,6 +155,4 @@ public struct MarkdownVector: MarkdownBackend {
 
 ## 实施进展
 
-[SwiftMarkdown](Package.swift) 承接 Reader 的 Markdown 解析、源码坐标、公式遮罩、代码块、表格、语法标记与格式操作。ReaderMarkdownDocument 继续在应用层组合笔记附件、嵌入、AI 引用和朗读。冻结声明描述目标分层，现有包尚未完成全部产品拆分。
-
-笔记与聊天的标准块级和行内解析统一使用 Foundation 的 `AttributedString(markdown:options:)`，并启用原文位置属性。笔记在原文模式中编辑与保存，预览只读。表格、公式、附件和引用沿用应用层布局，原文与预览的坐标映射用来恢复选区和滚动位置。
+阶段记录、验证结果和复测入口见[SwiftMarkdown 实施文档](IMPLEMENTATION.md)。

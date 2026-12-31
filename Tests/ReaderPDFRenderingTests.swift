@@ -4,7 +4,7 @@ import QuartzCore
 import UIKit
 #endif
 
-/// See docs/PDFRenderingImplementation.md for the standalone test commands.
+/// See Libraries/PDF/IMPLEMENTATION.md for the standalone test commands.
 #if os(macOS)
 private final class MetalBenchmarkHost: NSView {
     override func makeBackingLayer() -> CALayer { CAMetalLayer() }
