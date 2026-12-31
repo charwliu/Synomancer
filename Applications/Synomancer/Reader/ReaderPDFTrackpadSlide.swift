@@ -5,48 +5,36 @@ import PDFViewer
 import GraphicsCore
 
 extension ReaderPDFNavigationView {
-    func revisionViewportImage(hiding replacement: (page: PDFPage, body: PDFPage)? = nil,
-                               moving image: (pixels: CGImage, frame: CGRect)? = nil) -> CGImage? {
-        guard window != nil, bounds.width > 0, bounds.height > 0, let document else { return nil }
+    func revisionViewportPixels(hiding replacement: (page: PDFPage, body: PDFPage)? = nil,
+                                moving image: (pixels: RasterPixels, frame: CGRect)? = nil) -> RasterPixels? {
+        guard let window, bounds.width > 0, bounds.height > 0, let document else { return nil }
         let pages = visiblePages.filter { $0.document === document }
         guard !pages.isEmpty else { return nil }
-        let scene = pageScene(viewport: bounds.size, pages: pages,
-                              rectangles: pages.map { visibleSlideRect(for: $0) }, replacement: replacement, moving: image)
-        return scene.snapshot(scale: window?.backingScaleFactor ?? 1, maximumDimension: 3072)
-    }
-
-    func imageDragBackground(on page: PDFPage, body: PDFPage, region: CGRect) -> (CGImage, CGRect)? {
-        let paper = visibleSlideRect(for: page)
-        let area = visibleSlideRect(for: page, region: region).intersection(CGRect(origin: .zero, size: bounds.size))
-        guard !area.isEmpty, !area.isNull else { return nil }
         let box = displayBox
-        let frame = paper.offsetBy(dx: -area.minX, dy: -area.minY)
-        let foreground = screenAnnotations(on: page)
-        let preview = page.readerPreview(box: box, body: body, foreground: foreground)
-        let scene = ReaderPageTurnScene(viewport: area.size, background: ReaderPageTurnScene.color(backgroundColor.cgColor)) { canvas, scale in
-            try preview.draw(into: &canvas, frame: ReaderPageTurnScene.pixelFrame(frame, scale: scale))
-        }
-        guard let pixels = scene.snapshot(scale: window?.backingScaleFactor ?? 1, maximumDimension: 3072) else { return nil }
-        return (pixels, area)
-    }
-
-    private func pageScene(viewport: CGSize, pages: [PDFPage], rectangles: [CGRect],
-                           replacement: (page: PDFPage, body: PDFPage)? = nil,
-                           moving image: (pixels: CGImage, frame: CGRect)? = nil) -> ReaderPageTurnScene {
-        let box = displayBox
-        let previews = zip(pages, rectangles).map { page, rect in
+        let previews = pages.map { page in
             let body = replacement.flatMap { $0.page === page ? $0.body : nil }
-            return (page.readerPreview(box: box, body: body, foreground: screenAnnotations(on: page)), rect)
+            let preview = page.readerPreview(box: box, body: body, foreground: screenAnnotations(on: page))
+            return (preview, visibleSlideRect(for: page))
         }
-        let moving = image.flatMap { image in (try? PDFPlatformImage.pixels(image.pixels)).map { ($0, image.frame) } }
-        return ReaderPageTurnScene(viewport: viewport, background: ReaderPageTurnScene.color(backgroundColor.cgColor)) { canvas, scale in
+        let scene = ReaderPageTurnScene(viewport: bounds.size,
+                                       background: ReaderPageTurnScene.color(backgroundColor.cgColor)) { canvas, scale in
             for (preview, rect) in previews where !rect.isEmpty {
                 try preview.draw(into: &canvas, frame: ReaderPageTurnScene.pixelFrame(rect, scale: scale))
             }
-            if let (pixels, frame) = moving {
-                try canvas.draw(pixels, in: ReaderPageTurnScene.pixelFrame(frame, scale: scale))
+            if let image, !image.frame.isEmpty {
+                try canvas.draw(image.pixels, in: ReaderPageTurnScene.pixelFrame(image.frame, scale: scale))
             }
         }
+        return try? scene.pixels(scale: window.backingScaleFactor, maximumDimension: 3072)
+    }
+
+    func imageDragBackground(on page: PDFPage, body: PDFPage, region: CGRect) -> (RasterPixels, CGRect)? {
+        let paper = visibleSlideRect(for: page)
+        let area = visibleSlideRect(for: page, region: region).intersection(CGRect(origin: .zero, size: bounds.size))
+        let preview = page.readerPreview(box: displayBox, body: body, foreground: screenAnnotations(on: page))
+        return ReaderPageTurnScene.pagePixels(preview, frame: paper, visible: area,
+            scale: window?.backingScaleFactor ?? 1, background: ReaderPageTurnScene.color(backgroundColor.cgColor),
+            maximumDimension: 3072)
     }
 
     private func visibleSlideRect(for page: PDFPage, region: CGRect? = nil) -> CGRect {

@@ -60,22 +60,20 @@ struct ReaderPageTurnScene {
         return try raster(scale: Size2D(width: scale, height: scale))
     }
 
-    func snapshot(scale: CGFloat, maximumDimension: CGFloat = 4096) -> CGImage? {
-        try? PDFPlatformImage.make(pixels(scale: scale, maximumDimension: maximumDimension))
-    }
-
     /// Crop on the final display grid before downsampling or compositing in SwiftUI.
-    static func pageImage(_ page: PDFPagePreview, frame: CGRect, visible: CGRect, scale: CGFloat,
-                          opaque: Bool = true) -> (CGImage, CGRect)? {
+    static func pagePixels(_ page: PDFPagePreview, frame: CGRect, visible: CGRect, scale: CGFloat,
+                           opaque: Bool = true, background: SIMD4<UInt8> = .zero,
+                           maximumDimension: CGFloat = 4096) -> (RasterPixels, CGRect)? {
         let area = frame.intersection(visible)
         guard !area.isNull, !area.isEmpty else { return nil }
         let local = frame.offsetBy(dx: -area.minX, dy: -area.minY)
-        let scene = Self(viewport: area.size, background: .zero) { canvas, grid in
+        let scene = Self(viewport: area.size, background: background) { canvas, grid in
             try page.draw(into: &canvas, frame: pixelFrame(local, scale: grid), opaque: opaque)
         }
-        guard let image = scene.snapshot(scale: scale) else { return nil }
-        return (image, area)
+        guard let pixels = try? scene.pixels(scale: scale, maximumDimension: maximumDimension) else { return nil }
+        return (pixels, area)
     }
+
 }
 
 struct ReaderMetalTurnScene {

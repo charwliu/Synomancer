@@ -6353,9 +6353,9 @@ struct ReaderLibraryTests {
             let scene = ReaderPageTurnScene(viewport: viewport, background: background) { canvas, scale in
                 try preview.draw(into: &canvas, frame: ReaderPageTurnScene.pixelFrame(paper, scale: scale))
             }
-            let image = scene.snapshot(scale: 2, maximumDimension: 4096)!
+            let image = try! scene.pixels(scale: 2, maximumDimension: 4096)
             precondition(image.width == 256 && image.height == 304)
-            let pixels = image.dataProvider!.data! as Data
+            let pixels = image.bytes
             for (point, corner) in zip(samples, expectedCorners[index]) {
                 let offset = Int(point.y * 2) * image.bytesPerRow + Int(point.x * 2) * 4
                 let color = colors[corner]
@@ -7867,7 +7867,7 @@ struct ReaderLibraryTests {
                 view.panReadingViewport(by: CGSize(width: -75, height: -110))
             }
             guard let scroll = view.readingScrollPosition(fingerprint: "before"),
-                  let cover = view.revisionViewportImage() else {
+                  let cover = view.revisionViewportPixels() else {
                 preconditionFailure("Could not capture the visible PDF viewport")
             }
             precondition(view.isReadingPageVisible(original))
@@ -7875,21 +7875,36 @@ struct ReaderLibraryTests {
             if pageIndex == 0, previewingEditedBody {
                 let edited = after.page(at: pageIndex)!
                 edited.displaysAnnotations = true
-                guard let preview = view.revisionViewportImage(hiding: (original, edited)),
-                      let previewData = preview.dataProvider?.data, let originalData = cover.dataProvider?.data else {
+                guard let preview = view.revisionViewportPixels(hiding: (original, edited)) else {
                     preconditionFailure("Could not capture the edited PDF page before swapping documents")
                 }
                 precondition(preview.width == cover.width && preview.height == cover.height)
-                precondition(!CFEqual(previewData, originalData))
+                precondition(preview.bytes != cover.bytes)
                 precondition(edited.displaysAnnotations)
             }
             if pageIndex == 0, let hidden, let imageBounds {
                 let body = hidden.page(at: pageIndex)!
-                let editPreview = view.revisionViewportImage(hiding: (original, body))
-                precondition(editPreview != nil)
-                let dragBackground = view.imageDragBackground(on: original, body: body,
-                    region: original.bounds(for: view.displayBox))
-                precondition(dragBackground != nil && imageBounds.intersects(body.bounds(for: view.displayBox)))
+                let frame = CGRect(x: 19.5, y: 23.5, width: 18.5, height: 21.5)
+                let ink = SIMD4<UInt8>(120, 30, 5, 128)
+                let marker = try RasterCanvas(width: 12, height: 12, background: ink).pixels()
+                guard let base = view.revisionViewportPixels(hiding: (original, body)),
+                      let moved = view.revisionViewportPixels(hiding: (original, body), moving: (marker, frame)),
+                      let (dragBackground, region) = view.imageDragBackground(on: original, body: body,
+                          region: original.bounds(for: view.displayBox)) else {
+                    preconditionFailure("Missing native PDF drag or revision pixels")
+                }
+                let x = Int(frame.midX * Double(base.width) / view.bounds.width)
+                let y = Int(frame.midY * Double(base.height) / view.bounds.height)
+                let offset = y * base.bytesPerRow + x * 4
+                precondition(base.width == moved.width && base.height == moved.height)
+                for channel in 0..<4 {
+                    let expected = Int(ink[channel]) + (127 * Int(base.bytes[offset + channel]) + 127) / 255
+                    precondition(moved.bytes[offset + channel] == UInt8(clamping: expected))
+                }
+                precondition(moved.bytes.prefix(4) == base.bytes.prefix(4))
+                precondition(dragBackground.width > 0 && dragBackground.height > 0)
+                precondition(CGRect(origin: .zero, size: view.bounds.size).contains(region))
+                precondition(imageBounds.intersects(body.bounds(for: view.displayBox)))
             }
             let targetScroll = scroll.rebased(to: "after")
             let viewport = ReaderPDFJumpHistory.Viewport(pageID: "page", point: nil,

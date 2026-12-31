@@ -6,7 +6,7 @@ import Foundation
 import ImageIO
 @_spi(PDFRendering) import class GraphicsCore.RasterPixels
 @_spi(PDFRendering) import PDFCore
-import class PDFRenderer.PDFMetalDocument
+@_spi(PDFRendering) import class PDFRenderer.PDFMetalDocument
 import Synchronization
 import UniformTypeIdentifiers
 #if os(iOS)
@@ -5095,19 +5095,11 @@ actor ReaderLibrary {
         }
         guard source.ids.indices.contains(index) else { return nil }
         let number = index + 1
-        let size = try source.reader.geometry(number).size
+        let size = try source.reader.geometry(number).pageSize
         let width = 1_280 * (size.width / max(size.width, size.height))
         let renderer = try PDFMetalDocument(data: source.data)
-        let image = try await renderer.pageImage(page: number, width: width)
-        try Task.checkCancellation()
-        return noteEmbedPNG(image)
-    }
-
-    private static func noteEmbedPNG(_ image: CGImage) -> Data? {
-        let bytes = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(bytes, UTType.png.identifier as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(destination, image, nil)
-        return CGImageDestinationFinalize(destination) ? bytes as Data : nil
+        let pixels = try await renderer.pageRaster(page: number, width: width)
+        return try pixels.pngData()
     }
 
     func personalNoteGraph(isPrivate: Bool, focus: UUID? = nil) throws -> ReaderNoteGraph {

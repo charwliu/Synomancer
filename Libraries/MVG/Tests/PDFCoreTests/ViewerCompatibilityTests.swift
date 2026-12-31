@@ -2,8 +2,9 @@
 import AppKit
 #endif
 import CoreGraphics
+import enum GraphicsCore.ImageDecoder
 import XCTest
-@testable import PDFRenderer
+@_spi(PDFRendering) @testable import PDFRenderer
 @testable import PDFViewer
 @_spi(PDFRendering) import PDFCore
 
@@ -249,6 +250,24 @@ final class ViewerCompatibilityTests: XCTestCase {
         let invalid = try XCTUnwrap(PDFDocument(data: fixture("1 0 0 rg 22 24 8 8 re f /Missing Do")))
         let page = try XCTUnwrap(invalid.page(at: 0))
         XCTAssertTrue(try pixels(page, .cropBox).allSatisfy { $0 == 0 })
+    }
+
+    func testNativePageScreenshotMatchesCompatibleImageAndPNG() async throws {
+        for rotation in [0, 90, 180, 270] {
+            let data = fixture("1 0 0 rg 12 20 9 14 re f 0 0 1 rg 46 24 20 35 re f", rotation: rotation)
+            let renderer = try PDFMetalDocument(data: data)
+            let native = try await renderer.pageRaster(page: 1, width: 192)
+            let image = try await renderer.pageImage(page: 1, width: 192)
+            let compatible = try PDFPlatformImage.pixels(image)
+            XCTAssertEqual(native.width, compatible.width)
+            XCTAssertEqual(native.height, compatible.height)
+            XCTAssertEqual(native.bytes, compatible.bytes)
+            let png = try native.pngData()
+            let decoded = try XCTUnwrap(ImageDecoder.decode(png, mimeType: "image/png", maxSize: 512)?.pixels)
+            XCTAssertEqual(decoded.width, native.width)
+            XCTAssertEqual(decoded.height, native.height)
+            XCTAssertEqual(decoded.bytes, native.bytes)
+        }
     }
 
     func testConcurrentThumbnailGridCompletesOnMetal() async throws {

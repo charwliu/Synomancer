@@ -112,10 +112,10 @@ struct ReaderPageCurlMeshTests {
                 precondition(preview.bytes[y * preview.bytesPerRow + 16] == expected, "Window chrome or page shifted")
             }
         }
-        let retina = scene.snapshot(scale: 2, maximumDimension: 4096)
-        precondition(retina?.width == 1920 && retina?.height == 1260)
-        let capped = scene.snapshot(scale: 2, maximumDimension: 1500)
-        precondition(capped?.width == 1500)
+        let retina = try! scene.pixels(scale: 2, maximumDimension: 4096)
+        precondition(retina.width == 1920 && retina.height == 1260)
+        let capped = try! scene.pixels(scale: 2, maximumDimension: 1500)
+        precondition(capped.width == 1500)
         print("Page turns: \(frames) projected meshes, maximum anchor error \(maximumError) pt, and Mac slide geometry passed")
     }
 }

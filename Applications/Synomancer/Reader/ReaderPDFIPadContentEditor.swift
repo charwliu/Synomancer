@@ -541,8 +541,9 @@ struct ReaderPDFIPadContentEditor: View {
                                 let paper = CGRect(x: (crop.minX - frame.minX) * scale, y: (frame.maxY - crop.maxY) * scale,
                                                    width: crop.width * scale, height: crop.height * scale)
                                 let area = CGRect(x: 0, y: 0, width: frame.width * scale, height: frame.height * scale)
-                                if let (image, rect) = ReaderPageTurnScene.pageImage(preview, frame: paper, visible: area,
-                                                      scale: context.environment.displayScale, opaque: draft.unchanged) {
+                                if let (pixels, rect) = ReaderPageTurnScene.pagePixels(preview, frame: paper, visible: area,
+                                                      scale: context.environment.displayScale, opaque: draft.unchanged),
+                                    let image = try? PDFPlatformImage.make(pixels) {
                                     context.draw(Image(decorative: image, scale: 1), in: rect)
                                 }
                             }

@@ -1,4 +1,5 @@
 import EBookLayout
+import class GraphicsCore.RasterPixels
 import CoreTransferable
 @_spi(PDFRendering) import PDFCore
 #if canImport(PDFViewer)
@@ -890,7 +891,7 @@ struct ReaderPDFView: View {
     @State private var pageImageSelection: PageImageSelection?
     @State private var pageImageHoverTarget: HoverTarget?
     @State private var pageImageFrame: CGRect?
-    @State private var pageImagePreview: CGImage?
+    @State private var pageImagePreview: (pixels: RasterPixels, image: CGImage)?
     @State private var pageImageSourcePreview: CGImage?
     @State private var pageImageDrag: PageImageDrag?
     @State private var pageImageDragPreview: PageImageDragPreview?
@@ -7557,7 +7558,7 @@ struct ReaderPDFView: View {
                         .resizable()
                         .frame(width: drag.region.width, height: drag.region.height)
                         .position(x: drag.region.midX, y: drag.region.midY)
-                    Image(decorative: preview, scale: 1)
+                    Image(decorative: preview.image, scale: 1)
                         .resizable()
                         .frame(width: frame.width, height: frame.height)
                         .position(x: frame.midX, y: frame.midY)
@@ -7641,8 +7642,10 @@ struct ReaderPDFView: View {
         if reloadPreview {
             let pixels = try? ReaderPDFPageContent.imagePixels(for: selection.imageID, on: page, maximumSide: 420)
             pageImageSourcePreview = pixels.flatMap { try? PDFPlatformImage.make($0) }
-            pageImagePreview = pixels.flatMap {
-                try? PDFPlatformImage.make(image.preview(using: $0, pageRotation: page.rotation))
+            pageImagePreview = pixels.flatMap { source in
+                guard let preview = try? image.preview(using: source, pageRotation: page.rotation),
+                      let presented = try? PDFPlatformImage.make(preview) else { return nil }
+                return (preview, presented)
             }
         }
     }
@@ -7746,8 +7749,9 @@ struct ReaderPDFView: View {
                 try? ReaderPDFPageContent.documentWithoutImage(selection.imageID, at: index, in: $0)
             }
         guard let source, let body = source.page(at: index),
-              let (background, region) = pdfView.imageDragBackground(on: page, body: body,
-                  region: image.bounds.insetBy(dx: -0.5, dy: -0.5).intersection(page.bounds(for: pdfView.displayBox)))
+              let (pixels, region) = pdfView.imageDragBackground(on: page, body: body,
+                  region: image.bounds.insetBy(dx: -0.5, dy: -0.5).intersection(page.bounds(for: pdfView.displayBox))),
+              let background = try? PDFPlatformImage.make(pixels)
         else { return nil }
         return .init(source: source, pageIndex: index, background: background, region: region)
     }
@@ -7836,7 +7840,7 @@ struct ReaderPDFView: View {
     @ViewBuilder
     private var pageImageProperties: some View {
         if let preview = pageImagePreview {
-            Image(decorative: preview, scale: 1)
+            Image(decorative: preview.image, scale: 1)
                 .resizable()
                 .scaledToFit()
                 .frame(maxWidth: .infinity, maxHeight: 140)
@@ -8754,8 +8758,9 @@ struct ReaderPDFView: View {
                     let foreground = pdfView.screenAnnotations(on: page)
                     let raster = page.readerPreview(box: box, body: background, foreground: foreground)
                     Canvas { context, _ in
-                        if let (image, frame) = ReaderPageTurnScene.pageImage(raster, frame: paper, visible: source,
-                                                                             scale: context.environment.displayScale) {
+                        if let (pixels, frame) = ReaderPageTurnScene.pagePixels(raster, frame: paper, visible: source,
+                                                                             scale: context.environment.displayScale),
+                            let image = try? PDFPlatformImage.make(pixels) {
                             context.draw(Image(decorative: image, scale: 1), in: frame)
                         }
                     }
@@ -8786,8 +8791,9 @@ struct ReaderPDFView: View {
                                                        dy: draft.frame.maxY - draft.initialFrame.maxY), on: page)
         return Canvas { context, _ in
             if let preview = try? PDFPagePreview(body: vector),
-               let (image, frame) = ReaderPageTurnScene.pageImage(preview, frame: target, visible: paper,
-                                                                scale: context.environment.displayScale, opaque: false) {
+               let (pixels, frame) = ReaderPageTurnScene.pagePixels(preview, frame: target, visible: paper,
+                                                                scale: context.environment.displayScale, opaque: false),
+                let image = try? PDFPlatformImage.make(pixels) {
                 context.draw(Image(decorative: image, scale: 1), in: frame)
             }
         }
@@ -10465,7 +10471,8 @@ struct ReaderPDFView: View {
                   revision != nil, let index = newOrder.indices[id], let updated = document.page(at: index) else { return nil }
             return (page, updated)
         }
-        if viewport != nil, let preview = captureRevisionPreview(replacing: bodyTextReplacement) {
+        if viewport != nil, let pixels = captureRevisionPreview(replacing: bodyTextReplacement),
+           let preview = try? PDFPlatformImage.make(pixels) {
             let id = UUID()
             revisionPreview = (id, preview)
             previewID = id
@@ -10684,12 +10691,12 @@ struct ReaderPDFView: View {
     }
 
     #if os(macOS)
-    private func captureRevisionPreview(replacing bodyText: (page: PDFPage, body: PDFPage)?) -> CGImage? {
-        guard let drag = pageImageDragPreview, let target = pageContentDrag, let pixels = pageImagePreview,
+    private func captureRevisionPreview(replacing bodyText: (page: PDFPage, body: PDFPage)?) -> RasterPixels? {
+        guard let drag = pageImageDragPreview, let target = pageContentDrag, let pixels = pageImagePreview?.pixels,
               let page = pdfView.document?.page(at: drag.pageIndex), let body = drag.source.page(at: drag.pageIndex) else {
-            return pdfView.revisionViewportImage(hiding: bodyText)
+            return pdfView.revisionViewportPixels(hiding: bodyText)
         }
-        return pdfView.revisionViewportImage(hiding: (page, body), moving: (pixels, target))
+        return pdfView.revisionViewportPixels(hiding: (page, body), moving: (pixels, target))
     }
 
     private func releaseRevisionPreview(_ id: UUID, after delay: Duration) {

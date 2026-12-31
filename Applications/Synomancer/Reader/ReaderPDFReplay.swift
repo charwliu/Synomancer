@@ -136,8 +136,9 @@
                     guard !annotations.isEmpty else { continue }
                     let rect = topLeft(reader.convert(page.bounds(for: request.box), from: page))
                     let preview = page.rasterPreview(for: request.box, foreground: { annotations }, overlaysOnly: true)
-                    if let (image, frame) = ReaderPageTurnScene.pageImage(preview, frame: rect,
-                        visible: CGRect(origin: .zero, size: request.size), scale: scale, opaque: false) {
+                    if let (pixels, frame) = ReaderPageTurnScene.pagePixels(preview, frame: rect,
+                        visible: CGRect(origin: .zero, size: request.size), scale: scale, opaque: false),
+                        let image = try? PDFPlatformImage.make(pixels) {
                         context.draw(Image(decorative: image, scale: 1), in: frame)
                     }
                 }

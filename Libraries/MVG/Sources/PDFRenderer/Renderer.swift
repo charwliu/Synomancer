@@ -267,6 +267,15 @@ public actor PDFMetalDocument {
         return try await pageImage(page: number, width: width, size: PageGeometry(page).size, annotations: .screen)
     }
 
+    /// Read a preview directly into top-down, premultiplied sRGB pixels.
+    @_spi(PDFRendering) public func pageRaster(page number: Int, width: Double) async throws -> RasterPixels {
+        guard number > 0, number <= document.numberOfPages, let page = document.page(at: number) else {
+            throw PDFUnsupported("page index")
+        }
+        return try await readPage(page: number, width: width, size: PageGeometry(page).size,
+                                  annotations: .screen, displayScale: nil, using: Self.rasterPixels)
+    }
+
     public func render(
         page number: Int, box: PDFDisplayBox = .cropBox, rotation: Int32? = nil,
         pixels: CGSize, region: CGRect? = nil, includeAnnotations: Bool = true
@@ -769,22 +778,7 @@ extension PDFMetalDocument {
         let request = try RenderRequest.pdfPage(pageToPixels: pageToPixels,
             region: PixelRegion(x: 0, y: 0, width: w, height: h), antialias: true)
         let tile = try bitmapDriver.get().bitmapTile(list, request: request, scratchBytes: 128 << 20)
-        try Task.checkCancellation()
-        let format = tile.texture.pixelFormat
-        guard format == .rgba8Unorm || format == .bgra8Unorm else { throw PDFUnsupported("page raster format") }
-        var data = Data(count: w * h * 4)
-        try data.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
-            tile.texture.getBytes(bytes.baseAddress!, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
-            if format == .bgra8Unorm {
-                for y in 0..<h {
-                    try Task.checkCancellation()
-                    for i in stride(from: y*w*4, to: (y+1)*w*4, by: 4) { bytes.swapAt(i, i+2) }
-                }
-            }
-        }
-        guard let result = RasterPixels(width: w, height: h, bytesPerRow: w*4, bytes: data)
-        else { throw PDFUnsupported("page raster dimensions") }
-        return result
+        return try rasterPixels(tile, width: w, height: h)
     }
 
     package static func drawBody(_ page: PDFPageRef, in context: CGContext, opaque: Bool = true) throws {
@@ -1043,28 +1037,56 @@ extension PDFMetalDocument {
 
     package func pageImage(page number: Int, width: CGFloat, size: CGSize, annotations: AnnotationMode,
                            displayScale: CGFloat? = nil) async throws -> CGImage {
+        try await readPage(page: number, width: width, size: size, annotations: annotations,
+                           displayScale: displayScale, using: Self.snapshot)
+    }
+
+    private func readPage<Result>(page number: Int, width: CGFloat, size: CGSize, annotations: AnnotationMode,
+                                  displayScale: CGFloat?,
+                                  using read: (RenderedTile, Int, Int) throws -> Result) async throws -> Result {
         let pixels = try pagePixels(width: width, size: size, annotations: annotations)
         let screen = annotations == .screen
         if screen { await acquireSnapshot() }
         defer { if screen { releaseSnapshot() } }
-        try Task.checkCancellation()
-        return try await pageRegion(page: number, size: size, pixels: pixels,
+        let tile = try await pageRegionTile(page: number, size: size, pixels: pixels,
             region: CGRect(origin: .zero, size: pixels), annotations: annotations,
             displayZoom: displayScale.map { width / $0 / size.width })
+        return try read(tile, Int(pixels.width), Int(pixels.height))
     }
 
     package func pageRegion(page number: Int, size: CGSize, pixels full: CGSize, region: CGRect,
                             annotations: AnnotationMode, displayZoom: Double? = nil) async throws -> CGImage {
+        let tile = try await pageRegionTile(page: number, size: size, pixels: full, region: region,
+                                            annotations: annotations, displayZoom: displayZoom)
+        return try Self.snapshot(tile, width: Int(region.width), height: Int(region.height))
+    }
+
+    private func pageRegionTile(page number: Int, size: CGSize, pixels full: CGSize, region: CGRect,
+                                annotations: AnnotationMode, displayZoom: Double?) async throws -> RenderedTile {
         try Task.checkCancellation()
         guard full.width > 0, full.height > 0, max(full.width, full.height) < 1e7,
               size.width > 0, size.height > 0, !region.isEmpty, region == region.integral,
               CGRect(origin: .zero, size: full).contains(region), region.width * region.height <= 16_000_000,
               region.width <= 8192, region.height <= 8192 else { throw PDFUnsupported("preview pixel region") }
-        let w = Int(region.width), h = Int(region.height)
         let tile = try await render(page: number, pixels: full, region: region, annotations: annotations,
                                     displayZoom: displayZoom)
         try Task.checkCancellation()
-        return try Self.snapshot(tile, width: w, height: h)
+        return tile
+    }
+
+    private static func rasterPixels(_ tile: RenderedTile, width w: Int, height h: Int) throws -> RasterPixels {
+        var pixels = try snapshotBytes(tile, width: w, height: h)
+        if tile.texture.pixelFormat == .bgra8Unorm {
+            try pixels.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+                for y in 0..<h {
+                    try Task.checkCancellation()
+                    for i in stride(from: y * w * 4, to: (y + 1) * w * 4, by: 4) { bytes.swapAt(i, i + 2) }
+                }
+            }
+        }
+        guard let raster = RasterPixels(width: w, height: h, bytesPerRow: w * 4, bytes: pixels)
+        else { throw PDFUnsupported("display pixels") }
+        return raster
     }
 
     private static func snapshot(_ tile: RenderedTile, width w: Int, height h: Int) throws -> CGImage {
@@ -1079,11 +1101,7 @@ extension PDFMetalDocument {
         default:
             throw PDFUnsupported("display pixel format")
         }
-        var pixels = Data(count: w * h * 4)
-        pixels.withUnsafeMutableBytes { raw in
-            tile.texture.getBytes(
-                raw.baseAddress!, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
-        }
+        let pixels = try snapshotBytes(tile, width: w, height: h)
         guard let provider = CGDataProvider(data: pixels as CFData), let rgb = CGColorSpace(name: CGColorSpace.sRGB),
             let image = CGImage(
                 width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
@@ -1095,6 +1113,19 @@ extension PDFMetalDocument {
         }
         return image
     }
+
+    private static func snapshotBytes(_ tile: RenderedTile, width w: Int, height h: Int) throws -> Data {
+        try Task.checkCancellation()
+        let texture = tile.texture
+        guard texture.pixelFormat == .bgra8Unorm || texture.pixelFormat == .rgba8Unorm
+        else { throw PDFUnsupported("display pixel format") }
+        var pixels = Data(count: w * h * 4)
+        pixels.withUnsafeMutableBytes { raw in
+            texture.getBytes(raw.baseAddress!, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        }
+        return pixels
+    }
+
 }
 
 extension PDFRedactedCopy {
