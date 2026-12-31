@@ -2015,6 +2015,7 @@ struct ReaderPDFView: View {
 
     var body: some View {
         presentedDocument
+        .environment(customColors)
         .environment(\.readerBookToolbar, bookmarkToolbar)
         .task {
             let opening = document == nil
@@ -6005,7 +6006,6 @@ struct ReaderPDFView: View {
                 }
             ), defaultColor: .blue, presets: ReaderPDFMark.Color.allCases.map { penColor($0).swiftUI },
                presetLabels: ReaderPDFMark.Color.allCases.map { LocalizedStringKey($0.name) })
-            .environment(customColors)
             Text("Width \(Int(ipadPenStyle.width)) pt")
             Slider(value: $ipadPenStyle.width, in: 1...18, step: 1).accessibilityLabel("Pen Width")
             Text("Opacity \(Int(ipadPenStyle.opacity * 100))%")

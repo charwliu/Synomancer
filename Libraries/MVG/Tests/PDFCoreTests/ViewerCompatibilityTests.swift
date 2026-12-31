@@ -105,6 +105,24 @@ final class ViewerCompatibilityTests: XCTestCase {
         }
     }
 
+    @MainActor func testScreenRevisionOmitsNewNoViewInkThatCannotBeSaved() throws {
+        let source = fixture("0 0 0 rg 16 16 24 24 re f")
+        let doc = try XCTUnwrap(PDFDocument(data: source))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        let mark = PDFAnnotation(bounds: CGRect(x: 16, y: 16, width: 20, height: 20),
+                                 forType: .ink, withProperties: nil)
+        let path = PDFAnnotationPath()
+        path.move(to: CGPoint(x: 2, y: 2))
+        path.line(to: CGPoint(x: 90, y: 90))
+        mark.add(path)
+        page.addAnnotation(mark)
+        XCTAssertThrowsError(try page.screenRevision())
+        mark.shouldDisplay = false
+        XCTAssertEqual(try page.screenRevision().bytes, source)
+        XCTAssertNil(page.dataRepresentation)
+        XCTAssertTrue(page.annotations.contains { $0 === mark })
+    }
+
     @MainActor func testExplicitOverlayDrawsNoViewWithoutChangingPageVisibility() throws {
         PDFMetalDocument.installPageDrawing()
         func pixels(_ draw: (CGContext) -> Void) throws -> Data {

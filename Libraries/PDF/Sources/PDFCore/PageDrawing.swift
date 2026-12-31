@@ -172,7 +172,7 @@ extension PDFPage {
 
     private func screenRevision(before limit: Int?) throws -> ScreenRevision {
         var discarded = IndexSet()
-        let (bytes, pdf) = try displaysAnnotations ? drawingRevision(before: limit) { number, slots in
+        let (bytes, pdf) = try displaysAnnotations ? drawingRevision(before: limit, screenOnly: true) { number, slots in
             if number == self.index + 1 { discarded = slots }
         } : (source, require(reader.documentRef))
         var mode: AnnotationMode = displaysAnnotations ? .screen : .omitted
@@ -202,10 +202,11 @@ extension PDFPage {
 
     // Limit the preview to this page so a pending edit elsewhere cannot affect it.
     fileprivate func drawingRevision(only: PDFAnnotation? = nil, before limit: Int? = nil,
+                                     screenOnly: Bool = false,
                                      reportRemovedSlots: ((Int, IndexSet) -> Void)? = nil) throws -> (Data, PDFDocumentRef) {
         var edits = [PDFEdit]()
         var added = [PDFSnapshotAnnotation]()
-        try collect(edits: &edits, added: &added, only: only, before: limit)
+        try collect(edits: &edits, added: &added, only: only, before: limit, screenOnly: screenOnly)
         let widgets = only?.isNewWidget ?? (marks?.prefix(limit ?? Int.max).contains(where: { $0.isNewWidget }) == true)
         if edits.isEmpty && added.isEmpty && !widgets { return (source, try require(reader.documentRef)) }
         let source = try WidgetDraft.adding(to: self.source, pages: [self], only: only, before: limit)

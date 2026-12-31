@@ -2219,7 +2219,7 @@ extension PDFPage {
     }
 
     func collect(edits: inout [PDFEdit], added: inout [PDFSnapshotAnnotation], only: PDFAnnotation? = nil,
-                 before limit: Int? = nil) throws {
+                 before limit: Int? = nil, screenOnly: Bool = false) throws {
         // A single overlay keeps source slots stable and must not serialize unrelated drafts.
         if only == nil, !removed.isEmpty {
             // AnnotationRelations validates and removes the entire review chain
@@ -2239,7 +2239,11 @@ extension PDFPage {
                 edits.append(.init(page: index + 1, action: .remove(index: entry.index)))
             }
         }
-        let candidates = only.map { [$0] } ?? (marks ?? []).prefix(limit ?? Int.max)
+        let candidates = (only.map { [$0] } ?? (marks ?? []).prefix(limit ?? Int.max)).filter {
+            // New NoView annotations can be drawn by a separate screen layer.
+            // Existing source slots still need their visibility edits applied.
+            !screenOnly || $0.sourceSlot != nil || $0.shouldDisplay
+        }
         for mark in candidates {
             if let original = mark.original, mark.type != original.kind,
                mark.originalMarkup == nil || mark.markupStyle == nil {
