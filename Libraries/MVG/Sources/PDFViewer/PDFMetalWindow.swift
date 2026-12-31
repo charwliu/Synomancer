@@ -27,10 +27,12 @@ extension ScreenPage {
                           width: (frame.width * density).rounded(), height: (frame.height * density).rounded())
         let clip = rect.intersection(CGRect(x: 0, y: 0, width: (viewport.width * density).rounded(),
                                              height: (viewport.height * density).rounded()))
-        guard !clip.isEmpty, let snapshot = try? page.screenRevision() else { return nil }
+        guard !clip.isEmpty else { return nil }
+        let snapshot = try? page.screenRevision()
         self.init(number: number, box: box, rotation: Int32(page.rotation), frame: rect,
                   visible: clip.offsetBy(dx: -rect.minX, dy: -rect.minY),
-                  revision: snapshot.document === page.screenBase?.document ? nil : snapshot, mode: snapshot.mode)
+                  revision: snapshot?.document === page.screenBase?.document ? nil : snapshot,
+                  mode: snapshot?.mode ?? .omitted)
     }
 }
 
@@ -287,11 +289,22 @@ struct ScreenFrame: Sendable {
                 guard area.width * area.height * 4 <= CGFloat(limit - budget.bytes) else { continue }
                 do {
                     let start = probe == nil ? 0 : CACurrentMediaTime()
-                    let result = try await renderer.screenViewport(page: page.number, box: page.box,
-                        rotation: page.rotation, pixels: pixels, visible: visible,
-                        previous: previous?.windows[page.number], mode: page.mode, tileLimit: edge,
-                        extendTrimmed: extendTrimmed) {
-                        probe?(page.number, .prepared, start, CACurrentMediaTime())
+                    func render(_ mode: AnnotationMode) async throws -> Window {
+                        try await renderer.screenViewport(page: page.number, box: page.box,
+                            rotation: page.rotation, pixels: pixels, visible: visible,
+                            previous: previous?.windows[page.number], mode: mode, tileLimit: edge,
+                            extendTrimmed: extendTrimmed) {
+                            probe?(page.number, .prepared, start, CACurrentMediaTime())
+                        }
+                    }
+                    let result: Window
+                    do {
+                        result = try await render(page.mode)
+                    } catch is PDFUnsupported where page.mode != .omitted {
+                        try Task.checkCancellation()
+                        // A bad Form in an annotation must not clear the page.
+                        // The body uses the same Metal renderer and pixel grid.
+                        result = try await render(.omitted)
                     }
                     probe?(page.number, .completed, start, CACurrentMediaTime())
                     guard budget.admit(result.tiles.lazy.map { $0.texture }, limit: limit) else { continue }

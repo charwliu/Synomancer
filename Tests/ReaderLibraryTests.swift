@@ -10013,7 +10013,41 @@ struct ReaderLibraryTests {
             }
             expected.append(placed)
         }
-        _ = try page.screenRevision()
+        for page in [try required(source.page(at: 0)), page] {
+            let revision = try page.screenRevision()
+            let input = try required(revision.document.page(at: 1))
+            let geometry = try PageGeometry(input, box: .cropBox)
+            let width = Int(geometry.pageSize.width)
+            let height = 430
+            let offset = 32
+            func viewport(at y: Int) throws -> RasterPixels {
+                try PDFPageRaster.window(input, geometry: geometry, annotations: revision.mode,
+                    pageToPixels: .init(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: -Double(y)),
+                    width: width, height: height, opaque: true)
+            }
+            let before = try viewport(at: 220)
+            let after = try viewport(at: 220 + offset)
+            var aligned = 0
+            var samples = 0
+            var annotationPixels = 0
+            var textPixels = 0
+            for y in stride(from: 4, to: height - offset - 4, by: 2) {
+                for x in stride(from: 4, to: width - 4, by: 2) {
+                    let a = (y + offset) * before.bytesPerRow + x * 4
+                    let b = y * after.bytesPerRow + x * 4
+                    let rgb = (0..<3).map { before.bytes[a + $0] }
+                    if rgb[0] > 160 && rgb[1] < 110 && rgb[2] < 110 { annotationPixels += 1 }
+                    if rgb.allSatisfy({ $0 < 105 }) { textPixels += 1 }
+                    if rgb.enumerated().allSatisfy({ abs(Int($0.element) - Int(after.bytes[b + $0.offset])) <= 2 }) {
+                        aligned += 1
+                    }
+                    samples += 1
+                }
+            }
+            guard annotationPixels > 50, textPixels > 50, Double(aligned) / Double(samples) > 0.9995 else {
+                throw ReaderFailure.storage("PDF body or annotation pixels drifted during scrolling")
+            }
+        }
         let stamps = expected.filter { $0.kind == .stamp }
         let signatures = stamps.filter(\.isHandwrittenSignature)
         guard stamps.count >= 6, signatures.count >= 2, expected.count > stamps.count else {
@@ -10040,7 +10074,7 @@ struct ReaderLibraryTests {
                 throw ReaderFailure.storage("Saved PDF lost an appearance or annotation placement")
             }
         }
-        print("Verified Metal artwork and save/reopen for \(stamps.count - signatures.count) stamps, \(signatures.count) signatures and \(expected.count - stamps.count) moved arrows")
+        print("Verified Metal artwork, scroll alignment and save/reopen for \(stamps.count - signatures.count) stamps, \(signatures.count) signatures and \(expected.count - stamps.count) moved arrows")
     }
 
     private static func checkOriginalPDFDrawings(in directory: URL, sample: URL? = nil, exportedTo: URL? = nil) async throws {

@@ -382,11 +382,18 @@ extension Interpreter {
             let highlighted = pressed.contains(i) && !printing && mode != "N"
             let invert = mode == "I" || mode == "O"
             let down = highlighted && !invert ? annotationStream(item, key: "D") : nil
-            let appearance = try annotationAppearance(item, printing: printing, defaults: defaults,
-                                                     layers: layers, viewport: viewport, down: down,
-                                                     explicitDraw: explicitDraw, footprint: { rect in
-                if collectBounds { bounds[i] = rect.applying(geometry.pageTransform) }
-            })
+            let appearance: AnnotationAppearance?
+            do {
+                appearance = try annotationAppearance(item, printing: printing, defaults: defaults,
+                                                      layers: layers, viewport: viewport, down: down,
+                                                      explicitDraw: explicitDraw, footprint: { rect in
+                    if collectBounds { bounds[i] = rect.applying(geometry.pageTransform) }
+                })
+            } catch is PDFUnsupported where previewingAppearance && only == nil && !explicitDraw {
+                // A malformed annotation has not emitted any drawing commands.
+                // Keep the page body and the other annotations in this frame.
+                continue
+            }
             var feedback: PageCommand?
             if highlighted, down == nil, try layers.allows(item),
                try !has(item, "F") || integer(item, "F") & (explicitDraw ? 3 : 35) == 0 {
@@ -479,7 +486,7 @@ func annotationAppearance(_ item: ResourceDict, printing: Bool, defaults: Resour
     }
     // A transparent link with an empty appearance dictionary is hit-only.
     // Do not suppress a supplied appearance or synthesize a border.
-    if viewport != nil, name(item, "Subtype") == "Link",
+    if name(item, "Subtype") == "Link",
        let ap = dict(item, "AP"), resourceCount(ap) == 0,
        let color = list(item, "C"), resourceCount(color) == 0 { return nil }
     guard flags & 0x100 == 0, flags & 0x18 == 0 || viewport != nil, !has(item, "BM") else {
