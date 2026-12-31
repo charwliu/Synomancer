@@ -98,7 +98,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-ma
     -emit-library -static Libraries/EBook/Sources/BookCompression/*.swift -o "$out/libBookCompression.a"
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
     -I "$bin" -I "$out" "${flags[@]}" \
-    Applications/Synomancer/Reader/{ReaderBookIdentity,ReaderPDFMarks,ReaderPDFAnnotations,ReaderPDFAnnotationChanges,ReaderFailure,ReaderPDFCommands,ReaderPDFPageObjects}.swift \
+    Applications/Synomancer/Reader/{ReaderBookIdentity,ReaderPDFMarks,ReaderPDFAnnotations,ReaderPDFKitAnnotations,ReaderPDFAnnotationChanges,ReaderFailure,ReaderPDFCommands,ReaderPDFPageObjects}.swift \
     Applications/Synomancer/Reader/{ReaderPDFBodyText,ReaderPDFContentWriter,ReaderPDFRecognition,ReaderPDFTranslation,ReaderTranslationText}.swift \
     Applications/Synomancer/Utilities/AppInterfaceLanguage.swift \
     Tests/{PDFLibraryMarksCheck,PDFContentWriterCheck}.swift "$out"/lib{SwiftText,BookCompression}.a \

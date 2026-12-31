@@ -1,10 +1,56 @@
 import CoreGraphics
 import Foundation
+import struct GraphicsCore.RasterCanvas
+import struct GraphicsCore.Rect2D
 import PDFRenderer
 import XCTest
 @_spi(PDFRendering) import PDFCore
 
 final class StampDisplayTests: XCTestCase {
+    @MainActor func testCopiedStampBordersPreserveOriginalArtworkThroughMetalPreviewAndSave() throws {
+        PDFMetalDocument.installPageDrawing()
+        let artwork = "/Faded gs 0.8 0.1 0.3 rg 2 1 18 8 re f 0.1 0.7 0.4 rg 23 13 12 7 re f"
+        let source = try XCTUnwrap(PDFDocument(data: fixture("", annotation: "/Annots [10 0 R 11 0 R]", extraObjects: [
+            "<< /Subtype /Stamp /Rect [8 12 48 35] /Name /VendorProof /BS << /W 3 /S /D /D [3 2] >> /AP << /N 12 0 R >> >>",
+            "<< /Subtype /Stamp /Rect [8 38 48 61] /Name /Signature /ReaddleSignType 1 /Border [0 0 0 [3 2]] /AP << /N 12 0 R >> >>",
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 40 23] /Resources << /ExtGState << /Faded << /ca 0.65 >> >> >> /Length \(artwork.utf8.count) >>\nstream\n\(artwork)\nendstream"
+        ])))
+        let originalPage = try XCTUnwrap(source.page(at: 0))
+        XCTAssertEqual(originalPage.annotations.count, 2)
+
+        func pixels(_ annotation: PDFAnnotation, on page: PDFPage) throws -> Data {
+            let preview = page.rasterPreview(for: .mediaBox, crop: try PDFGeometry.rect(annotation.bounds),
+                                             foreground: { [annotation] }, overlaysOnly: true)
+            var canvas = try RasterCanvas(width: 40, height: 23)
+            try preview.draw(into: &canvas, frame: Rect2D(x: 0, y: 0, width: 40, height: 23), opaque: false)
+            return try canvas.pixels().bytes
+        }
+
+        for (index, original) in originalPage.annotations.enumerated() {
+            let border = try XCTUnwrap(original.border)
+            XCTAssertEqual(border.lineWidth, index == 0 ? 3 : 0)
+            XCTAssertEqual(border.style, .dashed)
+            XCTAssertEqual(original.isHandwrittenSignature, index == 1)
+            let expected = try pixels(original, on: originalPage)
+            XCTAssertTrue(stride(from: 3, to: expected.count, by: 4).contains { expected[$0] != 0 })
+
+            let target = try XCTUnwrap(PDFDocument(data: fixture("")))
+            let page = try XCTUnwrap(target.page(at: 0))
+            let copy = try XCTUnwrap(original.copy() as? PDFAnnotation)
+            copy.bounds = original.bounds.offsetBy(dx: 9, dy: 5)
+            page.addAnnotation(copy)
+            XCTAssertEqual(try pixels(copy, on: page), expected)
+
+            let reopened = try XCTUnwrap(PDFDocument(data: target.serialized()))
+            let reopenedPage = try XCTUnwrap(reopened.page(at: 0))
+            let saved = try XCTUnwrap(reopenedPage.annotations.first)
+            XCTAssertEqual(saved.bounds, copy.bounds)
+            XCTAssertEqual(saved.isHandwrittenSignature, original.isHandwrittenSignature)
+            XCTAssertTrue(saved.hasAppearanceStream)
+            XCTAssertEqual(try pixels(saved, on: reopenedPage), expected)
+        }
+    }
+
     @MainActor func testAdoptedStampsAndSignaturesWithZeroWidthBorderDrawInOverlay() throws {
         PDFMetalDocument.installPageDrawing()
         let artwork = "1 0 0 rg 1 1 38 21 re f"
