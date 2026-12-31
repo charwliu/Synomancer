@@ -1,4 +1,3 @@
-import CoreGraphics
 @_spi(Rendering) import GraphicsCore
 import Foundation
 
@@ -34,10 +33,6 @@ public struct PDFAnnotationHatch: Equatable, Sendable {
     var fields: [String: String] {
         ["SynomancerHatch": "/" + pattern.rawValue, "SynomancerHatchRotation": String(angle),
          "ReaddleHatchingType": pattern == .weave && angle == 0 ? "/Earth-0" : "null"]
-    }
-
-    public func path(in box: CGRect) -> CGPath {
-        (try? PDFGeometry.path(elements(in: Rect2D(box)))) ?? CGMutablePath()
     }
 
     public func elements(in box: Rect2D) -> [PathElement2D] {

@@ -49,7 +49,9 @@ import GraphicsCore
             return try Geometry64.apply(t, to: path)
         }
 
-        public func path() throws -> CGPath {
+        public func path() throws -> CGPath { try PDFGeometry.path(elements()) }
+
+        public func elements() throws -> [PathElement2D] {
             var result = [PathElement2D]()
             let flip = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 0)
             for run in line.blob.runs {
@@ -58,7 +60,7 @@ import GraphicsCore
                     result += try outline(glyph, run: run, into: flip)
                 }
             }
-            return try PDFGeometry.path(result)
+            return result
         }
 
         public func write(to page: PDFOutputPage, at matrix: CGAffineTransform) throws {

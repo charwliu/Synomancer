@@ -1,4 +1,38 @@
 import SwiftUI
+import enum GraphicsCore.ImageDecoder
+@_spi(PDFRendering) import PDFCore
+
+extension GraphicsContext {
+    func drawPDFTool(_ artwork: ReaderPDFToolArtwork, size: CGSize, yUp: Bool = false) {
+        guard let (pixels, bounds) = try? artwork.raster(in: CGRect(origin: .zero, size: size),
+                                                       scale: environment.displayScale, yUp: yUp),
+              let image = try? PDFPlatformImage.make(pixels, interpolate: false) else { return }
+        draw(Image(decorative: image, scale: 1), in: bounds)
+    }
+
+    func drawPDFSignature(_ appearance: ReaderPDFSignatureAppearance, color: ReaderPDFToolArtwork.Color,
+                          in bounds: CGRect, size: CGSize) {
+        guard !bounds.isEmpty else { return }
+        switch appearance {
+        case .typed(let name):
+            drawPDFTool(.signature(name, in: bounds, color: color), size: size)
+        case .image(let data):
+            guard let pixels = ImageDecoder.decode(data, maxSize: 2048)?.pixels,
+                  let image = try? PDFPlatformImage.make(pixels) else { return }
+            let scale = min(bounds.width / Double(pixels.width), bounds.height / Double(pixels.height))
+            let width = Double(pixels.width) * scale, height = Double(pixels.height) * scale
+            let frame = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
+            draw(Image(decorative: image, scale: 1), in: frame)
+        }
+    }
+
+    func pdfToolColor(_ color: Color) -> ReaderPDFToolArtwork.Color {
+        let resolved = color.resolve(in: environment)
+        func component(_ value: Float) -> CGFloat { value.isFinite ? CGFloat(min(1, max(0, value))) : 0 }
+        return .init(red: component(resolved.red), green: component(resolved.green),
+                     blue: component(resolved.blue), alpha: component(resolved.opacity))
+    }
+}
 
 enum ReaderPDFDrawingTool: String, Identifiable {
     case pencil, freehand, rectangle, ellipse, line, arrow, doubleArrow, textBox, signature, callout, cloud, freeformCloud, polyline, polygon
@@ -72,28 +106,27 @@ struct ReaderPDFDrawingView: View {
                         .onChanged { update($0.location) }
                         .onEnded { finish($0.location) })
             }
-            Canvas { context, _ in
+            Canvas { context, size in
                 guard let start = samples.first, let end = samples.last else { return }
-                if let penStyle {
-                    context.withCGContext { ReaderPDFPenDrawing.draw([samples], style: penStyle, in: $0) }
-                    return
-                }
                 let bounds = ReaderPDFStrokeGeometry.bounds(of: [[start, end]])
-                if let shapeStyle {
-                    context.withCGContext {
-                        ReaderPDFShapeDrawing.draw(tool.kind, style: shapeStyle,
-                                                   bounds: bounds.insetBy(dx: -1, dy: -1), endpoints: [start, end], in: $0)
+                let ink = context.pdfToolColor(color)
+                let artwork: ReaderPDFToolArtwork
+                if let penStyle {
+                    artwork = ReaderPDFPenDrawing.artwork([samples], style: penStyle)
+                } else if let shapeStyle {
+                    artwork = ReaderPDFShapeDrawing.artwork(tool.kind, style: shapeStyle,
+                                                             bounds: bounds.insetBy(dx: -1, dy: -1), endpoints: [start, end])
+                } else {
+                    artwork = switch tool {
+                    case .pencil, .freehand: .polyline(samples, color: ink, width: 2)
+                    case .rectangle, .textBox, .callout, .cloud, .signature: .rectangle(bounds, color: ink, width: 2)
+                    case .ellipse: .rectangle(bounds, color: ink, width: 2, oval: true)
+                    case .line, .arrow, .doubleArrow: .polyline([start, end], color: ink, width: 2)
+                    case .polyline, .polygon, .freeformCloud:
+                        .polyline(samples, closed: tool.closesVertices, color: ink, width: 2)
                     }
-                    return
                 }
-                let path: Path = switch tool {
-                case .pencil, .freehand: Self.path(for: [samples])
-                case .rectangle, .textBox, .callout, .cloud, .signature: Path(bounds)
-                case .ellipse: Path(ellipseIn: bounds)
-                case .line, .arrow, .doubleArrow: Self.path(for: [[start, end]])
-                case .polyline, .polygon, .freeformCloud: Path(ReaderPDFAnnotations.vertexPath(samples, closed: tool.closesVertices))
-                }
-                context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                context.drawPDFTool(artwork, size: size)
             }.allowsHitTesting(false)
 
             HStack {
@@ -108,16 +141,6 @@ struct ReaderPDFDrawingView: View {
                         .allowsHitTesting(false)
                 }
             }.padding()
-        }
-    }
-
-    static func path(for strokes: [[CGPoint]]) -> Path {
-        Path { path in
-            for stroke in strokes {
-                guard let first = stroke.first else { continue }
-                path.move(to: first)
-                for point in stroke.dropFirst() { path.addLine(to: point) }
-            }
         }
     }
 }

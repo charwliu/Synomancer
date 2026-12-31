@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import PDFCatalogCore
 import PDFCore
@@ -5,7 +6,51 @@ import PDFCore
 /// Exercise the production library models and writeback comparison without
 /// the application, a database, a system PDF view or any test-only adapters.
 @main struct PDFLibraryMarksCheck {
+    private static func checkToolArtwork() throws {
+        let view = CGRect(x: 0, y: 0, width: 240, height: 160)
+        let points = [CGPoint(x: 28, y: 80), CGPoint(x: 208, y: 80)]
+        let red = ReaderPDFAnnotationStyle.Color(red: 1, green: 0, blue: 0, alpha: 0.8)
+        let pen = ReaderPDFPenStyle(width: 12, opacity: 0.5, variableWidth: true, color: red)
+        func alpha(_ artwork: ReaderPDFToolArtwork, at points: [CGPoint]) throws -> [UInt8] {
+            guard let (pixel, frame) = try artwork.raster(in: view, scale: 1, yUp: true) else {
+                throw PDFUnsupported("empty tool artwork")
+            }
+            return points.map { point in
+                let x = Int(point.x - frame.minX), y = Int(view.height - 1 - point.y - frame.minY)
+                guard (0..<pixel.width).contains(x), (0..<pixel.height).contains(y) else { return 0 }
+                return pixel.bytes[y * pixel.bytesPerRow + 4 * x + 3]
+            }
+        }
+        let centers = [CGPoint(x: 80, y: 80), CGPoint(x: 120, y: 80), CGPoint(x: 160, y: 80)]
+        let stroke = ReaderPDFPenDrawing.artwork([[points[0]] + centers + [points[1]]], style: pen)
+        guard try alpha(stroke, at: centers) == [102, 102, 102] else {
+            throw PDFUnsupported("translucent pressure joints")
+        }
+        let heads = [CGPoint(x: 179, y: 71), CGPoint(x: 179, y: 89), CGPoint(x: 57, y: 71), CGPoint(x: 57, y: 89)]
+        for line in [ReaderPDFShapeStyle.Line.solid, .dashed] {
+            var style = ReaderPDFShapeStyle(width: 12, line: line, ends: .doubleArrow, opacity: 0.5, stroke: red)
+            let arrows = ReaderPDFShapeDrawing.artwork(.arrow, style: style, bounds: view, endpoints: points)
+            guard try alpha(arrows, at: heads).allSatisfy({ abs(Int($0) - 102) <= 2 }) else {
+                throw PDFUnsupported("closed arrowhead coverage or opacity")
+            }
+            style.ends = .none
+            let shaft = ReaderPDFShapeDrawing.artwork(.arrow, style: style, bounds: view, endpoints: points)
+            guard try alpha(shaft, at: heads) == [0, 0, 0, 0] else { throw PDFUnsupported("plain line head") }
+        }
+        var oval = ReaderPDFShapeStyle(width: 2, pattern: .dots, stroke: nil)
+        oval.patternRotation = 45
+        let bounds = CGRect(x: 35, y: 25, width: 170, height: 110)
+        let hatched = ReaderPDFShapeDrawing.artwork(.ellipse, style: oval, bounds: bounds)
+        guard let (pixels, frame) = try hatched.raster(in: view, scale: 2, yUp: true),
+              pixels.bytes.count > 4096, pixels.bytes.contains(where: { $0 != 0 }),
+              frame.contains(CGRect(x: 40, y: 30, width: 160, height: 100)),
+              try alpha(hatched, at: [CGPoint(x: 37, y: 27), CGPoint(x: 203, y: 133)]) == [0, 0]
+        else { throw PDFUnsupported("rotated hatch clipping") }
+        print("Verified Metal tool previews, translucent pressure joints, arrowheads and rotated hatch clipping")
+    }
+
     static func main() async throws {
+        try checkToolArtwork()
         let output = URL(fileURLWithPath: CommandLine.arguments[1])
         let originals = CommandLine.arguments.dropFirst(2)
         precondition(!originals.isEmpty)

@@ -152,12 +152,9 @@ private struct ReaderPDFNoteIcon: View {
 
     var body: some View {
         Canvas { graphics, size in
-            let fill = color.resolve(in: graphics.environment).cgColor
-            graphics.withCGContext { context in
-                context.translateBy(x: 0, y: size.height)
-                context.scaleBy(x: 1, y: -1)
-                ReaderPDFAnnotations.drawNoteIcon(in: CGRect(origin: .zero, size: size), fill: fill, context: context)
-            }
+            let artwork = ReaderPDFAnnotations.noteIcon(in: CGRect(origin: .zero, size: size),
+                                                         fill: graphics.pdfToolColor(color))
+            graphics.drawPDFTool(artwork, size: size, yUp: true)
         }
     }
 }
@@ -3072,9 +3069,8 @@ struct ReaderPDFView: View {
         })
         return Group {
             Canvas { context, size in
-                context.withCGContext {
-                    ReaderPDFAnnotations.drawCalloutPreview(geometry, style: textStyle, size: size, in: $0)
-                }
+                context.drawPDFTool(ReaderPDFAnnotations.calloutPreview(geometry, style: textStyle, size: size),
+                                    size: size, yUp: true)
             }
             .frame(height: 92)
             .background(.quaternary, in: .rect(cornerRadius: 8))
@@ -3229,7 +3225,7 @@ struct ReaderPDFView: View {
                     return CGPoint(x: 22 + (size.width - 44) * t,
                                    y: size.height / 2 + 18 * sin(t * 2 * .pi))
                 }
-                context.withCGContext { ReaderPDFPenDrawing.draw([points], style: penStyle, in: $0) }
+                context.drawPDFTool(ReaderPDFPenDrawing.artwork([points], style: penStyle), size: size)
             }
             .frame(height: 86)
             .background(.quaternary, in: .rect(cornerRadius: 8))
@@ -3402,16 +3398,12 @@ struct ReaderPDFView: View {
         return VStack(alignment: .leading, spacing: 14) {
             Canvas { context, size in
                 let bounds = CGRect(x: size.width / 2 - 42, y: size.height / 2 - 32, width: 84, height: 64)
-                context.withCGContext { cg in
-                    if tool.placesVertices {
-                        ReaderPDFAnnotations.drawVertexShape(.init(points: Self.shapeSamplePoints(tool, in: bounds),
-                                                                  closed: tool.closesVertices), style: shapeStyle, in: cg)
-                    } else {
-                        ReaderPDFShapeDrawing.draw(tool.kind, style: shapeStyle, bounds: bounds,
-                                                   endpoints: [CGPoint(x: bounds.minX, y: bounds.maxY),
-                                                               CGPoint(x: bounds.maxX, y: bounds.minY)], in: cg)
-                    }
-                }
+                let points = [CGPoint(x: bounds.minX, y: bounds.maxY), CGPoint(x: bounds.maxX, y: bounds.minY)]
+                let vertex = tool.placesVertices
+                    ? ReaderPDFVertexShape(points: Self.shapeSamplePoints(tool, in: bounds), closed: tool.closesVertices) : nil
+                let artwork = ReaderPDFShapeDrawing.artwork(tool.kind, style: shapeStyle, bounds: bounds,
+                                                             endpoints: points, vertex: vertex)
+                context.drawPDFTool(artwork, size: size)
             }
             .frame(height: 92)
             .background(.quaternary, in: .rect(cornerRadius: 8))
@@ -3491,8 +3483,7 @@ struct ReaderPDFView: View {
                 let points = tool.placesVertices ? Self.shapeSamplePoints(tool, in: rect)
                     : [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
                        CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)]
-                let path = ReaderPDFShapeDrawing.cloudPath(points, spacing: 4)
-                context.stroke(Path(path), with: .color(.primary), lineWidth: 1.25)
+                context.drawPDFTool(.cloud(points, spacing: 4, color: context.pdfToolColor(.primary)), size: size)
             }
             .frame(height: 28)
             .background(.quaternary, in: .rect(cornerRadius: 5))
@@ -3557,20 +3548,19 @@ struct ReaderPDFView: View {
                     } label: {
                         Canvas { context, size in
                             let rect = CGRect(origin: .zero, size: size).insetBy(dx: 4, dy: 4)
+                            let artwork: ReaderPDFToolArtwork
                             if pattern == .none {
-                                context.stroke(Path(ellipseIn: rect), with: .color(.secondary), lineWidth: 1)
-                                var slash = Path()
-                                slash.move(to: CGPoint(x: rect.minX + 2, y: rect.maxY - 2))
-                                slash.addLine(to: CGPoint(x: rect.maxX - 2, y: rect.minY + 2))
-                                context.stroke(slash, with: .color(.red), lineWidth: 1)
+                                var symbol = ReaderPDFToolArtwork.rectangle(rect, color: context.pdfToolColor(.secondary),
+                                                                           width: 1, oval: true)
+                                symbol.append(.polyline(
+                                    [CGPoint(x: rect.minX + 2, y: rect.maxY - 2), CGPoint(x: rect.maxX - 2, y: rect.minY + 2)],
+                                    color: context.pdfToolColor(.red), width: 1))
+                                artwork = symbol
                             } else {
-                                context.withCGContext {
-                                    $0.clip(to: rect)
-                                    $0.setStrokeColor(CGColor(gray: 1, alpha: 0.85))
-                                    $0.setFillColor(CGColor(gray: 1, alpha: 0.85))
-                                    ReaderPDFShapeDrawing.drawPattern(pattern, in: rect, context: $0)
-                                }
+                                let hatch = PDFAnnotationHatch(.init(rawValue: pattern.rawValue) ?? .none)
+                                artwork = .hatch(hatch, bounds: rect, color: .init(red: 1, green: 1, blue: 1, alpha: 0.85))
                             }
+                            context.drawPDFTool(artwork, size: size)
                         }
                         .frame(width: 25, height: 25)
                         .background(shapeStyle.pattern == pattern ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 4))
@@ -7317,14 +7307,15 @@ struct ReaderPDFView: View {
                     appendDrawingPoint(point)
                 }
                 .accessibilityLabel("Place Vertex")
-            Canvas { context, _ in
+            Canvas { context, size in
                 let geometry = ReaderPDFVertexShape(points: drawingSamples, closed: tool.closesVertices && drawingSamples.count > 2)
+                let artwork: ReaderPDFToolArtwork
                 if geometry.isValid, let style = activeShapeStyle(for: tool) {
-                    context.withCGContext { ReaderPDFAnnotations.drawVertexShape(geometry, style: style, in: $0) }
+                    artwork = ReaderPDFShapeDrawing.artwork(tool.kind, style: style, bounds: .zero, vertex: geometry)
                 } else {
-                    let path = ReaderPDFAnnotations.vertexPath(drawingSamples, closed: geometry.closed)
-                    context.stroke(Path(path), with: .color(.accentColor), lineWidth: 2)
+                    artwork = .polyline(drawingSamples, closed: geometry.closed, color: context.pdfToolColor(.accentColor), width: 2)
                 }
+                context.drawPDFTool(artwork, size: size)
                 for point in drawingSamples {
                     context.fill(Path(ellipseIn: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6)), with: .color(.accentColor))
                 }

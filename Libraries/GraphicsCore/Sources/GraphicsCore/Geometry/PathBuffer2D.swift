@@ -51,6 +51,20 @@
         append(.close)
     }
 
+    public func ellipse(_ rect: Rect2D) {
+        let rx = rect.size.width / 2, ry = rect.size.height / 2
+        guard rx > 0, ry > 0 else { return }
+        let x = rect.origin.x + rx, y = rect.origin.y + ry
+        let k = 0.5522847498307936
+        func p(_ dx: Double, _ dy: Double) -> Point2D { Point2D(x: x + dx, y: y + dy) }
+        append(.move(p(rx, 0)))
+        append(.cubic(p(rx, k * ry), p(k * rx, ry), p(0, ry)))
+        append(.cubic(p(-k * rx, ry), p(-rx, k * ry), p(-rx, 0)))
+        append(.cubic(p(-rx, -k * ry), p(-k * rx, -ry), p(0, -ry)))
+        append(.cubic(p(k * rx, -ry), p(rx, -k * ry), p(rx, 0)))
+        append(.close)
+    }
+
     public func bounds() throws -> Rect2D {
         try PathMeasure.bounds(of: elements, transformedBy: Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0))
     }

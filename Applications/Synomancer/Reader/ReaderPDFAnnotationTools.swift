@@ -219,14 +219,10 @@ struct ReaderPDFSignaturePreview: View {
         Canvas { context, size in
             let bounds = CGRect(origin: .zero, size: size).insetBy(dx: lineWidth, dy: lineWidth)
             if let appearance = preset.appearance {
-                context.withCGContext { graphics in
-                    graphics.translateBy(x: 0, y: size.height)
-                    graphics.scaleBy(x: 1, y: -1)
-                    appearance.draw(in: bounds, color: preset.color.cgColor, context: graphics)
-                }
+                context.drawPDFSignature(appearance, color: preset.color, in: bounds, size: size)
             } else if let fitted = ReaderPDFStrokeGeometry.fit(preset.paths, inside: bounds) {
-                context.stroke(ReaderPDFDrawingView.path(for: fitted), with: .color(Color(cgColor: preset.color.cgColor)),
-                               style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
+                let style = ReaderPDFPenStyle(width: lineWidth, color: preset.color)
+                context.drawPDFTool(ReaderPDFPenDrawing.artwork(fitted, style: style, smooth: false), size: size)
             }
         }
         .accessibilityHidden(true)

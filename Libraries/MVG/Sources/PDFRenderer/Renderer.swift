@@ -757,7 +757,16 @@ extension PDFMetalDocument {
         let program = try PageProgram(page: page, geometry: grid.geometry, cache: PageFontCache(), pixels: size,
                                       annotations: grid.annotations)
         let list = try record(program, pixels: size, opaque: grid.opaque)
-        let request = try RenderRequest.pdfPage(pageToPixels: grid.pageToPixels,
+        return try rasterArtwork(list, pageToPixels: grid.pageToPixels, width: w, height: h)
+    }
+
+    /// Rasterize a bounded display list through the same Metal path as PDF pages.
+    @_spi(PDFRendering) public static func rasterArtwork(_ list: DisplayList, pageToPixels: Affine2D,
+                                                          width w: Int, height h: Int) throws -> RasterPixels {
+        guard (1...8192).contains(w), (1...8192).contains(h), w * h <= 16 << 20 else {
+            throw PDFUnsupported("artwork raster dimensions")
+        }
+        let request = try RenderRequest.pdfPage(pageToPixels: pageToPixels,
             region: PixelRegion(x: 0, y: 0, width: w, height: h), antialias: true)
         let tile = try bitmapDriver.get().bitmapTile(list, request: request, scratchBytes: 128 << 20)
         try Task.checkCancellation()

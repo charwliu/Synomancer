@@ -1,5 +1,4 @@
 @_spi(Rendering) import GraphicsCore
-import CoreGraphics
 import Foundation
 
 /// Encode the same paths used for interactive hit testing, without rasterizing the appearance.
@@ -11,11 +10,10 @@ public struct PDFSnapshotDrawing: Sendable {
     let stroked: Bool
     let ink: Bool
 
-    public init(action: PDFPageEdit, path: CGPath, border: CGPath? = nil, heads: [CGPath] = [],
-                stroke: Bool, fill: PDFInkColor? = nil, fillOpacity: Double = 1,
-                dashes: [Double] = [], cloud: Double? = nil,
-                pattern: CGPath? = nil, dots: Bool = false, patternOpacity: Double = 0.3,
-                hatch: PDFAnnotationHatch = PDFAnnotationHatch()) throws {
+    public init(action: PDFPageEdit, path: [PathElement2D], border: [PathElement2D]? = nil,
+                heads: [[PathElement2D]] = [], stroke: Bool, fill: PDFInkColor? = nil, fillOpacity: Double = 1,
+                dashes: [Double] = [], cloud: Double? = nil, pattern: [PathElement2D]? = nil,
+                dots: Bool = false, patternOpacity: Double = 0.3, hatch: PDFAnnotationHatch = PDFAnnotationHatch()) throws {
         guard !path.isEmpty, heads.count <= 2, dashes.count <= 16,
               dashes.allSatisfy({ $0.isFinite && $0 > 0 }), (0...1).contains(fillOpacity),
               (0...1).contains(patternOpacity) else { throw PDFUnsupported("drawing style") }
@@ -76,23 +74,14 @@ public struct PDFSnapshotDrawing: Sendable {
             fields += hatch.attributes
             let opacity = try numberString(patternOpacity)
             states += " /Hatch << /CA \(opacity) /ca \(opacity) >>"
-            output += try "q \(outline)W n /Hatch gs 0.65 w \(Self.encode(pattern))\(dots ? "f" : "S") Q\n"
+            output += try "q \(outline)W n /Hatch gs [] 0 d 0 J \(numberString(hatch.width)) w \(Self.encode(pattern))\(dots ? "f" : "S") Q\n"
         }
         if stroke {
             if pen {
                 output += outline + "f\n"
             } else if !heads.isEmpty {
                 // Apply alpha once, including the joints between the shaft and its heads.
-                let center = border ?? path
-                let style = try StrokeStyle(width: width, join: .round, startCap: .round, endCap: .round,
-                                            miterLimit: 1, dash: dashes)
-                let shaft = try style.dashedPath(PDFGeometry.path(center))
-                var arrow = try PathBoolean.combine(style.strokeOutline(shaft))
-                for head in heads {
-                    let elements = try PDFGeometry.path(head)
-                    let tip = try PathBoolean.combine(elements, style.strokeOutline(elements))
-                    arrow = try PathBoolean.combine(arrow, tip)
-                }
+                let arrow = try Self.arrowOutline(border ?? path, heads: heads, width: width, dashes: dashes)
                 guard !arrow.isEmpty else { throw PDFUnsupported("empty arrow") }
                 output += try Self.encode(arrow) + "f\n"
             } else {
@@ -109,8 +98,16 @@ public struct PDFSnapshotDrawing: Sendable {
         ink = pen
     }
 
-    static func encode(_ path: CGPath) throws -> String {
-        try encode(PDFGeometry.path(path))
+    @_spi(PDFRendering) public static func arrowOutline(_ shaft: [PathElement2D], heads: [[PathElement2D]],
+                                                     width: Double, dashes: [Double]) throws -> [PathElement2D] {
+        let style = try StrokeStyle(width: width, join: .round, startCap: .round, endCap: .round,
+                                    miterLimit: 1, dash: dashes)
+        var outline = try PathBoolean.combine(style.strokeOutline(style.dashedPath(shaft)))
+        for head in heads {
+            let tip = try PathBoolean.combine(head, style.strokeOutline(head))
+            outline = try PathBoolean.combine(outline, tip)
+        }
+        return outline
     }
 
     static func encode(_ elements: [PathElement2D]) throws -> String {

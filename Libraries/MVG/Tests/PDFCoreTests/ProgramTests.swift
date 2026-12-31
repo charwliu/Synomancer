@@ -1,3 +1,5 @@
+@_spi(Rendering) import class GraphicsCore.PathBuffer2D
+import enum GraphicsCore.PathElement2D
 import struct GraphicsCore.Size2D
 import enum GraphicsCore.Geometry64
 import class GraphicsCore.RasterPixels
@@ -8109,22 +8111,19 @@ final class ProgramTests: XCTestCase {
 
     @MainActor func testStyledSnapshotGeometryAndAppearance() async throws {
         let data = fixture("", rotation: 90, second: "")
-        let points = [CGPoint(x: 20, y: 20), CGPoint(x: 40, y: 50), CGPoint(x: 60, y: 20)]
-        let path = CGMutablePath()
-        path.move(to: points[0])
-        path.addQuadCurve(to: points[1], control: CGPoint(x: 20, y: 42))
-        path.addLine(to: points[2])
-        path.closeSubpath()
-        let hatch = CGMutablePath()
-        hatch.addLines(between: [CGPoint(x: 10, y: 29), CGPoint(x: 72, y: 29)])
+        let points = [Point2D(x: 20, y: 20), Point2D(x: 40, y: 50), Point2D(x: 60, y: 20)]
+        let path: [GraphicsCore.PathElement2D] = [.move(points[0]), .quad(Point2D(x: 20, y: 42), points[1]),
+                                                  .line(points[2]), .close]
+        let hatch: [GraphicsCore.PathElement2D] = [.move(Point2D(x: 10, y: 29)), .line(Point2D(x: 72, y: 29))]
         let polygon = PDFPageEdit.polyline(points: points, closed: true, width: 2, color: .yellow)
         let drawing = try PDFSnapshotDrawing(action: polygon, path: path, stroke: true,
             fill: .init(red: 0, green: 1, blue: 0), fillOpacity: 0.4, dashes: [4, 3], cloud: 2, pattern: hatch)
         let line = PDFPageEdit.line(from: points[0], to: points[2], arrow: true, width: 2, color: .yellow)
-        let shaft = CGMutablePath()
-        shaft.addLines(between: [points[0], points[2]])
+        let shaft: [GraphicsCore.PathElement2D] = [.move(points[0]), .line(points[2])]
         let heads = [points[0], points[2]].map { point in
-            CGPath(ellipseIn: CGRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4), transform: nil)
+            let ellipse = PathBuffer2D()
+            ellipse.ellipse(Rect2D(x: point.x - 2, y: point.y - 2, width: 4, height: 4))
+            return ellipse.elements
         }
         let arrow = try PDFSnapshotDrawing(action: line, path: shaft, heads: heads, stroke: true)
         XCTAssertThrowsError(try PDFSnapshotDrawing(action: line, path: shaft, stroke: true, fill: .yellow))

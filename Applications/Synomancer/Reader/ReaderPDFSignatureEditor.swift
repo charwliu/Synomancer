@@ -191,12 +191,8 @@ struct ReaderPDFSignatureView: View {
 
     private func appearancePreview(_ appearance: ReaderPDFSignatureAppearance) -> some View {
         Canvas { context, size in
-            context.withCGContext { graphics in
-                graphics.translateBy(x: 0, y: size.height)
-                graphics.scaleBy(x: 1, y: -1)
-                appearance.draw(in: CGRect(origin: .zero, size: size).insetBy(dx: 12, dy: 16),
-                                color: ink.color.cgColor, context: graphics)
-            }
+            context.drawPDFSignature(appearance, color: ink.color,
+                                     in: CGRect(origin: .zero, size: size).insetBy(dx: 12, dy: 16), size: size)
         }
         .background(.white, in: .rect(cornerRadius: 6))
         .accessibilityLabel("Signature Preview")
@@ -204,10 +200,9 @@ struct ReaderPDFSignatureView: View {
 
     private var drawingPad: some View {
         ZStack {
-            Canvas { context, _ in
-                context.stroke(ReaderPDFDrawingView.path(for: strokes + [current]),
-                               with: .color(Color(cgColor: ink.color.cgColor)),
-                               style: StrokeStyle(lineWidth: width * 1.4, lineCap: .round, lineJoin: .round))
+            Canvas { context, size in
+                let style = ReaderPDFPenStyle(width: width * 1.4, color: ink.color)
+                context.drawPDFTool(ReaderPDFPenDrawing.artwork(strokes + [current], style: style, smooth: false), size: size)
             }
             .background(.white, in: .rect(cornerRadius: 10))
             .allowsHitTesting(false)

@@ -6773,14 +6773,12 @@ struct ReaderLibraryTests {
         let endpoints = [CGPoint(x: 28, y: 80), CGPoint(x: 208, y: 80)]
 
         func alphaValues(for style: ReaderPDFShapeStyle, points: [CGPoint]) -> [Int] {
-            let bitmap = CGContext(data: nil, width: Int(bounds.width), height: Int(bounds.height), bitsPerComponent: 8,
-                                   bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-            ReaderPDFShapeDrawing.draw(.arrow, style: style, bounds: bounds, endpoints: endpoints, in: bitmap)
-            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            let artwork = ReaderPDFShapeDrawing.artwork(.arrow, style: style, bounds: bounds, endpoints: endpoints)
+            let (bitmap, frame) = try! artwork.raster(in: bounds, scale: 1, yUp: true)!
             return points.map { point in
-                let row = Int(bounds.height - 1 - point.y)
-                return Int(bytes[row * bitmap.bytesPerRow + Int(point.x) * 4 + 3])
+                let x = Int(point.x - frame.minX), y = Int(bounds.height - 1 - point.y - frame.minY)
+                guard (0..<bitmap.width).contains(x), (0..<bitmap.height).contains(y) else { return 0 }
+                return Int(bitmap.bytes[y * bitmap.bytesPerRow + x * 4 + 3])
             }
         }
 
