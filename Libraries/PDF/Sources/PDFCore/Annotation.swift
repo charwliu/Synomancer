@@ -1025,7 +1025,13 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     public var border: PDFBorder?
     fileprivate var originalBorder: PDFBorder?
     fileprivate var changedBorder: Bool {
-        if let border { return !border.matches(originalBorder) }
+        if let border {
+            // Adopted stamps can carry an explicit no-border setting. Their
+            // appearance stream owns the artwork, including any visible edge.
+            if type == "Stamp", original == nil, border.lineWidth == 0,
+               border.style == .solid, border.dashPattern == nil { return false }
+            return !border.matches(originalBorder)
+        }
         return originalBorder != nil
     }
     fileprivate var supportsRedraw = true
@@ -1540,7 +1546,8 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         let components = try colorComponents()
         let ink = PDFInkColor(red: components[0], green: components[1], blue: components[2])
         var alpha = components[3]
-        let stroke = try border?.validated(allowZero: type == "FreeText" || (isShape && type != "Line"))
+        // Imported stamp and signature artwork can own its entire border.
+        let stroke = try border?.validated(allowZero: type == "Stamp" || type == "FreeText" || (isShape && type != "Line"))
         let borderWidth = stroke?.width ?? 1
         let action: PDFPageEdit
         if let style = PDFMarkupStyle(rawValue: type) {
