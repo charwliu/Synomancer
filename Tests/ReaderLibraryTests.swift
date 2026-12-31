@@ -792,6 +792,8 @@ struct ReaderLibraryTests {
             for path in CommandLine.arguments.dropFirst(2) {
                 try await checkRetainedArtwork(URL(fileURLWithPath: path))
             }
+            checkPDFDragPreview()
+            checkEditablePDFAnnotationHits()
             return
         }
         if CommandLine.arguments.dropFirst().first == "--pdf-original-drawings" {
@@ -6392,10 +6394,12 @@ struct ReaderLibraryTests {
         precondition(red(in: preview) == 0)
         _ = NSApplication.shared
         let surface = ReaderPDFNavigationView(frame: paper)
-        surface.artwork.register(mark)
+        surface.previewAnnotationMove(mark)
         precondition(!mark.shouldDisplay && red(in: preview) == 255)
         precondition(red(in: page.readerPreview(surface: surface)) == 0 && !mark.shouldDisplay)
         precondition(red(in: page.readerPreview(foreground: [mark])) == 0 && !mark.shouldDisplay)
+        surface.previewAnnotationMove(nil)
+        precondition(mark.shouldDisplay)
         print("Mac PDF slide rendered Retina pixels, offset crop boxes, and four page rotations")
     }
 
@@ -6845,12 +6849,12 @@ struct ReaderLibraryTests {
         view.document = document
         view.autoScales = false
         view.scaleFactor = 2
-        view.artwork.register(mark)
+        precondition(mark.shouldDisplay && !view.hasSurfaceAnnotations)
         let layer = view.dragPreviewSurface
 
         func verify(_ offset: CGSize) {
             precondition(layer.superview === view.documentView && layer.superview != nil)
-            precondition(view.artwork.visible(on: page).isEmpty && !mark.shouldDisplay && mark.bounds == start)
+            precondition(view.screenAnnotations(on: page) == [mark] && !mark.shouldDisplay && mark.bounds == start)
             let center = view.convert(CGPoint(x: start.midX, y: start.midY), from: page)
             let target = CGPoint(x: center.x + offset.width, y: center.y + (view.isFlipped ? offset.height : -offset.height))
             let rasters = layer.previewTiles()
@@ -6882,24 +6886,24 @@ struct ReaderLibraryTests {
             precondition(copy.annotations.count == 1 && copy.annotations[0].bounds == start &&
                          copy.annotations[0].shouldDisplay && !mark.shouldDisplay)
             view.previewAnnotationMove(nil)
-            precondition(layer.superview == nil && view.artwork.visible(on: page) == [mark])
+            precondition(layer.superview == nil && view.screenAnnotations(on: page).isEmpty && mark.shouldDisplay)
         }
         let resized = PDFAnnotation(bounds: start.offsetBy(dx: 55, dy: 10).insetBy(dx: -5, dy: -5), forType: .square)
         resized.interiorColor = .blue
         view.previewDrawing(mark, as: resized)
-        precondition(layer.superview != nil && view.artwork.visible(on: page).isEmpty)
+        precondition(layer.superview != nil && view.screenAnnotations(on: page) == [mark] && !mark.shouldDisplay)
         let target = view.convert(CGPoint(x: resized.bounds.midX, y: resized.bounds.midY), from: page)
         let tiles = layer.previewTiles()
         precondition(tiles.count == 1 && tiles[0].1.contains(layer.convert(target, from: view)) && mark.bounds == start)
         view.previewDrawing(mark, as: nil)
-        view.artwork.previewDrawing(mark, as: resized)
-        precondition(view.artwork.preview(for: mark) === resized && mark.bounds == start)
-        view.artwork.previewDrawing(mark, as: nil)
-        precondition(view.artwork.preview(for: mark) == nil && !mark.shouldDisplay)
-        view.withVisiblePDFAnnotations { precondition(mark.shouldDisplay && mark.bounds == start) }
-        view.artwork.reset()
-        precondition(mark.shouldDisplay && layer.superview == nil)
-        print("Managed PDF annotations followed drag offsets at four rotations and restored on cancellation")
+        let touchPreview = ReaderPDFArtwork()
+        touchPreview.previewDrawing(mark, as: resized)
+        precondition(touchPreview.preview(for: mark) === resized && !mark.shouldDisplay && mark.bounds == start)
+        touchPreview.withVisibleAnnotations { precondition(mark.shouldDisplay && mark.bounds == start) }
+        precondition(!mark.shouldDisplay)
+        touchPreview.previewDrawing(mark, as: nil)
+        precondition(touchPreview.preview(for: mark) == nil && mark.shouldDisplay && layer.superview == nil)
+        print("Page annotations followed drag offsets at four rotations and restored on cancellation")
     }
 
     @MainActor
@@ -6955,23 +6959,15 @@ struct ReaderLibraryTests {
             precondition(annotation.shouldDisplay && !view.hasSurfaceAnnotations, "Expected page ownership for \(mark.kind)")
             precondition(hit(fixture.hit)?.id == mark.id, "Could not click \(mark.kind)")
         }
-        // Moving screen ownership must preserve hit testing and the PDF's
-        // display flags when saving, even if a preview replaces the original.
-        for annotation in rendered.values { view.artwork.register(annotation) }
-        precondition(view.artwork.visible(on: page).count == rendered.count)
-        for (mark, fixture) in zip(marks, fixtures) {
-            precondition(!rendered[mark.id]!.shouldDisplay && hit(fixture.hit)?.id == mark.id)
-        }
         let moving = rendered[marks[2].id]!
         view.previewAnnotationMove(moving, offset: CGSize(width: 3, height: 4))
-        precondition(!view.artwork.visible(on: page).contains(moving))
+        precondition(view.screenAnnotations(on: page) == [moving] && !moving.shouldDisplay)
+        precondition(hit(fixtures[2].hit)?.id == marks[2].id)
         view.withVisiblePDFAnnotations {
             precondition(rendered.values.allSatisfy(\.shouldDisplay))
         }
         view.previewAnnotationMove(nil)
-        precondition(view.artwork.visible(on: page).contains(moving) && !moving.shouldDisplay)
-        view.artwork.reset()
-        precondition(rendered.values.allSatisfy(\.shouldDisplay))
+        precondition(view.screenAnnotations(on: page).isEmpty && rendered.values.allSatisfy(\.shouldDisplay))
         precondition(hit(CGPoint(x: 38, y: 138)) == nil, "Empty space next to the ink stroke was selected")
         precondition(hit(CGPoint(x: 45, y: 175)) == nil, "The gap between markup lines was selected")
         let ink = marks[2]
@@ -9971,8 +9967,9 @@ struct ReaderLibraryTests {
         PDFMetalDocument.installPageDrawing()
         let crop = page.bounds(for: .cropBox)
         let paper = CGRect(origin: .zero, size: crop.size)
-        let artwork = ReaderPDFArtwork()
         var expected: [ReaderPDFMark] = []
+        var drawings: [(mark: ReaderPDFMark, annotation: PDFAnnotation)] = []
+        var markup: [(mark: ReaderPDFMark, annotation: PDFAnnotation)] = []
         for mark in marks {
             let destination = try required(target.page(at: mark.pageIndex))
             let retained = artworks[mark.id]
@@ -9987,9 +9984,19 @@ struct ReaderLibraryTests {
                 throw ReaderFailure.storage("Unable to adopt PDF artwork")
             }
             try annotation.validate()
-            if !mark.kind.isTextMarkup, mark.kind != .stamp, mark.kind != .arrow { artwork.register(annotation) }
             destination.addAnnotation(annotation)
-            guard mark.pageIndex == 0, mark.kind == .stamp || movedArrow else { continue }
+            if mark.kind.isTextMarkup { markup.append((placed, annotation)) }
+            guard mark.pageIndex == 0 else { continue }
+            if mark.kind == .ink || mark.kind == .squiggly || mark.callout != nil {
+                if let original = retained?.annotation, let sourceAppearance = original.importedAppearance {
+                    guard case .imported(let appearance) = annotation.appearance, appearance == sourceAppearance,
+                          annotation.bounds == original.bounds else {
+                        throw ReaderFailure.storage("Import changed the appearance or rectangle of " + mark.kind.rawValue)
+                    }
+                }
+                drawings.append((placed, annotation))
+            }
+            guard mark.kind == .stamp || movedArrow else { continue }
             guard let displayed = ReaderPageTurnScene.annotationPixels(annotation, on: page, box: .cropBox,
                                                                        paper: paper, visible: paper, scale: 2)?.0 else {
                 let preview = page.rasterPreview(for: .cropBox, foreground: { [annotation] }, overlaysOnly: true)
@@ -10058,13 +10065,15 @@ struct ReaderLibraryTests {
             throw ReaderFailure.storage("Sample lacks the expected stamps, signatures or arrows")
         }
         let reviews = ReaderPDFAnnotations.reviewsForExport(marks, order: order, defaults: [:])
-        let bytes = try artwork.withVisibleAnnotations {
-            _ = try target.serialized()
-            return try ReaderPDFAnnotations.committedRepresentation(of: target, order: order, provisional: [],
-                                                               replacingWith: [], formSource: url, reviews: reviews)
+        for (mark, annotation) in markup {
+            annotation.contents = mark.contents.isEmpty ? nil : mark.contents
+            precondition(ReaderPDFAnnotations.setMarkupReadOnly(false, in: annotation))
         }
+        let bytes = try ReaderPDFAnnotations.committedRepresentation(of: target, order: order, provisional: [],
+                                                                      replacingWith: [], formSource: url, reviews: reviews)
         let reopened = try required(PDFDocument(data: bytes))
         let saved = try required(reopened.page(at: 0))
+        try checkCommittedPDFDrawings(drawings, before: page, after: saved, paper: paper)
         for item in expected {
             let name = item.id
             let annotation = try required(saved.annotations.first { $0.value(forAnnotationKey: .name) as? String == name })
@@ -10087,6 +10096,55 @@ struct ReaderLibraryTests {
             }
         }
         print("Verified Metal artwork, scroll alignment and save/reopen for \(stamps.count - signatures.count) stamps, \(signatures.count) signatures and \(expected.count - stamps.count) moved arrows")
+    }
+
+    @MainActor
+    private static func checkCommittedPDFDrawings(
+        _ drawings: [(mark: ReaderPDFMark, annotation: PDFAnnotation)],
+        before page: PDFPage, after saved: PDFPage, paper: CGRect
+    ) throws {
+        guard drawings.contains(where: { $0.mark.kind == .ink }),
+              drawings.contains(where: { $0.mark.kind == .squiggly }),
+              drawings.contains(where: { $0.mark.callout != nil }) else {
+            throw ReaderFailure.storage("Sample lacks ink, a callout or a squiggly underline")
+        }
+        func pagePixels(_ page: PDFPage, scale: Double, withoutAnnotations: Bool = false) throws -> RasterPixels {
+            let revision = try page.screenRevision()
+            guard let source = revision.document.page(at: 1) else {
+                throw ReaderFailure.storage("Missing page from the Metal screen revision")
+            }
+            let geometry = try PageGeometry(source, box: .cropBox)
+            return try PDFPageRaster.window(source, geometry: geometry,
+                annotations: withoutAnnotations ? .omitted : revision.mode,
+                pageToPixels: .init(a: scale, b: 0, c: 0, d: scale, tx: 0, ty: 0),
+                width: Int((geometry.pageSize.width * scale).rounded(.up)),
+                height: Int((geometry.pageSize.height * scale).rounded(.up)), opaque: true)
+        }
+        let projectedPixels = try pagePixels(page, scale: 1)
+        let savedPixels = try pagePixels(saved, scale: 2)
+        guard try pagePixels(saved, scale: 2, withoutAnnotations: true).bytes != savedPixels.bytes else {
+            throw ReaderFailure.storage("Missing committed artwork in the reopened Metal page")
+        }
+        for (mark, annotation) in drawings {
+            guard let copy = saved.annotations.first(where: { $0.value(forAnnotationKey: .name) as? String == mark.id }),
+                  annotation.shouldDisplay, copy.shouldDisplay,
+                  copy.type == annotation.type, copy.hasAppearanceStream,
+                  let before = ReaderPageTurnScene.annotationPixels(annotation, on: page, box: .cropBox,
+                                                                     paper: paper, visible: paper, scale: 2),
+                  let after = ReaderPageTurnScene.annotationPixels(copy, on: saved, box: .cropBox,
+                                                                    paper: paper, visible: paper, scale: 2) else {
+                throw ReaderFailure.storage("Saved PDF is missing committed artwork: " + mark.kind.rawValue)
+            }
+            guard before.1 == after.1, before.0.bytes == after.0.bytes else {
+                throw ReaderFailure.storage("Saved PDF changed \(mark.kind.rawValue) artwork from \(before.1) to \(after.1)")
+            }
+            annotation.shouldDisplay = false
+            defer { annotation.shouldDisplay = true }
+            guard try pagePixels(page, scale: 1).bytes != projectedPixels.bytes else {
+                throw ReaderFailure.storage("Missing committed artwork in Metal page: " + mark.kind.rawValue)
+            }
+        }
+        print("Verified \(drawings.count) ink, callout and squiggly marks in the Metal page and reopened PDF")
     }
 
     private static func checkOriginalPDFDrawings(in directory: URL, sample: URL? = nil, exportedTo: URL? = nil) async throws {

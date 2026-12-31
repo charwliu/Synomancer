@@ -112,7 +112,7 @@ struct ReaderPDFIPadContentEditor: View {
             }
         }
         .sheet(item: $textDraft) { draft in
-            BodyTextSheet(draft: draft, artwork: pdfView.artwork.visible(on: draft.page)) { result in
+            BodyTextSheet(draft: draft, artwork: pdfView.artwork.previewOriginal(on: draft.page).map { [$0] } ?? []) { result in
                 edit(.bodyText(.init(pageID: result.pageID, original: result.original, text: result.text,
                                      frame: result.frame, style: result.style, alignment: result.alignment)))
             }

@@ -566,8 +566,11 @@ struct AnnotationWriter {
             if snapshot?.authoredStamp == true { extra += " /SynomancerStampSource /Image" }
         case .styledText(let box, let text, let style):
             let frame = try style.autoFit ? style.fitting(text, anchor: box, page: require(crop), topDown: snapshot == nil) : box
-            let appearance = try StyledText(text, frame: frame, style: style, map: map, opacity: snapshot?.opacity ?? 1,
-                                            defaultAppearance: snapshot?.defaultAppearance,
+            let existing: Rect2D? = if let snapshot, case .imported? = snapshot.appearance {
+                Rect2D(snapshot.bounds)
+            } else { nil }
+            let appearance = try StyledText(text, frame: frame, style: style, map: map, existing: existing,
+                                            opacity: snapshot?.opacity ?? 1, defaultAppearance: snapshot?.defaultAppearance,
                                             defaultStyle: snapshot?.defaultStyle ?? .automatic)
             styled = appearance
             bounds = appearance.bounds

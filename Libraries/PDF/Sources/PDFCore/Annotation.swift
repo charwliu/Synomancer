@@ -701,6 +701,8 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         get {
             if leader != nil, !textDirty, !changedBorder, let original { return original.bounds }
             guard let leader else { return frame }
+            // An explicit imported appearance uses the supplied annotation rectangle.
+            if original == nil, case .imported? = nativeAppearance { return frame }
             let outer = StyledText.calloutGeometry(leader.textBounds, points: leader.points,
                 width: Double(border?.lineWidth ?? 1.5), ending: leader.styleEnding).0
             return (try? PDFGeometry.rect(outer)) ?? .null

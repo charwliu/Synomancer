@@ -22,11 +22,10 @@ extension PDFPage {
         PDFMetalDocument.installPageDrawing()
         return rasterPreview(for: box, body: body, foreground: { [weak surface, self] in
             #if os(macOS)
-            let managed = surface?.screenAnnotations(on: self) ?? []
+            return (surface?.screenAnnotations(on: self) ?? []) + foreground
             #else
-            let managed = surface?.artwork.visible(on: self) ?? []
+            return (surface?.artwork.previewOriginal(on: self).map { [$0] } ?? []) + foreground
             #endif
-            return managed + foreground
         })
     }
 }
@@ -582,14 +581,8 @@ struct ReaderPDFScrollFrames {
     }
 }
 
-#if os(macOS)
-typealias ReaderArtworkView = NSView
-#else
-typealias ReaderArtworkView = UIView
-#endif
-
-/// PDFKit positions this view with its page. Never apply the scroll offset or
-/// zoom to the paths a second time. Only the backing resolution tracks zoom.
+#if os(iOS) || READER_LIBRARY_TESTS
+/// A live touch edit follows its page until the replacement is committed or cancelled.
 @MainActor
 class ReaderPDFArtworkPage: ReaderPDFRasterOverlay {
     weak var page: PDFPage?
@@ -597,30 +590,31 @@ class ReaderPDFArtworkPage: ReaderPDFRasterOverlay {
     weak var reader: PDFView?
 
     override func renderOverlay() {
-        guard let page, let reader, let owner, page.displaysAnnotations else {
+        guard let page, let reader, page.displaysAnnotations,
+              let owner, let original = owner.previewOriginal(on: page),
+              let preview = owner.preview(for: original) else {
             present([])
             return
         }
         let box = reader.displayBox
         let frame = convert(reader.convert(page.bounds(for: box), from: page), from: reader).standardized
-        let scale = rasterScale
-        present(owner.visible(on: page).compactMap { original in
-            let annotation = owner.preview(for: original) ?? original
-            return ReaderPageTurnScene.annotationPixels(annotation, on: page, box: box,
-                                                         paper: frame, visible: bounds, scale: scale)
-        })
+        let pixels = ReaderPageTurnScene.annotationPixels(preview, on: page, box: box,
+                                                          paper: frame, visible: bounds, scale: rasterScale)
+        present(pixels.map { [$0] } ?? [])
     }
 }
 
 @MainActor
-final class ReaderPDFArtwork: NSObject, PDFPageOverlayViewProvider {
-    private let managed = NSHashTable<PDFAnnotation>(options: [.weakMemory, .objectPointerPersonality])
+final class ReaderPDFArtwork {
     private let views = NSHashTable<ReaderPDFArtworkPage>.weakObjects()
-    var previewing: [PDFAnnotation] = [] { didSet { refresh() } }
-
-    // Touch editing replaces the artwork in its existing page layer. The
-    // stored annotation and its appearance stay intact until the drop.
     private var replacement: (original: PDFAnnotation, preview: PDFAnnotation)?
+
+    var hasPreview: Bool { replacement != nil }
+
+    func previewOriginal(on page: PDFPage) -> PDFAnnotation? {
+        guard let original = replacement?.original, original.page === page else { return nil }
+        return original
+    }
 
     func preview(for annotation: PDFAnnotation) -> PDFAnnotation? {
         guard let replacement, replacement.original === annotation else { return nil }
@@ -631,13 +625,11 @@ final class ReaderPDFArtwork: NSObject, PDFPageOverlayViewProvider {
         let previous = replacement?.original
         guard preview != nil || previous === original else { return }
         if let previous, previous !== original || preview == nil {
-            if !managed.contains(previous) {
-                previous.shouldDisplay = true
-                refreshNativePage(previous.page)
-            }
+            previous.shouldDisplay = true
+            refreshNativePage(previous.page)
             replacement = nil
         }
-        if let preview, managed.contains(original) || original.shouldDisplay || previous === original {
+        if let preview, original.shouldDisplay || previous === original {
             replacement = (original, preview)
             if original.shouldDisplay {
                 original.shouldDisplay = false
@@ -652,12 +644,6 @@ final class ReaderPDFArtwork: NSObject, PDFPageOverlayViewProvider {
     private func refreshNativePage(_ page: PDFPage?) {
         guard let page, let reader = views.allObjects.first(where: { $0.page === page })?.reader else { return }
         reader.annotationsChanged(on: page)
-    }
-
-    func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> ReaderArtworkView? {
-        let overlay = ReaderPDFArtworkPage(frame: .zero)
-        attach(overlay, to: page, in: view)
-        return overlay
     }
 
     func attach(_ overlay: ReaderPDFArtworkPage, to page: PDFPage, in view: PDFView) {
@@ -681,50 +667,30 @@ final class ReaderPDFArtwork: NSObject, PDFPageOverlayViewProvider {
         }
     }
 
-    func register(_ annotation: PDFAnnotation) {
-        guard annotation.shouldDisplay else { return }
-        managed.add(annotation)
-        annotation.shouldDisplay = false
-    }
-
-    func contains(_ annotation: PDFAnnotation) -> Bool { managed.contains(annotation) }
-    var hasAnnotations: Bool { managed.count > 0 || replacement != nil }
-
-    func visible(on page: PDFPage) -> [PDFAnnotation] {
-        page.annotations.filter { item in
-            (managed.contains(item) || replacement?.original === item) && !previewing.contains { $0 === item }
-        }
-    }
-
     func remove(_ annotation: PDFAnnotation) {
         if replacement?.original === annotation { previewDrawing(annotation, as: nil) }
-        guard managed.contains(annotation) else { return }
-        managed.remove(annotation)
-        annotation.shouldDisplay = true
-        refresh()
     }
 
     func reset() {
-        for annotation in managed.allObjects { annotation.shouldDisplay = true }
-        replacement?.original.shouldDisplay = true
-        replacement = nil
-        managed.removeAllObjects()
-        previewing = []
+        if let original = replacement?.original { previewDrawing(original, as: nil) }
     }
 
     func withVisibleAnnotations<T>(_ operation: () throws -> T) rethrows -> T {
-        var hidden = managed.allObjects.filter { !$0.shouldDisplay }
-        if let original = replacement?.original, !managed.contains(original) { hidden.append(original) }
-        for annotation in hidden { annotation.shouldDisplay = true }
-        defer { for annotation in hidden { annotation.shouldDisplay = false } }
+        guard let original = replacement?.original else { return try operation() }
+        let wasVisible = original.shouldDisplay
+        original.shouldDisplay = true
+        defer { original.shouldDisplay = wasVisible }
         return try operation()
     }
 }
+#endif
 
 @MainActor
 final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     override var supportsMetalPages: Bool { true }
+    #if os(iOS)
     let artwork = ReaderPDFArtwork()
+    #endif
 
     func capturePageTurnOrigin() -> () -> Void {
         let original = document
@@ -872,14 +838,13 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     private var surfaceAnnotations: [PDFPage: [PDFAnnotation]] = [:]
 
     private func syncPreviewVisibility() {
-        // Return the original to PDFKit in the same transaction as removal of
+        // Return the original to the page in the same transaction as removal of
         // the preview. Otherwise AppKit fades the two positions over each other.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         let originals = [annotationSurface.annotationMove?.annotation, annotationSurface.drawingPreview?.original]
             .compactMap { $0 }
-        artwork.previewing = originals.filter(artwork.contains)
         for (page, annotations) in surfaceAnnotations {
             for annotation in annotations where !originals.contains(where: { $0 === annotation }) {
                 annotation.shouldDisplay = true
@@ -904,9 +869,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
             annotationSurface.removeFromSuperview()
             return
         }
-        // Managed artwork is already hidden from the page renderer and never
-        // enters surfaceAnnotations. Its preview still needs the drag surface.
-        guard !surfaceAnnotations.isEmpty || !artwork.previewing.isEmpty ||
+        guard !surfaceAnnotations.isEmpty ||
                 !pendingMarkup.isEmpty || !markupPreview.isEmpty else {
             if annotationSurface.superview != nil {
                 annotationSurface.pages = []
@@ -920,8 +883,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         let pendingByPage = Dictionary(grouping: pendingMarkup.values, by: \.page)
         var pages: [ReaderPDFAnnotationSurface.Page] = []
         for page in visible {
-            let annotations = (surfaceAnnotations[page] ?? []) + artwork.previewing.filter { $0.page === page }
-            let displayedAnnotations = annotations + (pendingByPage[page] ?? []).map(\.annotation) + (markupPreview[page] ?? [])
+            let displayedAnnotations = (surfaceAnnotations[page] ?? []) + (pendingByPage[page] ?? []).map(\.annotation) + (markupPreview[page] ?? [])
             guard !displayedAnnotations.isEmpty else { continue }
             let box = page.bounds(for: displayBox)
             let size = page.rotation.isMultiple(of: 180) ? box.size : CGSize(width: box.height, height: box.width)
@@ -1014,7 +976,6 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         #if os(macOS)
         finishNativeTurn()
         #endif
-        artwork.previewing = []
         annotationSurface.annotationMove = nil
         annotationSurface.drawingPreview = nil
         markupPreview.removeAll()
@@ -1027,17 +988,18 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         annotationSurface.removeFromSuperview()
     }
 
-    var hasSurfaceAnnotations: Bool { !surfaceAnnotations.isEmpty || artwork.hasAnnotations }
+    var hasSurfaceAnnotations: Bool { !surfaceAnnotations.isEmpty }
 
     func withVisiblePDFAnnotations<T>(_ operation: () throws -> T) rethrows -> T {
         let annotations = surfaceAnnotations.values.flatMap { $0 }.filter { $0.page != nil }
         for annotation in annotations { annotation.shouldDisplay = true }
         defer { for annotation in annotations { annotation.shouldDisplay = false } }
-        return try artwork.withVisibleAnnotations(operation)
+        return try operation()
     }
 
     func screenAnnotations(on page: PDFPage) -> [PDFAnnotation] {
-        page.annotations.filter { artwork.contains($0) || surfaceAnnotations[page]?.contains($0) == true }
+        guard let previews = surfaceAnnotations[page] else { return [] }
+        return page.annotations.filter { annotation in previews.contains { $0 === annotation } }
     }
 
     func editableAnnotation(at location: CGPoint, marks: [ReaderPDFMark],
@@ -1048,13 +1010,12 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         let displayedOnSurface = surfaceAnnotations[page] ?? []
         return marks.last { mark in
             guard let annotation = rendered[mark.id], annotation.page === page,
-                  annotation.shouldDisplay || artwork.contains(annotation) || displayedOnSurface.contains(where: { $0 === annotation }) else { return false }
+                  annotation.shouldDisplay || displayedOnSurface.contains(where: { $0 === annotation }) else { return false }
             return ReaderPDFAnnotations.contains(point, in: mark, bounds: annotation.bounds, tolerance: tolerance)
         }
     }
 
     func forgetScreenAnnotation(_ annotation: PDFAnnotation) {
-        artwork.remove(annotation)
         guard let page = annotation.page, let annotations = surfaceAnnotations[page] else { return }
         if annotations.contains(where: { $0 === annotation }) { annotation.shouldDisplay = true }
         let remaining = annotations.filter { $0 !== annotation && $0.page === page }

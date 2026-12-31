@@ -221,24 +221,29 @@ extension ReaderPDFAnnotations {
                                includeDrawings: Bool = false) -> [String: AuthoredStamp] {
         var result: [String: AuthoredStamp] = [:]
         let catalog = includeDrawings ? document.documentURL.flatMap { PDFCatalogSource(url: $0) } : nil
+        let drawingSubtypes: Set<String> = ["Line", "Ink", "FreeText", "Squiggly"]
         for index in 0..<document.pageCount {
             guard let page = document.page(at: index), let array = page.pageRef?.dictionary["Annots"]?.matching(.array),
                   (0..<(array.count ?? 0)).contains(where: {
-                      let type = array[$0]?["Subtype"]?.name
-                      return type == "Stamp" || (includeDrawings && type == "Line")
+                      guard let type = array[$0]?["Subtype"]?.name else { return false }
+                      return type == "Stamp" || (includeDrawings && drawingSubtypes.contains(type))
                   }) else { continue }
             var imported: [String: ReaderPDFMark] = [:]
             if let catalog {
                 try? catalog.forEachAnnotation(on: index + 1) { record, dictionary in
-                    guard record.subtype == "Line", let mark = importedMark(record, in: dictionary, index: index, scope: scope)
+                    guard drawingSubtypes.contains(record.subtype),
+                          let mark = importedMark(record, in: dictionary, index: index, scope: scope)
                     else { return }
                     imported[mark.id] = mark
                 }
             }
             for (annotation, mark) in originals(on: page, index: index, scope: scope) {
-                guard annotation.importedAppearance != nil,
-                      mark.kind == .stamp || (includeDrawings && mark.kind == .arrow) else { continue }
-                result[mark.id] = AuthoredStamp(annotation: annotation, document: document, mark: imported[mark.id] ?? mark)
+                let original = imported[mark.id] ?? mark
+                let drawing = original.kind == .arrow || original.kind == .ink || original.kind == .squiggly
+                    || original.callout != nil
+                guard annotation.importedAppearance != nil, original.kind == .stamp || (includeDrawings && drawing)
+                else { continue }
+                result[mark.id] = AuthoredStamp(annotation: annotation, document: document, mark: original)
             }
         }
         return result
@@ -398,7 +403,15 @@ extension ReaderPDFAnnotations {
     static func annotation(for mark: ReaderPDFMark, on page: PDFPage? = nil,
                            forReading: Bool = false, authoredStamp: AuthoredStamp? = nil) -> PDFAnnotation? {
         guard mark.hasValidGeometry else { return nil }
-        if let authoredStamp, let native = retainedDrawing(mark, from: authoredStamp) { return native }
+        if let authoredStamp, (mark.kind == .stamp || mark.kind == .arrow),
+           let native = retainedDrawing(mark, from: authoredStamp) { return native }
+        let sourceAppearance = authoredStamp.flatMap { source -> PDFImportedAppearance? in
+            guard mark.kind == .ink || mark.kind == .squiggly || mark.callout != nil,
+                  mark.callout == nil || mark.contents == source.mark.contents,
+                  translationPreservingAppearance(from: source.mark, to: mark) == .zero
+            else { return nil }
+            return source.annotation.importedAppearance
+        }
         let inlineNote = mark.isInlineNote && page != nil
         let textStyle = mark.textStyle ?? ((inlineNote || mark.callout != nil) ? ReaderPDFTextStyle() : nil)
         let shapeStyle = mark.shapeStyle ?? (mark.kind == .arrow && mark.nativeOriginID == nil
@@ -406,7 +419,11 @@ extension ReaderPDFAnnotations {
         let nativeShape = usesNativeShape(mark)
         let nativePen = mark.kind == .ink && mark.penStyle != nil
         let waveRegions = mark.kind == .squiggly ? markupTextRegions(for: mark) : []
-        let bounds = if mark.callout != nil || mark.vertexShape != nil || (mark.kind == .arrow && shapeStyle != nil) {
+        let bounds = if sourceAppearance != nil, let authoredStamp {
+            // The appearance is positioned by the authored /Rect. An editable
+            // callout's text box can be smaller, and an /InkList can need repair.
+            authoredStamp.annotation.bounds
+        } else if mark.callout != nil || mark.vertexShape != nil || (mark.kind == .arrow && shapeStyle != nil) {
             drawingBounds(for: mark)
         } else if let textStyle, let page {
             inlineTextBounds(for: mark.contents, style: textStyle, anchor: mark.bounds,
@@ -511,12 +528,12 @@ extension ReaderPDFAnnotations {
             if mark.kind == .signature { break }
             for stroke in mark.paths ?? [] {
                 let path = AnnotationPath()
-                path.move(to: local(stroke[0], in: mark.bounds))
+                path.move(to: local(stroke[0], in: bounds))
                 for point in stroke.dropFirst() {
                     #if os(macOS)
-                    path.line(to: local(point, in: mark.bounds))
+                    path.line(to: local(point, in: bounds))
                     #else
-                    path.addLine(to: local(point, in: mark.bounds))
+                    path.addLine(to: local(point, in: bounds))
                     #endif
                 }
                 annotation.add(path)
@@ -599,7 +616,9 @@ extension ReaderPDFAnnotations {
             || (mark.kind == .ink && !nativePen) || mark.kind == .signature || mark.kind == .squiggly
             || ((shapeStyle != nil || mark.vertexShape != nil) && !nativeShape) || mark.callout != nil
             || (subtype == .freeText && (textStyle != nil || (forReading && mark.nativeStyle?.lineWidth == 0)))
-        if needsAppearance {
+        if let sourceAppearance {
+            annotation.appearance = .imported(sourceAppearance)
+        } else if needsAppearance {
             let tint = mark.signatureColor.map { PDFInkColor(red: $0.red, green: $0.green, blue: $0.blue) }
             if mark.nativeStampName != nil, let original = authoredStamp?.annotation,
                let appearance = try? original.reusingStampAppearance(rotation: mark.stamp?.rotation ?? 0, tint: tint) {
