@@ -952,6 +952,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     fileprivate var originalOpacity: Double?
     public var interiorColor: PDFAnnotationColor?
     fileprivate var originalInterior: PDFAnnotationColor?
+    private var emptyLineInterior = false
     public var vertices: [Point2D]?
     public var shapeStyle: PDFShapeStyle?
     fileprivate var originalVertices: [Point2D]?
@@ -1025,13 +1026,10 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     public var border: PDFBorder?
     fileprivate var originalBorder: PDFBorder?
     fileprivate var changedBorder: Bool {
-        if let border {
-            // Adopted stamps can carry an explicit no-border setting. Their
-            // appearance stream owns the artwork, including any visible edge.
-            if type == "Stamp", original == nil, border.lineWidth == 0,
-               border.style == .solid, border.dashPattern == nil { return false }
-            return !border.matches(originalBorder)
-        }
+        // A standalone stamp has its entire border in its appearance.
+        // A vendor's /BS or /Border may still be present on an imported copy.
+        if type == "Stamp", original == nil { return false }
+        if let border { return !border.matches(originalBorder) }
         return originalBorder != nil
     }
     fileprivate var supportsRedraw = true
@@ -1389,6 +1387,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         originalOpacity = item.originalOpacity
         interiorColor = item.interiorColor
         originalInterior = item.originalInterior
+        emptyLineInterior = item.emptyLineInterior
         supportsRedraw = item.supportsRedraw
         color = item.color
         assignedColor = item.assignedColor
@@ -1470,9 +1469,16 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
             }
         }
         interiorColor = try Self.shapeColor(item, key: "IC", alpha: fillOpacity)
-        originalInterior = interiorColor
         color = try Self.shapeColor(item, key: "C", alpha: opacity)
             ?? PDFAnnotationColor(red: 0, green: 0, blue: 0, alpha: has(item, "C") ? 0 : opacity)
+        if type == "Line" {
+            emptyLineInterior = list(item, "IC").map(resourceCount) == 0
+            if !has(item, "IC"), startLineStyle == .closedArrow || endLineStyle == .closedArrow {
+                let stroke = try Self.shapeColor(item, key: "C", alpha: fillOpacity)
+                interiorColor = stroke ?? (has(item, "C") ? nil : color)
+            }
+        }
+        originalInterior = interiorColor
     }
 
     func colorComponents(_ input: PDFAnnotationColor? = nil) throws -> [Double] {
@@ -1540,14 +1546,19 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         forceAppearance = true
     }
 
+    /// Build the native appearance and dictionary for a library snapshot.
+    @_spi(PDFRendering) public func snapshot(forPage number: Int) throws -> PDFSnapshotAnnotation {
+        guard number > 0 else { throw PDFUnsupported("annotation page") }
+        return try snapshot(number)
+    }
+
     fileprivate func snapshot(_ number: Int) throws -> PDFSnapshotAnnotation {
         try validate()
         guard let type, !bounds.isEmpty, !bounds.isInfinite else { throw PDFUnsupported("annotation bounds") }
         let components = try colorComponents()
         let ink = PDFInkColor(red: components[0], green: components[1], blue: components[2])
         var alpha = components[3]
-        // Imported stamp and signature artwork can own its entire border.
-        let stroke = try border?.validated(allowZero: type == "Stamp" || type == "FreeText" || (isShape && type != "Line"))
+        let stroke = try type == "Stamp" ? nil : border?.validated(allowZero: type == "FreeText" || (isShape && type != "Line"))
         let borderWidth = stroke?.width ?? 1
         let action: PDFPageEdit
         if let style = PDFMarkupStyle(rawValue: type) {
@@ -1610,6 +1621,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         result.penStyle = penStyle
         result.isHandwrittenSignature = isHandwrittenSignature
         if type == "Stamp" {
+            result.stampBorder = try? border?.validated(allowZero: true)
             if opaqueStamp {
                 guard let stampOrigin, let importedAppearance else { throw PDFUnsupported("missing stamp artwork") }
                 let turn = (rotation - sourceRotation + 360) % 360
@@ -1630,7 +1642,10 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
             result.noteIcon = iconType
             result.keepStrokeColor = original?.color == color
         }
-        if type == "Line" { result.lineEnds = (startLineStyle, endLineStyle) }
+        if type == "Line" {
+            result.lineEnds = (startLineStyle, endLineStyle)
+            result.emptyLineInterior = emptyLineInterior && interiorColor == nil
+        }
         if type == "Ink" || isShape {
             result.stroke = stroke ?? AnnotationStroke(width: 1, dash: [])
             result.replaceBorder = changedBorder
@@ -1982,6 +1997,8 @@ extension PDFPage {
                 mark.namedStamp = resourceBoolean(item, "SynomancerNamedStamp", &generated) && generated
                 mark.supportsRedraw = mark.namedStamp
                 mark.loadStamp(item, on: self, at: i)
+                mark.border = try? PDFBorder.read(item)
+                mark.originalBorder = mark.border?.copy() as? PDFBorder
             }
             if kind == "Text" {
                 let icon = PDFTextAnnotationIconType(name: name(item, "Name") ?? "Note")

@@ -293,13 +293,14 @@ extension PDFPage {
 
     private func previewLayer(for annotation: PDFAnnotation, layout: PageGeometry) throws -> PDFPagePreview.Layer? {
         guard annotation.canDrawAppearance else { return nil }
-        if let owner = annotation.attachedPage {
+        if let owner = annotation.attachedPage, let slot = annotation.sourceSlot {
             let source = try require(owner.pageRef)
-            let slot = annotation.sourceSlot ?? source.dictionary["Annots"]?.count ?? 0
             let pdf = try owner.drawingRevision(only: annotation).1
             let mode: AnnotationMode = annotation.isHighlighted ? .pressed([slot], only: slot) : .single(slot)
             return .init(page: try require(pdf.page(at: source.pageNumber)), mode: mode)
         }
+        // New annotations already have independent ownership. Rendering a
+        // one-mark graph also avoids inspecting every annotation in the book.
         let sheet = PDFPage()
         sheet.setBounds(layout.bounds2D.platform, for: .mediaBox)
         guard let mark = annotation.copy() as? PDFAnnotation else { return nil }

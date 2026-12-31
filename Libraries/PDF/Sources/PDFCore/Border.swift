@@ -166,7 +166,7 @@ public final class PDFBorder: NSObject, NSCopying, NSSecureCoding {
             guard (1...32).contains(count) else { throw PDFUnsupported("border dash count") }
             border.dashPattern = try numbers(dash, count)
         }
-        _ = try border.validated(allowZero: ["Link", "Square", "Circle", "Polygon"].contains(name(item, "Subtype") ?? ""))
+        _ = try border.validated(allowZero: ["Link", "Square", "Circle", "Polygon", "Stamp"].contains(name(item, "Subtype") ?? ""))
         return border
     }
 }

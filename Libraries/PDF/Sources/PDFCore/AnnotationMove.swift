@@ -121,6 +121,19 @@ extension PDFObjectStore {
 
         var patch = metadata
         patch["Rect"] = try translate(require(fields["Rect"]), key: "Rect")
+        if kind == "Line", fields["IC"] == nil, let encodedEnds = fields["LE"],
+           let endings = (try? resolve(encodedEnds))?.array, endings.count == 2,
+           endings.contains(where: { $0.name == "ClosedArrow" }) {
+            if let encodedColor = fields["C"] {
+                if let color = try? resolve(encodedColor),
+                   let components = color.array, [1, 3, 4].contains(components.count),
+                   components.allSatisfy({ value in
+                       Double(String(decoding: value.raw, as: UTF8.self)).map { (0...1).contains($0) } == true
+                   }) { patch["IC"] = color.raw }
+            } else {
+                patch["IC"] = Data("[0]".utf8)
+            }
+        }
         if let appearance {
             patch["AP"] = appearance
             if kind == "FreeText" { patch["SynomancerGenerated"] = Data("1".utf8) }

@@ -788,6 +788,12 @@ struct ReaderLibraryTests {
             }
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-retained-artwork" {
+            for path in CommandLine.arguments.dropFirst(2) {
+                try await checkRetainedArtwork(URL(fileURLWithPath: path))
+            }
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-original-drawings" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -9946,6 +9952,97 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkRetainedArtwork(_ url: URL) async throws {
+        func required<T>(_ value: T?, line: Int = #line) throws -> T {
+            guard let value else { throw ReaderFailure.storage("Missing retained artwork at test line \(line)") }
+            return value
+        }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = ReaderLibrary(root: root)
+        let book = try await library.importBook(from: url)
+        let source = try required(PDFDocument(url: url))
+        let target = try required(PDFDocument(url: url))
+        let order = ReaderPDFPageOrder(ReaderPDFAnchor.originalPages(count: source.pageCount))
+        let marks = try await library.pdfMarks(for: book.id)
+        let artworks = ReaderPDFAnnotations.originalStamps(in: source, scope: book.generation, includeDrawings: true)
+        let page = try required(target.page(at: 0))
+        ReaderPDFAnnotations.removeOriginals(from: target, pages: order.ids, scope: book.generation)
+        PDFMetalDocument.installPageDrawing()
+        let crop = page.bounds(for: .cropBox)
+        let paper = CGRect(origin: .zero, size: crop.size)
+        let artwork = ReaderPDFArtwork()
+        var expected: [ReaderPDFMark] = []
+        for mark in marks {
+            let destination = try required(target.page(at: mark.pageIndex))
+            let retained = artworks[mark.id]
+            var placed = mark
+            let movedArrow = mark.pageIndex == 0 && mark.kind == .arrow
+                && (mark.nativeStyle?.endLine == 5 || mark.nativeStyle?.startLine == 5)
+            if movedArrow {
+                placed = try required(ReaderPDFAnnotations.transformingDrawing(mark, to: mark.bounds.offsetBy(dx: 9, dy: 8)))
+            }
+            guard let annotation = ReaderPDFAnnotations.annotation(for: placed, on: destination, forReading: true,
+                                                                   authoredStamp: retained) else {
+                throw ReaderFailure.storage("Unable to adopt PDF artwork")
+            }
+            try annotation.validate()
+            if !mark.kind.isTextMarkup, mark.kind != .stamp, mark.kind != .arrow { artwork.register(annotation) }
+            destination.addAnnotation(annotation)
+            guard mark.pageIndex == 0, mark.kind == .stamp || movedArrow else { continue }
+            guard let displayed = ReaderPageTurnScene.annotationPixels(annotation, on: page, box: .cropBox,
+                                                                       paper: paper, visible: paper, scale: 2)?.0 else {
+                let preview = page.rasterPreview(for: .cropBox, foreground: { [annotation] }, overlaysOnly: true)
+                var canvas = try RasterCanvas(width: 900, height: 1200)
+                let frame = try PDFGeometry.rect(CGRect(x: 0, y: 0, width: 900, height: 1200))
+                try preview.draw(into: &canvas, frame: frame, opaque: false)
+                throw ReaderFailure.storage("Missing Reader overlay for " + (mark.nativeStampName ?? mark.kind.rawValue))
+            }
+            guard stride(from: 3, to: displayed.bytes.count, by: 4).contains(where: { displayed.bytes[$0] > 0 }) else {
+                throw ReaderFailure.storage("Empty Metal artwork for mark " + (mark.nativeStampName ?? mark.kind.rawValue))
+            }
+            let appearance = try required(ReaderPDFAnnotations.annotationPreviewPixels(for: placed, on: page, authored: retained))
+            if movedArrow {
+                guard case .imported = annotation.appearance else {
+                    throw ReaderFailure.storage("Moving an arrow rebuilt its original appearance")
+                }
+                let original = try required(ReaderPDFAnnotations.annotationPreviewPixels(for: mark, on: page, authored: retained))
+                guard original.bytes == appearance.bytes else {
+                    throw ReaderFailure.storage("An arrow changed its pixels after moving")
+                }
+            }
+            expected.append(placed)
+        }
+        _ = try page.screenRevision()
+        let stamps = expected.filter { $0.kind == .stamp }
+        let signatures = stamps.filter(\.isHandwrittenSignature)
+        guard stamps.count >= 6, signatures.count >= 2, expected.count > stamps.count else {
+            throw ReaderFailure.storage("Sample lacks the expected stamps, signatures or arrows")
+        }
+        let reviews = ReaderPDFAnnotations.reviewsForExport(marks, order: order, defaults: [:])
+        let bytes = try artwork.withVisibleAnnotations {
+            _ = try target.serialized()
+            return try ReaderPDFAnnotations.committedRepresentation(of: target, order: order, provisional: [],
+                                                               replacingWith: [], formSource: url, reviews: reviews)
+        }
+        let reopened = try required(PDFDocument(data: bytes))
+        let saved = try required(reopened.page(at: 0))
+        for item in expected {
+            let name = item.id
+            let annotation = try required(saved.annotations.first { $0.value(forAnnotationKey: .name) as? String == name })
+            if item.kind == .arrow, item.nativeStyle?.interiorColor == nil,
+               annotation.interiorColor == nil {
+                throw ReaderFailure.storage("Saved closed arrow is missing its default interior color")
+            }
+            guard annotation.hasAppearanceStream, annotation.isHandwrittenSignature == item.isHandwrittenSignature,
+                  abs(annotation.bounds.midX - item.bounds.midX) <= 0.001,
+                  abs(annotation.bounds.midY - item.bounds.midY) <= 0.001 else {
+                throw ReaderFailure.storage("Saved PDF lost an appearance or annotation placement")
+            }
+        }
+        print("Verified Metal artwork and save/reopen for \(stamps.count - signatures.count) stamps, \(signatures.count) signatures and \(expected.count - stamps.count) moved arrows")
+    }
+
     private static func checkOriginalPDFDrawings(in directory: URL, sample: URL? = nil, exportedTo: URL? = nil) async throws {
         let url = sample ?? directory.appending(path: "Original drawings.pdf")
         if sample == nil {

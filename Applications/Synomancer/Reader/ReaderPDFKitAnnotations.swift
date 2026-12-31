@@ -1,5 +1,6 @@
 @_spi(PDFRendering) import PDFCore
 import PDFRenderer
+import struct PDFCatalogCore.PDFCatalogSource
 import struct GraphicsCore.RasterCanvas
 import class GraphicsCore.RasterPixels
 import struct GraphicsCore.Rect2D
@@ -319,6 +320,7 @@ extension ReaderPDFAnnotations {
     struct AuthoredStamp {
         let annotation: PDFAnnotation
         let document: PDFDocument
+        let mark: ReaderPDFMark
     }
 
     static func originalReviewMetadata(in document: PDFDocument, scope: ReaderBookGeneration)
@@ -340,19 +342,28 @@ extension ReaderPDFAnnotations {
         return (states, replies)
     }
 
-    static func originalStamps(in document: PDFDocument, scope: ReaderBookGeneration) -> [String: AuthoredStamp] {
+    static func originalStamps(in document: PDFDocument, scope: ReaderBookGeneration,
+                               includeDrawings: Bool = false) -> [String: AuthoredStamp] {
         var result: [String: AuthoredStamp] = [:]
-        let stampPages = (0..<document.pageCount).filter { index in
-            guard let page = document.page(at: index)?.pageRef?.dictionary else { return false }
-            guard let annotations = page["Annots"]?.matching(.array) else { return false }
-            return (0..<(annotations.count ?? 0)).contains { index in
-                annotations[index]?["Subtype"]?.name == "Stamp"
+        let catalog = includeDrawings ? document.documentURL.flatMap { PDFCatalogSource(url: $0) } : nil
+        for index in 0..<document.pageCount {
+            guard let page = document.page(at: index), let array = page.pageRef?.dictionary["Annots"]?.matching(.array),
+                  (0..<(array.count ?? 0)).contains(where: {
+                      let type = array[$0]?["Subtype"]?.name
+                      return type == "Stamp" || (includeDrawings && type == "Line")
+                  }) else { continue }
+            var imported: [String: ReaderPDFMark] = [:]
+            if let catalog {
+                try? catalog.forEachAnnotation(on: index + 1) { record, dictionary in
+                    guard record.subtype == "Line", let mark = importedMark(record, in: dictionary, index: index, scope: scope)
+                    else { return }
+                    imported[mark.id] = mark
+                }
             }
-        }
-        for index in stampPages {
-            guard let page = document.page(at: index) else { continue }
-            for (annotation, mark) in originals(on: page, index: index, scope: scope) where mark.kind == .stamp {
-                result[mark.id] = AuthoredStamp(annotation: annotation, document: document)
+            for (annotation, mark) in originals(on: page, index: index, scope: scope) {
+                guard annotation.importedAppearance != nil,
+                      mark.kind == .stamp || (includeDrawings && mark.kind == .arrow) else { continue }
+                result[mark.id] = AuthoredStamp(annotation: annotation, document: document, mark: imported[mark.id] ?? mark)
             }
         }
         return result
@@ -501,13 +512,24 @@ extension ReaderPDFAnnotations {
         return finishGeometry(mark, subtype: subtype, dictionary: dictionary)
     }
 
+    static func usesNativeShape(_ mark: ReaderPDFMark) -> Bool {
+        guard mark.kind == .arrow || mark.kind == .rectangle || mark.kind == .ellipse else { return false }
+        // The original open scallop and freeform-cloud tools carry custom outlines.
+        guard mark.vertexShape?.isFreeformCloud != true else { return false }
+        guard mark.shapeStyle?.line == .scalloped else { return true }
+        return mark.kind == .rectangle && mark.vertexShape == nil && mark.shapeStyle?.cloud != nil
+    }
+
     static func annotation(for mark: ReaderPDFMark, on page: PDFPage? = nil,
                            forReading: Bool = false, authoredStamp: AuthoredStamp? = nil) -> PDFAnnotation? {
         guard mark.hasValidGeometry else { return nil }
+        if let authoredStamp, let native = retainedDrawing(mark, from: authoredStamp) { return native }
         let inlineNote = mark.isInlineNote && page != nil
         let textStyle = mark.textStyle ?? ((inlineNote || mark.callout != nil) ? ReaderPDFTextStyle() : nil)
         let shapeStyle = mark.shapeStyle ?? (mark.kind == .arrow && mark.nativeOriginID == nil
             ? ReaderPDFShapeDrawing.style(for: mark, stroke: components(defaultColor(for: mark))) : nil)
+        let nativeShape = usesNativeShape(mark)
+        let nativePen = mark.kind == .ink && mark.penStyle != nil
         let waveRegions = mark.kind == .squiggly ? markupTextRegions(for: mark) : []
         let bounds = if mark.callout != nil || mark.vertexShape != nil {
             drawingBounds(for: mark)
@@ -545,12 +567,12 @@ extension ReaderPDFAnnotations {
             text.legacyCallout = callout
             text.textBounds = mark.bounds
             annotation = text
-        } else if let geometry = mark.vertexShape {
+        } else if let geometry = mark.vertexShape, !nativeShape {
             let shape = ReaderPDFVertexAnnotation(bounds: bounds, forType: subtype, withProperties: nil)
             shape.geometry = geometry
             shape.style = shapeStyle ?? ReaderPDFShapeStyle()
             annotation = shape
-        } else if let shapeStyle {
+        } else if let shapeStyle, !nativeShape {
             let shape = ReaderPDFStyledShape(bounds: bounds, forType: subtype, withProperties: nil)
             shape.shape = mark.kind
             shape.style = shapeStyle
@@ -667,8 +689,24 @@ extension ReaderPDFAnnotations {
                 annotation.endLineStyle = style.ends == .none ? .none : .closedArrow
                 annotation.interiorColor = style.stroke.map(platformColor)
             }
+            if nativeShape {
+                annotation.opacity = Double(style.opacity * (style.stroke?.alpha ?? 1))
+                if mark.kind != .arrow, mark.vertexShape?.closed != false {
+                    if style.stroke == nil { annotation.color = .black }
+                    let effect: PDFShapeStyle.BorderEffect = if style.line == .scalloped, let cloud = style.cloud {
+                        .cloudy(intensity: Double(cloud.intensity))
+                    } else { .solid }
+                    let hatch = PDFAnnotationHatch(.init(rawValue: style.pattern.rawValue) ?? .none,
+                                                  angle: style.patternRotation ?? 0)
+                    annotation.shapeStyle = PDFShapeStyle(borderEffect: effect,
+                        fillOpacity: Double(style.fill?.alpha ?? 1), hatch: hatch, strokeHidden: style.stroke == nil)
+                }
+            }
         }
         if let style = mark.penStyle {
+            if nativePen {
+                annotation.penStyle = PDFPenStyle(tip: style.variableWidth ? .fountain : .round, width: Double(style.width))
+            }
             let color = style.color.map(platformColor) ?? .systemRed
             annotation.color = color.withAlphaComponent(color.cgColor.alpha * style.opacity)
         }
@@ -683,8 +721,8 @@ extension ReaderPDFAnnotations {
             guard setMarkupReadOnly(true, in: annotation) else { return nil }
         }
         let needsAppearance = mark.stamp != nil || mark.signatureAppearance != nil || mark.isStickyNote
-            || mark.kind == .ink || mark.kind == .signature || mark.kind == .squiggly
-            || shapeStyle != nil || mark.vertexShape != nil || mark.callout != nil
+            || (mark.kind == .ink && !nativePen) || mark.kind == .signature || mark.kind == .squiggly
+            || ((shapeStyle != nil || mark.vertexShape != nil) && !nativeShape) || mark.callout != nil
             || (subtype == .freeText && (textStyle != nil || (forReading && mark.nativeStyle?.lineWidth == 0)))
         if needsAppearance {
             let tint = mark.signatureColor.map { PDFInkColor(red: $0.red, green: $0.green, blue: $0.blue) }
@@ -705,6 +743,32 @@ extension ReaderPDFAnnotations {
             }
         }
         return annotation
+    }
+
+    private static func retainedDrawing(_ mark: ReaderPDFMark, from source: AuthoredStamp) -> PDFAnnotation? {
+        guard mark.kind == source.mark.kind, mark.nativeOriginID == source.mark.nativeOriginID,
+              let original = source.annotation.copy() as? PDFAnnotation else { return nil }
+        if mark.kind == .stamp {
+            let hadStringName = source.annotation.stampName.map { !$0.hasPrefix("/") } ?? false
+            // Older library records used Draft for text-string /Name values.
+            let matchingName = mark.nativeStampName == source.mark.nativeStampName
+                || (hadStringName && mark.nativeStampName == "Draft")
+            guard matchingName, mark.stamp?.image == source.mark.stamp?.image,
+                  mark.signatureAppearance == source.mark.signatureAppearance else { return nil }
+            let angle = source.annotation.rotation + (mark.stamp?.rotation ?? 0) - (source.mark.stamp?.rotation ?? 0)
+            original.rotation = (angle % 360 + 360) % 360
+            if original.isHandwrittenSignature, let tint = mark.signatureColor { original.color = platformColor(tint) }
+        } else {
+            guard translationPreservingAppearance(from: source.mark, to: mark) != nil,
+                  let appearance = source.annotation.importedAppearance else { return nil }
+            original.appearance = .imported(appearance)
+        }
+        original.bounds = mark.bounds
+        original.contents = mark.contents.isEmpty ? nil : mark.contents
+        original.userName = mark.author ?? mark.nativeStyle?.author
+        original.modificationDate = mark.displayDate
+        guard original.setValue(mark.id, forAnnotationKey: .name), (try? original.validate()) != nil else { return nil }
+        return original
     }
 
     static func rotatingStamp(_ mark: ReaderPDFMark, by degrees: Int, on page: PDFPage) -> ReaderPDFMark? {
@@ -872,7 +936,9 @@ extension ReaderPDFAnnotations {
         if !mark.kind.isTextMarkup, let width = style.lineWidth {
             let nativeBorder = border(width: width)
             if let raw = style.borderStyle, let mode = PDFBorderStyle(rawValue: raw) { nativeBorder.style = mode }
-            nativeBorder.dashPattern = style.dashPattern?.map { NSNumber(value: Double($0)) }
+            if mark.kind != .stamp || style.dashPattern?.isEmpty == false {
+                nativeBorder.dashPattern = style.dashPattern?.map { NSNumber(value: Double($0)) }
+            }
             annotation.border = nativeBorder
         }
         if mark.kind == .textBox {

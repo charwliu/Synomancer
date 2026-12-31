@@ -447,6 +447,8 @@ struct AnnotationWriter {
             if let interior {
                 extra += try " /IC [\(interior.rgb)] /ca \(numberString(interior.alpha))"
                 body += " \(interior.rgb) rg"
+            } else if snapshot?.emptyLineInterior == true {
+                extra += " /IC []"
             }
             for (style, a, b) in [(ends.0, end, start), (ends.1, start, end)] {
                 switch style {
@@ -604,6 +606,7 @@ struct AnnotationWriter {
             guard kind == "Squiggly" else { throw PDFUnsupported("wave subtype") }
             extra += try " /\(PDFUnderlineStyle.key) \(wave.token())"
         }
+        if let border = snapshot?.stampBorder { extra += try " /BS " + border.dictionary }
         let shapeAttributes = extra
         var identifier = "(\(UUID().uuidString))"
         if let snapshot {

@@ -21,6 +21,7 @@ public struct PDFSnapshotAnnotation: Sendable {
     var popup: PopupWindow?
     var openNote = false
     var stampToken: String?
+    var stampBorder: AnnotationStroke?
     var authoredStamp = false
     var importedStamp: PDFImportedAppearance?
     // Direct PDFDocument edits use a private identity. An explicit /NM can
@@ -41,6 +42,7 @@ public struct PDFSnapshotAnnotation: Sendable {
     var noteStyle: PDFNoteStyle?
     public var noteIcon: PDFTextAnnotationIconType = .note
     var lineEnds: (PDFLineStyle, PDFLineStyle)?
+    var emptyLineInterior = false
     var interior: (rgb: String, alpha: Double)?
     var replaceInterior = false
     var keepStrokeColor = false

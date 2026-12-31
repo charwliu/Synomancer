@@ -628,11 +628,30 @@ final class ReaderPDFArtwork: NSObject, PDFPageOverlayViewProvider {
     }
 
     func previewDrawing(_ original: PDFAnnotation, as preview: PDFAnnotation?) {
-        guard managed.contains(original) else { return }
-        replacement = preview.map { (original, $0) }
-        for overlay in views.allObjects where overlay.page === original.page {
+        let previous = replacement?.original
+        guard preview != nil || previous === original else { return }
+        if let previous, previous !== original || preview == nil {
+            if !managed.contains(previous) {
+                previous.shouldDisplay = true
+                refreshNativePage(previous.page)
+            }
+            replacement = nil
+        }
+        if let preview, managed.contains(original) || original.shouldDisplay || previous === original {
+            replacement = (original, preview)
+            if original.shouldDisplay {
+                original.shouldDisplay = false
+                refreshNativePage(original.page)
+            }
+        }
+        for overlay in views.allObjects where overlay.page === original.page || overlay.page === previous?.page {
             overlay.invalidateRaster()
         }
+    }
+
+    private func refreshNativePage(_ page: PDFPage?) {
+        guard let page, let reader = views.allObjects.first(where: { $0.page === page })?.reader else { return }
+        reader.annotationsChanged(on: page)
     }
 
     func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> ReaderArtworkView? {
@@ -669,17 +688,17 @@ final class ReaderPDFArtwork: NSObject, PDFPageOverlayViewProvider {
     }
 
     func contains(_ annotation: PDFAnnotation) -> Bool { managed.contains(annotation) }
-    var hasAnnotations: Bool { managed.count > 0 }
+    var hasAnnotations: Bool { managed.count > 0 || replacement != nil }
 
     func visible(on page: PDFPage) -> [PDFAnnotation] {
         page.annotations.filter { item in
-            managed.contains(item) && !previewing.contains { $0 === item }
+            (managed.contains(item) || replacement?.original === item) && !previewing.contains { $0 === item }
         }
     }
 
     func remove(_ annotation: PDFAnnotation) {
+        if replacement?.original === annotation { previewDrawing(annotation, as: nil) }
         guard managed.contains(annotation) else { return }
-        if replacement?.original === annotation { replacement = nil }
         managed.remove(annotation)
         annotation.shouldDisplay = true
         refresh()
@@ -687,13 +706,15 @@ final class ReaderPDFArtwork: NSObject, PDFPageOverlayViewProvider {
 
     func reset() {
         for annotation in managed.allObjects { annotation.shouldDisplay = true }
+        replacement?.original.shouldDisplay = true
         replacement = nil
         managed.removeAllObjects()
         previewing = []
     }
 
     func withVisibleAnnotations<T>(_ operation: () throws -> T) rethrows -> T {
-        let hidden = managed.allObjects.filter { !$0.shouldDisplay }
+        var hidden = managed.allObjects.filter { !$0.shouldDisplay }
+        if let original = replacement?.original, !managed.contains(original) { hidden.append(original) }
         for annotation in hidden { annotation.shouldDisplay = true }
         defer { for annotation in hidden { annotation.shouldDisplay = false } }
         return try operation()

@@ -10545,7 +10545,7 @@ struct ReaderPDFView: View {
             originalReviewStates = review.states
             originalReviewReplies = review.replies
             if includesDrawingAnnotations, let original {
-                authoredStamps = ReaderPDFAnnotations.originalStamps(in: original, scope: book.generation)
+                authoredStamps = ReaderPDFAnnotations.originalStamps(in: original, scope: book.generation, includeDrawings: true)
             }
             // A revision needs the source for matching before removing any annotations.
             if revision == nil || original != nil {
@@ -12226,7 +12226,10 @@ struct ReaderPDFView: View {
         }
         #endif
         switch mark.kind {
-        case .highlight, .underline, .strikeOut: break
+        case .highlight, .underline, .strikeOut, .stamp: break
+        case .arrow, .rectangle, .ellipse:
+            if !ReaderPDFAnnotations.usesNativeShape(mark) { pdfView.artwork.register(annotation) }
+        case .ink where mark.penStyle != nil: break
         default: pdfView.artwork.register(annotation)
         }
         page.addAnnotation(annotation)

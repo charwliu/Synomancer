@@ -962,7 +962,7 @@ enum ReaderPDFAnnotations {
             style.startLine = ending(0)
             style.endLine = ending(1)
         case .stamp:
-            let name = pdfName("Name", in: dictionary) ?? "Draft"
+            let name = pdfName("Name", in: dictionary) ?? string("Name") ?? "Draft"
             let signed = name == "Signature" || pdfNumber("SynoSignType", in: dictionary) == 1
                 || pdfNumber("SignType", in: dictionary) == 1 || pdfNumber("ReaddleSignType", in: dictionary) == 1
             setStamp(&mark, name: name, authoredText: string("ReaddleStampText"), signature: signed,
@@ -1001,8 +1001,12 @@ enum ReaderPDFAnnotations {
 
     static func setStamp(_ mark: inout ReaderPDFMark, name: String, authoredText: String?,
                                  signature: Bool, color: ReaderPDFAnnotationStyle.Color?) {
-        let standardName = name.hasPrefix("SB") ? String(name.dropFirst(2)) : name
-        let standard = ReaderPDFStamp.Standard(rawValue: standardName) ?? (name == "SHAccepted" ? .check : nil)
+        let standardName = switch name {
+        case "SHAccepted": "Check"
+        case "#DRevised": "Revised"
+        default: name.hasPrefix("SB") ? String(name.dropFirst(2)) : name
+        }
+        let standard = ReaderPDFStamp.Standard(rawValue: standardName)
         let candidate = authoredText ?? standard?.label ?? (mark.contents.isEmpty ? name : mark.contents)
         let cleaned = String(String.UnicodeScalarView(candidate.unicodeScalars.filter {
             !CharacterSet.controlCharacters.contains($0)
@@ -1234,8 +1238,7 @@ enum ReaderPDFAnnotations {
     }
 
     /// Reuse the original appearance only when all visual properties match.
-    static func nativeSnapshot(from old: ReaderPDFMark, to mark: ReaderPDFMark, record: PDFCatalogAnnotation,
-                               page: Int) -> PDFNativeSnapshot? {
+    static func translationPreservingAppearance(from old: ReaderPDFMark, to mark: ReaderPDFMark) -> CGSize? {
         guard old.kind == mark.kind, old.bounds.size == mark.bounds.size, mark.hasValidGeometry else { return nil }
         let delta = CGSize(width: mark.bounds.minX - old.bounds.minX, height: mark.bounds.minY - old.bounds.minY)
         var candidate = old
@@ -1258,7 +1261,21 @@ enum ReaderPDFAnnotations {
         candidate.reviewer = mark.reviewer
         candidate.reviewedAt = mark.reviewedAt
         candidate.reviewHistory = mark.reviewHistory
-        guard candidate == mark else { return nil }
+        // Catalog and live PDF annotations can round the same endpoint differently.
+        if let expected = candidate.paths, let actual = mark.paths, expected.count == actual.count,
+           zip(expected, actual).allSatisfy({ lhs, rhs in
+               lhs.count == rhs.count && zip(lhs, rhs).allSatisfy {
+                   abs($0.x - $1.x) <= 0.0001 && abs($0.y - $1.y) <= 0.0001
+               }
+           }) {
+            candidate.paths = actual
+        }
+        return candidate == mark ? delta : nil
+    }
+
+    static func nativeSnapshot(from old: ReaderPDFMark, to mark: ReaderPDFMark, record: PDFCatalogAnnotation,
+                               page: Int) -> PDFNativeSnapshot? {
+        guard let delta = translationPreservingAppearance(from: old, to: mark) else { return nil }
         return .init(page: page, original: record, identifier: mark.id, delta: delta,
                      comment: old.contents == mark.contents ? nil : mark.contents,
                      author: mark.author, modified: mark.modifiedAt)
@@ -1370,6 +1387,9 @@ enum ReaderPDFAnnotations {
                                              rotation: mark.signatureRotation ?? mark.stamp?.rotation ?? 0))
         }
         let style = mark.shapeStyle
+        if usesNativeShape(mark) || (mark.kind == .ink && mark.penStyle != nil) {
+            return try annotation(for: mark)?.snapshot(forPage: page)
+        }
         let fallback: AnnotationColor = mark.isStickyNote && mark.color == nil ? .yellow : resolvedPreviewColor(for: mark)
         let stroke = mark.signatureColor ?? mark.penStyle?.color ?? style?.stroke ?? mark.noteStyle?.color
         guard let rgb = stroke ?? components(fallback) else { return nil }
