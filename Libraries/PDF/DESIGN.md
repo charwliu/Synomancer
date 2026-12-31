@@ -44,7 +44,7 @@ PDFPageRaster 将全页像素尺寸和分块左上角合并为一个 pageToPixel
 
 PDFPageEdit 关联值与 PDFOCRLine 使用 Point2D、Size2D 和 Rect2D。EditGeometry 保留旧构造调用，解构编辑动作时需使用新类型。精确涂黑需要合成局部图形时，先在内存中生成临时 PDF 并通过页面驱动取样，清除与遮盖区域相交的像素后才写入目标文档。
 
-分页调度器将正文和透明批注分块按目标行跨度复制到共享 Metal 缓冲区。旧宿主以 GraphicsCore 计算布局和分块，在视图和图层边界转换坐标。单独使用 PDF 包且未安装驱动时，未加密的简易纯色填充页可用 GraphicsCore 路径采样，其他内容需安装驱动。已安装的驱动发生错误时不切换绘制路径。普通缩略图和书库 PDF 封面直接从 Metal 取样。自定义 PDFPage、PDFAnnotation 绘制和交互预览继续通过平台回调绘制。系统图像在入口用 Accelerate 转为 sRGB RasterPixels，PDF 页和图章由原生像素写入。
+分页调度器将正文和透明批注分块按目标行跨度复制到共享 Metal 缓冲区。旧宿主以 GraphicsCore 计算布局和分块，在视图和图层边界转换坐标。单独使用 PDF 包且未安装驱动时，未加密的简易纯色填充页可用 GraphicsCore 路径采样，其他内容需安装驱动。已安装的驱动发生错误时不切换绘制路径。普通缩略图和书库 PDF 封面直接从 Metal 取样。区域 OCR 和正文替换预览保留全页像素相位，先在 Metal 中裁切生成页面和批注图层，再用 GraphicsCore 合成。Vision 接收 BGRA 像素缓冲区，位置通过 GraphicsCore 映射回未旋转 PDF 用户坐标。阅读器的批注预览与保存使用同一套原生外观模型。PDFPage、PDFAnnotation 和 PDFView 的公开绘制覆写仍可接收 CGContext。系统图像在入口用 Accelerate 转为 sRGB RasterPixels，PDF 页和图章由原生像素写入。
 
 PDF 包和独立 MVG 构建使用 SwiftPM 6.1，关闭 GraphicsCore 的 AppleFontAccess。即使 EPUB 同时启用该选项，PDF 仍从 HBSystemFonts.pdf 读取字体文件，支持 TTC 和多语言回退。仅由系统注册且无可读字体文件的字体可能由其他字体替代。正文、批注预览和精确涂黑共用 HB 字形定位。Geometry64 处理仿射变换，RasterPixels 和 ImageDecoder 处理透明度、行跨度和 JPEG 解码。PDFGeometry 只在 PDFRendering SPI 暴露系统几何转换，公开 PDFKit 兼容签名保留平台类型。
 

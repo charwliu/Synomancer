@@ -111,3 +111,11 @@ public struct PDFVectorAppearance: Sendable, Equatable {
         body = output
     }
 }
+
+
+extension PDFAnnotation {
+    @_spi(PDFRendering) public func reusingStampAppearance(rotation: Int, tint: PDFInkColor?) throws -> PDFAnnotationAppearance? {
+        guard let importedAppearance else { return nil }
+        return .imported(try importedAppearance.stampArtwork(bounds: bounds, degrees: rotation, tint: tint))
+    }
+}

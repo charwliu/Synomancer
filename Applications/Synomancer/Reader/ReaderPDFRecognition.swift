@@ -1,6 +1,8 @@
 import CoreGraphics
+import CoreVideo
+import GraphicsCore
 import Foundation
-import PDFCore
+@_spi(PDFRendering) import PDFCore
 import class PDFRenderer.PDFMetalDocument
 import Vision
 
@@ -157,7 +159,7 @@ enum ReaderPDFRecognition {
         let lines = try scan(image, target: target, profile: profile)
         guard !lines.isEmpty else { return [] }
         let native: [NativeTextRun]
-        do { native = try nativeTextRuns(on: page, in: image.target) }
+        do { native = try nativeTextRuns(on: page, in: PDFGeometry.rect(image.bounds)) }
         catch is PDFUnsupported {
             // An unsupported operator cannot prove a Vision result is redundant.
             try Task.checkCancellation()
@@ -177,14 +179,14 @@ enum ReaderPDFRecognition {
         return try scan(makeImage(page, region: target.region), target: target, profile: profile)
     }
 
-    private static func scan(_ image: PageImage, target: ReaderPDFRecognitionTarget,
+    private static func scan(_ image: PDFOCRInput, target: ReaderPDFRecognitionTarget,
                              profile: ReaderPDFRecognitionProfile) throws -> [ReaderPDFRecognizedLine] {
         try Task.checkCancellation()
         let request = makeRequest()
         request.revision = profile.revision
         request.automaticallyDetectsLanguage = profile.languages.count > 1
         if !profile.languages.isEmpty { request.recognitionLanguages = profile.languages }
-        let handler = VNImageRequestHandler(cgImage: image.bitmap)
+        let handler = VNImageRequestHandler(cvPixelBuffer: try visionBuffer(image.pixels))
         try handler.perform([request])
         try Task.checkCancellation()
         var lines: [ReaderPDFRecognizedLine] = []
@@ -194,20 +196,10 @@ enum ReaderPDFRecognition {
                   let last = candidate.string.lastIndex(where: { !$0.isWhitespace }) else { continue }
             let visible = candidate.string[textStart...last]
             let text = String(visible)
-            let box = observation.boundingBox
-            let pixels = CGRect(x: box.minX * Double(image.bitmap.width), y: box.minY * Double(image.bitmap.height),
-                                width: box.width * Double(image.bitmap.width), height: box.height * Double(image.bitmap.height))
-            let coordinates = pixels.applying(image.toPage).intersection(image.target)
-            guard !coordinates.isNull, !coordinates.isEmpty else { continue }
-            let textPixels = pixels.intersection(image.target.applying(image.toPage.inverted()))
-            let start = CGPoint(x: textPixels.minX, y: textPixels.minY + textPixels.height * 0.15)
-                .applying(image.toPage)
-            let end = CGPoint(x: textPixels.maxX, y: textPixels.minY + textPixels.height * 0.15)
-                .applying(image.toPage)
-            let bottom = CGPoint(x: textPixels.minX, y: textPixels.minY).applying(image.toPage)
-            let top = CGPoint(x: textPixels.minX, y: textPixels.maxY).applying(image.toPage)
-            let baseline = ReaderPDFRecognizedLine.Baseline(
-                start: start, end: end, height: hypot(top.x - bottom.x, top.y - bottom.y))
+            guard let mapped = try image.observation(PDFGeometry.rect(observation.boundingBox)) else { continue }
+            let coordinates = try PDFGeometry.rect(mapped.bounds)
+            let baseline = try ReaderPDFRecognizedLine.Baseline(start: PDFGeometry.point(mapped.start),
+                end: PDFGeometry.point(mapped.end), height: mapped.height)
             let glyphs = try locateGlyphs(in: visible, candidate: candidate, image: image)
             let line = ReaderPDFRecognizedLine(pageID: target.pageID, text: text, bounds: coordinates,
                                                baseline: baseline, confidence: candidate.confidence, glyphs: glyphs)
@@ -217,7 +209,7 @@ enum ReaderPDFRecognition {
     }
 
     private static func locateGlyphs(in visible: Substring, candidate: VNRecognizedText,
-                                     image: PageImage) throws -> [ReaderPDFRecognizedLine.Glyph] {
+                                     image: PDFOCRInput) throws -> [ReaderPDFRecognizedLine.Glyph] {
         var offset = 0
         var glyphs: [ReaderPDFRecognizedLine.Glyph] = []
         for index in visible.indices {
@@ -227,12 +219,8 @@ enum ReaderPDFRecognition {
             defer { offset += length }
             guard !visible[index].isWhitespace,
                   let observation = try? candidate.boundingBox(for: index..<next) else { continue }
-            let box = observation.boundingBox
-            let pixels = CGRect(x: box.minX * Double(image.bitmap.width), y: box.minY * Double(image.bitmap.height),
-                                width: box.width * Double(image.bitmap.width), height: box.height * Double(image.bitmap.height))
-            let bounds = pixels.applying(image.toPage).intersection(image.target)
-            guard !bounds.isNull, !bounds.isEmpty, !bounds.isInfinite else { continue }
-            glyphs.append(.init(range: offset..<(offset + length), bounds: bounds))
+            guard let mapped = try image.observation(PDFGeometry.rect(observation.boundingBox)) else { continue }
+            glyphs.append(try .init(range: offset..<(offset + length), bounds: PDFGeometry.rect(mapped.bounds)))
         }
         return glyphs
     }
@@ -247,12 +235,11 @@ enum ReaderPDFRecognition {
     }
 
     @concurrent static func recognizeForViewer(_ input: PDFOCRInput) async throws -> [PDFOCRLine] {
-        let rect = CGRect(x: 0, y: 0, width: input.image.width, height: input.image.height).applying(input.toPage)
-        let image = PageImage(bitmap: input.image, target: rect, toPage: input.toPage)
+        let rect = try PDFGeometry.rect(input.bounds)
         let target = ReaderPDFRecognitionTarget(pageID: String(input.page), index: input.page - 1, region: nil)
         let languages = UserDefaults.standard.string(forKey: "readerPDFRecognitionLanguages") ?? ""
         let profile = profile(for: languages.split(separator: ",").map(String.init))
-        let lines = try scan(image, target: target, profile: profile)
+        let lines = try scan(input, target: target, profile: profile)
         let native = nativeTextRuns(input.words, in: rect)
         return lines.flatMap { scannedFragments(of: $0, native: native) }.map(\.ocrLine)
     }
@@ -404,63 +391,52 @@ enum ReaderPDFRecognition {
         return result
     }
 
-    private struct PageImage {
-        let bitmap: CGImage
-        let target: CGRect
-        let toPage: CGAffineTransform
-    }
-
-    struct RasterGeometry {
-        let target: CGRect
-        let pixels: CGRect
-        let clip: CGRect
-        let pageToBitmap: CGAffineTransform
-    }
-
-    static func rasterGeometry(_ page: PDFPageRef, region: CGRect?, maxSide: Double = 2600) throws -> RasterGeometry {
-        let crop = page.getBoxRect(.cropBox)
-        let target = crop.intersection(region ?? crop)
-        guard !target.isEmpty, !target.isNull,
-              crop.width.isFinite, crop.height.isFinite, !crop.isEmpty else {
+    static func rasterGeometry(_ page: PDFPageRef, region: CGRect?, maxSide: Double = 2600) throws -> PDFPageRaster.ScanRegion {
+        do {
+            return try PDFPageRaster.ScanRegion(page, region: region.map(PDFGeometry.rect), maximumSide: maxSide)
+        } catch {
             throw ReaderFailure.unsupportedPDFEdit
         }
-        let rotation = normalizedRotation(page.rotationAngle)
-        let sideways = rotation == 90 || rotation == 270
-        let scale = min(2.8, maxSide / max(crop.width, crop.height))
-        guard scale > 0 else { throw ReaderFailure.unsupportedPDFEdit }
-        let width = max(1, Int((sideways ? crop.height : crop.width) * scale))
-        let height = max(1, Int((sideways ? crop.width : crop.height) * scale))
-        let fullRaster = CGRect(x: 0, y: 0, width: width, height: height)
-        let pageToFull = try PDFMetalDocument.bodyTransform(page, fitting: fullRaster)
-        guard pageToFull.isInvertible else { throw ReaderFailure.unsupportedPDFEdit }
-        let targetPixels = target.applying(pageToFull).intersection(fullRaster)
-        guard !targetPixels.isEmpty, !targetPixels.isNull else { throw ReaderFailure.unsupportedPDFEdit }
-        let raster = targetPixels.integral
-        let pixels = CGRect(origin: .zero, size: raster.size)
-        let offset = CGAffineTransform(translationX: -raster.minX, y: -raster.minY)
-        return RasterGeometry(target: target, pixels: pixels, clip: targetPixels.applying(offset),
-                              pageToBitmap: pageToFull.concatenating(offset))
     }
 
     static func figureBitmap(_ page: PDFPageRef, region: CGRect) throws -> CGImage {
-        try makeImage(page, region: region, maxSide: 2048).bitmap
+        let pixels = try makeImage(page, region: region, maxSide: 2048).pixels
+        return try PDFPlatformImage.make(pixels.onWhite())
     }
 
-    private static func makeImage(_ page: PDFPageRef, region: CGRect?, maxSide: Double = 2600) throws -> PageImage {
-        let geometry = try rasterGeometry(page, region: region, maxSide: maxSide)
-        guard let surface = CGContext(data: nil, width: Int(geometry.pixels.width), height: Int(geometry.pixels.height),
-                                      bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+    private static func makeImage(_ page: PDFPageRef, region: CGRect?, maxSide: Double = 2600) throws -> PDFOCRInput {
+        PDFMetalDocument.installPageDrawing()
+        let crop = try rasterGeometry(page, region: region, maxSide: maxSide)
+        return try crop.render(page, number: page.pageNumber)
+    }
+
+    private static func visionBuffer(_ pixels: RasterPixels) throws -> CVPixelBuffer {
+        var result: CVPixelBuffer?
+        guard CVPixelBufferCreate(kCFAllocatorDefault, pixels.width, pixels.height, kCVPixelFormatType_32BGRA,
+                                 nil, &result) == kCVReturnSuccess, let buffer = result,
+              CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else {
             throw ReaderFailure.unsupportedPDFEdit
         }
-        surface.setFillColor(CGColor(gray: 1, alpha: 1))
-        surface.fill(geometry.pixels)
-        surface.clip(to: geometry.clip)
-        surface.concatenate(geometry.pageToBitmap)
-        try PDFMetalDocument.drawBody(page, in: surface)
-        guard let bitmap = surface.makeImage() else { throw ReaderFailure.unsupportedPDFEdit }
-        return PageImage(bitmap: bitmap, target: geometry.target, toPage: geometry.pageToBitmap.inverted())
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw ReaderFailure.unsupportedPDFEdit }
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        try pixels.bytes.withUnsafeBytes { (source: UnsafeRawBufferPointer) in
+            for y in 0..<pixels.height {
+                try Task.checkCancellation()
+                let row = base.advanced(by: y * stride).assumingMemoryBound(to: UInt8.self)
+                for x in 0..<pixels.width {
+                    let i = y * pixels.bytesPerRow + 4 * x
+                    let paper = 255 - Int(source[i + 3])
+                    row[4 * x] = UInt8(clamping: Int(source[i + 2]) + paper)
+                    row[4 * x + 1] = UInt8(clamping: Int(source[i + 1]) + paper)
+                    row[4 * x + 2] = UInt8(clamping: Int(source[i]) + paper)
+                    row[4 * x + 3] = 255
+                }
+            }
+        }
+        CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+        CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
+        return buffer
     }
 
     static func normalizedRotation(_ value: Int32) -> Int32 { ((value % 360) + 360) % 360 }

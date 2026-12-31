@@ -691,7 +691,7 @@ extension PDFMetalDocument {
     /// pipeline creation stay lazy, including when the app opens an EPUB.
     public static func installPageDrawing() {
         PDFPageRaster.install(renderRaster)
-        PDFPageDrawing.install { page, box, annotations, context in
+        PDFPageDrawing.installCompatibilityDrawing { page, box, annotations, context in
             try drawBitmap(page, box: box, annotations: annotations, in: context, opaque: false)
         }
     }
@@ -778,7 +778,7 @@ extension PDFMetalDocument {
         return result
     }
 
-    public static func drawBody(_ page: PDFPageRef, in context: CGContext, opaque: Bool = true) throws {
+    package static func drawBody(_ page: PDFPageRef, in context: CGContext, opaque: Bool = true) throws {
         try drawBitmap(page, box: .cropBox, annotations: .omitted, in: context, opaque: opaque)
     }
 

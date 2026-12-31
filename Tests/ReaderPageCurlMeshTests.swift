@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import GraphicsCore
 
 #if !READER_LIBRARY_TESTS
 @main
@@ -88,35 +89,27 @@ struct ReaderPageCurlMeshTests {
             precondition((right ? start.foreground : start.background) == 0)
             precondition((right ? end.background : end.foreground) == 0)
         }
-        let scene = ReaderPageTurnScene(identity: UUID(), viewport: roundedCanvas,
-                                        paper: CGRect(origin: .zero, size: roundedCanvas),
-                                        paperColor: CGColor(gray: 1, alpha: 1), background: CGColor(gray: 1, alpha: 1),
-                                        draw: { _ in })
+        let white = SIMD4<UInt8>(255, 255, 255, 255)
+        let scene = ReaderPageTurnScene(viewport: roundedCanvas, background: white) { _, _ in }
         // Keep chrome above and below the live page when a drag previews another sheet.
         let window = CGSize(width: 80, height: 120)
-        let white = CGColor(gray: 1, alpha: 1)
-        let black = CGColor(gray: 0, alpha: 1)
-        let chrome = ReaderPageTurnScene(identity: UUID(), viewport: window, paper: .zero,
-                                        paperColor: white, background: white) { context in
-            context.setFillColor(black)
-            context.fill(CGRect(x: 0, y: 0, width: 80, height: 12))
+        let black = try! RasterCanvas(width: 1, height: 1, background: SIMD4(0, 0, 0, 255)).pixels()
+        let chrome = ReaderPageTurnScene(viewport: window, background: white) { canvas, scale in
+            try canvas.draw(black, in: ReaderPageTurnScene.pixelFrame(CGRect(x: 0, y: 0, width: 80, height: 12), scale: scale))
         }
-        let body = ReaderPageTurnScene(identity: UUID(), viewport: CGSize(width: 80, height: 80), paper: .zero,
-                                      paperColor: white, background: white) { context in
-            context.setFillColor(black)
-            context.fill(CGRect(x: 0, y: 0, width: 80, height: 4))
+        let body = ReaderPageTurnScene(viewport: CGSize(width: 80, height: 80), background: white) { canvas, scale in
+            try canvas.draw(black, in: ReaderPageTurnScene.pixelFrame(CGRect(x: 0, y: 0, width: 80, height: 4), scale: scale))
         }
         for scale: CGFloat in [1, 2, 3] {
-            let source = chrome.snapshot(scale: scale)!
+            let source = try! chrome.pixels(scale: scale)
             let origin = ReaderPageTurnMotion.pixelAligned(CGPoint(x: 0, y: 20.1), scale: scale)
             precondition(origin.y == 20)
-            let preview = body.framed(in: source, size: window, pageOrigin: origin).snapshot(scale: scale)!
+            let preview = try! body.framed(in: source, size: window, pageOrigin: origin).pixels(scale: scale)
             precondition(preview.width == Int(80 * scale) && preview.height == Int(120 * scale))
-            let pixels = preview.dataProvider!.data! as Data
             for y in 0..<preview.height {
                 let row = y / Int(scale)
                 let expected: UInt8 = row < 12 || (20..<24).contains(row) ? 0 : 255
-                precondition(pixels[y * preview.bytesPerRow + 16] == expected, "Window chrome or page shifted")
+                precondition(preview.bytes[y * preview.bytesPerRow + 16] == expected, "Window chrome or page shifted")
             }
         }
         let retina = scene.snapshot(scale: 2, maximumDimension: 4096)

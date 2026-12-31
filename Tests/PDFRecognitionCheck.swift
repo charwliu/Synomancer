@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import CoreText
-import Metal
+@_spi(PDFRendering) import PDFCore
 import PDFRenderer
 import PDFViewer
 
@@ -43,20 +43,12 @@ enum ReaderFailure: Error { case unsupportedPDFEdit }
 
     static func scanInput(_ data: Data) async throws -> PDFOCRInput {
         let reader = try PDFReadingDocument(data: data)
-        let renderer = try PDFMetalDocument(data: data)
-        let tile = try await renderer.render(page: 1, pixels: CGSize(width: 640, height: 240), includeAnnotations: false)
-        var bytes = Data(count: 640 * 240 * 4)
-        bytes.withUnsafeMutableBytes {
-            tile.texture.getBytes($0.baseAddress!, bytesPerRow: 640 * 4, from: MTLRegionMake2D(0, 0, 640, 240), mipmapLevel: 0)
-        }
-        guard let provider = CGDataProvider(data: bytes as CFData),
-              let image = CGImage(width: 640, height: 240, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 640 * 4,
-                  space: CGColorSpaceCreateDeviceRGB(),
-                  bitmapInfo: [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue)],
-                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else {
-            throw PDFUnsupported("scan pixels")
-        }
-        return try await PDFOCRInput(page: 1, image: image, geometry: reader.geometry(1), words: reader.words(1))
+        PDFMetalDocument.installPageDrawing()
+        let source = try PDFDocumentRef(data: data)
+        guard let page = source.page(at: 1) else { throw PDFUnsupported("scan page") }
+        let geometry = try await reader.geometry(1)
+        let pixels = try PDFPageRaster.snapshot(page, geometry: geometry, annotations: .omitted, width: 640, height: 240)
+        return try await PDFOCRInput(page: 1, pixels: pixels, geometry: geometry, words: reader.words(1))
     }
 
     static func main() async throws {
@@ -84,8 +76,7 @@ enum ReaderFailure: Error { case unsupportedPDFEdit }
                 let clean = try await scanInput(copy.data)
                 guard try await reader.find("RAVEN").count == 1, try await reader.find("SECRET").isEmpty,
                       try await reader.find("REJECT").isEmpty, reopened.words.map(\.text) == ["RAVEN"],
-                      let first = reopened.image.dataProvider?.data, let second = clean.image.dataProvider?.data,
-                      first as Data == second as Data else { throw PDFUnsupported("redaction OCR round trip") }
+                      reopened.pixels.bytes == clean.pixels.bytes else { throw PDFUnsupported("redaction OCR round trip") }
                 print("Verified searchable redaction, filtered overlap and identical pixels", native)
             }
             let original = try scanFixture()
@@ -99,8 +90,7 @@ enum ReaderFailure: Error { case unsupportedPDFEdit }
             let reopened = try await scanInput(Data(contentsOf: url))
             guard reopened.words.first?.text == "RAVEN", let bounds = reopened.words.first?.bounds,
                   bounds.midY > 130, bounds.midX < 250,
-                  let originalPixels = input.image.dataProvider?.data, let newPixels = reopened.image.dataProvider?.data,
-                  originalPixels as Data == newPixels as Data,
+                  input.pixels.bytes == reopened.pixels.bytes,
                   try await ReaderPDFRecognition.recognizeForViewer(reopened).isEmpty else {
                 throw PDFUnsupported("saved scan, coordinates or duplicate suppression")
             }

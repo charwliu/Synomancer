@@ -179,6 +179,17 @@ public struct PDFNativeSnapshot: Sendable {
     }
 }
 
+extension PDFSnapshotAnnotation {
+    /// Keep the native appearance and its dependencies without keeping an editable page alive.
+    @_spi(PDFRendering) public func standaloneAppearance() throws -> PDFAnnotationAppearance {
+        guard page == 1 else { throw PDFUnsupported("standalone annotation page") }
+        let output = try PDFOutput()
+        try output.drawPage(in: try PDFGeometry.rect(bounds)) { _ in }
+        let bytes = try PDFEditingDocument.snapshotting(output.finish(), removing: [:], adding: [self])
+        return .imported(PDFImportedAppearance(source: bytes, page: 0, index: 0))
+    }
+}
+
 extension PDFEditingDocument {
     /// Replace only the named entries owned by a previous snapshot. Other annotations
     /// and pending cloud records stay attached to their original objects.

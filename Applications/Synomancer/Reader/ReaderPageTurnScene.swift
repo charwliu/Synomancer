@@ -1,5 +1,7 @@
 import CoreGraphics
 import Foundation
+import GraphicsCore
+@_spi(PDFRendering) import PDFCore
 import Metal
 
 /// The lease keeps the MVG tile out of the reuse pool until GPU completion.
@@ -15,51 +17,64 @@ struct ReaderTurnPage {
     let paper: SIMD4<Float>
 }
 
-/// The same native page drawing used for the live view, captured only when a turn starts.
+/// Compose Metal page images on a top-down pixel grid.
 struct ReaderPageTurnScene {
-    let identity: UUID
     let viewport: CGSize
-    let paper: CGRect
-    let paperColor: CGColor
-    let background: CGColor
-    let draw: (CGContext) -> Void
+    let background: SIMD4<UInt8>
+    let draw: (inout RasterCanvas, Size2D) throws -> Void
 
-    // During an interactive turn the destination has not been committed yet.
-    // Keep the reader chrome in the same image and replace only the page inside it.
-    func framed(in windowImage: CGImage, size: CGSize, pageOrigin: CGPoint) -> Self {
-        let frame = CGRect(origin: .zero, size: size)
-        return Self(identity: identity, viewport: size, paper: frame, paperColor: paperColor,
-                    background: background) { context in
-            context.saveGState()
-            context.translateBy(x: 0, y: size.height)
-            context.scaleBy(x: 1, y: -1)
-            context.draw(windowImage, in: frame)
-            context.restoreGState()
-            context.saveGState()
-            context.translateBy(x: pageOrigin.x, y: pageOrigin.y)
-            let area = CGRect(origin: .zero, size: viewport)
-            context.clip(to: area)
-            context.setFillColor(background)
-            context.fill(area)
-            draw(context)
-            context.restoreGState()
+    static func color(_ value: CGColor) -> SIMD4<UInt8> {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let components = value.converted(to: space, intent: .defaultIntent, options: nil)?.components,
+              components.count == 4, components.allSatisfy(\.isFinite) else { return .zero }
+        let a = min(1, max(0, components[3]))
+        func byte(_ value: CGFloat) -> UInt8 { UInt8((min(1, max(0, value)) * 255).rounded()) }
+        return SIMD4(byte(components[0] * a), byte(components[1] * a), byte(components[2] * a), byte(a))
+    }
+
+    static func pixelFrame(_ rect: CGRect, scale: Size2D) -> Rect2D {
+        Rect2D(origin: Point2D(x: rect.minX * scale.width, y: rect.minY * scale.height),
+               size: Size2D(width: rect.width * scale.width, height: rect.height * scale.height))
+    }
+
+    func framed(in windowImage: RasterPixels, size: CGSize, pageOrigin: CGPoint) -> Self {
+        Self(viewport: size, background: background) { canvas, scale in
+            try canvas.draw(windowImage, in: Self.pixelFrame(CGRect(origin: .zero, size: size), scale: scale))
+            let overlay = try raster(scale: scale)
+            try canvas.draw(overlay, in: Self.pixelFrame(CGRect(origin: pageOrigin, size: viewport), scale: scale))
         }
     }
 
-    func snapshot(scale displayScale: CGFloat, maximumDimension: CGFloat = 4096) -> CGImage? {
-        guard viewport.width > 0, viewport.height > 0 else { return nil }
-        let scale = min(displayScale, maximumDimension / max(viewport.width, viewport.height))
-        let width = Int(ceil(viewport.width * scale))
-        let height = Int(ceil(viewport.height * scale))
-        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                      bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.translateBy(x: 0, y: CGFloat(height))
-        context.scaleBy(x: CGFloat(width) / viewport.width, y: -CGFloat(height) / viewport.height)
-        context.setFillColor(background)
-        context.fill(CGRect(origin: .zero, size: viewport))
-        draw(context)
-        return context.makeImage()
+    private func raster(scale: Size2D) throws -> RasterPixels {
+        let width = Int(ceil(viewport.width * scale.width)), height = Int(ceil(viewport.height * scale.height))
+        var canvas = try RasterCanvas(width: width, height: height, background: background)
+        try draw(&canvas, Size2D(width: Double(width) / viewport.width, height: Double(height) / viewport.height))
+        return try canvas.pixels()
+    }
+
+    func pixels(scale displayScale: CGFloat, maximumDimension: CGFloat = 4096) throws -> RasterPixels {
+        guard viewport.width.isFinite, viewport.height.isFinite, viewport.width > 0, viewport.height > 0,
+              displayScale.isFinite, displayScale > 0, maximumDimension.isFinite, maximumDimension >= 1
+        else { throw PDFUnsupported("snapshot dimensions") }
+        let scale = min(displayScale, min(4096, maximumDimension) / max(viewport.width, viewport.height))
+        return try raster(scale: Size2D(width: scale, height: scale))
+    }
+
+    func snapshot(scale: CGFloat, maximumDimension: CGFloat = 4096) -> CGImage? {
+        try? PDFPlatformImage.make(pixels(scale: scale, maximumDimension: maximumDimension))
+    }
+
+    /// Crop on the final display grid before downsampling or compositing in SwiftUI.
+    static func pageImage(_ page: PDFPagePreview, frame: CGRect, visible: CGRect, scale: CGFloat,
+                          opaque: Bool = true) -> (CGImage, CGRect)? {
+        let area = frame.intersection(visible)
+        guard !area.isNull, !area.isEmpty else { return nil }
+        let local = frame.offsetBy(dx: -area.minX, dy: -area.minY)
+        let scene = Self(viewport: area.size, background: .zero) { canvas, grid in
+            try page.draw(into: &canvas, frame: pixelFrame(local, scale: grid), opaque: opaque)
+        }
+        guard let image = scene.snapshot(scale: scale) else { return nil }
+        return (image, area)
     }
 }
 

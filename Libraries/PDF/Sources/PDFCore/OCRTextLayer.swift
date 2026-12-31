@@ -6,19 +6,43 @@ import PDFObjectStore
 /// Annotation-free pixels and native text from the same revision.
 public struct PDFOCRInput: Sendable {
     public let page: Int
-    public let image: CGImage
+    public let pixels: RasterPixels
     /// From bottom-left pixel coordinates to unrotated PDF user coordinates.
-    public let toPage: CGAffineTransform
+    public let toPage: Affine2D
     public let words: [PDFReadingLine]
+    public let bounds: Rect2D
 
-    public init(page: Int, image: CGImage, geometry: PageGeometry, words: [PDFReadingLine]) {
+    public init(page: Int, pixels: RasterPixels, toPage: Affine2D, words: [PDFReadingLine], bounds: Rect2D? = nil) throws {
+        guard pixels.space == .sRGB, !pixels.isMask else { throw PDFUnsupported("OCR pixel format") }
+        _ = try Geometry64.inverse(toPage)
         self.page = page
-        self.image = image
+        self.pixels = pixels
+        self.toPage = toPage
         self.words = words
-        toPage = CGAffineTransform(
-            a: geometry.size.width / Double(image.width), b: 0,
-            c: 0, d: -geometry.size.height / Double(image.height), tx: 0, ty: geometry.size.height
-        ).concatenating(geometry.userToPage.inverted())
+        self.bounds = try Geometry64.checked(bounds ?? Rect2D(x: 0, y: 0, width: Double(pixels.width),
+            height: Double(pixels.height)).applying(toPage))
+    }
+
+    public init(page: Int, pixels: RasterPixels, geometry: PageGeometry, words: [PDFReadingLine]) throws {
+        let size = geometry.pageSize
+        let grid = Affine2D(a: size.width / Double(pixels.width), b: 0,
+            c: 0, d: -size.height / Double(pixels.height), tx: 0, ty: size.height)
+        try self.init(page: page, pixels: pixels,
+                      toPage: grid.concatenating(Geometry64.inverse(geometry.pageTransform)), words: words)
+    }
+
+    /// Map a normalized bottom-left Vision observation onto the source page.
+    @_spi(PDFRendering) public func observation(_ normalized: Rect2D) throws
+        -> (bounds: Rect2D, start: Point2D, end: Point2D, height: Double)? {
+        let width = Double(pixels.width), height = Double(pixels.height)
+        let rect = try Geometry64.checked(normalized).applying(Affine2D(scaleX: width, y: height))
+        let visible = rect.intersection(bounds.applying(try Geometry64.inverse(toPage)))
+        let target = visible.applying(toPage).intersection(bounds)
+        guard !target.isEmpty else { return nil }
+        let baseline = visible.minY + visible.height * 0.15
+        let start = Point2D(x: visible.minX, y: baseline).applying(toPage)
+        let end = Point2D(x: visible.maxX, y: baseline).applying(toPage)
+        return (target, start, end, visible.height * hypot(toPage.c, toPage.d))
     }
 }
 

@@ -8767,11 +8767,11 @@ struct ReaderPDFView: View {
                     let paper = annotationFrame(page.bounds(for: box), on: page)
                     let source = annotationFrame(preview.sourceBounds.insetBy(dx: -0.5, dy: -0.5), on: page)
                     let foreground = pdfView.screenAnnotations(on: page)
+                    let raster = page.readerPreview(box: box, body: background, foreground: foreground)
                     Canvas { context, _ in
-                        context.clip(to: Path(source))
-                        context.withCGContext {
-                            ReaderPDFNavigationView.drawSlidePage(page, box: box, in: paper, to: $0,
-                                                                 foreground: foreground, body: background)
+                        if let (image, frame) = ReaderPageTurnScene.pageImage(raster, frame: paper, visible: source,
+                                                                             scale: context.environment.displayScale) {
+                            context.draw(Image(decorative: image, scale: 1), in: frame)
                         }
                     }
                     if previewsMove, let text = bodyTextMoveDocument(preview, draft: draft, on: page) {
@@ -8800,12 +8800,10 @@ struct ReaderPDFView: View {
         let target = annotationFrame(original.offsetBy(dx: draft.frame.minX - draft.initialFrame.minX,
                                                        dy: draft.frame.maxY - draft.initialFrame.maxY), on: page)
         return Canvas { context, _ in
-            context.clip(to: Path(paper))
-            context.withCGContext { graphics in
-                graphics.translateBy(x: target.minX, y: target.maxY)
-                graphics.scaleBy(x: target.width / original.width, y: -target.height / original.height)
-                graphics.translateBy(x: -original.minX, y: -original.minY)
-                try? PDFMetalDocument.drawBody(vector, in: graphics, opaque: false)
+            if let preview = try? PDFPagePreview(body: vector),
+               let (image, frame) = ReaderPageTurnScene.pageImage(preview, frame: target, visible: paper,
+                                                                scale: context.environment.displayScale, opaque: false) {
+                context.draw(Image(decorative: image, scale: 1), in: frame)
             }
         }
     }

@@ -45,6 +45,83 @@ import os
                         x: 0, y: 0, width: width, height: height, opaque: opaque).render(page)
     }
 
+    private init(geometry: PageGeometry, annotations: AnnotationMode, fullSize: Size2D,
+                 pageToPixels: Affine2D, width: Int, height: Int, opaque: Bool) throws {
+        guard (1...8192).contains(width), (1...8192).contains(height), width * height <= 16 << 20 else {
+            throw PDFUnsupported("page window dimensions")
+        }
+        self.geometry = geometry
+        self.annotations = annotations
+        self.fullSize = fullSize
+        self.pageToPixels = try Geometry64.checked(pageToPixels)
+        self.width = width
+        self.height = height
+        self.opaque = opaque
+    }
+
+    /// Draw only the viewport on a potentially much larger page. Device coordinates
+    /// are top-down and relative to the target bitmap.
+    public static func window(_ page: PDFPageRef, geometry: PageGeometry, annotations: AnnotationMode,
+                              pageToPixels: Affine2D, width: Int, height: Int, opaque: Bool = false) throws -> RasterPixels {
+        guard pageToPixels.b == 0, pageToPixels.c == 0, pageToPixels.a > 0, pageToPixels.d > 0 else {
+            throw PDFUnsupported("page window transform")
+        }
+        let fullSize = Size2D(width: geometry.pageSize.width * pageToPixels.a,
+                              height: geometry.pageSize.height * pageToPixels.d)
+        guard fullSize.width.isFinite, fullSize.height.isFinite, max(fullSize.width, fullSize.height) < 1e7 else {
+            throw PDFUnsupported("page window scale")
+        }
+        let request = try Self(geometry: geometry, annotations: annotations, fullSize: fullSize,
+                               pageToPixels: pageToPixels, width: width, height: height, opaque: opaque)
+        return try request.render(page)
+    }
+
+    /// Keep the full-page scan scale and pixel phase when taking a cropped OCR image.
+    public struct ScanRegion: Sendable {
+        public let bounds: Rect2D
+        public let pixelBounds: Rect2D
+        public let clip: Rect2D
+        public let userToBitmap: Affine2D
+        private let geometry: PageGeometry
+        private let scale: Double
+
+        public init(_ page: PDFPageRef, region: Rect2D?, maximumSide: Double,
+                    maximumScale: Double = 2.8) throws {
+            let pageGeometry = try PageGeometry(page)
+            let target = pageGeometry.bounds2D.intersection(region ?? pageGeometry.bounds2D)
+            let size = pageGeometry.pageSize
+            let factor = min(maximumScale, maximumSide / max(size.width, size.height))
+            guard maximumSide.isFinite, (1...8192).contains(maximumSide),
+                  factor.isFinite, factor > 0, !target.isEmpty else { throw PDFUnsupported("OCR region") }
+            let width = max(1, floor(size.width * factor)), height = max(1, floor(size.height * factor))
+            let fit = min(width / size.width, height / size.height)
+            let centered = Affine2D(a: fit, b: 0, c: 0, d: -fit, tx: (width - fit * size.width) / 2,
+                                    ty: (height + fit * size.height) / 2)
+            let map = pageGeometry.pageTransform.concatenating(centered)
+            let exact = target.applying(map).intersection(Rect2D(x: 0, y: 0, width: width, height: height))
+            let integral = exact.integral
+            guard !integral.isEmpty else { throw PDFUnsupported("OCR region") }
+            let shift = Affine2D(translationX: -integral.minX, y: -integral.minY)
+            userToBitmap = map.concatenating(shift)
+            bounds = target
+            pixelBounds = Rect2D(origin: .zero, size: integral.size)
+            clip = exact.applying(shift)
+            geometry = try PageGeometry(bounds: target, rotation: pageGeometry.rotation)
+            scale = fit
+        }
+
+        public func render(_ page: PDFPageRef, number: Int, words: [PDFReadingLine] = []) throws -> PDFOCRInput {
+            let flip = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: pixelBounds.height)
+            let userToPixels = userToBitmap.concatenating(flip)
+            // The geometry normalizes the crop and clips the display list to its paper.
+            let origin = geometry.pageTransform.inverted().concatenating(userToPixels)
+            let grid = Affine2D(a: scale, b: 0, c: 0, d: scale, tx: origin.tx, ty: origin.ty)
+            let pixels = try PDFPageRaster.window(page, geometry: geometry, annotations: .omitted,
+                pageToPixels: grid, width: Int(pixelBounds.width), height: Int(pixelBounds.height))
+            return try PDFOCRInput(page: number, pixels: pixels, toPage: Geometry64.inverse(userToBitmap), words: words, bounds: bounds)
+        }
+    }
+
     /// Measure visible marks against transparency in unrotated page coordinates.
     public static func markedBounds(_ page: PDFPageRef, in box: Rect2D) throws -> Rect2D? {
         let geometry = try PageGeometry(bounds: Geometry64.checked(box), rotation: 0)

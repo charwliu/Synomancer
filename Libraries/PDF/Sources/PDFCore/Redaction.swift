@@ -173,3 +173,15 @@ public struct PDFRedactedCopy: Sendable {
         maskBounds = applied
     }
 }
+
+
+extension PDFRedactedCopy {
+    @_spi(PDFRendering) public func intersectsOCRMask(page: Int, start: Point2D, dx: Double, dy: Double,
+                                                     length: Double, height: Double) throws -> Bool {
+        let transform = Affine2D(a: dx / length, b: dy / length, c: -dy / length, d: dx / length,
+                                 tx: start.x, ty: start.y)
+        let bounds = try Geometry64.checked(Rect2D(x: 0, y: -0.2 * height, width: length, height: 1.1 * height)
+            .applying(transform).insetBy(dx: -0.1, dy: -0.1))
+        return (maskBounds[page] ?? []).contains { $0.intersects(bounds) }
+    }
+}

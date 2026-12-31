@@ -1,3 +1,4 @@
+import struct GraphicsCore.RasterCanvas
 import class GraphicsCore.RasterPixels
 import struct GraphicsCore.SRGBA
 import struct GraphicsCore.RGBColor
@@ -2181,20 +2182,24 @@ struct ReaderLibraryTests {
             }
             let full = try ReaderPDFRecognition.rasterGeometry(native, region: nil)
             let selected = try ReaderPDFRecognition.rasterGeometry(native, region: requested)
-            precondition(full.target == crop && selected.target == crop.intersection(requested))
+            let fullTarget = try PDFGeometry.rect(full.bounds), selectedTarget = try PDFGeometry.rect(selected.bounds)
+            precondition(fullTarget == crop && selectedTarget == crop.intersection(requested))
             for geometry in [full, selected] {
-                let projected = geometry.target.applying(geometry.pageToBitmap)
-                precondition(geometry.clip.insetBy(dx: -0.001, dy: -0.001).contains(projected))
-                precondition(projected.insetBy(dx: -0.001, dy: -0.001).contains(geometry.clip))
-                precondition(geometry.pixels.insetBy(dx: -0.001, dy: -0.001).contains(geometry.clip))
-                precondition(geometry.pixels.width - geometry.clip.width < 2.001)
-                precondition(geometry.pixels.height - geometry.clip.height < 2.001)
+                let projected = try PDFGeometry.rect(geometry.bounds).applying(PDFGeometry.transform(geometry.userToBitmap))
+                let clip = try PDFGeometry.rect(geometry.clip)
+                let pixels = try PDFGeometry.rect(geometry.pixelBounds)
+                precondition(clip.insetBy(dx: -0.001, dy: -0.001).contains(projected))
+                precondition(projected.insetBy(dx: -0.001, dy: -0.001).contains(clip))
+                precondition(pixels.insetBy(dx: -0.001, dy: -0.001).contains(clip))
+                precondition(pixels.width - clip.width < 2.001)
+                precondition(pixels.height - clip.height < 2.001)
             }
-            let origin = selected.target.origin
-            let bitmapPoint = origin.applying(selected.pageToBitmap)
-            let returned = bitmapPoint.applying(selected.pageToBitmap.inverted())
+            let origin = selectedTarget.origin
+            let map = try PDFGeometry.transform(selected.userToBitmap)
+            let returned = origin.applying(map).applying(map.inverted())
             precondition(abs(origin.x - returned.x) < 0.001 && abs(origin.y - returned.y) < 0.001)
-            precondition(selected.pixels.width * selected.pixels.height < full.pixels.width * full.pixels.height / 8)
+            let selectedSize = selected.pixelBounds.size, fullSize = full.pixelBounds.size
+            precondition(selectedSize.width * selectedSize.height < fullSize.width * fullSize.height / 8)
             do {
                 _ = try ReaderPDFRecognition.rasterGeometry(native, region: CGRect(x: 900, y: 900, width: 10, height: 10))
                 preconditionFailure("OCR allocated a bitmap outside the page")
@@ -6328,7 +6333,7 @@ struct ReaderLibraryTests {
         let viewport = CGSize(width: 128, height: 152)
         let samples = [CGPoint(x: 38, y: 42), CGPoint(x: 88, y: 42), CGPoint(x: 38, y: 104), CGPoint(x: 88, y: 104)]
         let expectedCorners = [[2, 3, 0, 1], [0, 2, 1, 3], [1, 0, 3, 2], [3, 1, 2, 0]]
-        let background = CGColor(gray: 0, alpha: 1)
+        let background = SIMD4<UInt8>(0, 0, 0, 255)
         for (index, rotation) in [0, 90, 180, 270].enumerated() {
             page.rotation = rotation
             let preview = page.readerPreview()
@@ -6345,9 +6350,8 @@ struct ReaderLibraryTests {
                 precondition(raster[offset + 1] == UInt8(255 * color.1))
                 precondition(raster[offset + 2] == UInt8(255 * color.2))
             }
-            let scene = ReaderPageTurnScene(identity: UUID(), viewport: viewport, paper: paper,
-                                            paperColor: background, background: background) { context in
-                ReaderPDFNavigationView.drawSlidePage(page, box: .cropBox, in: paper, to: context)
+            let scene = ReaderPageTurnScene(viewport: viewport, background: background) { canvas, scale in
+                try preview.draw(into: &canvas, frame: ReaderPageTurnScene.pixelFrame(paper, scale: scale))
             }
             let image = scene.snapshot(scale: 2, maximumDimension: 4096)!
             precondition(image.width == 256 && image.height == 304)

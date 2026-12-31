@@ -1,8 +1,8 @@
 import EBookSystemRenderer
 import Foundation
-import PDFCore
+import PDFRenderer
 import PDFViewer
-@_spi(PDFRendering) import class PDFCore.PDFPage
+@_spi(PDFRendering) import PDFCore
 @_spi(PDFRendering) import struct PDFCore.PDFReadingPage
 import struct PDFCore.PageGeometry
 @_spi(PDFRendering) import struct PDFCore.PDFPagePreview
@@ -18,36 +18,15 @@ extension PDFPage {
     // can replace just the body without changing either page's visibility.
     @MainActor func readerPreview(box: PDFDisplayBox = .cropBox, body: PDFPage? = nil,
                                   foreground: [PDFAnnotation] = [], surface: ReaderPDFNavigationView? = nil) -> PDFPagePreview {
-        let managed: [PDFAnnotation]
-        #if os(macOS)
-        managed = surface?.screenAnnotations(on: self) ?? []
-        #else
-        managed = surface?.artwork.visible(on: self) ?? []
-        #endif
-        let separateOverlay = managed.contains { !$0.shouldDisplay || !displaysAnnotations }
-        let live = body == nil && foreground.isEmpty && !separateOverlay ? self : nil
-        return PDFPagePreview(id: ObjectIdentifier(self), label: label, page: (body ?? self).pageRef,
-                              crop: bounds(for: box), rotation: rotation, livePage: live, liveBox: box) { [self, weak surface] context in
-            func paint(_ annotation: PDFAnnotation) {
-                context.saveGState()
-                if annotation.page == nil { self.transform(context, for: box) }
-                annotation.draw(with: box, in: context)
-                context.restoreGState()
-            }
-            if displaysAnnotations {
-                for mark in annotations where mark.shouldDisplay { paint(mark) }
-            }
-            if let surface {
-                #if os(macOS)
-                let managed = surface.screenAnnotations(on: self)
-                #else
-                let managed = surface.artwork.visible(on: self)
-                #endif
-                for mark in managed where !mark.shouldDisplay || !displaysAnnotations { paint(mark) }
-            }
-            for mark in foreground where !mark.shouldDisplay || !displaysAnnotations ||
-                !annotations.contains(where: { $0 === mark }) { paint(mark) }
-        }
+        PDFMetalDocument.installPageDrawing()
+        return rasterPreview(for: box, body: body, foreground: { [weak surface, self] in
+            #if os(macOS)
+            let managed = surface?.screenAnnotations(on: self) ?? []
+            #else
+            let managed = surface?.artwork.visible(on: self) ?? []
+            #endif
+            return managed + foreground
+        })
     }
 }
 

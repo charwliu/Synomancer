@@ -1,6 +1,6 @@
 #if canImport(PDFRenderer)
     import MetalKit
-    import PDFCore
+    @_spi(PDFRendering) import PDFCore
     import PDFViewer
     @_spi(PDFReplay) import PDFRenderer
     import SwiftUI
@@ -135,22 +135,10 @@
                     let annotations = marks(page)
                     guard !annotations.isEmpty else { continue }
                     let rect = topLeft(reader.convert(page.bounds(for: request.box), from: page))
-                    let size = page.bounds(for: request.box).size
-                    let rotated = !page.rotation.isMultiple(of: 180)
-                    context.withCGContext { cg in
-                        cg.saveGState()
-                        defer { cg.restoreGState() }
-                        cg.clip(to: rect)
-                        cg.translateBy(x: rect.minX, y: rect.maxY)
-                        cg.scaleBy(
-                            x: rect.width / (rotated ? size.height : size.width),
-                            y: -rect.height / (rotated ? size.width : size.height))
-                        for annotation in annotations {
-                            cg.saveGState()
-                            if annotation.page == nil { page.transform(cg, for: request.box) }
-                            annotation.draw(with: request.box, in: cg)
-                            cg.restoreGState()
-                        }
+                    let preview = page.rasterPreview(for: request.box, foreground: { annotations }, overlaysOnly: true)
+                    if let (image, frame) = ReaderPageTurnScene.pageImage(preview, frame: rect,
+                        visible: CGRect(origin: .zero, size: request.size), scale: scale, opaque: false) {
+                        context.draw(Image(decorative: image, scale: 1), in: frame)
                     }
                 }
             }

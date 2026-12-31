@@ -1,5 +1,6 @@
 #if os(iOS)
-import PDFCore
+@_spi(PDFRendering) import PDFCore
+import PDFRenderer
 import PDFViewer
 import SwiftUI
 import UniformTypeIdentifiers
@@ -532,19 +533,17 @@ struct ReaderPDFIPadContentEditor: View {
                                 let frame = draft.frame
                                 let scale = min(1, size.width / max(1, frame.width))
                                 let crop = draft.page.bounds(for: .cropBox)
-                                context.withCGContext { cg in
-                                    cg.scaleBy(x: scale, y: -scale)
-                                    cg.clip(to: CGRect(x: 0, y: -frame.height, width: frame.width, height: frame.height))
-                                    cg.translateBy(x: crop.minX - frame.minX, y: crop.minY - frame.maxY)
-                                    if draft.unchanged {
-                                        draft.page.draw(with: .cropBox, to: cg)
-                                    }
-                                    let native = draft.unchanged ? [] : draft.page.annotations.filter(\.shouldDisplay)
-                                    for mark in native + artwork where mark.bounds.intersects(frame) {
-                                        cg.saveGState()
-                                        mark.draw(with: .cropBox, in: cg)
-                                        cg.restoreGState()
-                                    }
+                                let native = draft.unchanged ? [] : draft.page.annotations.filter(\.shouldDisplay)
+                                let marks = (native + artwork).filter { $0.bounds.intersects(frame) }
+                                PDFMetalDocument.installPageDrawing()
+                                let preview = draft.page.rasterPreview(for: .cropBox, foreground: { marks },
+                                                                      overlaysOnly: !draft.unchanged)
+                                let paper = CGRect(x: (crop.minX - frame.minX) * scale, y: (frame.maxY - crop.maxY) * scale,
+                                                   width: crop.width * scale, height: crop.height * scale)
+                                let area = CGRect(x: 0, y: 0, width: frame.width * scale, height: frame.height * scale)
+                                if let (image, rect) = ReaderPageTurnScene.pageImage(preview, frame: paper, visible: area,
+                                                      scale: context.environment.displayScale, opaque: draft.unchanged) {
+                                    context.draw(Image(decorative: image, scale: 1), in: rect)
                                 }
                             }
                             .background(.white)

@@ -13,7 +13,7 @@ public typealias PDFEdgeInsets = UIEdgeInsets
 
 public enum PDFInterpolationQuality: Int, Sendable {
     case none, low, high
-    fileprivate var sampling: CGInterpolationQuality {
+    fileprivate var sampling: PDFPageDrawing.ImageQuality {
         switch self {
         case .none: .none
         case .low: .low

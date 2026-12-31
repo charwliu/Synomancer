@@ -1,6 +1,7 @@
 import struct GraphicsCore.Size2D
 import enum GraphicsCore.Geometry64
 import class GraphicsCore.RasterPixels
+import struct GraphicsCore.RasterCanvas
 import struct GraphicsCore.Point2D
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Affine2D
@@ -4316,6 +4317,53 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(second.first?.text, "Scan")
     }
 
+    func testNativePreviewRendersForcedDraftAboveReplacementBody() throws {
+        PDFMetalDocument.installPageDrawing()
+        let source = try XCTUnwrap(PDFCore.PDFDocument(data: fixture("1 0 0 rg 8 10 80 60 re f", rotation: 90)))
+        let changed = try XCTUnwrap(PDFCore.PDFDocument(data: fixture("0 0 1 rg 8 10 80 60 re f", rotation: 90)))
+        let page = try XCTUnwrap(source.page(at: 0)), body = try XCTUnwrap(changed.page(at: 0))
+        let draft = PDFAnnotation(bounds: CGRect(x: 25, y: 25, width: 40, height: 30), forType: .square, withProperties: nil)
+        let snapshot = PDFSnapshotAnnotation(page: 1, name: "draft", bounds: draft.bounds, contents: "",
+            author: "Test", modified: nil, opacity: 1, action: .square(draft.bounds, width: 3, color: .red))
+        draft.appearance = try snapshot.standaloneAppearance()
+        page.addAnnotation(draft)
+        draft.shouldDisplay = false
+        let rect = Rect2D(x: -10, y: -20, width: 120, height: 160)
+        func raster(_ foreground: [PDFAnnotation]) throws -> RasterPixels {
+            var canvas = try RasterCanvas(width: 100, height: 120)
+            let preview = page.rasterPreview(for: .cropBox, body: body, foreground: { foreground })
+            try preview.draw(into: &canvas, frame: rect)
+            return try canvas.pixels()
+        }
+        let background = try raster([])
+        let foreground = try raster([draft])
+        XCTAssertEqual(Array(background.bytes.prefix(4)), [0, 0, 255, 255])
+        XCTAssertNotEqual(background.bytes, foreground.bytes)
+        XCTAssertFalse(draft.shouldDisplay)
+        XCTAssertTrue(draft.page === page)
+    }
+
+    func testCroppedOCRBitmapKeepsRotationAndPixelPhase() throws {
+        PDFMetalDocument.installPageDrawing()
+        for angle in [0, 90, 180, 270] {
+            let source = try PDFDocumentRef(data: fixture("0 g 8 10 80 60 re f", rotation: angle))
+            let page = try XCTUnwrap(source.page(at: 1))
+            let target = Rect2D(x: 18.25, y: 25.4, width: 21.7, height: 12.5)
+            let crop = try PDFPageRaster.ScanRegion(page, region: target, maximumSide: 164)
+            let input = try crop.render(page, number: 1)
+            let projected = crop.bounds.applying(crop.userToBitmap)
+            let restored = projected.applying(input.toPage)
+            XCTAssertEqual(restored.minX, target.minX, accuracy: 0.0001)
+            XCTAssertEqual(restored.minY, target.minY, accuracy: 0.0001)
+            XCTAssertEqual(restored.width, target.width, accuracy: 0.0001)
+            XCTAssertEqual(restored.height, target.height, accuracy: 0.0001)
+            XCTAssertEqual(input.pixels.width, Int(crop.pixelBounds.width))
+            XCTAssertEqual(input.pixels.height, Int(crop.pixelBounds.height))
+            let middle = input.pixels.height / 2 * input.pixels.bytesPerRow + input.pixels.width / 2 * 4
+            XCTAssertEqual(Array(input.pixels.bytes[middle..<middle + 4]), [0, 0, 0, 255])
+        }
+    }
+
     @MainActor func testOCRRevisionAndRendering() async throws {
         let original = fixture("BT /F 8 Tf 12 54 Td (AB) Tj ET", rotation: 90, baseFont: "Helvetica")
         let editor = try PDFEditingDocument(data: original)
@@ -4329,11 +4377,11 @@ final class ProgramTests: XCTestCase {
         func pixels(_ image: CGImage) throws -> Data {
             try XCTUnwrap(image.dataProvider?.data) as Data
         }
-        XCTAssertNotEqual(try pixels(marked), try pixels(input.image))
+        XCTAssertNotEqual(try PDFPlatformImage.pixels(marked).bytes, try input.pixels.onWhite().bytes)
         XCTAssertEqual(try pixels(marked), try pixels(displayed))
         XCTAssertEqual(input.words.first?.text, "AB")
-        let start = CGPoint(x: 48, y: 160).applying(input.toPage)
-        let end = CGPoint(x: 144, y: 160).applying(input.toPage)
+        let start = try Geometry64.apply(input.toPage, to: Point2D(x: 48, y: 160))
+        let end = try Geometry64.apply(input.toPage, to: Point2D(x: 144, y: 160))
         XCTAssertEqual(start.x, 48, accuracy: 0.001)
         XCTAssertEqual(start.y, 22, accuracy: 0.001)
         let line = PDFOCRLine(text: "中😀", start: start, end: end, height: 10)

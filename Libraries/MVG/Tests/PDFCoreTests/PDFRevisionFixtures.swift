@@ -171,12 +171,12 @@ struct ViewerRevision: Sendable {
 
     func ocrInput(page: Int) async throws -> PDFOCRInput {
         guard editor != nil, reader.allowsCopying else { throw PDFUnsupported("OCR permissions") }
-        let geometry = try await reader.geometry(page)
-        let size = geometry.size
-        let width = size.width * min(4, 2600 / max(size.width, size.height))
         let words = try await reader.words(page)
-        let bitmap = try await image(page, width: width, annotations: .omitted)
-        return PDFOCRInput(page: page, image: bitmap, geometry: geometry, words: words)
+        let reference = try PDFDocumentRef(data: copy.data)
+        guard let source = reference.page(at: page) else { throw PDFUnsupported("OCR page") }
+        PDFMetalDocument.installPageDrawing()
+        let region = try PDFPageRaster.ScanRegion(source, region: nil, maximumSide: 2600, maximumScale: 4)
+        return try region.render(source, number: page, words: words)
     }
 
     func displayImage(_ number: Int, width: CGFloat, displayScale: CGFloat = 1) async throws -> CGImage {

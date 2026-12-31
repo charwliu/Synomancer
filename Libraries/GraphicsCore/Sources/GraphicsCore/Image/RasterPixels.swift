@@ -48,6 +48,26 @@ extension RasterPixels {
         return pixels
     }
 
+    /// Blend premultiplied sRGB pixels onto opaque white paper.
+    public func onWhite() throws -> RasterPixels {
+        guard !isMask, space == .sRGB else { throw GraphicsValueError.outOfRange }
+        var data = bytes
+        try data.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+            for y in 0..<height {
+                try Task.checkCancellation()
+                for x in 0..<width {
+                    let i = y * bytesPerRow + 4 * x
+                    let paper = 255 - Int(buffer[i + 3])
+                    for c in 0..<3 { buffer[i + c] = UInt8(clamping: Int(buffer[i + c]) + paper) }
+                    buffer[i + 3] = 255
+                }
+            }
+        }
+        guard let output = RasterPixels(width: width, height: height, bytesPerRow: bytesPerRow, bytes: data)
+        else { throw GraphicsValueError.outOfRange }
+        return output
+    }
+
     /// Return unassociated RGB and optional coverage. Zero hidden color samples.
     public func unassociatedSamples() throws -> ([UInt8], [UInt8]?) {
         guard !isMask else { throw GraphicsValueError.outOfRange }
@@ -119,5 +139,100 @@ extension RasterPixels {
             }
         }
         return rgb
+    }
+}
+
+/// A top-down premultiplied sRGB bitmap for combining bounded render results.
+public struct RasterCanvas {
+    public let width, height: Int
+    private var data: Data
+
+    public init(width: Int, height: Int, background: SIMD4<UInt8> = .zero) throws {
+        guard (1...8192).contains(width), (1...8192).contains(height), width * height <= 16 << 20 else {
+            throw GraphicsValueError.outOfRange
+        }
+        self.width = width
+        self.height = height
+        data = Data(count: width * height * 4)
+        data.withUnsafeMutableBytes { $0.bindMemory(to: SIMD4<UInt8>.self).initialize(repeating: background) }
+    }
+
+    public func pixels() throws -> RasterPixels {
+        guard let image = RasterPixels(width: width, height: height, bytesPerRow: width * 4, bytes: data) else {
+            throw GraphicsValueError.outOfRange
+        }
+        return image
+    }
+
+    /// Draw an already sampled tile without scaling it.
+    public mutating func draw(_ image: RasterPixels, x: Int, y: Int) throws {
+        guard image.space == .sRGB, !image.isMask else { throw GraphicsValueError.outOfRange }
+        guard x < width, y < height, x > -image.width, y > -image.height else { return }
+        let left = max(0, x), top = max(0, y)
+        let right = min(width, x + image.width), bottom = min(height, y + image.height)
+        let stride = width * 4
+        try data.withUnsafeMutableBytes { (destination: UnsafeMutableRawBufferPointer) in
+            try image.bytes.withUnsafeBytes { (source: UnsafeRawBufferPointer) in
+                for row in top..<bottom {
+                    try Task.checkCancellation()
+                    let src = (row - y) * image.bytesPerRow - x * 4
+                    let dst = row * stride
+                    for column in left..<right {
+                        let i = src + column * 4, j = dst + column * 4
+                        let alpha = Int(source[i + 3])
+                        if alpha == 0 { continue }
+                        for channel in 0..<4 {
+                            let under = (Int(destination[j + channel]) * (255 - alpha) + 127) / 255
+                            destination[j + channel] = UInt8(clamping: Int(source[i + channel]) + under)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sample a premultiplied image into a possibly fractional pixel rectangle.
+    public mutating func draw(_ image: RasterPixels, in rect: Rect2D) throws {
+        guard image.space == .sRGB, !image.isMask else { throw GraphicsValueError.outOfRange }
+        let x = rect.origin.x, y = rect.origin.y, w = rect.size.width, h = rect.size.height
+        guard x.isFinite, y.isFinite, w.isFinite, h.isFinite, w > 0, h > 0 else {
+            throw GraphicsValueError.outOfRange
+        }
+        let left = Int(min(Double(width), max(0, ceil(x - 0.5))))
+        let top = Int(min(Double(height), max(0, ceil(y - 0.5))))
+        let right = Int(min(Double(width), max(0, ceil(x + w - 0.5))))
+        let bottom = Int(min(Double(height), max(0, ceil(y + h - 0.5))))
+        guard left < right, top < bottom else { return }
+        let stride = width * 4
+        try data.withUnsafeMutableBytes { (destination: UnsafeMutableRawBufferPointer) in
+            try image.bytes.withUnsafeBytes { (source: UnsafeRawBufferPointer) in
+                for row in top..<bottom {
+                    try Task.checkCancellation()
+                    let v = min(Double(image.height - 1), max(0, (Double(row) + 0.5 - y) / h * Double(image.height) - 0.5))
+                    let r = Int(v), next = min(r + 1, image.height - 1)
+                    let fy = v - Double(r)
+                    for column in left..<right {
+                        let u = min(Double(image.width - 1), max(0, (Double(column) + 0.5 - x) / w * Double(image.width) - 0.5))
+                        let c = Int(u), fx = u - Double(c)
+                        let a = r * image.bytesPerRow + 4 * c
+                        let b = next * image.bytesPerRow + 4 * c
+                        let step = c + 1 < image.width ? 4 : 0
+                        func sample(_ channel: Int) -> Int {
+                            let upper = Double(source[a + channel]) * (1 - fx) + Double(source[a + step + channel]) * fx
+                            let lower = Double(source[b + channel]) * (1 - fx) + Double(source[b + step + channel]) * fx
+                            return Int((upper * (1 - fy) + lower * fy).rounded())
+                        }
+                        let alpha = sample(3)
+                        let dst = row * stride + 4 * column
+                        if alpha > 0 {
+                            for channel in 0..<4 {
+                                let under = (Int(destination[dst + channel]) * (255 - alpha) + 127) / 255
+                                destination[dst + channel] = UInt8(clamping: sample(channel) + under)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -17,7 +17,8 @@ public typealias PDFThumbnailImage = UIImage
     // exports retain the interpolation specified in the source PDF.
     @TaskLocal public static var shouldAntiAlias = true
     @TaskLocal public static var greekingThreshold: Double = 0
-    @TaskLocal public static var imageQuality: CGInterpolationQuality = .default
+    public enum ImageQuality: Sendable, Equatable { case `default`, none, low, high }
+    @TaskLocal public static var imageQuality: ImageQuality = .default
 
     #if os(macOS)
     /// Bind a legacy override to the caller's CGContext without saving its CTM.
@@ -31,14 +32,14 @@ public typealias PDFThumbnailImage = UIImage
     }
     #endif
 
-    public typealias Driver = @Sendable (PDFPageRef, PDFDisplayBox, AnnotationMode, CGContext) throws -> Void
-    private static let driver = OSAllocatedUnfairLock<Driver?>(initialState: nil)
+    public typealias CompatibilityDriver = @Sendable (PDFPageRef, PDFDisplayBox, AnnotationMode, CGContext) throws -> Void
+    private static let driver = OSAllocatedUnfairLock<CompatibilityDriver?>(initialState: nil)
 
-    public static func install(_ draw: @escaping Driver) {
+    public static func installCompatibilityDrawing(_ draw: @escaping CompatibilityDriver) {
         driver.withLock { if $0 == nil { $0 = draw } }
     }
 
-    public static func replay(_ page: PDFPageRef, box: PDFDisplayBox, mode: AnnotationMode, in context: CGContext) throws {
+    static func replay(_ page: PDFPageRef, box: PDFDisplayBox, mode: AnnotationMode, in context: CGContext) throws {
         let geometry = try PageGeometry(page, box: box)
         let program = try PageProgram(source: .stored(page), geometry: geometry, cache: PageFontCache(),
                                       annotations: mode, redactionCuts: [])
@@ -48,7 +49,7 @@ public typealias PDFThumbnailImage = UIImage
         try program.writeRedacted(to: context, masks: [], style: .erase)
     }
 
-    static var current: Driver? { driver.withLock { $0 } }
+    static var current: CompatibilityDriver? { driver.withLock { $0 } }
 }
 
 extension PDFAnnotation {
@@ -76,7 +77,7 @@ extension PDFAnnotation {
     }
 
     private func drawOverlay(on page: PDFPage, box: PDFDisplayBox, in context: CGContext,
-                             using draw: PDFPageDrawing.Driver) throws {
+                             using draw: PDFPageDrawing.CompatibilityDriver) throws {
         context.clip(to: page.bounds(for: box))
         guard !context.boundingBoxOfClipPath.isEmpty else { return }
         let source = try require(page.pageRef?.dictionary)
@@ -143,7 +144,7 @@ extension PDFPage {
     }
 
     private func drawRevision(with box: PDFDisplayBox, in context: CGContext,
-                              using draw: PDFPageDrawing.Driver, before limit: Int?) throws {
+                              using draw: PDFPageDrawing.CompatibilityDriver, before limit: Int?) throws {
         let revision = try screenRevision(before: limit)
         guard let page = revision.document.page(at: index + 1) else { throw PDFUnsupported("page index") }
         try draw(page, box, revision.mode, context)
@@ -242,35 +243,87 @@ extension PDFPage {
                 return dimensions.platformImage(try PDFPlatformImage.make(pixels))
             } catch { return PDFThumbnailImage() }
         }
-        return PDFPagePreview.raster(size, rect: rect.platform, backingScale: scale) { draw(with: box, to: $0) }
+        return PDFThumbnailDimensions.drawCompatibility(size, rect: rect.platform, backingScale: scale) { draw(with: box, to: $0) }
     }
 
 }
 
-/// Render a live page with the caller's crop and rotation, which can differ
-/// from the saved page dictionary. Overlays use rotated page coordinates.
+extension PDFPage {
+    /// Live page previews resolve the current revision when sampled. The private
+    /// preview API never invokes a subclass's PDFKit drawing callback.
+    @_spi(PDFRendering) public func rasterPreview(for box: PDFDisplayBox, body: PDFPage? = nil, crop region: Rect2D? = nil,
+                                                   foreground: @escaping () -> [PDFAnnotation] = { [] },
+                                                   overlaysOnly: Bool = false) -> PDFPagePreview {
+        let crop = region ?? nativeBounds(for: box)
+        let rotation = self.rotation
+        let layout = try? PageGeometry(bounds: crop, rotation: rotation)
+        return PDFPagePreview(id: ObjectIdentifier(self), label: label, layout: layout) { [self] in
+            guard let layout else { return [] }
+            let extra = foreground()
+            var layers: [PDFPagePreview.Layer] = []
+            if overlaysOnly {
+                return try extra.compactMap { try previewLayer(for: $0, layout: layout) }
+            }
+            if let body {
+                if let source = body.pageRef { layers.append(.init(page: source, mode: .omitted)) }
+                if displaysAnnotations {
+                    layers += annotations.filter(\.shouldDisplay).compactMap { try? previewLayer(for: $0, layout: layout) }
+                }
+            } else {
+                let revision = try screenRevision()
+                layers.append(.init(page: try require(revision.document.page(at: index + 1)), mode: revision.mode))
+            }
+            let visible = displaysAnnotations ? Set(annotations.filter(\.shouldDisplay).map(ObjectIdentifier.init)) : []
+            var seen = visible
+            for mark in extra where seen.insert(ObjectIdentifier(mark)).inserted {
+                if let layer = try? previewLayer(for: mark, layout: layout) { layers.append(layer) }
+            }
+            return layers
+        }
+    }
+
+    private func previewLayer(for annotation: PDFAnnotation, layout: PageGeometry) throws -> PDFPagePreview.Layer? {
+        guard annotation.canDrawAppearance else { return nil }
+        if let owner = annotation.attachedPage {
+            let source = try require(owner.pageRef)
+            let slot = annotation.sourceSlot ?? source.dictionary["Annots"]?.count ?? 0
+            let pdf = try owner.drawingRevision(only: annotation).1
+            let mode: AnnotationMode = annotation.isHighlighted ? .pressed([slot], only: slot) : .single(slot)
+            return .init(page: try require(pdf.page(at: source.pageNumber)), mode: mode)
+        }
+        let sheet = PDFPage()
+        sheet.setBounds(layout.bounds2D.platform, for: .mediaBox)
+        guard let mark = annotation.copy() as? PDFAnnotation else { return nil }
+        sheet.addAnnotation(mark)
+        let pdf = try sheet.drawingRevision(only: mark).1
+        return .init(page: try require(pdf.page(at: 1)), mode: .single(0))
+    }
+}
+
+/// Live page and overlay layers in the same rotated page coordinate system.
 @_spi(PDFRendering) public struct PDFPagePreview {
     public let id: ObjectIdentifier
     public let label: String?
-    private let page: PDFPageRef?
-    private let crop: Rect2D
-    private let matrix: Affine2D
-    private let overlay: (CGContext) -> Void
-    private let livePage: PDFPage?
-    private let liveBox: PDFDisplayBox
-    public var size: CGSize { crop.applying(matrix).size.platform }
+    public var pageSize: Size2D { layout?.pageSize ?? .zero }
+    public var size: CGSize { pageSize.platform }
+    private let layout: PageGeometry?
+    fileprivate struct Layer {
+        let page: PDFPageRef
+        let mode: AnnotationMode
+    }
+    private let layers: () throws -> [Layer]
 
-    public init(id: ObjectIdentifier, label: String?, page: PDFPageRef?, crop: CGRect, rotation: Int,
-                livePage: PDFPage? = nil, liveBox: PDFDisplayBox = .cropBox,
-                overlay: @escaping (CGContext) -> Void) {
+    fileprivate init(id: ObjectIdentifier, label: String?, layout: PageGeometry?, layers: @escaping () throws -> [Layer]) {
         self.id = id
         self.label = label
-        self.page = page
-        self.crop = Rect2D(crop)
-        self.matrix = Self.transform(self.crop, rotation: rotation)
-        self.overlay = overlay
-        self.livePage = livePage
-        self.liveBox = liveBox
+        self.layout = layout
+        self.layers = layers
+    }
+
+    public init(body: PDFPageRef, box: PDFDisplayBox = .cropBox) throws {
+        self.init(id: ObjectIdentifier(body), label: nil, layout: try PageGeometry(body, box: box)) {
+            [.init(page: body, mode: .omitted)]
+        }
     }
 
     fileprivate static func transform(_ rect: Rect2D, rotation: Int) -> Affine2D {
@@ -283,46 +336,34 @@ extension PDFPage {
         }
     }
 
-    public func draw(in context: CGContext) {
-        context.saveGState()
-        defer { context.restoreGState() }
-        context.clip(to: CGRect(origin: .zero, size: size))
-        if let page {
-            context.saveGState()
-            context.concatenate(matrix.platform)
-            context.clip(to: crop.platform)
-            if let draw = PDFPageDrawing.current {
-                try? draw(page, .mediaBox, .omitted, context)
-            } else {
-                try? PDFPageDrawing.replay(page, box: .mediaBox, mode: .omitted, in: context)
-            }
-            context.restoreGState()
+    /// Paint a subsection of the page into a bounded pixel surface. Keep the
+    /// phase of the full page transform when the viewport crops it.
+    public func draw(into canvas: inout RasterCanvas, frame: Rect2D, opaque: Bool = true) throws {
+        guard let layout else { return }
+        let frame = try Geometry64.checked(frame)
+        guard frame.size.width > 0, frame.size.height > 0 else { return }
+        let bounds = Rect2D(x: 0, y: 0, width: Double(canvas.width), height: Double(canvas.height))
+        let hit = frame.intersection(bounds).integral
+        guard !hit.isEmpty else { return }
+        let width = Int(hit.width), height = Int(hit.height)
+        let transform = Affine2D(a: frame.width / pageSize.width, b: 0, c: 0, d: frame.height / pageSize.height,
+                                 tx: frame.minX - hit.minX, ty: frame.minY - hit.minY)
+        for (index, layer) in try layers().enumerated() {
+            let pixels = try PDFPageRaster.window(layer.page, geometry: layout, annotations: layer.mode,
+                pageToPixels: transform, width: width, height: height, opaque: opaque && index == 0)
+            try canvas.draw(pixels, x: Int(hit.minX), y: Int(hit.minY))
         }
-        overlay(context)
     }
 
     public func thumbnail(of target: CGSize, scale: Double = 2) -> PDFThumbnailImage {
-        if let livePage, livePage.canRasterThumbnail, livePage.nativeBounds(for: liveBox) == crop,
-           Self.transform(crop, rotation: livePage.rotation) == matrix {
-            return livePage.thumbnail(of: target, for: liveBox, scale: scale)
-        }
-        return Self.raster(target, rect: CGRect(origin: .zero, size: size), backingScale: scale, draw: draw(in:))
-    }
-
-    fileprivate static func raster(_ size: CGSize, rect: CGRect, backingScale: Double = 2,
-                                   draw: (CGContext) -> Void) -> PDFThumbnailImage {
-        guard let dimensions = PDFThumbnailDimensions(target: Size2D(size), page: Size2D(rect.size),
-                                                       backingScale: backingScale) else { return PDFThumbnailImage() }
-        let w = dimensions.width, h = dimensions.height
-        guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return PDFThumbnailImage() }
-        context.setFillColor(gray: 1, alpha: 1)
-        context.fill(CGRect(x: 0, y: 0, width: w, height: h))
-        context.scaleBy(x: Double(w) / rect.width, y: Double(h) / rect.height)
-        draw(context)
-        guard let image = context.makeImage() else { return PDFThumbnailImage() }
-        return dimensions.platformImage(image)
+        guard let dimensions = PDFThumbnailDimensions(target: Size2D(target), page: pageSize, backingScale: scale)
+        else { return PDFThumbnailImage() }
+        do {
+            var canvas = try RasterCanvas(width: dimensions.width, height: dimensions.height)
+            let frame = Rect2D(x: 0, y: 0, width: Double(dimensions.width), height: Double(dimensions.height))
+            try draw(into: &canvas, frame: frame)
+            return dimensions.platformImage(try PDFPlatformImage.make(canvas.pixels()))
+        } catch { return PDFThumbnailImage() }
     }
 }
 
@@ -343,6 +384,22 @@ private struct PDFThumbnailDimensions {
         width = max(1, Int(w * scale))
         height = max(1, Int(h * scale))
         logical = Size2D(width: w, height: h)
+    }
+
+    static func drawCompatibility(_ size: CGSize, rect: CGRect, backingScale: Double = 2,
+                                   draw: (CGContext) -> Void) -> PDFThumbnailImage {
+        guard let dimensions = PDFThumbnailDimensions(target: Size2D(size), page: Size2D(rect.size),
+                                                       backingScale: backingScale) else { return PDFThumbnailImage() }
+        let w = dimensions.width, h = dimensions.height
+        guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return PDFThumbnailImage() }
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        context.scaleBy(x: Double(w) / rect.width, y: Double(h) / rect.height)
+        draw(context)
+        guard let image = context.makeImage() else { return PDFThumbnailImage() }
+        return dimensions.platformImage(image)
     }
 
     func platformImage(_ image: CGImage) -> PDFThumbnailImage {
