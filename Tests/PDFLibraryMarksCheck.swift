@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import PDFCatalogCore
 @_spi(PDFRendering) import PDFCore
-import GraphicsCore
+@_spi(PDFRendering) import GraphicsCore
 
 /// Exercise the production library models and writeback comparison without
 /// the application, a database, a system PDF view or any test-only adapters.

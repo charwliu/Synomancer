@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import struct GraphicsCore.RasterCanvas
+@_spi(PDFRendering) import struct GraphicsCore.RasterCanvas
 import struct GraphicsCore.Rect2D
 import PDFRenderer
 import XCTest

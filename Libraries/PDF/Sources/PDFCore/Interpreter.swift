@@ -1,5 +1,5 @@
 import Foundation
-@_spi(Rendering) import GraphicsCore
+@_spi(PDFRendering) @_spi(Rendering) import GraphicsCore
 
 struct FontResource: Hashable {
     enum Kind: String { case font = "Font", graphicsState = "ExtGState" }
@@ -903,22 +903,6 @@ final class Interpreter {
                 case "T*":
                     try arity(0)
                     move(0, -state.leading)
-                case "Tj", "'", "\"":
-                    try arity(op == "\"" ? 3 : 1)
-                    if op == "\"" {
-                        state.word = try args[0].scalar()
-                        state.spacing = try args[1].scalar()
-                        quote = QuotedText(stringStart: secondEnd, spacing: (start..<firstEnd, firstEnd..<secondEnd))
-                    } else if op == "'" {
-                        quote = QuotedText(stringStart: start, spacing: nil)
-                    }
-                    if quote != nil { move(0, -state.leading) }
-                    guard case .bytes = args.last else { throw PDFUnsupported("text string") }
-                    try show([args.last!])
-                case "TJ":
-                    try arity(1)
-                    guard case .array(let a) = args[0] else { throw PDFUnsupported("TJ") }
-                    try show(a)
                 case "BMC", "BDC":
                     try arity(op == "BMC" ? 1 : 2)
                     let tag = try args[0].key()
@@ -1034,6 +1018,22 @@ final class Interpreter {
                     }
                 }
                 switch op {
+                case "Tj", "'", "\"":
+                    try arity(op == "\"" ? 3 : 1)
+                    if op == "\"" {
+                        state.word = try args[0].scalar()
+                        state.spacing = try args[1].scalar()
+                        quote = QuotedText(stringStart: secondEnd, spacing: (start..<firstEnd, firstEnd..<secondEnd))
+                    } else if op == "'" {
+                        quote = QuotedText(stringStart: start, spacing: nil)
+                    }
+                    if quote != nil { move(0, -state.leading) }
+                    guard case .bytes = args.last else { throw PDFUnsupported("text string") }
+                    try show([args.last!])
+                case "TJ":
+                    try arity(1)
+                    guard case .array(let a) = args[0] else { throw PDFUnsupported("TJ") }
+                    try show(a)
                 case "gs":
                     try arity(1)
                     let resource = try args[0].key()

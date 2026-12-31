@@ -1,5 +1,5 @@
 import Foundation
-import GraphicsCore
+@_spi(PDFRendering) @_spi(Rendering) import GraphicsCore
 
 private struct MeshVertex {
     let point: Point2D

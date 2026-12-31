@@ -91,7 +91,7 @@ struct Surface: Sendable {
 struct RasterBatch: Sendable {
     let encoding: Encoding
     let background: RGBA
-    let aa: Antialiasing
+    let aa: CoverageSampling
     let inputs: [Int]
     let previous: Int?
     let target: Int
@@ -228,7 +228,7 @@ struct RasterPlan: Sendable {
         }
     }
 
-    private mutating func append(_ scene: Scene, sources: [RasterSource], aa: Antialiasing,
+    private mutating func append(_ scene: Scene, sources: [RasterSource], aa: CoverageSampling,
                                  target: Int, rect: PixelRect, preciseInput: Encoding.PaintPrecision = .standard) throws {
         let local = PixelRect(x: 0, y: 0, width: rect.width, height: rect.height)
         var ids = [Int]()
@@ -275,7 +275,7 @@ struct RasterPlan: Sendable {
         try emit(scene, ids: ids, aa: aa, target: target, rect: rect, depth: 0, precise: preciseInput)
     }
 
-    private mutating func emit(_ scene: Scene, ids: [Int], aa: Antialiasing,
+    private mutating func emit(_ scene: Scene, ids: [Int], aa: CoverageSampling,
                                target: Int, rect: PixelRect, depth: Int, precise: Encoding.PaintPrecision) throws {
         guard depth < 255 else { throw MVGError.capacityExceeded }
         let local = PixelRect(x: 0, y: 0, width: rect.width, height: rect.height)
@@ -373,7 +373,7 @@ struct RasterPlan: Sendable {
 }
 
 extension RasterPlan {
-    private mutating func appendEffect(_ layer: EffectRaster, aa: Antialiasing, preserveCoverage: Bool) throws -> Int {
+    private mutating func appendEffect(_ layer: EffectRaster, aa: CoverageSampling, preserveCoverage: Bool) throws -> Int {
         // Storage precision is independent of the color space. Keep the
         // encoded sRGB values and use the float offset sampler.
         let floatOffset = preserveCoverage && layer.clip == nil && layer.mask == nil &&

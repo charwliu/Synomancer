@@ -1,9 +1,9 @@
 @_spi(Rendering) import class GraphicsCore.PathBuffer2D
 import enum GraphicsCore.PathElement2D
 import struct GraphicsCore.Size2D
-import enum GraphicsCore.Geometry64
-import class GraphicsCore.RasterPixels
-import struct GraphicsCore.RasterCanvas
+@_spi(Rendering) import enum GraphicsCore.Geometry64
+@_spi(PDFRendering) import class GraphicsCore.RasterPixels
+@_spi(PDFRendering) import struct GraphicsCore.RasterCanvas
 import struct GraphicsCore.Point2D
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Affine2D
@@ -3987,7 +3987,13 @@ final class ProgramTests: XCTestCase {
             let target = try XCTUnwrap(document.page(at: min(7, document.pageCount - 1)))
             view.go(to: target)
             let paper = view.convert(target.bounds(for: .cropBox), from: target)
-            let anchor = CGPoint(x: paper.minX + paper.width * 0.3, y: paper.maxY - paper.height * 0.75)
+            // Select 75% down the sheet in each view's coordinate system.
+            #if os(macOS)
+            let y = paper.maxY - paper.height * 0.75
+            #else
+            let y = paper.minY + paper.height * 0.75
+            #endif
+            let anchor = CGPoint(x: paper.minX + paper.width * 0.3, y: y)
             let user = view.convert(anchor, to: target)
             let geometry = try PDFReadingSnapshot(data: data).geometry(2)
             let local = user.applying(geometry.userToPage)

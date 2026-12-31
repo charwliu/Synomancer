@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import GraphicsCore
+@_spi(PDFRendering) @_spi(Rendering) import GraphicsCore
 
 /// A new document with no source objects or text layer. Page numbers start at one. Both input rectangles
 /// and output masks are in their respective PDF files' bottom-left user spaces.

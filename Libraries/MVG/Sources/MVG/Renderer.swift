@@ -3,7 +3,21 @@ import Metal
 
 /// Coverage sampling applied to vector boundaries before shading.
 public enum Antialiasing: Sendable, CaseIterable {
+    case area, msaa4, msaa8, msaa16
+}
+
+/// PDF can disable edge antialiasing without adding a case to the public API.
+enum CoverageSampling: Sendable, CaseIterable {
     case area, msaa4, msaa8, msaa16, singleSample
+
+    init(_ mode: Antialiasing) {
+        switch mode {
+        case .area: self = .area
+        case .msaa4: self = .msaa4
+        case .msaa8: self = .msaa8
+        case .msaa16: self = .msaa16
+        }
+    }
 
     var kernel: String {
         switch self {
@@ -53,6 +67,12 @@ public final class VectorRenderer {
         _ scene: Scene, width: Int, height: Int, images: [MTLTexture] = [],
         antialiasing: Antialiasing = .area
     ) throws -> MTLTexture {
+        try render(scene, width: width, height: height, images: images, coverage: CoverageSampling(antialiasing))
+    }
+
+    func render(
+        _ scene: Scene, width: Int, height: Int, images: [MTLTexture] = [], coverage: CoverageSampling
+    ) throws -> MTLTexture {
         guard (1...16384).contains(width), (1...16384).contains(height),
             ((width + 255) / 256) * ((height + 255) / 256) <= 256
         else { throw VectorError.invalidSize }
@@ -79,7 +99,7 @@ public final class VectorRenderer {
         while true {
             let plan = try Arena(
                 encoding, width: width, height: height, background: scene.background, growth: growth,
-                antialiasing: antialiasing)
+                antialiasing: coverage)
             guard plan.length <= device.maxBufferLength else { throw VectorError.capacityExceeded }
             if scratchBytes < plan.length {
                 guard let new = device.makeBuffer(length: plan.length, options: .storageModeShared) else {
@@ -91,7 +111,7 @@ public final class VectorRenderer {
             guard let scratch, let command = queue.makeCommandBuffer() else { throw VectorError.allocation }
             plan.upload(encoding, to: scratch.contents())
             try plan.encode(command, pipelines: &pipelines, scratch: scratch, output: output,
-                            palette: palette, previous: nil, images: images, antialiasing: antialiasing)
+                            palette: palette, previous: nil, images: images, antialiasing: coverage)
             command.commit()
             command.waitUntilCompleted()
             guard command.status == .completed else {
@@ -111,7 +131,7 @@ public final class VectorRenderer {
 extension Arena {
     func encode(_ command: any MTLCommandBuffer, pipelines: inout Pipelines, scratch: any MTLBuffer,
                 output: any MTLTexture, palette: any MTLTexture, previous: (any MTLTexture)?,
-                images: [any MTLTexture], antialiasing: Antialiasing, serialPDF: Bool = false) throws {
+                images: [any MTLTexture], antialiasing: CoverageSampling, serialPDF: Bool = false) throws {
         // One serial encoder per PDF batch preserves producer/consumer order
         // without reopening an encoder and rebinding the arena for every pass.
         let shared = serialPDF ? command.makeComputeCommandEncoder(dispatchType: .serial) : nil

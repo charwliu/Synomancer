@@ -76,6 +76,8 @@ PROBES = [
      "_ = try TextBlob(runs: [], fonts: s, mapping: m) }", "extra argument"),
     ("GraphicsCore", "let g: GradientGeometry", "cannot find type"),
     ("MVG", "let p: RasterPaint", "cannot find type"),
+    ("MVG", "func check(_ mode: Antialiasing) { "
+     "switch mode { case .area, .msaa4, .msaa8, .msaa16: break } }", None),
     ("MVG", "let list = DisplayList()", "inaccessible"),
     ("MVG", "let prepared = PreparedScene()", "inaccessible"),
     ("MVG", "let scene = CompiledScene()", "inaccessible"),
@@ -473,8 +475,12 @@ def check_behavior():
     with ThreadPoolExecutor(max_workers=2) as workers:
         list(workers.map(build_and_test, (LIB / name for name in sorted(names))))
     options = build_and_test(package)
-    # These examples import the shipping PDFCore and Reader SPI adapters, not the stubs.
-    text = (package / "DESIGN.md").read_text()
+    check_swifttext_examples(options, ios)
+
+
+def check_swifttext_examples(options, ios):
+    # The examples load the shipping adapters and their SwiftPM dependencies.
+    text = (LIB / "SwiftText" / "DESIGN.md").read_text()
     examples = re.findall(r"^```swift-example\n(.*?)^```$", text, re.M | re.S)
     adapters = {"SwiftTextPDF", "SwiftTextEBook"}
     imports = {line.split()[-1] for example in examples for line in example.splitlines()
@@ -492,8 +498,8 @@ def check_behavior():
                 path = Path(folder) / f"Example{index}.swift"
                 path.write_text(example)
                 subprocess.run(["xcrun", "swiftc", "-typecheck", "-swift-version", "6", "-warnings-as-errors",
-                                "-target", target, "-sdk", sdk_path, "-I", output, "-I", output / "Modules", "-I", clang,
-                                path], check=True)
+                                "-target", target, "-sdk", sdk_path, "-I", output, "-I", output / "Modules",
+                                "-I", clang, "-F", output, path], check=True)
             print(f"{target}: {len(examples)} SwiftText examples checked", flush=True)
 
 

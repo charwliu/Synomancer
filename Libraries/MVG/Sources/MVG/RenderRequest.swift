@@ -96,7 +96,7 @@ public struct RenderRequest: Sendable {
             case .atlas: .glyphAtlas
             }
         }
-        let aa: Antialiasing = pageAtlas == .singleSample ? .singleSample : (sampling == .analytic ? .area : .msaa4)
+        let aa: CoverageSampling = pageAtlas == .singleSample ? .singleSample : (sampling == .analytic ? .area : .msaa4)
         var options = try RenderOptions(canvas: area, pageToPixels: shift.compose(pageToPixels), region: area,
                                         antialiasing: aa, textRasterization: mode)
         options.gridOffset = SIMD2(RenderOptions.gridCoordinate(region.x), RenderOptions.gridCoordinate(region.y))

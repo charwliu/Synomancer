@@ -1,4 +1,4 @@
-import class GraphicsCore.RasterPixels
+@_spi(PDFRendering) import class GraphicsCore.RasterPixels
 @_spi(PDFRendering) import enum GraphicsCore.ImageDecoder
 import CoreGraphics
 import Foundation

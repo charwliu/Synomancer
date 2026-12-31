@@ -1,5 +1,5 @@
 @_spi(PDFRendering) import PDFCore
-import GraphicsCore
+@_spi(PDFRendering) @_spi(Rendering) import GraphicsCore
 import MVG
 @_spi(PDFRendering) import PDFRenderer
 import CoreGraphics

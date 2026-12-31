@@ -124,7 +124,7 @@ final class KernelTests: XCTestCase {
                      "draw_reduce", "draw_leaf", "tile_alloc", "backdrop_dyn", "pathtag_reduce",
                      "pathtag_reduce2", "pathtag_scan", "pathtag_scan1", "pathtag_scan_small",
                      "compensated_prefix", "layer_effect", "turbulence_effect"]
-        for name in names + Antialiasing.allCases.map(\.kernel) {
+        for name in names + CoverageSampling.allCases.map(\.kernel) {
             let state = try pipelines.state(for: name)
             XCTAssertTrue(try pipelines.state(for: name) === state, name)
         }
@@ -146,7 +146,7 @@ final class KernelTests: XCTestCase {
     func testComputePipelines() throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         var pipelines = try Pipelines(device: device)
-        for name in ["flatten", "path_tiling"] + Antialiasing.allCases.map(\.kernel) {
+        for name in ["flatten", "path_tiling"] + CoverageSampling.allCases.map(\.kernel) {
             let first = try pipelines.state(for: name)
             XCTAssertTrue(try pipelines.state(for: name) === first)
         }

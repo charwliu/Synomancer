@@ -25,7 +25,7 @@ public final class RasterPixels: Sendable {
 
 extension RasterPixels {
     /// Expand decoded gray or RGB planes into top-down sRGB premultiplied pixels.
-    public static func premultiplied(width: Int, height: Int, channels: Int,
+    @_spi(PDFRendering) public static func premultiplied(width: Int, height: Int, channels: Int,
                                      samples: Data, alpha: Data?) throws -> RasterPixels {
         guard width > 0, height > 0, channels == 1 || channels == 3,
               width <= Int.max / 4 / height, samples.count == width * height * channels,
@@ -50,7 +50,7 @@ extension RasterPixels {
     }
 
     /// Crop to a top-down pixel rectangle. Callers select the integer edges.
-    public func cropped(x: Int, y: Int, width: Int, height: Int) throws -> RasterPixels {
+    @_spi(PDFRendering) public func cropped(x: Int, y: Int, width: Int, height: Int) throws -> RasterPixels {
         guard x >= 0, y >= 0, width > 0, height > 0,
               x <= self.width - width, y <= self.height - height else { throw GraphicsValueError.outOfRange }
         let channels = isMask ? 1 : 4
@@ -72,7 +72,7 @@ extension RasterPixels {
     }
 
     /// Rotate clockwise in top-down pixel coordinates, without resampling.
-    public func rotated(quarterTurns: Int) throws -> RasterPixels {
+    @_spi(PDFRendering) public func rotated(quarterTurns: Int) throws -> RasterPixels {
         let turns = (quarterTurns % 4 + 4) % 4
         guard turns != 0 else { return self }
         let w = turns == 2 ? width : height, h = turns == 2 ? height : width
@@ -102,7 +102,7 @@ extension RasterPixels {
     }
 
     /// Blend premultiplied sRGB pixels onto opaque white paper.
-    public func onWhite() throws -> RasterPixels {
+    @_spi(PDFRendering) public func onWhite() throws -> RasterPixels {
         guard !isMask, space == .sRGB else { throw GraphicsValueError.outOfRange }
         var data = bytes
         try data.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
@@ -122,14 +122,14 @@ extension RasterPixels {
     }
 
     /// Return unassociated RGB and optional coverage. Zero hidden color samples.
-    public func unassociatedSamples() throws -> ([UInt8], [UInt8]?) {
+    @_spi(PDFRendering) public func unassociatedSamples() throws -> ([UInt8], [UInt8]?) {
         guard !isMask else { throw GraphicsValueError.outOfRange }
         return try bytes.withUnsafeBytes {
             try Self.unassociatedSamples(width: width, height: height, rgba: $0, stride: bytesPerRow)
         }
     }
 
-    public static func unassociatedSamples(width w: Int, height h: Int, rgba bytes: UnsafeRawBufferPointer,
+    @_spi(PDFRendering) public static func unassociatedSamples(width w: Int, height h: Int, rgba bytes: UnsafeRawBufferPointer,
                       stride: Int? = nil, preserveAlpha: Bool = false) throws -> ([UInt8], [UInt8]?) {
         guard w > 0, h > 0, w <= bytes.count / 4 else { throw GraphicsValueError.outOfRange }
         let row = stride ?? w * 4
@@ -153,7 +153,7 @@ extension RasterPixels {
 
 extension RasterPixels {
     /// Encode top-down sRGB pixels as PNG without allocating a straight-alpha copy.
-    public func pngData() throws -> Data {
+    @_spi(PDFRendering) public func pngData() throws -> Data {
         guard space == .sRGB, !isMask, let w = UInt32(exactly: width), let h = UInt32(exactly: height),
               w <= Int32.max, h <= Int32.max, width <= (Int(UInt32.max) - 1) / 4
         else { throw GraphicsValueError.outOfRange }
@@ -241,7 +241,7 @@ extension RasterPixels {
 extension RasterPixels {
     /// Pack a top-down RGBX tile and replace every pixel touched by a mask.
     /// Masks and the tile origin use the same global pixel grid.
-    public static func opaqueRGB(width: Int, height: Int, rgbx: UnsafeRawBufferPointer,
+    @_spi(PDFRendering) public static func opaqueRGB(width: Int, height: Int, rgbx: UnsafeRawBufferPointer,
                                  stride: Int, origin: Point2D, masks: [Rect2D], gray: UInt8) throws -> [UInt8] {
         guard width > 0, height > 0, stride > 0, width <= stride / 4, height <= rgbx.count / stride,
               origin.x.isFinite, origin.y.isFinite else { throw GraphicsValueError.outOfRange }
@@ -271,7 +271,7 @@ extension RasterPixels {
 }
 
 /// A top-down premultiplied sRGB bitmap for combining bounded render results.
-public struct RasterCanvas {
+@_spi(PDFRendering) public struct RasterCanvas {
     public let width, height: Int
     private var data: Data
 

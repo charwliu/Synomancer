@@ -330,9 +330,11 @@ final class PDFMetalSurface: MVGMetalHost {
         }
         MVGFrameScheduler.submit(buffer, drawable: drawable, measure: observer != nil) { [weak self] time, callback in
             guard let self else { return }
+            #if !targetEnvironment(simulator)
             if let time {
                 observer?(.display(id: id, presented: time, callback: callback, main: CACurrentMediaTime()))
             }
+            #endif
             switch self.submissions.retire(id, time: time) {
             case .duplicate:
                 return

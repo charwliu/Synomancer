@@ -1,5 +1,5 @@
 import Foundation
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 
 /// A soft mask resolved into disjoint regions of constant or gradient coverage.
 /// No mask stream, source font or unpainted mask outline goes into the copy.

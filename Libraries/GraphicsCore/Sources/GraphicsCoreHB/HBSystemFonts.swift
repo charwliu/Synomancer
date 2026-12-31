@@ -58,13 +58,17 @@ public final class HBSystemFonts: Sendable {
     private let index: [String: [OpenTypeFace]]
     public let files: [URL]
 
-    public convenience init(directories: [URL] = HBSystemFonts.systemDirectories) {
-        self.init(directories: directories, platform: directories == Self.systemDirectories)
+    public init(directories: [URL] = HBSystemFonts.systemDirectories) {
+        (scope, files, faces, index) = Self.catalog(directories, platform: directories == Self.systemDirectories)
     }
 
     private init(directories: [URL], platform: Bool) {
+        (scope, files, faces, index) = Self.catalog(directories, platform: platform)
+    }
+
+    private static func catalog(_ directories: [URL], platform: Bool)
+        -> (SIMD2<UInt64>, [URL], [OpenTypeFace], [String: [OpenTypeFace]]) {
         let scope = SIMD2(UInt64.random(in: .min ... .max), UInt64.random(in: .min ... .max))
-        self.scope = scope
         var files: [URL] = []
         var faces: [OpenTypeFace] = []
         var index: [String: [OpenTypeFace]] = [:]
@@ -108,9 +112,7 @@ public final class HBSystemFonts: Sendable {
                 index[name, default: []].append(face)
             }
         }
-        self.files = files
-        self.faces = faces
-        self.index = index
+        return (scope, files, faces, index)
     }
 
     private static func decode(_ url: URL, scope: SIMD2<UInt64>, slot: Int) -> [OpenTypeFace] {

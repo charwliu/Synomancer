@@ -3,7 +3,7 @@ import AppKit
 #endif
 import CoreGraphics
 import enum GraphicsCore.ImageDecoder
-import struct GraphicsCore.RasterCanvas
+@_spi(PDFRendering) import struct GraphicsCore.RasterCanvas
 import struct GraphicsCore.Rect2D
 import XCTest
 @_spi(PDFRendering) @testable import PDFRenderer
@@ -141,7 +141,11 @@ final class ViewerCompatibilityTests: XCTestCase {
                                  forType: .ink, withProperties: nil)
         let path = PDFAnnotationPath()
         path.move(to: CGPoint(x: 2, y: 2))
+        #if os(macOS)
         path.line(to: CGPoint(x: 90, y: 90))
+        #else
+        path.addLine(to: CGPoint(x: 90, y: 90))
+        #endif
         mark.add(path)
         page.addAnnotation(mark)
         XCTAssertThrowsError(try page.screenRevision())

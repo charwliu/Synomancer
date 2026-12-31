@@ -2,7 +2,7 @@ internal import CImageCodec
 import Foundation
 
 /// A reusable color transform. The lock protects Little CMS's lazy transform cache.
-public final class RasterProfile: @unchecked Sendable {
+@_spi(PDFRendering) public final class RasterProfile: @unchecked Sendable {
     public enum Intent: Int32, Sendable {
         case perceptual, relativeColorimetric, saturation, absoluteColorimetric
     }

@@ -1,5 +1,5 @@
 import CoreGraphics
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 
 /// The PDFKit Swift surface and platform clipping operations exchange system
 /// values here. Validation and affine arithmetic belong to GraphicsCore.

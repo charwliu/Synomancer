@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 @_spi(PDFText) import GraphicsCoreHB
 
 /// Horizontal editing and preview share the same font selection, wrapping and

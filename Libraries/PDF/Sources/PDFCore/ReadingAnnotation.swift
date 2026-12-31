@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import struct GraphicsCore.Point2D
-import class GraphicsCore.RasterPixels
+@_spi(PDFRendering) import class GraphicsCore.RasterPixels
 
 public typealias PDFAnnotationReview = PDFCatalogAnnotation.Review
 public typealias PDFReviewState = PDFAnnotationReview.State

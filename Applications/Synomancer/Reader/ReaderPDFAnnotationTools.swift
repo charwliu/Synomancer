@@ -1,5 +1,5 @@
 @_spi(PDFRendering) import PDFCore
-@_spi(Rendering) import GraphicsCore
+@_spi(PDFRendering) @_spi(Rendering) import GraphicsCore
 import Security
 import SwiftUI
 

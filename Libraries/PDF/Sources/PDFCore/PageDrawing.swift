@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import GraphicsCore
+@_spi(PDFRendering) @_spi(Rendering) import GraphicsCore
 import os
 #if os(macOS)
 import AppKit

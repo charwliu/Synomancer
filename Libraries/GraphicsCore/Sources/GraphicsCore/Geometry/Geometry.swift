@@ -239,26 +239,26 @@ public enum Geometry64 {
 }
 
 extension Geometry64 {
-    public static func checked(_ point: Point2D) throws -> Point2D {
+    @_spi(Rendering) public static func checked(_ point: Point2D) throws -> Point2D {
         try point.validate()
         return point
     }
 
-    public static func checked(_ rect: Rect2D) throws -> Rect2D {
+    @_spi(Rendering) public static func checked(_ rect: Rect2D) throws -> Rect2D {
         try rect.origin.validate()
         try rect.size.validate()
         return rect
     }
 
-    public static func checked(_ transform: Affine2D) throws -> Affine2D {
+    @_spi(Rendering) public static func checked(_ transform: Affine2D) throws -> Affine2D {
         try transform.checked()
     }
 
-    public static func apply(_ t: Affine2D, to p: Point2D) throws -> Point2D {
+    @_spi(Rendering) public static func apply(_ t: Affine2D, to p: Point2D) throws -> Point2D {
         try checked(Point2D(x: t.a * p.x + t.c * p.y + t.tx, y: t.b * p.x + t.d * p.y + t.ty))
     }
 
-    public static func apply(_ t: Affine2D, to path: [PathElement2D]) throws -> [PathElement2D] {
+    @_spi(Rendering) public static func apply(_ t: Affine2D, to path: [PathElement2D]) throws -> [PathElement2D] {
         try path.map { element in
             switch element {
             case .move(let p): return try .move(apply(t, to: p))

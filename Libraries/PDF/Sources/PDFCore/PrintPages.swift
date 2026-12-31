@@ -1,4 +1,4 @@
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 import Foundation
 import PDFObjectStore
 

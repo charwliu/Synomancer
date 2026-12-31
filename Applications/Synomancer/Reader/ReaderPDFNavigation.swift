@@ -1,6 +1,6 @@
 import EBookSystemRenderer
 import Foundation
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 import PDFRenderer
 import PDFViewer
 @_spi(PDFRendering) import PDFCore

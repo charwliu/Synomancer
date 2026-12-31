@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 import PDFObjectStore
 
 public enum PDFAnnotationAppearance: Sendable, Equatable {

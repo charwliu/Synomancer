@@ -1,5 +1,5 @@
 import Foundation
-import GraphicsCore
+@_spi(PDFRendering) import GraphicsCore
 import PDFObjectStore
 import zlib
 

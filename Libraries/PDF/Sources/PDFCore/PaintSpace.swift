@@ -1,5 +1,5 @@
 import Foundation
-import GraphicsCore
+@_spi(PDFRendering) import GraphicsCore
 
 func renderingIntent(_ name: String) -> RasterProfile.Intent {
     switch name {

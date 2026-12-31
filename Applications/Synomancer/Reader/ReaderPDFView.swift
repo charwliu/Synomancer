@@ -1,5 +1,5 @@
 import EBookLayout
-import class GraphicsCore.RasterPixels
+@_spi(PDFRendering) import class GraphicsCore.RasterPixels
 import CoreTransferable
 @_spi(PDFRendering) import PDFCore
 #if canImport(PDFViewer)

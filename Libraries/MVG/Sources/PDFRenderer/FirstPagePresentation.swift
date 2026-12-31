@@ -37,6 +37,11 @@ public final class FirstPagePresentation: Sendable {
     package func submit(_ tile: PDFReplayTile,
                        presented: @escaping @Sendable (Double, Double) -> Void) -> Bool {
         guard let target = pending.withLock({ $0 }) else { return false }
+        #if targetEnvironment(simulator)
+        // A direct handoff needs a real presentation callback. Use the normal
+        // compositor on Simulator while keeping offscreen blits available.
+        guard target.drawable == nil else { return false }
+        #endif
         let source = tile.texture, destination = target.texture
         guard tile.region.x == 0, tile.region.y == 0,
               source.device === target.queue.device, destination.device === source.device,
@@ -54,11 +59,13 @@ public final class FirstPagePresentation: Sendable {
         return pending.withLockUnchecked { current in
             guard current != nil else { return false }
             current = nil
+            #if !targetEnvironment(simulator)
             if let drawable = target.drawable {
                 let commit = CACurrentMediaTime()
                 drawable.addPresentedHandler { presented(commit, $0.presentedTime) }
                 buffer.present(drawable)
             }
+            #endif
             buffer.commit()
             return true
         }

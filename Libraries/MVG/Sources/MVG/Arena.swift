@@ -53,7 +53,7 @@ struct Arena {
     init(
         _ e: Encoding, width: Int, height: Int, background: RGBA, growth: Int = 1,
         capacityHint: ScratchCapacity = .init(), compactPDF: Bool = false, stages: UInt32 = .max, commandWords: Int = 0,
-        antialiasing: Antialiasing = .area, continuation: Bool = false, x: Int = 0, y: Int = 0,
+        antialiasing: CoverageSampling = .area, continuation: Bool = false, x: Int = 0, y: Int = 0,
         gridOffset: SIMD2<Int> = .zero
     ) throws {
         let w = (width + (gridOffset.x & 15) + 15) / 16

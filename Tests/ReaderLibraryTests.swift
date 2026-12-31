@@ -1,5 +1,5 @@
-import struct GraphicsCore.RasterCanvas
-import class GraphicsCore.RasterPixels
+@_spi(PDFRendering) import struct GraphicsCore.RasterCanvas
+@_spi(PDFRendering) import class GraphicsCore.RasterPixels
 import struct GraphicsCore.SRGBA
 import struct GraphicsCore.RGBColor
 @testable import PDF

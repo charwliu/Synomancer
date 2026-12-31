@@ -14,8 +14,25 @@ import Dispatch
         while let parent = root.parent { root = parent }
         let resource: any MTLResource
         if let buffer = root.buffer { resource = buffer } else { resource = root }
-        if allocations.insert(ObjectIdentifier(resource)).inserted {
+        guard allocations.insert(ObjectIdentifier(resource)).inserted else { return }
+        if resource.allocatedSize > 0 {
             include(bytes: resource.allocatedSize)
+        } else if let buffer = root.buffer {
+            include(bytes: buffer.length)
+        } else if root.storageMode != .memoryless {
+            // Simulator may report zero even for a retained texture.
+            let descriptor = MTLTextureDescriptor()
+            descriptor.textureType = root.textureType
+            descriptor.pixelFormat = root.pixelFormat
+            descriptor.width = root.width
+            descriptor.height = root.height
+            descriptor.depth = root.depth
+            descriptor.mipmapLevelCount = root.mipmapLevelCount
+            descriptor.arrayLength = root.arrayLength
+            descriptor.sampleCount = root.sampleCount
+            descriptor.resourceOptions = root.resourceOptions
+            descriptor.usage = root.usage
+            include(bytes: root.device.heapTextureSizeAndAlign(descriptor: descriptor).size)
         }
     }
 

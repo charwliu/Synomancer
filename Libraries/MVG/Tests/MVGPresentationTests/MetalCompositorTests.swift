@@ -88,13 +88,15 @@ final class MetalCompositorTests: XCTestCase {
         let a = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
         let view = try XCTUnwrap(a.makeTextureView(pixelFormat: .bgra8Unorm_srgb))
         let b = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+        let single = a.allocatedSize > 0 ? a.allocatedSize : device.heapTextureSizeAndAlign(descriptor: descriptor).size
+        XCTAssertGreaterThan(single, 0)
         var budget = MVGTextureBudget()
-        XCTAssertFalse(budget.admit([a, b], limit: a.allocatedSize))
+        XCTAssertFalse(budget.admit([a, b], limit: single))
         XCTAssertEqual(budget.bytes, 0)
-        XCTAssertTrue(budget.admit([a, view, a], limit: a.allocatedSize))
-        XCTAssertEqual(budget.bytes, a.allocatedSize)
-        XCTAssertFalse(budget.admit([b], limit: a.allocatedSize))
-        XCTAssertEqual(budget.bytes, a.allocatedSize)
+        XCTAssertTrue(budget.admit([a, view, a], limit: single))
+        XCTAssertEqual(budget.bytes, single)
+        XCTAssertFalse(budget.admit([b], limit: single))
+        XCTAssertEqual(budget.bytes, single)
     }
 
     @MainActor func testManualHost() throws {

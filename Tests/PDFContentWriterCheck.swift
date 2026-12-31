@@ -1,5 +1,5 @@
 import CoreGraphics
-import GraphicsCore
+@_spi(PDFRendering) import GraphicsCore
 #if os(macOS)
 import AppKit
 #endif

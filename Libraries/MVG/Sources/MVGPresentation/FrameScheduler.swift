@@ -71,6 +71,12 @@ import QuartzCore
     public static func submit(_ buffer: any MTLCommandBuffer, drawable: any CAMetalDrawable,
                               measure: Bool = false,
                               completion: @escaping @MainActor @Sendable (Double?, Double) -> Void) {
+        #if targetEnvironment(simulator)
+        buffer.addCompletedHandler { command in
+            let completed = command.status == .completed ? CACurrentMediaTime() : nil
+            Task { @MainActor in completion(completed, 0) }
+        }
+        #else
         buffer.addCompletedHandler { command in
             guard command.status == .error else { return }
             Task { @MainActor in completion(nil, 0) }
@@ -80,6 +86,7 @@ import QuartzCore
             let callback = measure ? CACurrentMediaTime() : 0
             Task { @MainActor in completion(time, callback) }
         }
+        #endif
         buffer.present(drawable)
         buffer.commit()
     }

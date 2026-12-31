@@ -1,6 +1,6 @@
 import CoreGraphics
 import CoreVideo
-import GraphicsCore
+@_spi(PDFRendering) import GraphicsCore
 import Foundation
 @_spi(PDFRendering) import PDFCore
 import class PDFRenderer.PDFMetalDocument

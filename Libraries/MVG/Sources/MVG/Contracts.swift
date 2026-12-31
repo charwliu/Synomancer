@@ -141,14 +141,14 @@ struct RenderOptions: Sendable {
     let region: PixelRect
     let bleed: Int
     let background: RGBA
-    let antialiasing: Antialiasing
+    let antialiasing: CoverageSampling
     let textRasterization: TextRasterization
     let textAntialiasing: TextAntialiasing
     let priority: RenderPriority
 
     init(
         canvas: PixelRect, pageToPixels: Affine2D, region: PixelRect, bleed: Int = 0,
-        background: RGBA = .clear, antialiasing: Antialiasing = .area,
+        background: RGBA = .clear, antialiasing: CoverageSampling = .area,
         textRasterization: TextRasterization = .automatic,
         textAntialiasing: TextAntialiasing = .automatic, priority: RenderPriority = .visible
     ) {

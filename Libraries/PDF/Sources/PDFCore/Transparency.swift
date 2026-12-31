@@ -1,5 +1,5 @@
 import CoreGraphics
-@_spi(Rendering) import GraphicsCore
+@_spi(Rendering) @_spi(PDFRendering) import GraphicsCore
 
 public enum PDFPaintBlend: String, Sendable {
     case normal = "Normal", multiply = "Multiply", screen = "Screen"

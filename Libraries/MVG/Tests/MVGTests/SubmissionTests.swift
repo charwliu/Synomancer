@@ -670,7 +670,7 @@ extension SubmissionTests {
             try shape.fill(Rect2D(x: 2.25, y: 10.5, width: 5, height: 10).mvgPath, paint: .solid(.white), rule: .nonZero)
             let reference = try await renderer.renderOutput(shape.finish(), options: .init(
                 canvas: canvas, pageToPixels: matrix, region: canvas))
-            for aa in Antialiasing.allCases {
+            for aa in CoverageSampling.allCases {
                 let request = RenderOptions(canvas: canvas, pageToPixels: matrix, region: canvas,
                                             antialiasing: aa, textRasterization: .outline)
                 let prepared = try await renderer.prepare(compiled, options: request)

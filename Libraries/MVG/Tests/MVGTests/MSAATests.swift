@@ -18,13 +18,13 @@ extension RenderingTests {
         let original = try renderer.render(scene, width: 65, height: 45)
         let reference = try XCTUnwrap(VectorRenderer.snapshot(original).dataProvider?.data) as Data
         let bytes = renderer.scratchBytes
-        let patterns: [(Antialiasing, [Int])] = [
+        let patterns: [(CoverageSampling, [Int])] = [
             (.singleSample, [0]),
             (.msaa8, [0, 5, 3, 7, 1, 4, 6, 2]),
             (.msaa16, [1, 8, 4, 11, 15, 7, 3, 12, 0, 9, 5, 13, 2, 10, 6, 14]),
         ]
         for (mode, pattern) in patterns {
-            let image = try renderer.render(scene, width: 65, height: 45, antialiasing: mode)
+            let image = try renderer.render(scene, width: 65, height: 45, coverage: mode)
             let n = Double(pattern.count)
             for y in 0..<45 {
                 for x in 0..<65 {
@@ -61,8 +61,8 @@ extension RenderingTests {
         path.line(to: Point(55.75, 8))
         path.close()
         scene.fill(path, with: .solid(.white), rule: .nonZero)
-        for mode in [Antialiasing.singleSample, .msaa8, .msaa16] {
-            let image = try renderer.render(scene, width: 64, height: 64, antialiasing: mode)
+        for mode in [CoverageSampling.singleSample, .msaa8, .msaa16] {
+            let image = try renderer.render(scene, width: 64, height: 64, coverage: mode)
             for y in [15, 16, 31, 32, 47, 48] {
                 XCTAssertEqual(pixel(image, 7, y), 0xffff_ffff)
                 XCTAssertEqual(pixel(image, 8, y), mode == .singleSample ? 0 : 0x4040_4040)
@@ -77,13 +77,13 @@ extension RenderingTests {
         let renderer = try VectorRenderer()
         var shape = VectorPath.rect(1, 1, 48, 48)
         shape.append(.rect(9, 9, 32, 32))
-        for mode in [Antialiasing.singleSample, .msaa8, .msaa16] {
+        for mode in [CoverageSampling.singleSample, .msaa8, .msaa16] {
             for rule in [FillRule.nonZero, .evenOdd] {
                 var scene = Scene()
                 scene.beginClip(.rect(4.25, 0, 40, 48))
                 scene.fill(shape, with: .solid(.white), rule: rule)
                 scene.endClip()
-                let texture = try renderer.render(scene, width: 50, height: 50, antialiasing: mode)
+                let texture = try renderer.render(scene, width: 50, height: 50, coverage: mode)
                 XCTAssertEqual(pixel(texture, 4, 20), mode == .singleSample ? 0xffff_ffff : 0xbfbf_bfbf)
                 XCTAssertEqual(pixel(texture, 6, 20), 0xffff_ffff)
                 XCTAssertEqual(pixel(texture, 25, 20), rule == .evenOdd ? 0 : 0xffff_ffff)

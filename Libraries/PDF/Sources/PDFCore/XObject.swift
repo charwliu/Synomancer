@@ -1,6 +1,6 @@
 import Accelerate
 import Foundation
-@_spi(PDFRendering) import GraphicsCore
+@_spi(Rendering) @_spi(PDFRendering) import GraphicsCore
 
 extension Interpreter {
     /// Return the displayed clip bounds for a Form invocation.

@@ -60,7 +60,7 @@ public actor MVGRenderer {
         let id: UUID
         let sample: PixelRect
         let matrix: [Double]
-        let coverage: Antialiasing
+        let coverage: CoverageSampling
         let text: TextRasterization
         let wide: Bool
     }

@@ -66,7 +66,7 @@ final class TileTests: XCTestCase {
         try root.draw(list: child.finish(), transform: .init(translationX: 1.5, y: 3), opacity: 0.8)
         let list = try root.finish()
         let matrix = Affine2D(translationX: 14.25, y: 0.5).rotated(by: 0.13).scaledBy(x: 1.17, y: 1.08)
-        for aa in Antialiasing.allCases {
+        for aa in CoverageSampling.allCases {
             let options = RenderOptions(canvas: canvas, pageToPixels: matrix, region: canvas,
                                         background: .white, antialiasing: aa)
             let whole = read(try await renderer.renderOutput(list, options: options, indexed: false))

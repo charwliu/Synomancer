@@ -77,7 +77,7 @@ private final class Source {
     func resourceTable() throws -> ResourceTable { try testResources() }
 }
 
-private func options(_ matrix: Affine2D = .identity, aa: Antialiasing = .area) -> RenderOptions {
+private func options(_ matrix: Affine2D = .identity, aa: CoverageSampling = .area) -> RenderOptions {
     RenderOptions(canvas: pixels, pageToPixels: matrix, region: pixels, antialiasing: aa)
 }
 
@@ -384,7 +384,7 @@ final class WholePageTests: XCTestCase {
         }
         XCTAssertNil(released)
         let renderer = try MVGRenderer()
-        for aa in Antialiasing.allCases {
+        for aa in CoverageSampling.allCases {
             let result = bytes(try await renderer.renderOutput(list, options: options(aa: aa)))
             XCTAssertEqual(result[15 * 64 + 4], 0xffffffff)
             XCTAssertEqual(result[15 * 64 + 9], 0)

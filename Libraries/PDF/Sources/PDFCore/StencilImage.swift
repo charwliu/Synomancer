@@ -1,5 +1,5 @@
 import Foundation
-@_spi(PDFRendering) import GraphicsCore
+@_spi(Rendering) @_spi(PDFRendering) import GraphicsCore
 
 struct StencilImage: Hashable {
     let width, height: Int

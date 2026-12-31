@@ -1,5 +1,5 @@
 import Foundation
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 
 extension Interpreter {
     struct StrikeKey: Hashable {

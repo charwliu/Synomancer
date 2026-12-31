@@ -177,6 +177,30 @@ extension MVGRenderer {
         return output
     }
 
+    private func stitchOutput(width: Int, height: Int) throws -> PageOutput? {
+        let device = backend.device
+        if device.hasUnifiedMemory, device.supportsFamily(.apple4) {
+            return try linearOutput(width: width, height: height)
+        }
+
+        // A blit does not need a buffer-backed render target. Keep the same
+        // pixel limit and pinned allocation budget on GPUs without that feature.
+        guard width * height <= 16 << 20 else { return nil }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+        descriptor.storageMode = .shared
+        descriptor.usage = .shaderRead
+        let size = try pageAlignedAllocation(device.heapTextureSizeAndAlign(descriptor: descriptor).size)
+        guard backend.pool.pinStorage(size) else { return nil }
+        guard let texture = device.makeTexture(descriptor: descriptor), texture.allocatedSize <= size else {
+            backend.pool.releasePinned(size)
+            return nil
+        }
+        let output = PageOutput(texture, pool: backend.pool, bytes: size)
+        output.publish()
+        return output
+    }
+
     private func linearView(_ buffer: any MTLBuffer, width: Int, stride: Int, y: Int, rows: Int) -> (any MTLTexture)? {
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width,
                                                            height: rows, mipmapped: false)
@@ -208,7 +232,7 @@ extension MVGRenderer {
                   a.y + a.source.height <= b.y || b.y + b.source.height <= a.y
             else { throw MVGError.invalidGeometry }
         }
-        guard let output = try linearOutput(width: width, height: height),
+        guard let output = try stitchOutput(width: width, height: height),
               let command = backend.queue.makeCommandBuffer(),
               let blit = command.makeBlitCommandEncoder() else { return nil }
         for part in parts {

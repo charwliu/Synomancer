@@ -25,7 +25,7 @@ private struct Pixels {
 }
 
 private func render(_ list: DisplayList, tile: PixelRect? = nil, save: Bool = false,
-                    aa: Antialiasing = .area) async throws -> Pixels {
+                    aa: CoverageSampling = .area) async throws -> Pixels {
     let renderer = try MVGRenderer()
     let options = RenderOptions(canvas: surface, pageToPixels: .identity, region: tile ?? surface, antialiasing: aa)
     let output = try await renderer.renderOutput(list, options: options, indexed: tile != nil)
@@ -201,7 +201,7 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
         try r.drawCSSBox(.init(bounds: Rect2D(x: 0, y: 0, width: 192, height: 48), backgrounds: [top]))
         let list = try r.finish()
         XCTAssertLessThanOrEqual(list.commandCount, 6)
-        for aa in Antialiasing.allCases {
+        for aa in CoverageSampling.allCases {
             let p = try await render(list, aa: aa)
             XCTAssertGreaterThan(p[3,20].y, 220)
             XCTAssertGreaterThan(p[45,20].z, 220)

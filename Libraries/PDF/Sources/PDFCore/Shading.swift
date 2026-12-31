@@ -1,5 +1,5 @@
 import Foundation
-@_spi(PDFRendering) import GraphicsCore
+@_spi(Rendering) @_spi(PDFRendering) import GraphicsCore
 
 extension Interpreter {
     // Match ReaderPDFAnnotations.drawPattern's 24-point weave with

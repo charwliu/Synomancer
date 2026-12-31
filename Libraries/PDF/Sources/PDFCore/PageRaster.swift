@@ -1,5 +1,5 @@
 import Foundation
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 import os
 
 /// A tile of the upright cropped page, with a top-left pixel origin.

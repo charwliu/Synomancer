@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import GraphicsCore
+@_spi(PDFRendering) import GraphicsCore
 
 #if !READER_LIBRARY_TESTS
 @main
