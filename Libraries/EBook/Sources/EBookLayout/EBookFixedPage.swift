@@ -7703,7 +7703,7 @@ public struct EBookFixedPage {
                 if let family, let font {
                     let variant = NSMutableAttributedString(attributedString: text)
                     variant.addAttribute(.ebookHBFont, value: EBookHBFont(families: [family] + font.families,
-                        size: font.size, italic: font.italic, features: font.features, metrics: font.metrics, weight: font.weight),
+                        size: font.size, italic: font.italic, features: font.features, face: font.face, weight: font.weight),
                         range: NSRange(location: 0, length: variant.length))
                     marker = variant
                 } else {

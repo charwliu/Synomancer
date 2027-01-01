@@ -41,20 +41,21 @@ final class EBookHBFont: NSObject {
     var bold: Bool { weight >= 600 }
     let italic: Bool
     let features: [String: Int]
-    let metrics: FontMetrics?
+    let face: FontFace?
+    var metrics: FontMetrics? { face?.metrics }
 
     init(families: [String], size: Double, bold: Bool = false, italic: Bool = false,
-         features: [String: Int] = [:], metrics: FontMetrics? = nil, weight: Int? = nil) {
+         features: [String: Int] = [:], face: FontFace? = nil, weight: Int? = nil) {
         self.families = families
         self.size = size
         self.weight = weight ?? (bold ? 700 : 400)
         self.italic = italic
         self.features = features
-        self.metrics = metrics
+        self.face = face
     }
 
     func resized(_ size: Double) -> EBookHBFont {
-        EBookHBFont(families: families, size: size, bold: bold, italic: italic, features: features, metrics: metrics, weight: weight)
+        EBookHBFont(families: families, size: size, bold: bold, italic: italic, features: features, face: face, weight: weight)
     }
 }
 

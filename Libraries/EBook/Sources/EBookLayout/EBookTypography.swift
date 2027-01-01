@@ -8,7 +8,7 @@ import struct GraphicsCore.Size2D
 
 import PublicationCore
 import EBookStyles
-import GraphicsCoreHB
+@_spi(SVGLayout) import GraphicsCoreHB
 import Foundation
 
 /**
@@ -618,7 +618,8 @@ public struct EBookTypography {
                         case .central: return (font.ascent - font.descent) / 2
                         case .middle, .mathematical: return font.xHeight / 2
                         case .textTop: return font.ascent
-                        case .textBottom, .ideographic: return -font.descent
+                        case .textBottom: return -font.descent
+                        case .ideographic: return font.ideographicUnder
                         case .hanging:
                             // Match the SVG renderer’s ascent-based hanging baseline fallback.
                             return font.ascent * 0.8
@@ -1268,7 +1269,7 @@ public struct EBookTypography {
             }
             let fonts = primary ?? (try? HBSystemFonts.shared.fonts(for: "", families: names))
             return EBookHBFont(families: names, size: key.size, bold: key.bold, italic: key.italic, features: features,
-                               metrics: try? fonts?.metrics(families: names, bold: key.bold, italic: key.italic), weight: key.weight)
+                               face: try? fonts?.face(families: names, bold: key.bold, italic: key.italic), weight: key.weight)
         }
 
         private(set) var resources: [HBFonts] = []

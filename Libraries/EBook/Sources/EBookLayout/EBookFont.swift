@@ -1,4 +1,5 @@
 import Foundation
+@_spi(FontTables) import GraphicsCore
 
 // Shared attributed-string keys for HarfBuzz layout.
 extension NSAttributedString.Key {
@@ -50,6 +51,21 @@ enum EBookFont {
         switch self {
         case .hb(let font): font.size * (font.metrics?.descent ?? 0.2)
         }
+    }
+
+    var ideographicUnder: Double {
+        if case .hb(let font) = self, let face = font.face, let baselines = face.baselines {
+            let units = Double(face.metrics.unitsPerEm)
+            // SVG ideographic alignment uses the nominal ideographic em box.
+            for script in ["hani", "latn"] {
+                guard let row = baselines.coordinates(script: script, vertical: false),
+                      let under = row[.ideographicUnder].map(Double.init)
+                          ?? row[.ideographicOver].map({ Double($0) - units }) else { continue }
+                return under * size / units
+            }
+        }
+        // Center a one-em ideographic box on the font’s ascent and descent metrics.
+        return (ascent - descent - size) / 2
     }
 
     var leading: Double {

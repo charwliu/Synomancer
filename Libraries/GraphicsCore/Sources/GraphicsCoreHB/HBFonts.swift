@@ -85,17 +85,21 @@ public struct HBFonts: FontResources {
     }
 
     public func metrics(families: [String], bold: Bool, italic: Bool) throws -> FontMetrics {
+        try face(families: families, bold: bold, italic: italic).metrics
+    }
+
+    @_spi(SVGLayout) public func face(families: [String], bold: Bool, italic: Bool) throws -> FontFace {
         for family in families {
             let matches = ordered.filter { $0.names.contains(family.lowercased()) }
             func distance(_ face: OpenTypeFace) -> Double {
                 abs(face.weight - (bold ? 700 : 400)) + (face.italic == italic ? 0 : 1000)
             }
             if let best = matches.min(by: { distance($0) < distance($1) }) {
-                return try face(best.id).metrics
+                return try face(best.id)
             }
         }
         guard let first = ordered.first else { throw FontError.missingGlyph }
-        return try face(first.id).metrics
+        return try face(first.id)
     }
 
     private init(base: Self, variants: [OpenTypeFace]) {
