@@ -39,7 +39,7 @@ struct SettingsView: View {
     #endif
 
     private enum SettingsTab: Hashable {
-        case general, library, models, speech, localAPI
+        case general, library, models, speech, localAPI, credentials
     }
 
     var body: some View {
@@ -66,6 +66,8 @@ struct SettingsView: View {
                 }
                     .formStyle(.grouped)
                     .tabItem { Label("Library", systemImage: "books.vertical") }.tag(SettingsTab.library)
+                CredentialRecoverySettings()
+                    .tabItem { Label("Credentials", systemImage: "key.horizontal") }.tag(SettingsTab.credentials)
                 modelSettings
                     .tabItem { Label("Models", systemImage: "cpu") }.tag(SettingsTab.models)
                 speechSettings

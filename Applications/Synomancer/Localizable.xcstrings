@@ -1,6 +1,416 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "For books in the main folder, verified originals and revision files move to the system Trash. Files shared with another book are kept." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主目录书籍的原件和修订文件经核实后会移到系统废纸篓。其他书目仍在引用的文件会保留。"
+          }
+        }
+      }
+    },
+    "Account Name (Optional)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "账号名（可选）"
+          }
+        }
+      }
+    },
+    "Check the recovery words and their order." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请检查助记词以及输入顺序。"
+          }
+        }
+      }
+    },
+    "Confirm Password Change" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确认已改密"
+          }
+        }
+      }
+    },
+    "Confirm Password Change?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确认已改密？"
+          }
+        }
+      }
+    },
+    "Confirm only after signing in to the website with the pending password." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请用待切换密码重新登录网站，成功后再确认。"
+          }
+        }
+      }
+    },
+    "Contacting iCloud…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在连接 iCloud…"
+          }
+        }
+      }
+    },
+    "Create Recovery Backup" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "创建恢复备份"
+          }
+        }
+      }
+    },
+    "Credential Recovery" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "凭据恢复"
+          }
+        }
+      }
+    },
+    "Credentials" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "凭据"
+          }
+        }
+      }
+    },
+    "Current Password Version" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前密码版本"
+          }
+        }
+      }
+    },
+    "Discard Pending Password" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "丢弃待切换密码"
+          }
+        }
+      }
+    },
+    "Discard Pending Password?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "丢弃待切换密码？"
+          }
+        }
+      }
+    },
+    "Discard only after checking that the website still accepts the current password." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先确认网站仍接受当前密码，再丢弃待切换版本。"
+          }
+        }
+      }
+    },
+    "Enter a website domain without a path or scheme." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入网站域名，无需协议或路径。"
+          }
+        }
+      }
+    },
+    "Hide Password" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏密码"
+          }
+        }
+      }
+    },
+    "I Saved the Words" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我已保存助记词"
+          }
+        }
+      }
+    },
+    "Lock Credentials" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "锁定凭据"
+          }
+        }
+      }
+    },
+    "No backup was found for these words in this iCloud account." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个 iCloud 账号中没有找到与这些助记词对应的备份。"
+          }
+        }
+      }
+    },
+    "No confirmed password" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂无已确认的密码"
+          }
+        }
+      }
+    },
+    "No website passwords" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂无网站密码"
+          }
+        }
+      }
+    },
+    "Pending Password Version" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待切换密码版本"
+          }
+        }
+      }
+    },
+    "Prepare Next Version" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "生成下一版密码"
+          }
+        }
+      }
+    },
+    "Prepare Password" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "生成待确认密码"
+          }
+        }
+      }
+    },
+    "Recovery Phrase" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复助记词"
+          }
+        }
+      }
+    },
+    "Refresh Versions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刷新版本"
+          }
+        }
+      }
+    },
+    "Restore from iCloud" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从 iCloud 恢复"
+          }
+        }
+      }
+    },
+    "Revealed Password Version" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已显示的密码版本"
+          }
+        }
+      }
+    },
+    "SQRL Identity" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SQRL 身份"
+          }
+        }
+      }
+    },
+    "Save Your Recovery Phrase" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存恢复助记词"
+          }
+        }
+      }
+    },
+    "Show Current Password" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示当前密码"
+          }
+        }
+      }
+    },
+    "Show Pending Password" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示待切换密码"
+          }
+        }
+      }
+    },
+    "Sign in to iCloud to use credential recovery." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先登录 iCloud，再使用凭据恢复。"
+          }
+        }
+      }
+    },
+    "The encrypted backup failed authentication." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "加密备份未通过完整性验证。"
+          }
+        }
+      }
+    },
+    "The iCloud account changed. Unlock the backup again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud 账号已切换，请重新解锁备份。"
+          }
+        }
+      }
+    },
+    "This backup already exists. Restore it using the saved words." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "备份已存在，请用保存的助记词恢复。"
+          }
+        }
+      }
+    },
+    "This backup changed on another device. Refresh the versions and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "备份已在另一台设备上更新，请刷新版本后重试。"
+          }
+        }
+      }
+    },
+    "Use the same iCloud account on both devices." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在两台设备上使用同一个 iCloud 账号。"
+          }
+        }
+      }
+    },
+    "Website Domain" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "网站域名"
+          }
+        }
+      }
+    },
+    "Website Passwords" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "网站密码"
+          }
+        }
+      }
+    },
+    "Write these words down in order. You will need them to open this backup on another device." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请按顺序记下这些单词。换设备时需要用它们打开这份备份。"
+          }
+        }
+      }
+    },
     "" : {
       "shouldTranslate" : false
     },
