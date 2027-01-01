@@ -543,8 +543,8 @@ extension ReaderPDFAnnotations {
         case .arrow:
             guard let endpoints = mark.paths?.first else { return nil }
             annotation.border = border(width: 2)
-            annotation.startPoint = local(endpoints[0], in: mark.bounds)
-            annotation.endPoint = local(endpoints[1], in: mark.bounds)
+            annotation.startPoint = local(endpoints[0], in: annotation.bounds)
+            annotation.endPoint = local(endpoints[1], in: annotation.bounds)
             annotation.endLineStyle = .openArrow
         case .highlight, .underline, .strikeOut, .squiggly:
             // PDFCore writes markup from its quads. Even a zero-width /BS

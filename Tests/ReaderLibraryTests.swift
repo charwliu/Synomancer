@@ -1159,6 +1159,7 @@ struct ReaderLibraryTests {
         try await checkPDFThumbnailReorder(in: temporary.appending(path: "PDF Thumbnail Reorder"))
         checkEditablePDFAnnotationHits()
         checkPDFArrowheads()
+        try checkPDFArrowProjection()
         checkPDFTextResizeFromBothEdges()
         try await checkPDFAnnotations(reopened, book: two, original: second)
         try await checkPrinting(original: second, book: two, in: temporary)
@@ -6856,6 +6857,42 @@ struct ReaderLibraryTests {
         style.ends = .none
         precondition(alphaValues(for: style, points: head) == [0, 0], "A plain line must have no arrowhead")
         print("PDF arrowheads filled both sides with uniform opacity")
+    }
+
+    private static func checkPDFArrowProjection() throws {
+        let document = PDFDocument()
+        let page = PDFPage()
+        document.insert(page, at: 0)
+        let crop = CGRect(x: 10, y: 20, width: 240, height: 200)
+        page.setBounds(crop, for: .cropBox)
+        let start = CGPoint(x: 41.25, y: 75.5)
+        let end = CGPoint(x: 118.25, y: 122.5)
+        let bounds = CGRect(origin: start, size: .zero).union(CGRect(origin: end, size: .zero))
+            .insetBy(dx: -4, dy: -4)
+        var mark = ReaderPDFMark(bookID: "arrow-projection", pageIndex: 0, bounds: bounds, kind: .arrow, contents: "")
+        mark.paths = [[start, end]]
+        mark.shapeStyle = ReaderPDFShapeStyle(width: 9)
+
+        func checkEndpoints(_ annotation: PDFAnnotation?, _ expected: [CGPoint]) throws -> PDFAnnotation {
+            guard let annotation else { throw ReaderFailure.storage("Missing projected arrow") }
+            for (local, authored) in zip([annotation.startPoint, annotation.endPoint], expected) {
+                precondition(abs(annotation.bounds.minX + local.x - authored.x) <= 0.001 &&
+                             abs(annotation.bounds.minY + local.y - authored.y) <= 0.001,
+                             "PDF arrow endpoints must match the authored page coordinates")
+            }
+            return annotation
+        }
+        let projected = try checkEndpoints(ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true), [start, end])
+        precondition(projected.bounds.minX < bounds.minX && projected.bounds.minY < bounds.minY)
+
+        let movedEndpoints = [start, end].map { CGPoint(x: $0.x + 25, y: $0.y - 19) }
+        guard let moved = ReaderPDFAnnotations.movingDrawing(mark, from: start, to: movedEndpoints[0], in: crop) else {
+            throw ReaderFailure.storage("Missing moved arrow")
+        }
+        page.addAnnotation(try checkEndpoints(ReaderPDFAnnotations.annotation(for: moved, on: page), movedEndpoints))
+        let reopened = try PDFDocument(data: document.serialized())
+        _ = try checkEndpoints(reopened?.page(at: 0)?.annotations.first, movedEndpoints)
+        print("PDF arrow endpoints matched their authored positions after projection, movement and reopening")
     }
 
     private static func checkPDFTextResizeFromBothEdges() {
