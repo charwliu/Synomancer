@@ -2227,6 +2227,16 @@ struct ReaderLibraryTests {
         line: UInt = #line,
         until ready: @MainActor () async throws -> Bool
     ) async throws {
+        try await waitForReaderState(milestone, function: function, line: line, until: ready)
+    }
+
+    @MainActor
+    private static func waitForReaderState(
+        _ milestone: String,
+        function: StaticString = #function,
+        line: UInt = #line,
+        until ready: @MainActor () async throws -> Bool
+    ) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(8)
         while !(try await ready()) {
@@ -4412,7 +4422,7 @@ struct ReaderLibraryTests {
         var opening: ReaderPDFNavigationView.ReadingRestoreResult?
         view.restoreReadingPage(second) { opening = $0 }
         view.setReadingViewportActive(false)
-        for _ in 0..<100 where opening == nil { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForReaderState("the opening PDF restore confirmation") { opening != nil }
         precondition(opening == .visible && view.isReadingPageVisible(second))
 
         var canProceed = true
@@ -4428,13 +4438,13 @@ struct ReaderLibraryTests {
             }
             return canProceed
         }) { completions.append($0) }
-        for _ in 0..<100 where permissionChecks < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForReaderState("the deferred PDF restore permission check") { permissionChecks >= 2 }
         precondition(permissionChecks == 2 && completions.isEmpty && view.isRestoringReadingPage)
         precondition(view.isReadingPageVisible(third))
 
         canProceed = true
         view.setReadingViewportActive(true)
-        for _ in 0..<100 where completions.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForReaderState("the reactivated PDF restore confirmation") { !completions.isEmpty }
         precondition(completions == [.visible] && view.isReadingPageVisible(third) && !view.isRestoringReadingPage)
 
         view.setReadingViewportActive(false)
@@ -4498,7 +4508,7 @@ struct ReaderLibraryTests {
                     view.setCurrentSelection(nil, animate: false)
                     var result: ReaderPDFNavigationView.ReadingRestoreResult?
                     view.restoreReadingPage(page, region: region) { result = $0 }
-                    for _ in 0..<150 where result == nil { try await Task.sleep(for: .milliseconds(10)) }
+                    try await waitForReaderState("the PDF search result restore confirmation") { result != nil }
                     guard result == .visible, view.isReadingPageVisible(page, region: region) else {
                         throw ReaderFailure.storage("Restore failed in layout \(mode.rawValue), page \(target + 1), region \(region)")
                     }
@@ -4681,12 +4691,12 @@ struct ReaderLibraryTests {
         typealias Result = ReaderPDFNavigationView.ReadingRestoreResult
         var confirmations: [Result] = []
         view.restoreReadingPage(textPage, region: upper) { confirmations.append($0) }
-        for _ in 0..<100 where confirmations.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForReaderState("the first PDF search region confirmation") { !confirmations.isEmpty }
         precondition(confirmations == [.visible] && view.isReadingPageVisible(textPage, region: upper))
         precondition(view.isReadingPageVisible(textPage) && !view.isReadingPageVisible(textPage, region: lower))
 
         view.restoreReadingPage(textPage, region: lower) { confirmations.append($0) }
-        for _ in 0..<100 where confirmations.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForReaderState("the second PDF search region confirmation") { confirmations.count >= 2 }
         precondition(confirmations == [.visible, .visible] && view.isReadingPageVisible(textPage, region: lower))
         precondition(!view.isReadingPageVisible(textPage, region: upper))
         guard let page = view.readingFocusPage,
@@ -4700,7 +4710,7 @@ struct ReaderLibraryTests {
 
         view.restoreReadingPage(textPage, region: upper) { confirmations.append($0) }
         view.restoreReadingPage(scanPage, region: scanBox) { confirmations.append($0) }
-        for _ in 0..<100 where confirmations.count < 4 { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForReaderState("the replacement PDF search region confirmation") { confirmations.count >= 4 }
         precondition(confirmations == [.visible, .visible, .cancelled, .visible])
         precondition(view.isReadingPageVisible(scanPage, region: scanBox))
 
@@ -4751,7 +4761,7 @@ struct ReaderLibraryTests {
         }
         var restored: ReaderPDFNavigationView.ReadingRestoreResult?
         view.restoreReadingPage(first) { restored = $0 }
-        for _ in 0..<100 where restored == nil { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForReaderState("the PDF OCR page restore confirmation") { restored != nil }
         precondition(restored == .visible && view.readingCurrentPage === first)
         precondition(view.isReadingPageVisible(facing))
 
@@ -4810,18 +4820,16 @@ struct ReaderLibraryTests {
         view.document = document
         view.observePositionScroll(true)
         defer { view.observePositionScroll(false) }
-        let host = try expect(view.documentView)
-        func displays(_ page: PDFPage, in paper: CGRect) -> Bool {
+        func displays(_ page: PDFPage, in paper: CGRect, pixels: RasterPixels) -> Bool {
             let visible = paper.intersection(view.bounds)
             guard visible.width > 6, visible.height > 6 else { return false }
-            let point = CGPoint(x: visible.midX, y: visible.midY)
-            let rect = host.convert(CGRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4), from: view)
-            guard let bitmap = host.bitmapImageRepForCachingDisplay(in: rect) else { return false }
-            host.cacheDisplay(in: rect, to: bitmap)
-            guard let color = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)
-            else { return false }
-            // Compare the calibrated RGB sample directly, without converting to sRGB.
-            return color.alphaComponent > 0.95 && abs(color.redComponent - shade(document.index(for: page))) < 0.04
+            let x = Int((visible.midX - view.bounds.minX) / view.bounds.width * CGFloat(pixels.width))
+            let top = view.isFlipped ? visible.midY - view.bounds.minY : view.bounds.maxY - visible.midY
+            let y = Int(top / view.bounds.height * CGFloat(pixels.height))
+            let offset = y * pixels.bytesPerRow + x * 4
+            let red = CGFloat(pixels.bytes[offset]) / 255
+            let alpha = CGFloat(pixels.bytes[offset + 3]) / 255
+            return alpha > 0.95 && abs(red - shade(document.index(for: page))) < 0.04
         }
         for cover in [false, true] {
             view.displaysAsBook = cover
@@ -4831,14 +4839,20 @@ struct ReaderLibraryTests {
                 view.go(toReaderPage: document.page(at: fit == .width ? 0 : 4)!)
                 view.fit(fit)
                 view.layoutSubtreeIfNeeded()
-                try await Task.sleep(for: .milliseconds(60))
+                let fittedPage = document.page(at: fit == .width ? 0 : 4)!
+                try await waitForReaderState("the fitted PDF spread position") {
+                    view.isReadingPageVisible(fittedPage) && !view.isRestoringReadingPage
+                }
                 let initial = view.scaleFactor
                 for index in 0..<document.pageCount {
                     let pages = try expect(stops.pages(containing: index))
                     guard index == pages.lowerBound else { continue }
                     view.go(toAdjacentReaderPage: document.page(at: index)!, viewport: nil)
                     view.layoutSubtreeIfNeeded()
-                    try await Task.sleep(for: .milliseconds(40))
+                    try await waitForReaderState("the requested PDF spread position") {
+                        pages.allSatisfy { view.isReadingPageVisible(document.page(at: $0)!) }
+                    }
+                    let pixels = try expect(view.revisionViewportPixels())
                     var left: CGRect?
                     for number in pages {
                         let page = document.page(at: number)!
@@ -4849,7 +4863,7 @@ struct ReaderLibraryTests {
                         }
                         left = paper
                         let point = CGPoint(x: paper.midX, y: paper.midY)
-                        let rendered = displays(page, in: paper)
+                        let rendered = displays(page, in: paper, pixels: pixels)
                         guard rendered, view.page(for: point, nearest: false) === page,
                               abs(view.scaleFactor - initial) < 0.001, paper.minX >= -1,
                               paper.maxX <= view.bounds.width + 1, paper.width > 0,
@@ -4866,10 +4880,11 @@ struct ReaderLibraryTests {
         for direction in [-1, 1] {
             for _ in 0..<30 {
                 view.panReadingViewport(by: CGSize(width: 0, height: CGFloat(direction) * 67))
+                let pixels = try expect(view.revisionViewportPixels())
                 for page in view.visiblePages {
                     let paper = view.convert(page.bounds(for: .cropBox), from: page).standardized
                     guard paper.intersection(view.bounds).height > 10 else { continue }
-                    guard displays(page, in: paper) else {
+                    guard displays(page, in: paper, pixels: pixels) else {
                         print("Spread separated while panning", document.index(for: page), paper)
                         exit(EXIT_FAILURE)
                     }
@@ -5208,10 +5223,18 @@ struct ReaderLibraryTests {
 
         view.observePositionScroll(true)
         defer { view.observePositionScroll(false) }
+
+        func waitForStep(to page: PDFPage) async throws {
+            try await waitForReaderState("the settled PDF step to page \(document.index(for: page) + 1)") {
+                !view.hasPendingScrollFrame && view.readingFocusPage === page && view.isReadingPageVisible(page)
+            }
+        }
         for fit in [PDFFitMode.width, .page] {
             view.go(toReaderPage: document.page(at: 0)!)
             view.fit(fit)
-            try await Task.sleep(for: .milliseconds(90))
+            try await waitForReaderState("the first PDF page at the requested fit") {
+                view.readingFocusPage === document.page(at: 0) && !view.isRestoringReadingPage
+            }
             let scale = view.scaleFactor
             for index in [1, 2, 3, 2, 1, 0] {
                 let page = document.page(at: index)!
@@ -5219,7 +5242,7 @@ struct ReaderLibraryTests {
                 view.layoutSubtreeIfNeeded()
                 let viewport = view.convert(page.bounds(for: .cropBox), from: page)
                 precondition(abs(view.scaleFactor - scale) < 0.001, "A page step changed the reading zoom")
-                try await Task.sleep(for: .milliseconds(90))
+                try await waitForStep(to: page)
                 let settledViewport = view.convert(page.bounds(for: .cropBox), from: page)
                 precondition(abs(view.scaleFactor - scale) < 0.001, "The scroll observer refitted a page step")
                 precondition(abs(viewport.minX - settledViewport.minX) < 0.5 &&
@@ -5240,7 +5263,7 @@ struct ReaderLibraryTests {
                 }
             }
             let reversed = view.convert(lastTarget.bounds(for: .cropBox), from: lastTarget)
-            try await Task.sleep(for: .milliseconds(90))
+            try await waitForStep(to: lastTarget)
             let settled = view.convert(lastTarget.bounds(for: .cropBox), from: lastTarget)
             precondition(view.readingFocusPage === lastTarget && view.isReadingPageVisible(lastTarget)
                          && abs(reversed.minY - settled.minY) < 0.5 && abs(reversed.minX - settled.minX) < 0.5,
@@ -5255,7 +5278,7 @@ struct ReaderLibraryTests {
             precondition(clip.layer?.opacity == originalOpacity, "Scrolling must reveal the native viewport immediately")
             view.scrollToPositionFraction(0)
             view.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(60))
+            try await waitForStep(to: document.page(at: 0)!)
             precondition(view.readingFocusPage === document.page(at: 0),
                          "Scrolling after a discrete step must track the visible PDF page")
         }
@@ -5401,7 +5424,7 @@ struct ReaderLibraryTests {
             let target = next.document!.page(at: snapshot.index)!
             var result: ReaderPDFNavigationView.ReadingRestoreResult?
             next.restoreReadingTarget(.history(viewport, page: target, fingerprint: "saved")) { result = $0 }
-            for _ in 0..<100 where result == nil { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForReaderState("the saved PDF viewport restore confirmation") { result != nil }
             precondition(result == .visible && next.readingFocusPage === target)
             precondition(abs(next.scaleFactor - 2.45) < 0.001 && next.fitMode == nil)
             precondition(next.readingScrollPosition(fingerprint: "saved")?.isNear(scroll) == true)
@@ -5637,8 +5660,8 @@ struct ReaderLibraryTests {
         view.observePositionScroll(true)
         defer { view.observePositionScroll(false) }
         // Native scroller suppression is dispatched to the main actor.
-        for _ in 0..<20 where hostDocument.enclosingScrollView?.hasHorizontalScroller == true {
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitForReaderState("native PDF scroller suppression") {
+            hostDocument.enclosingScrollView?.hasHorizontalScroller == false
         }
         precondition(hostDocument.enclosingScrollView?.hasHorizontalScroller == false)
         let surfaceFrame = surface.frame
@@ -5767,9 +5790,8 @@ struct ReaderLibraryTests {
             view.autoScales = false
         }
 
-        func settle() async throws {
-            try await Task.sleep(for: .milliseconds(70))
-            for _ in 0..<100 where view.isRestoringReadingPage { try await Task.sleep(for: .milliseconds(20)) }
+        func settle(_ milestone: String, until positioned: () -> Bool) async throws {
+            try await waitForReaderState(milestone) { positioned() && !view.isRestoringReadingPage }
         }
 
         for fit in [PDFFitMode.width, .page] {
@@ -5778,14 +5800,16 @@ struct ReaderLibraryTests {
             view.layoutSubtreeIfNeeded()
             view.prepareNavigation { view.go(to: page) }
             view.fit(fit)
-            try await settle()
+            try await settle("the initial PDF fit viewport") { view.isReadingPageVisible(page) }
             let lower = CGRect(x: 162, y: 11, width: 4, height: 4)
             if fit == .width {
                 view.restoreReadingPage(page, region: lower) { precondition($0 == .visible) }
             } else {
                 view.prepareNavigation { view.go(to: lower, on: page) }
             }
-            try await settle()
+            try await settle("the fitted PDF reading position") {
+                view.isReadingPageVisible(page, region: lower)
+            }
             guard let point = view.readingPagePoint(on: page), let region = view.readingRegion(for: point, on: page) else {
                 preconditionFailure("The PDF fit sample did not reach its cropped short page")
             }
@@ -5793,7 +5817,9 @@ struct ReaderLibraryTests {
 
             window.setContentSize(CGSize(width: 950, height: 420))
             view.layoutSubtreeIfNeeded()
-            try await settle()
+            try await settle("the resized PDF fit viewport") {
+                abs(view.scaleFactor - (view.fittedScale(for: page) ?? 0)) < 0.01
+            }
             precondition(view.isReadingPageVisible(page, region: region),
                          "Refitting the enlarged PDF viewport dropped the visible point on a short page")
             precondition(view.scaleFactor > oldScale && abs(view.scaleFactor - (view.fittedScale(for: page) ?? 0)) < 0.01)
@@ -5803,7 +5829,7 @@ struct ReaderLibraryTests {
         let manual = view.scaleFactor
         window.setContentSize(frame.size)
         view.layoutSubtreeIfNeeded()
-        try await settle()
+        try await settle("the resized manual PDF viewport") { view.fitMode == nil }
         precondition(view.fitMode == nil && abs(view.scaleFactor - manual) < 0.01)
         print("Automatic PDF refit preserved the visible point on a cropped short page and respected manual zoom")
     }
@@ -5830,7 +5856,7 @@ struct ReaderLibraryTests {
 
         var restored: ReaderPDFNavigationView.ReadingRestoreResult?
         view.restoreReadingPage(page, region: lower) { restored = $0 }
-        for _ in 0..<100 where restored == nil { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForReaderState("the PDF layout fixture restore confirmation") { restored != nil }
         precondition(restored == .visible)
 
         for mode: PDFDisplayMode in [.singlePageContinuous, .twoUpContinuous, .singlePageContinuous] {
@@ -5839,21 +5865,22 @@ struct ReaderLibraryTests {
             }
             var changed = false
             view.changeReadingLayout(to: mode) { changed = true }
-            for _ in 0..<100 where !changed { try await Task.sleep(for: .milliseconds(20)) }
+            try await waitForReaderState("the PDF layout change confirmation") { changed }
             precondition(changed && view.displayMode == mode && view.isReadingPageVisible(page, region: region))
             precondition(!view.isReadingPageVisible(page, region: upper) && abs(view.scaleFactor - 1.5) < 0.01)
         }
 
         let anchor = view.readingPagePoint(on: page)!
         view.changeReadingLayout(to: .singlePage) {}
-        view.changeReadingLayout(to: .twoUp) {}
-        for _ in 0..<100 where view.isRestoringReadingPage { try await Task.sleep(for: .milliseconds(20)) }
+        var finished = false
+        view.changeReadingLayout(to: .twoUp) { finished = true }
+        try await waitForReaderState("the last PDF layout change confirmation") { finished && !view.isRestoringReadingPage }
         precondition(view.displayMode == .twoUpContinuous && view.isReadingPageVisible(page, region: view.readingRegion(for: anchor, on: page)!))
 
         var jump: [ReaderPDFNavigationView.ReadingRestoreResult] = []
         view.restoreReadingPage(page, region: upper) { jump.append($0) }
         view.changeReadingLayout(to: .singlePageContinuous) {}
-        for _ in 0..<100 where jump.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForReaderState("the PDF restore across layout changes") { !jump.isEmpty }
         precondition(jump == [.visible] && view.isReadingPageVisible(page, region: upper))
         print("PDF layout changes preserved the zoomed reading point and existing navigation requests")
     }
@@ -5881,7 +5908,7 @@ struct ReaderLibraryTests {
             }
             var result: ReaderPDFNavigationView.ReadingRestoreResult?
             view.restoreReadingPage(page, region: region) { result = $0 }
-            for _ in 0..<100 where result == nil { try await Task.sleep(for: .milliseconds(20)) }
+            try await waitForReaderState("the PDF reading-end page confirmation") { result != nil }
             guard result == .visible else { throw ReaderFailure.storage("Could not show the PDF completion fixture page.") }
         }
 
@@ -5916,7 +5943,7 @@ struct ReaderLibraryTests {
         let fingerprint = "canceled PDF search fixture"
         var opened: Result?
         view.restoreReadingPage(originPage, region: originRegion) { opened = $0 }
-        for _ in 0..<100 where opened == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForReaderState("the original PDF search location confirmation") { opened != nil }
         guard opened == .visible, let originalScroll = view.scrollPosition(fingerprint: fingerprint) else {
             throw ReaderFailure.storage("The PDF search fixture did not capture its origin.")
         }
@@ -5929,8 +5956,8 @@ struct ReaderLibraryTests {
                 checks += 1
                 return checks == 1
             }) { abandoned = $0 }
-            for _ in 0..<100 where !view.isReadingPageVisible(targetPage, region: targetRegion) {
-                try await Task.sleep(for: .milliseconds(10))
+            try await waitForReaderState("the PDF search destination before confirmation") {
+                view.isReadingPageVisible(targetPage, region: targetRegion)
             }
             precondition(view.isReadingPageVisible(targetPage, region: targetRegion) && view.isRestoringReadingPage)
             precondition(abandoned == nil && !view.isReadingPageVisible(originPage, region: originRegion))
@@ -5938,7 +5965,7 @@ struct ReaderLibraryTests {
             var returned: Result?
             view.restoreReadingTarget(.history(original, page: originPage, fingerprint: fingerprint),
                                       notifyOnReplacement: false) { returned = $0 }
-            for _ in 0..<100 where returned == nil { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForReaderState("the restored PDF search origin confirmation") { returned != nil }
             precondition(returned == .visible && abandoned == nil && !view.isRestoringReadingPage)
             precondition(view.isReadingPageVisible(originPage, region: originRegion))
             precondition(view.scrollPosition(fingerprint: fingerprint)?.isNear(originalScroll) == true)
@@ -6210,7 +6237,7 @@ struct ReaderLibraryTests {
 
         var opened: ReaderPDFNavigationView.ReadingRestoreResult?
         view.restoreReadingPage(firstPage) { opened = $0 }
-        for _ in 0..<100 where opened == nil { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForReaderState("the PDF scroll handoff opening confirmation") { opened != nil }
         precondition(opened == .visible)
         guard let start = view.readingScrollPosition(fingerprint: book.id),
               let startingPoint = view.readingPagePoint(on: firstPage) else {
@@ -6238,7 +6265,7 @@ struct ReaderLibraryTests {
         view.scrollToPositionFraction(0.25)
         writer.captureVisibleReadingPositions()
         await writer.flush(bookID: book.id)
-        for _ in 0..<50 where viewportChanges == changesBeforeSwitch { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForReaderState("the post-handoff PDF viewport update") { viewportChanges != changesBeforeSwitch }
         precondition(queued.count == 1 && viewportChanges > changesBeforeSwitch)
         let reopened = try await ReaderLibrary(root: root).readingState(for: book.id)?.book.location
         precondition(reopened == queued[0])
@@ -6250,7 +6277,7 @@ struct ReaderLibraryTests {
         }
         var result: ReaderPDFNavigationView.ReadingRestoreResult?
         view.restoreReadingPage(firstPage, region: region) { result = $0 }
-        for _ in 0..<100 where result == nil { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForReaderState("the PDF scroll handoff anchor confirmation") { result != nil }
         precondition(result == .visible && view.isReadingPageVisible(firstPage, region: region))
     }
 
@@ -6263,7 +6290,7 @@ struct ReaderLibraryTests {
         func restore(_ page: PDFPage, region: CGRect? = nil) async throws -> ReaderPDFNavigationView.ReadingRestoreResult? {
             var result: ReaderPDFNavigationView.ReadingRestoreResult?
             view.restoreReadingTarget(.page(page, region: region), confirmsNavigation: true) { result = $0 }
-            for _ in 0..<100 where result == nil { try await Task.sleep(for: .milliseconds(20)) }
+            try await waitForReaderState("the PDF bookmark or annotation anchor confirmation") { result != nil }
             return result
         }
         let initial = try await restore(scan, region: scanRegion)
@@ -6330,7 +6357,7 @@ struct ReaderLibraryTests {
         func restore(_ target: ReaderPDFNavigationView.ReadingTarget) async throws -> Result? {
             var result: Result?
             view.restoreReadingTarget(target, confirmsNavigation: true) { result = $0 }
-            for _ in 0..<100 where result == nil { try await Task.sleep(for: .milliseconds(20)) }
+            try await waitForReaderState("the PDF history location confirmation") { result != nil }
             return result
         }
         func viewport(_ region: CGRect) -> Viewport {
@@ -6377,7 +6404,7 @@ struct ReaderLibraryTests {
         }
         defer { view.followInternalLink = nil }
         view.perform(PDFActionGoTo(destination: link))
-        for _ in 0..<100 where followed == nil { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForReaderState("the followed PDF link confirmation") { followed != nil }
         let upperBand = CGRect(x: 0, y: upper.minY, width: page.bounds(for: .cropBox).width, height: upper.height)
         precondition(followed == .visible && view.isReadingPageVisible(page, region: upperBand))
         precondition(view.fitMode == nil && abs(view.scaleFactor - link.zoom) < 0.001)
@@ -7965,9 +7992,7 @@ struct ReaderLibraryTests {
             view.go(toReaderPage: original)
             view.layoutSubtreeIfNeeded()
             // The viewer may update visiblePages on a later run loop turn after navigation.
-            for _ in 0..<100 where !view.isReadingPageVisible(original) {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            try await waitForReaderState("the original PDF revision page visibility") { view.isReadingPageVisible(original) }
             precondition(view.isReadingPageVisible(original), "Target page was not visible before panning")
             if previewingEditedBody, pageIndex == 0 {
                 view.go(to: CGRect(x: 30, y: 180, width: 80, height: 32), on: original)
@@ -8022,7 +8047,7 @@ struct ReaderLibraryTests {
             let moved = after.page(at: pageIndex)!
             var result: ReaderPDFNavigationView.ReadingRestoreResult?
             view.restoreReadingTarget(.history(viewport, page: moved, fingerprint: "after")) { result = $0 }
-            for _ in 0..<100 where result == nil { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForReaderState("the PDF revision viewport confirmation") { result != nil }
             precondition(result == .visible && view.isReadingPageVisible(moved))
             precondition(view.readingScrollPosition(fingerprint: "after")?.isNear(targetScroll) == true)
             precondition(abs(view.scaleFactor - 2) < 0.001)

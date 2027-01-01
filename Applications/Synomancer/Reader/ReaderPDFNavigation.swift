@@ -1198,6 +1198,9 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     private var observesPositionScroll = false
     private var scrollFrames = ReaderPDFScrollFrames()
     private var scrollTask: Task<Void, Never>?
+    #if os(macOS) && READER_LIBRARY_TESTS
+    var hasPendingScrollFrame: Bool { scrollTask != nil }
+    #endif
     static let readingScrollCapture = Notification.Name("ReaderPDFReadingScrollCapture")
 
     private func stopScrollFrames() {
