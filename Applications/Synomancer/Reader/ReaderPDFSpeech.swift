@@ -35,6 +35,35 @@ final class ReaderPDFSpeech {
     private typealias Line = ReaderPDFTranslation.Line
     private typealias Passage = ReaderPDFTranslation.Passage
 
+    nonisolated static func highlightBands(for regions: [CGRect]) -> [CGRect] {
+        var bands: [CGRect] = []
+        for rect in regions where !rect.isEmpty && !rect.isInfinite {
+            if let previous = bands.last, joinsHighlightBand(previous, rect) {
+                bands[bands.count - 1] = previous.union(rect)
+            } else {
+                bands.append(rect)
+            }
+        }
+        return bands
+    }
+
+    private nonisolated static func joinsHighlightBand(_ a: CGRect, _ b: CGRect) -> Bool {
+        let wider = max(a.width, b.width)
+        let taller = max(a.height, b.height)
+        let vertical = taller > 1.5 * wider
+        let acrossA = vertical ? a.width : a.height
+        let acrossB = vertical ? b.width : b.height
+        let thickness = max(acrossA, acrossB)
+        let overlap = vertical ? min(a.maxX, b.maxX) - max(a.minX, b.minX)
+                               : min(a.maxY, b.maxY) - max(a.minY, b.minY)
+        let centerDifference = vertical ? abs(a.midX - b.midX) : abs(a.midY - b.midY)
+        guard overlap >= min(acrossA, acrossB) * 0.6, centerDifference <= thickness * 0.4 else { return false }
+        // Bridge inline punctuation and spaces while leaving line and column breaks visible.
+        let gap = vertical ? max(a.minY, b.minY) - min(a.maxY, b.maxY)
+                           : max(a.minX, b.minX) - min(a.maxX, b.maxX)
+        return gap <= thickness * 0.5
+    }
+
     @MainActor
     private final class NarrationLines {
         private let document: PDFDocument
@@ -175,7 +204,6 @@ final class ReaderPDFSpeech {
             for fragment in selection.fragments where fragment.page >= position.section {
                 try Task.checkCancellation()
                 let first = fragment.page == position.section ? position.offset : 0
-                if !wholeParagraphs, first > 0 { continue }
                 guard let page = document.page(at: fragment.page) else { continue }
                 let margins = narration.margins(on: fragment.page)
                 let selected = zip(fragment.excerpts, fragment.regions).map { text, bounds in
@@ -185,21 +213,20 @@ final class ReaderPDFSpeech {
                     !ReaderPDFTranslation.isRunningMatter($0, margins: margins)
                 }
                 guard !selected.isEmpty else { continue }
-                let paragraphs: [Passage]
+                let passages: [Passage]
                 if !wholeParagraphs, selected.count == fragment.regions.count {
-                    paragraphs = [Passage(text: selection.text(on: fragment), bounds: fragment.regions)]
+                    passages = [Passage(text: selection.text(on: fragment), bounds: fragment.regions)]
                 } else {
                     let body = narration.lines(on: fragment.page).filter { !ReaderPDFTranslation.isRunningMatter($0, margins: margins) }
-                    let passages = ReaderPDFTranslation.passages(from: selected, pageLines: { _ in body })
-                    paragraphs = wholeParagraphs ? passages : [Passage(text: passages.map(\.text).joined(separator: "\n"),
-                                                                        bounds: selected.compactMap(\.highlightBounds))]
+                    passages = ReaderPDFTranslation.passages(from: selected, pageLines: { _ in body })
                 }
-                let speech = try PDFTextSegmenter(passages: paragraphs.map(\.text), hasOCR: true)
-                for index in paragraphs.indices.dropFirst(first) {
+                let parts = wholeParagraphs ? passages : sentences(passages, page: page, ocr: recognition[fragment.page] ?? [])
+                let speech = try PDFTextSegmenter(passages: parts.map(\.text), hasOCR: true)
+                for index in parts.indices.dropFirst(first) {
                     guard let part = try speech.passage(at: index) else { continue }
                     return Segment(text: part.text, language: part.language,
                                    start: .init(section: fragment.page, offset: index),
-                                   end: .init(section: fragment.page, offset: index + 1), pageRegions: paragraphs[index].bounds)
+                                   end: .init(section: fragment.page, offset: index + 1), pageRegions: parts[index].bounds)
                 }
             }
             return nil
@@ -282,10 +309,10 @@ final class ReaderPDFSpeech {
                         guard NSMaxRange(piece) <= span.length else { continue }
                         let source = NSRange(location: span.location + piece.location, length: piece.length)
                         boxes[index].append(page.selection(for: source)?.bounds(for: page) ?? box)
-                    } else if let glyphs = recognized?.glyphs {
-                        let bounds = glyphs.filter { NSIntersectionRange(NSRange($0.range), piece).length > 0 }
-                            .reduce(CGRect.null) { $0.union($1.bounds) }
-                        if !bounds.isEmpty { boxes[index].append(bounds) }
+                    } else {
+                        let bounds = recognized?.glyphs?.filter { $0.range.overlaps(piece.location..<piece.upperBound) }
+                            .reduce(CGRect.null) { $0.union($1.bounds) }.intersection(box)
+                        boxes[index].append(bounds.flatMap { $0.isEmpty ? nil : $0 } ?? box)
                     }
                 }
             }

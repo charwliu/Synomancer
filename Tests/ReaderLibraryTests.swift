@@ -3632,6 +3632,15 @@ struct ReaderLibraryTests {
         print("PDF translation paragraphs, running headers, page numbers, hyphens and copy permissions passed")
     }
 
+    private static func ocrNarrationLine(_ text: String, y: CGFloat) -> ReaderPDFRecognizedLine {
+        let glyphs = text.utf16.enumerated().map { index, _ in
+            ReaderPDFRecognizedLine.Glyph(range: index..<(index + 1),
+                bounds: CGRect(x: 30 + 11 * CGFloat(index), y: y, width: 11, height: 15))
+        }
+        let bounds = glyphs.reduce(CGRect.null) { $0.union($1.bounds) }
+        return .init(pageID: "scan", text: text, bounds: bounds, glyphs: glyphs)
+    }
+
     @MainActor
     private static func checkRasterPDFNarration(in directory: URL) async throws {
         let bitmap = CGContext(data: nil, width: 800, height: 240, bitsPerComponent: 8, bytesPerRow: 0,
@@ -3679,8 +3688,27 @@ struct ReaderLibraryTests {
         precondition(fullSelection.fragments.first?.regions.contains(folio.bounds) == true)
         let bodySpeech = ReaderPDFSpeech.stream(for: fullSelection, in: document, recognition: [0: rows])
         let bodySegment = try await bodySpeech.load(bodySpeech.position)!
-        precondition(bodySegment.text == "\(recognized.text)\n\(paragraph.text)", bodySegment.text)
-        precondition(bodySegment.pageRegions == [recognized.bounds, paragraph.bounds])
+        let nextSentence = try await bodySpeech.load(bodySegment.end)!
+        precondition(bodySegment.text == recognized.text && bodySegment.pageRegions == [recognized.bounds])
+        precondition(nextSentence.text == paragraph.text && nextSentence.pageRegions == [paragraph.bounds])
+        let afterSentences = try await bodySpeech.load(nextSentence.end)
+        precondition(afterSentences == nil)
+
+        let firstLine = ocrNarrationLine("这是一句很长而且在这里发生了换行，", y: 80)
+        let secondLine = ocrNarrationLine("这里才结束。下一句。", y: 62)
+        let sentenceRows = [firstLine, secondLine]
+        let sentenceSelection = ReaderPDFOCRSelection(
+            from: .init(page: 0, line: firstLine.id, offset: 0),
+            to: .init(page: 0, line: secondLine.id, offset: secondLine.text.utf16.count),
+            pages: [0: .init(rotation: 0, bounds: bounds, lines: sentenceRows, complete: true)]
+        )!
+        let sentenceSpeech = ReaderPDFSpeech.stream(for: sentenceSelection, in: document, recognition: [0: sentenceRows])
+        let wrapped = try await sentenceSpeech.load(sentenceSpeech.position)!
+        let sameLine = try await sentenceSpeech.load(wrapped.end)!
+        precondition(wrapped.text == "这是一句很长而且在这里发生了换行，这里才结束。", wrapped.text)
+        precondition(sameLine.text == "下一句。", sameLine.text)
+        precondition(wrapped.pageRegions.count == 2 && wrapped.pageRegions[0] == firstLine.bounds)
+        precondition(sameLine.pageRegions.count == 1 && wrapped.pageRegions[1].maxX == sameLine.pageRegions[0].minX)
         let paragraphSpeech = ReaderPDFSpeech.stream(for: fullSelection, in: document, recognition: [0: rows],
                                                       wholeParagraphs: true)
         let firstParagraph = try await paragraphSpeech.load(paragraphSpeech.position)!
@@ -3711,6 +3739,21 @@ struct ReaderLibraryTests {
 
     @MainActor
     private static func checkPDFSpeech(in directory: URL) throws {
+        let beforeDot = CGRect(x: 52, y: 120, width: 144, height: 20)
+        let dot = CGRect(x: 197, y: 121, width: 4, height: 17)
+        let afterDot = CGRect(x: 202, y: 120, width: 206, height: 20)
+        let wrappedLine = CGRect(x: 24, y: 98, width: 260, height: 20)
+        let adjacentColumn = CGRect(x: 430, y: 120, width: 120, height: 20)
+        let merged = beforeDot.union(afterDot)
+        let fragments = [beforeDot, dot, afterDot, adjacentColumn, wrappedLine]
+        let expectedBands = [merged, adjacentColumn, wrappedLine]
+        precondition(ReaderPDFSpeech.highlightBands(for: fragments) == expectedBands)
+        func transpose(_ rect: CGRect) -> CGRect {
+            CGRect(x: rect.minY, y: rect.minX, width: rect.height, height: rect.width)
+        }
+        precondition(ReaderPDFSpeech.highlightBands(for: fragments.map(transpose)) == expectedBands.map(transpose))
+        precondition(ReaderPDFSpeech.highlightBands(for: [beforeDot, dot, afterDot, wrappedLine]) == [merged, wrappedLine])
+
         let shortTail: [ReaderPDFTranslation.Line] = [
             .init(text: "那只小蜥蜴从劳莉的口袋里探出了", page: 0, bounds: CGRect(x: 449, y: 80, width: 374, height: 15)),
             .init(text: "头。", page: 0, bounds: CGRect(x: 427, y: 96, width: 22, height: 15)),

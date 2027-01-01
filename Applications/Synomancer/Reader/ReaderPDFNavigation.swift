@@ -1953,7 +1953,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
             if cursorOrigin != nil { clearReadingCursor() }
             return
         }
-        guard selectsReaderWords, !cursorBounds.isEmpty, let host = documentView,
+        guard narrationPage == nil, selectsReaderWords, !cursorBounds.isEmpty, let host = documentView,
               currentPage === page || visiblePages.contains(page) else {
             cursorView.removeFromSuperview()
             return
@@ -1965,7 +1965,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
 
     func showNarrationHighlight(_ segment: SpeechReadingStream.Segment?) {
         narrationPage = segment.flatMap { document?.page(at: $0.start.section) }
-        narrationRegions = segment?.pageRegions ?? []
+        narrationRegions = ReaderPDFSpeech.highlightBands(for: segment?.pageRegions ?? [])
         updateNarrationHighlight()
     }
 
