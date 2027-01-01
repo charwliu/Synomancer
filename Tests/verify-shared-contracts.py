@@ -27,41 +27,50 @@ MODULES = {
     "SwiftMarkdown": ("SwiftMarkdown", "GraphicsCore SwiftMath"),
     "MarkdownRenderer": ("SwiftMarkdown", "SwiftMarkdown GraphicsCore"),
     "MarkdownSystemRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer GraphicsCore MathSystemRenderer"),
-    "PDF": ("PDF", "GraphicsCore"),
-    "PDFFrameRendering": ("PDF", "PDF GraphicsCore"),
-    "PDFKitInteraction": ("PDF", "PDFKit PDF"),
-    "EBook": ("EBook", "GraphicsCore SVG SwiftMath"),
-    "EBookRendering": ("EBook", "EBook"),
     "SwiftText": ("SwiftText", "Foundation CryptoKit"),
     "SwiftTextProjection": ("SwiftText", "SwiftText GraphicsCore"),
-    "SwiftTextPDF": ("SwiftText", "SwiftText SwiftTextProjection PDF GraphicsCore"),
-    "SwiftTextEBook": ("SwiftText", "SwiftText SwiftTextProjection EBook"),
     "SwiftTextMarkdown": ("SwiftText", "SwiftText SwiftTextProjection SwiftMarkdown"),
-    "PDFMetalRenderer": ("PDF", "PDFFrameRendering Metal QuartzCore"),
     "MVG": ("MVG", "Foundation GraphicsCoreHB Metal GraphicsCore"),
     "SVGRenderer": ("MVG", "MVG SVG SVGHBText GraphicsCore"),
-    "EBookSystemRenderer": ("EBook", "CoreGraphics EBookRendering EBook GraphicsCore MathSystemRenderer"),
     "MathMVGRenderer": ("SwiftMath", "SwiftMath MVG"),
     "MarkdownMVGRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer GraphicsCore MVG MathMVGRenderer"),
-    "EBookRenderer": ("EBook", "EBookRendering EBook GraphicsCore MVG SVGRenderer MathMVGRenderer"),
 }
-# These SwiftPM modules are checked from their real SDK symbol graphs. Their
-# public APIs include Clang-backed types which are not stubbed in the models.
+# Freeze the SwiftPM products and their direct local target/product dependencies.
+# EBookRenderer exposes its host-facing contract as Reader SPI.
+PRODUCT_INTERFACES = {
+    "PDFLabelCore": ("PDF", ""),
+    "PDFCatalogCore": ("PDF", "PDFCore"),
+    "PDFCore": ("PDF", "PDFObjectStore PDFLabelCore GraphicsCore GraphicsCoreHB"),
+    "PDF": ("PDF", "PDFLabelCore PDFCatalogCore PDFCore GraphicsCore"),
+    "PDFRenderer": ("MVG", "MVG GraphicsCore PDFCore"),
+    "PDFViewer": ("MVG", "MVGPresentation PDFRenderer PDFCore"),
+    "BookCompression": ("EBook", ""),
+    "EBookLayout": ("EBook", "PublicationCore EBookStyles SwiftMathCore CSS GraphicsCore SVG GraphicsCoreHB"),
+    "EBook": ("EBook", "PublicationCore EPUBCore KindleCore EBookStyles KindleKF8 KindleMOBI GraphicsCore EBookLayout"),
+    "EBookRendering": ("EBook", "EBook"),
+    "EBookSystemRenderer": ("EBook", "EBook EBookRendering EBookLayout EBookStyles PublicationCore "
+                                    "GraphicsCore GraphicsCoreCG GraphicsCoreHBCG GraphicsCoreHB MVGCG"),
+    "EBookRenderer": ("EBook", "EBook EBookLayout EBookRendering GraphicsCore MVGPresentation MVG SVGRenderer"),
+}
+EBOOK_DYNAMIC_PRODUCTS = {
+    "EBookLayoutDynamic": ["EBookLayout"],
+    "EBookRenderers": ["EBookSystemRenderer", "EBookRenderer"],
+}
+READER_SPI = {"EBookRenderer"}
 SHIPPED = {
     "GraphicsCoreHB": ("GraphicsCore", "GraphicsCore"),
     "SVGHBText": ("SVG", "SVG GraphicsCore GraphicsCoreHB"),
     "MVGCG": ("MVG", "MVG SVGRenderer SVG"),
+    **PRODUCT_INTERFACES,
 }
+PACKAGES = {owner for owner, _ in (*MODULES.values(), *SHIPPED.values())}
+SUPPORT_PACKAGES = {"OpenSSLSupport"}
 # Additional local dependencies behind public products, including internal targets.
 INTERNAL = {
     "GraphicsCoreCT": {"GraphicsCoreCG"},
     "MathSystemRenderer": {"GraphicsCoreCG", "GraphicsCoreCT"},
     "SwiftMarkdown": {"GraphicsCoreCT"},
     "MarkdownSystemRenderer": {"GraphicsCoreCG", "GraphicsCoreCT"},
-    "PDF": {"GraphicsCoreCG"},
-    "EBook": {"CSS", "GraphicsCoreHB", "GraphicsCoreCG"},
-    "EBookSystemRenderer": {"MVGCG", "GraphicsCoreCG", "GraphicsCoreHB"},
-    "EBookRenderer": {"SVG", "MVGPresentation"},
 }
 TARGETS = [
     ("macosx", "arm64-apple-macosx14.0"),
@@ -82,14 +91,9 @@ PROBES = [
     ("MVG", "let prepared = PreparedScene()", "inaccessible"),
     ("MVG", "let scene = CompiledScene()", "inaccessible"),
     ("MVG", "let tile = RenderedTile()", "inaccessible"),
-    ("EBook", "let page = BookPage()", "inaccessible"),
     ("GraphicsCore", "let bad = TextRange()", "inaccessible"),
-    ("EBook", "let spread = PageSpread()", "inaccessible"),
     ("SwiftMath", "let box = MathBox()", "inaccessible"),
     ("SwiftMath", "let expr = MathExpression()", "inaccessible"),
-    ("PDF", "let key = PDFPageKey()", "inaccessible"),
-    ("PDF", "let viewport = PDFViewport()", "inaccessible"),
-    ("PDF", "let snapshot = PDFSnapshot()", "inaccessible"),
     ("SwiftMarkdown", "let doc = MarkdownDocument()", "inaccessible"),
     ("SwiftMarkdown", "let page = MarkdownPage()", "inaccessible"),
     ("SwiftMarkdown", "func edit(_ d: MarkdownDocument) throws { "
@@ -97,8 +101,6 @@ PROBES = [
     ("SwiftText", "let anchor = TextAnchor()", "missing argument"),
     ("SwiftText", "func bad(_ c: TextChunk) { _ = c.anchor.utf8 }", None),
     ("SwiftTextProjection", "let block = TextBlock()", "missing argument"),
-    ("PDF", "let line = PDFTextLine()", "inaccessible"),
-    ("PDFFrameRendering", "func bad(_ f: PDFFrameRequest) { f.quality = .preview }", "cannot assign"),
     ("SwiftMarkdown", "func bad(_ d: MarkdownDocument) throws { _ = try d.applying([0]) }", "cannot convert"),
     ("SwiftMarkdown", "let result = MarkdownEditResult()", "inaccessible"),
     ("SwiftMath", "let node = MathNode()", "inaccessible"),
@@ -150,10 +152,8 @@ def check_products():
             local = [] if dependencies == "无" else sorted(dependencies.split("、"))
             rows[name] = (sorted(products.split("、")), local)
     actual = {}
-    for name in sorted({entry[0] for entry in MODULES.values()}):
+    for name in sorted(PACKAGES | SUPPORT_PACKAGES):
         root = LIB / name
-        if not (root / "Package.swift").is_file():
-            continue
         manifest = json.loads(subprocess.check_output(
             ["swift", "package", "--package-path", root, "--scratch-path",
              ROOT / ".build" / "contracts-manifests" / name, "dump-package"]))
@@ -166,42 +166,48 @@ def check_products():
                 if path.parent != LIB.resolve() or not (path / "Package.swift").is_file():
                     raise ValueError(f"{name}: missing or non-sibling local package {path}")
                 dependencies.append(path.name)
-        actual[name] = (sorted(product["name"] for product in manifest["products"]), sorted(dependencies))
+        products = {product["name"]: product for product in manifest["products"]}
+        if name == "EBook":
+            for product, modules in EBOOK_DYNAMIC_PRODUCTS.items():
+                definition = products.get(product, {})
+                if definition.get("targets") != modules or definition.get("type") != {"library": ["dynamic"]}:
+                    raise ValueError(f"{name}: {product} no longer exports the expected dynamic library: {modules}")
+        targets = {target["name"]: target["dependencies"] for target in manifest["targets"]}
+        for module, (owner, imports) in PRODUCT_INTERFACES.items():
+            if owner != name:
+                continue
+            if products.get(module, {}).get("targets") != [module]:
+                raise ValueError(f"{name}: product {module} must export the target of the same name")
+            declared = {values[0] for dependency in targets[module] for values in dependency.values()}
+            if declared != set(imports.split()):
+                raise ValueError(f"{name}: {module} direct dependencies changed: {sorted(declared)}")
+        actual[name] = (sorted(products), sorted(dependencies))
     if rows != actual:
         raise ValueError(f"Update current SwiftPM product table to match {actual}")
-    print(f"{len(actual)} local package manifests checked", flush=True)
+    print(f"{len(PACKAGES)} contract packages and {len(SUPPORT_PACKAGES)} support package manifests checked",
+          flush=True)
 
 
 def check_graph():
-    products = {}
-    for name, entry in MODULES.items():
-        products[name] = entry
-        if name == "GraphicsCoreCG":
-            products["GraphicsCoreHB"] = SHIPPED["GraphicsCoreHB"]
-        elif name == "SVG":
-            products["SVGHBText"] = SHIPPED["SVGHBText"]
-        elif name == "SVGRenderer":
-            products["MVGCG"] = SHIPPED["MVGCG"]
-        elif name == "PDF":
-            products["PDFCore"] = ("PDF", "GraphicsCore GraphicsCoreCG GraphicsCoreHB")
-        elif name == "MVG":
-            products["PDFRenderer"] = ("MVG", "MVG PDFCore GraphicsCore GraphicsCoreCG")
-            products["MVGPresentation"] = ("MVG", "MVG")
-            products["PDFViewer"] = ("MVG", "MVGPresentation PDFRenderer PDFCore")
+    products = {**MODULES, **SHIPPED,
+                "MVGPresentation": ("MVG", "MVG"),
+                "GraphicsCoreHBCG": ("GraphicsCore", "GraphicsCoreCG GraphicsCoreHB"),
+                "SwiftMathCore": ("SwiftMath", ""),
+                "SwiftTextPDF": ("SwiftText", "SwiftText PDFCore"),
+                "SwiftTextEBook": ("SwiftText", "SwiftText EBook")}
     owners = {name: entry[0] for name, entry in products.items()}
-    graph = {package: set() for package in owners.values()}
-    seen = set()
+    graph = {package: set() for package in PACKAGES}
     if INTERNAL.keys() - owners.keys():
         raise ValueError("Unknown internal product")
+    product_graph = {}
     for name, (package, allowed) in products.items():
         imports = set(allowed.split())
         local = (imports & owners.keys()) | INTERNAL.get(name, set())
-        if local - seen:
-            raise ValueError(f"{name}: unknown or out-of-order dependencies {local - seen}")
-        if "Metal" in imports and name not in {"PDFMetalRenderer", "MVG"}:
+        if "Metal" in imports and name != "MVG":
             raise ValueError(f"{name}: system path imports Metal")
+        product_graph[name] = local
         graph[package].update(owners[dep] for dep in local if owners[dep] != package)
-        seen.add(name)
+    TopologicalSorter(product_graph).prepare()
     TopologicalSorter(graph).prepare()
     table = {}
     for row in (LIB / "GraphicsCore/DESIGN.md").read_text().splitlines():
@@ -225,7 +231,7 @@ def extract():
     check_links(ROOT / "docs/Product Design.md", designs_only=True)
     for path in sorted((LIB / "SwiftText/Sources/SwiftText").glob("*.swift")):
         blocks["SwiftText"].append(path.read_text())
-    for package in sorted({entry[0] for entry in MODULES.values()}):
+    for package in sorted(PACKAGES):
         root = LIB / package
         if package in ("MVG", "EBook"):
             check_links(root / "README.md")
@@ -314,45 +320,50 @@ def clang_imports(work):
     return clang
 
 
-def build_svg_renderer(sdk_dir, target):
-    flags = ["--package-path", str(LIB / "SVG"), "--scratch-path", str(ROOT / ".build" / "svg-contracts"),
-             "--triple", target, "--sdk", sdk_dir, "-j", "4"]
-    subprocess.run(["swift", "build", *flags, "--target", "SVGHBText"], check=True)
+def package_options(package, jobs):
+    return ["--package-path", str(LIB / package),
+            "--scratch-path", str(ROOT / ".build" / package.lower()), "-j", str(jobs)]
+
+
+def build_product(package, sdk_dir, target, *, module=None):
+    flags = [*package_options(package, 5), "--triple", target, "--sdk", sdk_dir]
+    subprocess.run(["swift", "build", *flags, *(["--target", module] if module else [])], check=True)
     return Path(subprocess.check_output(["swift", "build", *flags, "--show-bin-path"], text=True).strip())
 
 
-def verify_mvg(work, sdk_dir, target, cmd):
-    # Build the package as shipped, including its resource accessor and package-scoped SPI.
-    flags = ["--package-path", str(LIB / "MVG"), "--scratch-path", str(ROOT / ".build" / "mvg-contracts"),
-             "--triple", target, "--sdk", sdk_dir, "-j", "6"]
-    subprocess.run(["swift", "build", *flags], check=True)
-    product = Path(subprocess.check_output(["swift", "build", *flags, "--show-bin-path"], text=True).strip())
-    paths = [product, product / "Modules"]
-    # Both interface models use the shipped HarfBuzz types and their Clang imports.
-    paths.append(work / "hb-imports")
+def import_flags(product, clang):
+    return ["-I", product, "-I", product / "Modules", "-I", clang, "-F", product]
+
+
+def extract_graph(work, sdk_dir, target, name, label, flags):
+    directory = work / f"{name}-{label}"
+    directory.mkdir()
+    spi = ["-include-spi-symbols"] if name in READER_SPI else []
+    subprocess.run(["xcrun", "swift-symbolgraph-extract", "-target", target, "-sdk", sdk_dir,
+                    "-module-cache-path", work / "cache", "-module-name", name,
+                    "-skip-synthesized-members", "-output-dir", directory, *spi, *flags],
+                   cwd=work, check=True)
+    return read_mvg_graph(directory, name)
+
+
+def verify_mvg(work, sdk_dir, target, cmd, product):
+    # Keep the documentation models separate from the SwiftPM products.
+    paths = [product, product / "Modules", work / "hb-imports"]
+    flags = import_flags(product, paths[-1])
     model = work / "mvg-model"
     model.mkdir()
 
-    def extract_graph(name, label, imports):
-        directory = work / f"{name}-{label}"
-        directory.mkdir()
-        subprocess.run(["xcrun", "swift-symbolgraph-extract", "-target", target, "-sdk", sdk_dir,
-                        "-module-cache-path", work / "cache", "-module-name", name,
-                        "-skip-synthesized-members", "-output-dir", directory,
-                        *[arg for folder in imports for arg in ("-I", folder)]], cwd=work, check=True)
-        return read_mvg_graph(directory, name)
-
     for name in ("MVG", "SVGRenderer"):
-        subprocess.run([*cmd, "-I", model, "-I", work, *[arg for folder in paths for arg in ("-I", folder)], "-emit-module", "-module-name", name, "-package-name", "MVG",
+        subprocess.run([*cmd, "-I", model, "-I", work, *flags, "-emit-module", "-module-name", name, "-package-name", "MVG",
                         "-emit-module-path", model / f"{name}.swiftmodule", work / f"{name}.swift"],
                        cwd=work, check=True)
-        expected = extract_graph(name, "contract", [model, work, *paths])
-        actual = extract_graph(name, "product", paths)
+        expected = extract_graph(work, sdk_dir, target, name, "contract", ["-I", model, "-I", work, *flags])
+        actual = extract_graph(work, sdk_dir, target, name, "product", flags)
         compare_mvg(f"{target}: {name}", expected, actual)
         print(f"{target}: {name} matched {len(actual[0])} public symbols and {len(actual[1])} relationships",
               flush=True)
     # The standalone client must only see real SwiftPM dependencies.
-    subprocess.run([*cmd, *[arg for folder in paths for arg in ("-I", folder)],
+    subprocess.run([*cmd, *flags,
                     "-parse-as-library", "-typecheck", CLIENT.with_name("MVGResourceTests.swift")],
                    cwd=work, check=True)
     # Compile the rich text examples separately from the declaration models.
@@ -366,17 +377,39 @@ def verify_mvg(work, sdk_dir, target, cmd):
                         "func example(fonts: HBFonts, body: FontRequest, heading: FontRequest, "
                         "reading: FontRequest, outline: [PathElement2D]) throws {\n"
                         + example + "\n_ = page\n}\n")
-        subprocess.run([*cmd, *[arg for folder in paths for arg in ("-I", folder)],
+        subprocess.run([*cmd, *flags,
                         "-typecheck", path], cwd=work, check=True)
-    # Extract the font bridge from its own SwiftPM package.
-    svg = build_svg_renderer(sdk_dir, target)
+    return paths
+
+
+def verify_products(work, sdk_dir, target, cmd, mvg):
+    products = {"MVG": mvg}
+    for owner in ("PDF", "EBook"):
+        products[owner] = build_product(owner, sdk_dir, target)
+    products["SVG"] = build_product("SVG", sdk_dir, target, module="SVGHBText")
+    clang = work / "hb-imports"
     shipped = {}
-    for name in SHIPPED:
-        imports = [svg, svg / "Modules", paths[-1]] if SHIPPED[name][0] == "SVG" else paths
-        graph = extract_graph(name, "product", imports)
+    for name, (owner, _) in SHIPPED.items():
+        flags = import_flags(products["MVG" if owner == "GraphicsCore" else owner], clang)
+        graph = extract_graph(work, sdk_dir, target, name, "product", flags)
         shipped[name] = graph_fingerprint(graph)
         print(f"{target}: {name} exported {len(graph[0])} symbols and {len(graph[1])} relationships", flush=True)
-    return paths, shipped
+
+    for owner, client in (("PDF", "PDFCoreContractClient.swift"),
+                          ("MVG", "PDFPresentationContractClient.swift"),
+                          ("EBook", "EBookContractClient.swift")):
+        subprocess.run([*cmd, *import_flags(products[owner], clang), "-parse-as-library",
+                        "-typecheck", CLIENT.with_name(client)], cwd=work, check=True)
+
+    probe = work / "StandalonePDFBoundary.swift"
+    for module in ("MVG", "PDFRenderer", "PDFViewer"):
+        probe.write_text(f"import {module}\n")
+        result = subprocess.run([*cmd, *import_flags(products["PDF"], clang), "-typecheck", probe],
+                                cwd=work, capture_output=True, text=True)
+        if result.returncode != 1 or f"no such module '{module}'" not in result.stderr:
+            raise RuntimeError(f"{target}: standalone PDF unexpectedly resolved {module}: {result.stderr}")
+    print(f"{target}: standalone PDF, PDF presentation and EBook product clients passed", flush=True)
+    return shipped
 
 
 def synthesized_error_description(symbol):
@@ -416,7 +449,8 @@ def verify(sdk, target, modules, root):
         if name == "MVG":
             continue  # Compile both declarations together before loading either product.
         if name == "SVGRenderer":
-            folders, shipped = verify_mvg(work, sdk_dir, target, base_cmd)
+            mvg = build_product("MVG", sdk_dir, target)
+            folders = verify_mvg(work, sdk_dir, target, base_cmd, mvg)
             for folder in folders:
                 cmd.extend(["-I", str(folder)])
         elif name in {"GraphicsCore", "GraphicsCoreCG", "GraphicsCoreCT", "CSS", "SVG"}:
@@ -433,10 +467,6 @@ def verify(sdk, target, modules, root):
             swift("-emit-module", "-module-name", name, "-package-name", MODULES[name][0], src)
         if name == "SwiftTextMarkdown":
             swift("-typecheck", CLIENT.with_name("TextContractClient.swift"))
-        if name == "EBookSystemRenderer":
-            # Check the bitmap API client without direct renderer imports.
-            swift("-typecheck", "-D", "SYSTEM_ONLY", CLIENT)
-            swift("-typecheck", "-D", "PDF_ONLY", CLIENT)
     swift("-typecheck", CLIENT)
     probe = work / "Probe.swift"
     for module, expression, expected in PROBES:
@@ -447,9 +477,9 @@ def verify(sdk, target, modules, root):
         elif run.returncode != 1 or not any(
                 "error:" in line and expected in line for line in run.stderr.splitlines()):
             raise RuntimeError(f"Unexpected result for {expression}: {run.stderr}")
-    print(f"{target}: {len(modules)} modules, system-only, PDF Metal, combined and SwiftText clients, "
+    print(f"{target}: {len(modules)} models, combined and SwiftText clients, "
           f"{len(PROBES)} boundary probes passed", flush=True)
-    return shipped
+    return verify_products(work, sdk_dir, target, base_cmd, mvg)
 
 
 def implementation_hashes():
@@ -464,14 +494,14 @@ def check_behavior():
     ios = ["--triple", TARGETS[1][1], "--sdk", sdk]
 
     def build_and_test(root):
-        flags = ["--package-path", str(root), "--scratch-path", str(ROOT / ".build" / root.name.lower()), "-j", "3"]
+        flags = package_options(root.name, 3)
         subprocess.run(["swift", "test", *flags], check=True)
         subprocess.run(["swift", "build", *flags, *ios], check=True)
         return flags
 
     # The two longest suites have independent build trees. Keep the total
     # SwiftPM job count bounded while exercising their Metal clients.
-    names = {owner for owner, _ in MODULES.values()} - {package.name}
+    names = PACKAGES - {package.name}
     with ThreadPoolExecutor(max_workers=2) as workers:
         list(workers.map(build_and_test, (LIB / name for name in sorted(names))))
     options = build_and_test(package)
@@ -510,7 +540,7 @@ def main():
     args = parser.parse_args()
     check_products()
     sources = extract()
-    baseline = {"version": 4, "swiftTextFiles": implementation_hashes(), "modules": {
+    baseline = {"version": 5, "swiftTextFiles": implementation_hashes(), "modules": {
         name: {"package": MODULES[name][0], "imports": sorted(MODULES[name][1].split()),
                "internal": sorted(INTERNAL.get(name, set())),
                "sha256": hashlib.sha256(code.encode()).hexdigest()}
@@ -525,7 +555,8 @@ def main():
             changed += sorted(key for key in before.keys() | after.keys() if before.get(key) != after.get(key))
             raise ValueError(f"Review interface changes before freezing: {changed}")
     baseline["shipped"] = {
-        name: {"package": owner, "dependencies": sorted(deps.split()), "symbols": {}}
+        name: {"package": owner, "dependencies": sorted(deps.split()), "symbols": {},
+               **({"includesSPI": True} if name in READER_SPI else {})}
         for name, (owner, deps) in SHIPPED.items()
     }
     with tempfile.TemporaryDirectory(prefix="graphics-contracts-") as folder:
@@ -534,7 +565,9 @@ def main():
             for name, digest in values.items():
                 baseline["shipped"][name]["symbols"][target] = digest
     if not args.freeze and frozen != baseline:
-        raise ValueError("Shipped public interfaces or dependencies changed. Review before freezing.")
+        old, new = frozen.get("shipped", {}), baseline["shipped"]
+        changed = sorted(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
+        raise ValueError(f"Shipped interfaces or dependencies changed: {changed}. Review before freezing.")
     if args.freeze or args.behavior:
         check_behavior()
     if args.freeze:

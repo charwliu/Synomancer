@@ -9,7 +9,7 @@
 | SwiftTextEBook | SwiftText、Foundation、EBook | 复用 Reader SPI 的 ParsedChapter 及 narrationParagraphs，支持现有 EPUB、KF8 和 MOBI 章节加载器 |
 | SwiftTextMarkdown | SwiftText | 复用宿主 Markdown 预览的逻辑正文和可读区间 |
 
-格式包不依赖 SwiftText。现有书籍由宿主打开，传入惰性章节加载器，避免再解析一份容器、样式和权限信息。独立调用者可通过 DocumentText 的异步加载闭包接入其他格式。包级依赖解析需要相邻的 [PDF](../PDF/Package.swift)、[EBook](../EBook/Package.swift) 及其依赖 [SwiftMath](../SwiftMath/Package.swift)、[CSS](../CSS/Package.swift)、[GraphicsCore](../GraphicsCore/Package.swift)，核心 Target 可独立编译。[跨包客户端](../../Tests/TextContractClient.swift)验证后续按 BookSession 或 PDFSnapshot 接入的调用方向，纳入[九包冻结清单](../GraphicsContracts.md)。
+格式包不依赖 SwiftText。现有书籍由宿主打开，传入惰性章节加载器，避免再解析一份容器、样式和权限信息。独立调用者可通过 DocumentText 的异步加载闭包接入其他格式。包级依赖解析需要相邻的 [PDF](../PDF/Package.swift)、[EBook](../EBook/Package.swift) 及其依赖 [OpenSSLSupport](../OpenSSLSupport/Package.swift)、[SwiftMath](../SwiftMath/Package.swift)、[CSS](../CSS/Package.swift)、[GraphicsCore](../GraphicsCore/Package.swift)，核心 Target 可独立编译。PDF 与电子书的调用示例直接从 SwiftPM 构建产物编译，并由[九包冻结清单](../GraphicsContracts.md)记录适配器源码指纹。
 
 [提取与投影](#提取与投影) · [调用](#调用) · [PDF 结构](#pdf-结构) · [引用与富文本](#引用与富文本) · [冻结接口](#冻结接口) · [验证](#验证) · [实施进展](IMPLEMENTATION.md#实施进展)
 
@@ -125,33 +125,7 @@ TextUnit 自身不携带文档 ID、修订或单元序号。适配器须从同�
 
 每个 fragment 必须属于同一 logical 映射，边界落在完整字素上。按阅读顺序逐块拼接，首块 separatorBefore 为空，后续先加入 separatorBefore，再按顺序追加块内可见片段。必须逐段核对单元的可见范围、顺序与分隔符，拼接结果逐字节等于 content。即便两段文字相同也不能交换来源。空页使用空块列表。每个底层源域各有一份 [TextProjection](../GraphicsCore/DESIGN.md)，目标域均为 logical。logicalRange 先校验同一快照内的完整锚点再换算；originalRanges 逐份逆投影，按资源及逻辑顺序保留所有不连续命中。缺映射返回空列表，区域可独立命中。合成分隔符不产生可点击的原始字形。一次调用绑定同一次加载，禁止重复读取后套用旧偏移。
 
-```swift
-// Module: SwiftTextPDF
-import SwiftText
-import SwiftTextProjection
-import PDF
-import GraphicsCore
-
-public struct PDFTextSource: TextSource {
-    public init(snapshot: PDFSnapshot, regions: @escaping @Sendable (PDFPageKey) async throws -> [PDFOCRRegion]) throws { fatalError() }
-    public var document: DocumentText { fatalError() }
-    public func section(at index: Int) async throws -> TextSection { fatalError() }
-    public func selection(for anchor: TextAnchor) async throws -> [GraphicsCore.TextSelectionGeometry] { fatalError() }
-}
-```
-
-```swift
-// Module: SwiftTextEBook
-import SwiftText
-import SwiftTextProjection
-import EBook
-
-public struct PublicationTextSource: TextSource {
-    public init(book: BookSession) async throws { fatalError() }
-    public var document: DocumentText { fatalError() }
-    public func section(at index: Int) async throws -> TextSection { fatalError() }
-}
-```
+SwiftTextPDF 和 SwiftTextEBook 的发布接口由本页的实际调用示例和适配器源码校验。PDF 使用 PDFCore 的原生提取器，电子书通过宿主提供的章节加载器接入。
 
 ```swift
 // Module: SwiftTextMarkdown
@@ -166,7 +140,7 @@ public struct MarkdownTextSource: TextSource {
 }
 ```
 
-PDFTextSource 使用 PDFPageText.source、lines 和 nativeProjection，策略独立于 PDFKit。selection 只接受同域已校验锚点并通过同一个 PDFPageText 查询。PublicationTextSource 从会话获取发布身份、版本及书脊正文。MarkdownTextSource 用 displayText 和 projection 生成一个单元，将隐藏标记和附件映射回源码。格式包不得反向导入 SwiftText。关闭、取消、权限和预算错误原样抛出，不得转为空文本。
+PDF 提取器提供原生文字与对应几何。通过已校验的锚点在同一正文修订中恢复选区。电子书适配器从宿主接收出版物身份、版本和书脊正文。MarkdownTextSource 用 displayText 和 projection 生成一个单元，将隐藏标记和附件映射回源码。格式包不得反向导入 SwiftText。关闭、取消、权限和预算错误原样抛出，不得转为空文本。
 
 ## 验证
 

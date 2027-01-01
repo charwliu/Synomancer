@@ -1,11 +1,7 @@
 import GraphicsCore
-import EBook
-import PDF
 import SwiftMarkdown
 import SwiftText
 import SwiftTextProjection
-import SwiftTextPDF
-import SwiftTextEBook
 import SwiftTextMarkdown
 
 func projected(_ source: any TextSource, at index: Int) async throws {
@@ -20,12 +16,7 @@ func projected(_ source: any TextSource, at index: Int) async throws {
     }
 }
 
-func formatSamples(_ pdf: PDFSnapshot, _ book: BookSession, _ page: MarkdownPage) async throws {
-    let source = try PDFTextSource(snapshot: pdf) { _ in [] }
-    try await projected(source, at: 0)
-    let chunks = try await source.document.chunks(in: 0, maxUTF8Bytes: 1024)
-    if let first = chunks.first { _ = try await source.selection(for: first.anchor) }
-    try await projected(PublicationTextSource(book: book), at: 0)
+func formatSample(_ page: MarkdownPage) async throws {
     try await projected(MarkdownTextSource(page: page, identity: "note", revision: "1"), at: 0)
 }
 

@@ -799,24 +799,22 @@ SwiftPM 的 `PDF` 产品保留页码、侧栏布局、目录读取和绘制调�
 
 ## 独立 PDF 引擎与 MVG 绘制
 
-**状态**　宿主通过 PDFViewer 打开、搜索、选择、批注和编辑 PDF，PDFRenderer 使用 MVG 绘制，PDFCore 通过 PDFObjectStore 读取页面及资源，已移除借用 CGPDF 句柄的入口。PDF 包的源码和单元测试均可脱离 PDFKit 编译。旧版视图布局、翻页缓冲和结构化选区的 [PDFKit 对照适配器](../../Tests/PDFKitAdapters) 只由独立测试脚本编入对照程序。[独立回归](../../Tests/run-pdf-independent.sh) 检查源码导入，[宿主检查](../../Tests/check-pdf-host.sh) 验证实际编译的文件和应用二进制。下文保留原分阶段设计。
+**状态**　宿主通过 PDFViewer 打开、搜索、选择、批注和编辑 PDF，PDFRenderer 使用 MVG 绘制，PDFCore 通过 PDFObjectStore 读取页面及资源，已移除借用 CGPDF 句柄的入口。PDF 包的源码和单元测试均可脱离 PDFKit 编译。旧版视图布局、翻页缓冲和结构化选区的 [PDFKit 对照适配器](../../Tests/PDFKitAdapters) 只由独立测试脚本编入对照程序。[独立回归](../../Tests/run-pdf-independent.sh) 检查源码导入，[宿主检查](../../Tests/check-pdf-host.sh) 验证实际编译的文件和应用二进制。分阶段绘制和独立解码的原始验收范围见下表。
 
 ### 产品边界与组装
 
-沿用 [PDF 包](Package.swift) 与上面的页组调度。下列名称描述目标职责，只有已发布产品可在当前工程导入。文档内部先按源目录分工，有独立编译或隔离平台依赖的需要时才拆 target。
+[PDF 包](Package.swift) 提供独立文档引擎及辅助产品。[MVG 包](../MVG/Package.swift) 提供渲染和原生视图。依赖从呈现向文档单向传递。
 
-| 组件 | 输入与输出 | 约束 |
+| 组件 | 职责 | 依赖 |
 | --- | --- | --- |
-| PDFCore、PDFDocument | 从 PDFSource 读取对象，PDFSession 发布不可变 PDFSnapshot | 核心维护页树、资源、权限、修订和预算，不持有视图或 GPU 对象 |
-| PDFAppleDecoder、PDFNativeDecoder | 把同一页的内容流、资源和字典解成有类型的操作数与事件 | 前者隔离 CGPDF，后者直接解析字节。二者共用解释与诊断规则 |
-| PDFInterpreter、PDFFonts | 消费事件，生成有序页面命令、资源表和字形记录 | 只依赖文档值与 GraphicsCore。解析器不接收绘制回调 |
-| PDFText、PDFSearch | 从字形记录、结构树和 OCR 区域生成 PDFPageText、命中与选区 | 不访问纹理，不通过图像识别替代已有文本 |
-| PDFAnnotation、PDFEditing、PDFWriter | 管理外观、变更事务、版本及导出 | 不从像素重建源文件或可编辑内容 |
-| PDFFrameRendering、PDFMetalRenderer | 验证帧请求并管理现有 Quartz 底图及 Metal 呈现 | 保留不含 MVG 的独立构建，作为迁移期对照 |
-| PDFRenderer | 将页面命令录入 MVGRecorder，编译、分块重放至 Metal | MVG 包的独立目标，依赖 PDFCore、GraphicsCore 和 MVG。禁止反向依赖 |
-| PDFViewer、PDFKitInteraction | 前者按视口自行命中和管理手势，后者在过渡期连接 PDFView | 宿主在主线程选择一个交互实现，正文只呈现一次 |
+| PDFObjectStore | 读取对象、流与文档资源，管理文档安全处理 | PDF 包内目标，通过 OpenSSLSupport 消费 OpenSSL |
+| PDFCore | 解析解释、页面与字形语义、搜索与选区、批注、编辑和写回 | 使用 PDFObjectStore、PDFLabelCore、GraphicsCore 和 GraphicsCoreHB，可独立于 MVG 使用 |
+| PDF | 页组布局、呈现调度及目录和页标辅助接口 | 使用 PDFCore、PDFCatalogCore、PDFLabelCore 和 GraphicsCore |
+| PDFRenderer | 通过 PDFCore 获取页面命令，录入 MVG 后用 Metal 重放，提供页面绘制和栅格预览 | MVG 包产品，使用 PDFCore、GraphicsCore 和 MVG |
+| PDFViewer | 提供原生 PDFView、页面导航、交互命中和选择，管理可见页面与编辑预览 | MVG 包产品，使用 PDFCore、PDFRenderer 和 MVGPresentation |
 
-[九包接口契约](../GraphicsContracts.md)要求现有 PDF Metal 客户端在没有 MVG 的目录里通过编译。PDF 包提供独立的 PDFCore。MVG 包中的 PDFRenderer 依赖 PDFCore 和 MVG，PDFViewer 在此基础上提供 AppKit 和 UIKit 原生视图。PDFFrameRendering 是独立帧请求的契约名称。
+[九包接口契约](../GraphicsContracts.md)分别从 PDF 与 MVG 的实际产物编译独立文档客户端和原生呈现客户端。
+旧版 PDFKit 对照适配器的目标和用法见[独立回归](../../Tests/run-pdf-independent.sh)。
 
 宿主在启动场景前调用 `PDFMetalDocument.installPageDrawing()`，让同步的 `PDFPage.draw(with:to:)`、缩略图和页面预览使用 PDFRenderer。注册时不创建设备，绘制时才请求 Metal 资源。渲染器按显示框解释当前页，包含尚未保存的批注修改。关闭批注显示时读取原页正文。绘制失败时不重试系统绘制。仅链接 PDFCore、没有安装绘制器的独立客户端保留原有 CGContext 兼容实现。打印的矢量输出有单独的处理路径。
 
@@ -901,8 +899,8 @@ PDFWriter 从对象及变更记录导出。普通批注和旋转先支持副本�
 | 阶段 | 交付与退出条件 |
 | --- | --- |
 | P0 基线 | 固定同一源修订、页键、裁切、倍率、颜色和批注。保存系统输出、文字及资源统计，区分现有代码和冻结目标 |
-| P1 直接绘制 | CGPDF 适配器、页面命令、PDFRenderer、两种后端切换。严格模式覆盖首阶段矩阵，未支持项可定位，旧 Metal 客户端在没有 MVG 的目录仍可编译 |
-| P2 独立阅读 | 文字索引、搜索、跨页选择、批注、表单和 PDFViewer 逐项对齐。移除 PDFKitInteraction 依赖后，独立阅读客户端不导入或链接 PDFKit，仍可使用 CGPDF |
+| P1 直接绘制 | PDFCore 独立编译。PDFRenderer 从同一份页面命令生成 Metal 输出，未支持项可定位。原生呈现客户端从 MVG 的 PDFRenderer 和 PDFViewer 产品编译 |
+| P2 独立阅读 | 文字索引、搜索、跨页选择、批注、表单和 PDFViewer 逐项对齐。独立阅读客户端不导入或链接 PDFKit |
 | P3 独立解码 | 同一批文档用两套解码器比较页树、资源、文字映射和绘制结果。独立客户端在移除 Apple 解码适配器后不引用 CGPDF 解析和 Quartz 页面栅格化入口 |
 | P4 独立写回 | 保存与重开、未知对象保留、批注外观、权限和失败原子性通过验证。全部宿主调用点迁移后再删除旧适配器，单独审查应用及扩展的链接清单 |
 
@@ -924,202 +922,27 @@ PDFWriter 从对象及变更记录导出。普通批注和旋转先支持副本�
 
 ## 冻结接口
 
+冻结范围使用 macOS 和 iOS SDK 对实际 SwiftPM 产品提取的符号图。PDF 包记录 PDF、PDFCore、PDFCatalogCore 与 PDFLabelCore，MVG 包记录 PDFRenderer 与 PDFViewer。下列是代表性入口及语义。完整签名、跨模块扩展及协议关系以构建产物和[冻结清单](../GraphicsContracts.lock.json)为准。
+
 ### 文档与坐标
 
-```swift
-// Module: PDF
-import GraphicsCore
-
-public enum PDFError: Error {
-    case malformed, protectedDocument, unsupported, denied, invalidPage, invalidGeometry
-    case staleRevision, wrongDocument, limitExceeded, closed, unavailable
-}
-public protocol PDFSource: Sendable {
-    var identity: String { get }
-    var revision: String { get }
-    var byteCount: Int { get }
-    func read(_ bytes: Range<Int>) async throws -> [UInt8]
-}
-public struct PDFPageKey: Hashable, Sendable {
-    public let document, revision: String
-    public let index: Int
-}
-public struct PDFPageInfo: Sendable {
-    public let key: PDFPageKey
-    public let crop: Rect2D
-    public let rotation: Int
-    public let size: Size2D
-    public let userToPage: Affine2D
-}
-public enum PDFColumns: Sendable { case single, paired(coverAlone: Bool) }
-public struct PDFPlacement: Sendable {
-    public let page: PDFPageInfo
-    public let pageToView: Affine2D
-}
-public struct PDFViewport: Sendable {
-    public let placements: [PDFPlacement]
-    public let size: Size2D
-    public let scale: Double
-    public let generation: UInt64
-}
-public enum PDFLineOrigin: Sendable { case native, recognized(regionID: String) }
-public struct PDFTextLine: Sendable {
-    public let range: TextRange
-    public let bounds: Rect2D
-    public let column, paragraph: Int
-    public let origin: PDFLineOrigin
-    public let gapBefore: Double
-}
-public struct PDFOCRRegion: Sendable {
-    public let id, text: String
-    public let bounds: Rect2D
-    public init(id: String, text: String, bounds: Rect2D) throws { fatalError() }
-}
-public struct PDFPageText: Sendable {
-    public let key: PDFPageKey
-    public let source: TextIndexMap
-    public let lines: [PDFTextLine]
-    public let nativeProjection: TextProjection
-    public let extractionPolicy: String
-    public let paragraphs: [TextRange]
-    public func matches(_ query: String) throws -> [TextRange] { fatalError() }
-    public func selection(_ range: TextRange) throws -> [TextSelectionGeometry] { fatalError() }
-    public func hitTest(_ point: Point2D) throws -> TextRange? { fatalError() }
-}
-public enum PDFMarkup: Sendable { case highlight, underline, squiggle, strikeout }
-public enum PDFAnnotationContent: Sendable {
-    case markup(PDFMarkup, contours: [[Point2D]], color: ColorValue)
-    case ink(paths: [[Point2D]], width: Double, color: ColorValue)
-    case note(at: Point2D, text: String)
-}
-public struct PDFAnnotationRecord: Sendable {
-    public let id: String
-    public let page: PDFPageKey
-    public let content: PDFAnnotationContent
-    public init(id: String, page: PDFPageKey, content: PDFAnnotationContent) throws { fatalError() }
-}
-public enum PDFChange: Sendable {
-    case insert(PDFAnnotationRecord)
-    case replace(PDFAnnotationRecord)
-    case remove(PDFPageKey, annotationID: String)
-    case rotate(PDFPageKey, quarterTurns: Int)
-}
-public struct PDFSnapshot: Sendable {
-    public let identity, revision: String
-    public let count: Int
-    public func page(at index: Int) throws -> PDFPageInfo { fatalError() }
-    public func annotationIDs(on key: PDFPageKey) throws -> [String] { fatalError() }
-    public func annotations(on key: PDFPageKey) throws -> [PDFAnnotationRecord] { fatalError() }
-    public func text(on key: PDFPageKey, recognized: [PDFOCRRegion] = []) async throws -> PDFPageText { fatalError() }
-    public func viewport(anchor: PDFPageKey, columns: PDFColumns, continuous: Bool,
-                         size: Size2D, scale: Double, zoom: Double, offset: Point2D,
-                         generation: UInt64) throws -> PDFViewport { fatalError() }
-    public func export(maxBytes: Int) async throws -> [UInt8] { fatalError() }
-}
-public actor PDFSession {
-    public static func open(_ source: any PDFSource, maxResidentBytes: Int) async throws -> PDFSession { fatalError() }
-    public func snapshot() throws -> PDFSnapshot { fatalError() }
-    public func apply(_ changes: [PDFChange], base: PDFSnapshot) async throws -> PDFSnapshot { fatalError() }
-    public func close() {}
-}
-```
-
-- 宿主提供已授权、身份稳定的只读文件版本，零起点半开字节读取必须返回完整长度。按需读取，拒绝越界、溢出、短读、加密未授权与不支持的特性。禁止执行文档脚本、自动打开链接或加载外部资源。会话串行发布；异步恢复后再次验证来源、修订、取消与关闭。关闭拒绝新任务，已提交 GPU 任务保留资源直到完成。
-- 页索引从零起。crop 为 PDF 原始用户空间，rotation 为顺时针归一化的 0、90、180、270 度。userToPage 一次处理裁切、UserUnit、旋转和 y 翻转。页与视口均为左上原点、y 向下、点，scale 为设备像素每点。逆变换命中，禁止重复应用旋转或倍率。大小、缩放和倍率须有限且为正。
-- 每组按实际宽度之和与最大高度等比适页，再乘 zoom，页间留一设备像素，垂直居中。封面可独立，尾页不合成假页。offset 为锚点组居中后内容在视口的平移量，连续模式相邻组按顺序向上下延伸，返回与视口相交的完整组，空视口报错。调用者按画布单调分配 generation。
-- 每页文字独立源域，段落合并视觉续行并拆分编号条目，重叠同字只计一次。非空查询按标量序返回非重叠匹配，选择扩展到完整字素，跨页由调用者组合。原生坐标映射缺失时报告 unavailable。OCR、翻译、朗读及结果存储由宿主提供。
-- apply 仅接受同会话当前版本，按顺序验证权限、页键、批注身份、路径和预算后一次生成新修订。同页 ID 唯一，插入拒绝重名，替换和删除必须命中已有 ID。标记用页坐标闭合轮廓，墨迹为非空折线和正线宽。annotationIDs 含未知类型，annotations 只返回可表达的记录，未知类型不可隐式改写。保留未修改的原始批注。失败不改变原快照，原文件从不就地写入。export 受独立字节上限约束；宿主负责原子落盘、版本关联、书库和同步。正文改写、签名与合并等扩展另行设计。
+- PDFCore 提供 `PDFDocument`、`PDFPage`、`PDFSelection` 和 `PDFAnnotation`。`PDFDocument.documentRef` 与 `PDFPage.pageRef` 使用自研引用。页索引从零开始，引用对象和绘制器的页号从一开始。
+- 用 `findString(_:withOptions:)` 从文档搜索，由选区和页面换算高亮几何。批注变更通过页面接口提交，已有外观和未改对象由写回流程保留。`dataRepresentation` 与 `write` 导出当前修订。
+- PDFCatalogCore 检查目录和批注引用，PDFLabelCore 计算页标和停靠位置。PDF 产品复用两者，上层页组布局与调度保持独立。
 
 #### 文字顺序与可追溯性
 
-lines 按逻辑阅读序排列，跨栏标题单独成组。column 在每个分栏区从零计数，跨栏用 -1，paragraph 索引 paragraphs。gapBefore 为同栏上一行底边到本行顶边的非负点数，首行和换栏归零。range 属于当前 source 的 UTF-8 域。nativeProjection 从原生解码文本映射到逻辑文字，折行、连字或重排可产生多个范围；OCR 独有内容以区域 ID 和页坐标定位，禁止伪造原生字形。页键、区域 ID、文字、几何或排序规则变化后重建投影，extractionPolicy 绑定算法版本和区域清单。宿主注入同页、同修订、页范围内的识别行，原生文字优先，重叠行去重后重排。引用验证见 [SwiftText](../SwiftText/DESIGN.md)。
+`PDFReadingPage` 提供页内原文、字形簇和文字几何。文档的 `lines` 与 `words` 返回原文中的精确 UTF-16 偏移和未旋转 PDF 用户坐标。行片段按内容流顺序提供，分栏独立。带结构标签的页面另提供以同一页文字为基准的作者顺序和朗读顺序。文字、修订和几何需要来自同一次读取，OCR 区域由宿主和提取适配器接入。引用验证见 [SwiftText](../SwiftText/DESIGN.md)。
 
 ### 帧提交和原生交互
 
-```swift
-// Module: PDFFrameRendering
-import PDF
-import GraphicsCore
+`PDFMetalDocument` 是 PDFRenderer 的异步绘制入口。它绑定一个文档修订，按页号、显示框、旋转及像素区域重放页面，可控制是否包含批注。PDFViewer 的 `PDFView` 绑定可编辑的 PDFCore 文档，在主线程提供导航、当前选区和搜索高亮。视口请求由原生视图和呈现层管理。过期结果不得覆盖新的视口或修订，正文与同代批注一并发布。
 
-public enum PDFRenderQuality: Sendable { case preview, final }
-public enum PDFNavigationIntent: Sendable { case keyboard, scroll, drag, zoom, jump, settled }
-public enum PDFRenderPriority: Sendable { case visible, imminent, background }
-public struct PDFMotion: Sendable {
-    public let velocity: Point2D
-    public let target: PDFPageKey?
-    public init(velocity: Point2D, target: PDFPageKey?) throws { fatalError() }
-}
-public enum PDFOverlay: Sendable {
-    case selection(PDFPageKey, [TextSelectionGeometry], ColorValue)
-    case preview(PDFAnnotationRecord)
-}
-public struct PDFRenderMetrics: Sendable {
-    public let requested, presented, dropped, superseded, cancelled, failed: UInt64
-    public let prefetchedGroups, eligibleGroups: UInt64
-    public let firstFrameP50MS, firstFrameP95MS: Double?
-    public let peakManagedBytes, peakDrawableBytes: Int
-}
-public struct PDFFrameRequest: Sendable {
-    public let snapshot: PDFSnapshot
-    public let viewport: PDFViewport
-    public let overlayRevision: UInt64
-    public let intent: PDFNavigationIntent
-    public let quality: PDFRenderQuality
-    public let priority: PDFRenderPriority
-    public let motion: PDFMotion?
-    public let overlays: [PDFOverlay]
-    public init(snapshot: PDFSnapshot, viewport: PDFViewport, overlayRevision: UInt64,
-                overlays: [PDFOverlay], intent: PDFNavigationIntent, quality: PDFRenderQuality,
-                priority: PDFRenderPriority, motion: PDFMotion? = nil) throws { fatalError() }
-}
-public enum PDFOutcome: Sendable { case presented, superseded, dropped }
-public protocol PDFPresenter: Sendable {
-    func prepare(_ request: PDFFrameRequest) async throws
-    func present(_ request: PDFFrameRequest) async throws -> PDFOutcome
-    func metrics() async -> PDFRenderMetrics
-    func trim() async
-}
-```
-
-```swift
-// Module: PDFMetalRenderer
-import PDFFrameRendering
-import Metal
-import QuartzCore
-
-public final class PDFMetalCanvas: PDFPresenter {
-    @MainActor public init(layer: CAMetalLayer, device: any MTLDevice,
-                           maxBytes: Int, maxInFlight: Int) throws { fatalError() }
-    public func prepare(_ request: PDFFrameRequest) async throws {}
-    public func present(_ request: PDFFrameRequest) async throws -> PDFOutcome { fatalError() }
-    public func metrics() async -> PDFRenderMetrics { fatalError() }
-    public func trim() async {}
-}
-```
-
-```swift
-// Module: PDFKitInteraction
-import PDFKit
-import PDF
-
-@MainActor public protocol PDFInteractionHost: AnyObject {
-    func synchronize(_ viewport: PDFViewport, with view: PDFView) throws
-    func clearSelection(in view: PDFView)
-}
-```
-
-- 请求验证所有放置来自同一快照，临时叠层只允许可见页选区和批注预览，不能删除或旋转页面，更新独立修订号。交互宿主在主线程同步同版 PDFView 的选区和坐标，原生对象不跨 actor。Metal 使用常驻 CAMetalLayer 作为输出目标，不新增 Core Animation 或 PDFKit 渲染回退。设备不可用显式失败。
-- 每画布比较代次和叠层修订，过期任务返回 superseded。已提交的旧帧完成不得覆盖新状态。两页正文和批注齐备才整组交换。presented 以实际呈现回调为准，丢帧或无法取得 drawable 有限重试后返回 dropped；取消抛 CancellationError，所有路径只完成一次。不得等待主线程或强制 GPU 回读。
-- 预算为正，会话核算解码与索引，画布核算光栅缓存、纹理、暂存和在途分配，按实际分配去重并在提交前预留。分别记录系统 drawable 与自管峰值。trim 只释放无租约资源。按文档、修订、页、变换、裁切、质量、色域和批注版本隔离缓存。连续滚动按速度和历史渲染耗时前向准备，换向保留最近组。中间页允许低分辨率，停止后优先目标及邻页；键盘翻页直接准备最终质量。
-
-#### 调度与指标
-
-- velocity 为视口内容在显示坐标系每秒移动的点数，符号给出方向，零向量表示静止。target 必须属于请求快照。preview 仅用于 scroll、drag、zoom 的中间态，keyboard、jump、settled 一律 final。非法组合在构造时失败。visible 才能 present，imminent 和 background 经 prepare 预热，不能换帧、推进可见代次或挤掉在途资源。
-- 以画布为单位取一致快照。requested 只计接纳的 present，每次仅有一个终态，差额为未完成请求。eligibleGroups 计首次请求新组的次数，prefetchedGroups 仅计接纳时整组同质量或更高质量已就绪的次数，分母为零不报命中率。首帧从新组首次接纳到实际显示的首个同代次回调，按画布生命周期成功样本以最近秩计算毫秒分位，无样本为 nil。峰值分开报告，不把异时峰值相加。验收同时核对整组命中、换向、键盘、取消和资源保留。
+[独立文档客户端](../../Tests/PDFCoreContractClient.swift)验证文档搜索、选区到批注、写回和目录桥接。它只能看到 PDF 包的产品，额外检查 MVG、PDFRenderer 和 PDFViewer 都无法导入。[原生呈现客户端](../../Tests/PDFPresentationContractClient.swift)从 MVG 产物验证两个呈现产品与 PDFCore 的页面、选区交接。[独立脚本](../../Tests/run-pdf-core.sh)另行构建、链接并运行无呈现包的 PDF 客户端。
 
 ## 迁移验收
 
-以已迁入的 [页组布局](Sources/PDF/PDFPageLayout.swift)、[渲染调度](Sources/PDF/PDFRendering.swift) 和 [翻页缓冲](../../Tests/PDFKitAdapters/PDFPageBuffer.swift) 为基础，先接入快照、页键和文字定位，再拆分帧请求、Metal 呈现与原生交互产品，最后接入编辑、批注与搜索。用混合方向、偏移裁切、奇数页、密集批注及重复字形样本验证坐标往返、单像素页缝、双页反向翻页、拖动及保存后重开。覆盖旧代次晚到、取消、图层卸载、内存压力与多窗口。两端分别记录预渲染整组命中率、实际呈现间隔、丢帧、首帧 P50/P95 和在途峰值；不能用提交速度替代屏幕帧率。
+以已迁入的 [页组布局](Sources/PDF/PDFPageLayout.swift)、[渲染调度](Sources/PDF/PDFRendering.swift) 和 [翻页缓冲](../../Tests/PDFKitAdapters/PDFPageBuffer.swift) 为基础，验证 PDFCore 的文字定位、编辑、批注和搜索，以及 PDFRenderer 和 PDFViewer 的呈现与交互。用混合方向、偏移裁切、奇数页、密集批注及重复字形样本验证坐标往返、单像素页缝、双页反向翻页、拖动及保存后重开。覆盖旧代次晚到、取消、图层卸载、内存压力与多窗口。两端分别记录预渲染整组命中率、实际呈现间隔、丢帧、首帧 P50/P95 和在途峰值；不能用提交速度替代屏幕帧率。
 
 ## 实施进展
 

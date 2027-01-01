@@ -10,16 +10,22 @@ for package in PDF GraphicsCore; do
     mkdir "$work/Libraries/$package"
     cp -R "Libraries/$package"/{Package.swift,Sources,Tests} "$work/Libraries/$package/"
 done
+mkdir "$work/Libraries/OpenSSLSupport"
+cp Libraries/OpenSSLSupport/Package.swift "$work/Libraries/OpenSSLSupport/"
 cd "$work"
 cat >Package.swift <<'SWIFT'
-// swift-tools-version: 6.0
+// swift-tools-version: 6.1
 import PackageDescription
 
 let package = Package(
     name: "StandalonePDFClient",
     platforms: [.macOS(.v14)],
-    dependencies: [.package(path: "Libraries/PDF")],
-    targets: [.executableTarget(name: "Client", dependencies: [.product(name: "PDFCore", package: "PDF")])]
+    dependencies: [.package(path: "Libraries/PDF"), .package(path: "Libraries/GraphicsCore", traits: [])],
+    targets: [.executableTarget(name: "Client", dependencies: [
+        .product(name: "PDFCore", package: "PDF"),
+        .product(name: "PDFCatalogCore", package: "PDF"),
+        .product(name: "GraphicsCore", package: "GraphicsCore")
+    ])]
 )
 SWIFT
 swift build -c release --jobs 3 --product Client

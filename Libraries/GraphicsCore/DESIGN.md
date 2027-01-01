@@ -126,11 +126,11 @@ PostScript 名称，或按请求的字体族顺序查找实例的子族名称。
 | [MVG](../MVG/DESIGN.md) | GraphicsCore、SVG、PDF | SVGRenderer 依赖 SVG，PDFRenderer 依赖 PDFCore，PDFViewer 提供阅读界面。核心只依赖 GraphicsCore 和 GraphicsCoreHB |
 | [SwiftMath](../SwiftMath/DESIGN.md) | GraphicsCore、可选 MVG | 数学语法、布局与绘制 |
 | [SwiftMarkdown](../SwiftMarkdown/DESIGN.md) | GraphicsCore、SwiftMath、可选 MVG | 源码编辑与预览 |
-| [PDF](../PDF/DESIGN.md) | GraphicsCore | 固定页、原生交互和独立 Metal 呈现 |
+| [PDF](../PDF/DESIGN.md) | GraphicsCore | 文档、批注、编辑和保存。OpenSSLSupport 作为九包之外的支持包 |
 | [EBook](../EBook/DESIGN.md) | GraphicsCore、CSS、SVG、SwiftMath、可选 MVG | 书内环境、排版与后端选择 |
 | [SwiftText](../SwiftText/DESIGN.md) | GraphicsCore、PDF、EBook、SwiftMarkdown | 纯文本核心独立，格式适配器单向消费投影 |
 
-SwiftPM 以包为单位检查环。SVG 到 MVG 的转换随 MVG 分发，禁止 SVG 反向引用它。可选指 Target 链接关系，启用本地包依赖后 SwiftPM 仍可能解析清单。系统客户端可独立使用 PDF 文档、交互与其他格式的系统后端。PDF 呈现单独链接 PDFMetalRenderer，无需 MVG。
+SwiftPM 以包为单位检查环。SVG 到 MVG 的转换随 MVG 分发，禁止 SVG 反向引用它。可选指 Target 链接关系，启用本地包依赖后 SwiftPM 仍可能解析清单。PDF 文档客户端可独立使用 PDFCore。屏幕呈现使用 MVG 的 PDFRenderer 或 PDFViewer。当前 SwiftPM 的直接依赖另见[产品表](../GraphicsContracts.md#当前-swiftpm-产品与依赖)。
 
 ## 数据流与所有权
 

@@ -8,60 +8,6 @@
       "package": "CSS",
       "sha256": "8be67049162c143079eaa668017fe88a50961f23ceabc131a0f61568b9eef9b6"
     },
-    "EBook": {
-      "imports": [
-        "GraphicsCore",
-        "SVG",
-        "SwiftMath"
-      ],
-      "internal": [
-        "CSS",
-        "GraphicsCoreCG",
-        "GraphicsCoreHB"
-      ],
-      "package": "EBook",
-      "sha256": "0436a5ad5536c659f95016311bd3981d51a8caf4e36ab8ab9f10e3f1bd734c0a"
-    },
-    "EBookRenderer": {
-      "imports": [
-        "EBook",
-        "EBookRendering",
-        "GraphicsCore",
-        "MVG",
-        "MathMVGRenderer",
-        "SVGRenderer"
-      ],
-      "internal": [
-        "MVGPresentation",
-        "SVG"
-      ],
-      "package": "EBook",
-      "sha256": "86a1f8bd3f771b0a25f825abd8aea96e7d5f55037204bcf10fd00db0ec701bf2"
-    },
-    "EBookRendering": {
-      "imports": [
-        "EBook"
-      ],
-      "internal": [],
-      "package": "EBook",
-      "sha256": "543827dc291be3a7207336a77f001b2db7d74747a323afd774b913a57e254e0e"
-    },
-    "EBookSystemRenderer": {
-      "imports": [
-        "CoreGraphics",
-        "EBook",
-        "EBookRendering",
-        "GraphicsCore",
-        "MathSystemRenderer"
-      ],
-      "internal": [
-        "GraphicsCoreCG",
-        "GraphicsCoreHB",
-        "MVGCG"
-      ],
-      "package": "EBook",
-      "sha256": "94924c1f0a2b0c91f49c463211af2b0ef8be9388238921cc8bfd205da3054061"
-    },
     "GraphicsCore": {
       "imports": [
         "Foundation"
@@ -157,44 +103,6 @@
       "package": "SwiftMath",
       "sha256": "752093d4fa69dd35893dacee345332b55f66bce16324bd9d0e27de93ee94ba31"
     },
-    "PDF": {
-      "imports": [
-        "GraphicsCore"
-      ],
-      "internal": [
-        "GraphicsCoreCG"
-      ],
-      "package": "PDF",
-      "sha256": "31a20306b82fcb4113ee8e4cace757cc2a7980c188986077c0a031f5cf5bce68"
-    },
-    "PDFFrameRendering": {
-      "imports": [
-        "GraphicsCore",
-        "PDF"
-      ],
-      "internal": [],
-      "package": "PDF",
-      "sha256": "c7b03fb2863a8d684df01f529efea8854c2fe7d63f4bec22d6964453f3c9e4f4"
-    },
-    "PDFKitInteraction": {
-      "imports": [
-        "PDF",
-        "PDFKit"
-      ],
-      "internal": [],
-      "package": "PDF",
-      "sha256": "815ed6d6c2d94f64e8e20a83aef2879baaf9dbadb30b3c32e6d67381c21d2236"
-    },
-    "PDFMetalRenderer": {
-      "imports": [
-        "Metal",
-        "PDFFrameRendering",
-        "QuartzCore"
-      ],
-      "internal": [],
-      "package": "PDF",
-      "sha256": "b20d154ad847adf2089060603933838da6a20dfd27c4e068b8fed2ece6c4489c"
-    },
     "SVG": {
       "imports": [
         "CSS",
@@ -245,16 +153,6 @@
       "package": "SwiftText",
       "sha256": "d981ad11abf39c32372d5cd061392fbc8053ce5ddcdaa496bb7f91a67acadf51"
     },
-    "SwiftTextEBook": {
-      "imports": [
-        "EBook",
-        "SwiftText",
-        "SwiftTextProjection"
-      ],
-      "internal": [],
-      "package": "SwiftText",
-      "sha256": "9e77bab5397910ca22dac7c300a44ccd6a36b8a8e29f2d73084633befa679878"
-    },
     "SwiftTextMarkdown": {
       "imports": [
         "SwiftMarkdown",
@@ -264,17 +162,6 @@
       "internal": [],
       "package": "SwiftText",
       "sha256": "62e9f45335d41bf4ea8516cb2150ab96ccc9ac127360c013e95d58394cd4af27"
-    },
-    "SwiftTextPDF": {
-      "imports": [
-        "GraphicsCore",
-        "PDF",
-        "SwiftText",
-        "SwiftTextProjection"
-      ],
-      "internal": [],
-      "package": "SwiftText",
-      "sha256": "620dcc94802880ddafab32e4f8b7edcad578ba6c8ab9065d025815650b784d6c"
     },
     "SwiftTextProjection": {
       "imports": [
@@ -287,6 +174,93 @@
     }
   },
   "shipped": {
+    "BookCompression": {
+      "dependencies": [],
+      "package": "EBook",
+      "symbols": {
+        "arm64-apple-ios17.0": "350d49c731c2050eec5f81741ff87a0bf2c8d579574c8bdca963830ceadb4a04",
+        "arm64-apple-macosx14.0": "350d49c731c2050eec5f81741ff87a0bf2c8d579574c8bdca963830ceadb4a04"
+      }
+    },
+    "EBook": {
+      "dependencies": [
+        "EBookLayout",
+        "EBookStyles",
+        "EPUBCore",
+        "GraphicsCore",
+        "KindleCore",
+        "KindleKF8",
+        "KindleMOBI",
+        "PublicationCore"
+      ],
+      "package": "EBook",
+      "symbols": {
+        "arm64-apple-ios17.0": "a14d74e7b8f345247e29d64caf2983231603c80dc8f8b5a05568a6aecaf646c2",
+        "arm64-apple-macosx14.0": "a14d74e7b8f345247e29d64caf2983231603c80dc8f8b5a05568a6aecaf646c2"
+      }
+    },
+    "EBookLayout": {
+      "dependencies": [
+        "CSS",
+        "EBookStyles",
+        "GraphicsCore",
+        "GraphicsCoreHB",
+        "PublicationCore",
+        "SVG",
+        "SwiftMathCore"
+      ],
+      "package": "EBook",
+      "symbols": {
+        "arm64-apple-ios17.0": "5139db7c8a4b29c61f641fb0deca8db36d3a47ab528cbfd9bcffa4a140ba2479",
+        "arm64-apple-macosx14.0": "924da082fe2756b66b833084abe9db1b56b5d0c8f4866b50ab79283d3356019e"
+      }
+    },
+    "EBookRenderer": {
+      "dependencies": [
+        "EBook",
+        "EBookLayout",
+        "EBookRendering",
+        "GraphicsCore",
+        "MVG",
+        "MVGPresentation",
+        "SVGRenderer"
+      ],
+      "includesSPI": true,
+      "package": "EBook",
+      "symbols": {
+        "arm64-apple-ios17.0": "71a1838be68c86e7ab51f04ff40e29ab52c337e32c91b1774c5b8202d230375a",
+        "arm64-apple-macosx14.0": "d8e4841ba6d8e9283ea788dac5e40f01174f6b2cf85b232925126b5dc6656d2e"
+      }
+    },
+    "EBookRendering": {
+      "dependencies": [
+        "EBook"
+      ],
+      "package": "EBook",
+      "symbols": {
+        "arm64-apple-ios17.0": "e4683504f35e1ec8653ce97b1bd2285b764ce0a8e6af028bd337d03a4e386648",
+        "arm64-apple-macosx14.0": "e4683504f35e1ec8653ce97b1bd2285b764ce0a8e6af028bd337d03a4e386648"
+      }
+    },
+    "EBookSystemRenderer": {
+      "dependencies": [
+        "EBook",
+        "EBookLayout",
+        "EBookRendering",
+        "EBookStyles",
+        "GraphicsCore",
+        "GraphicsCoreCG",
+        "GraphicsCoreHB",
+        "GraphicsCoreHBCG",
+        "MVGCG",
+        "PublicationCore"
+      ],
+      "package": "EBook",
+      "symbols": {
+        "arm64-apple-ios17.0": "2cb8da12001c68325edd7f8c863077292277a366f738764c67870a9eacb7a77d",
+        "arm64-apple-macosx14.0": "2cb8da12001c68325edd7f8c863077292277a366f738764c67870a9eacb7a77d"
+      }
+    },
     "GraphicsCoreHB": {
       "dependencies": [
         "GraphicsCore"
@@ -307,6 +281,74 @@
       "symbols": {
         "arm64-apple-ios17.0": "c4d37f5541187b4950c12523c6270d79334223155fb903d1020856b908066ac8",
         "arm64-apple-macosx14.0": "c4d37f5541187b4950c12523c6270d79334223155fb903d1020856b908066ac8"
+      }
+    },
+    "PDF": {
+      "dependencies": [
+        "GraphicsCore",
+        "PDFCatalogCore",
+        "PDFCore",
+        "PDFLabelCore"
+      ],
+      "package": "PDF",
+      "symbols": {
+        "arm64-apple-ios17.0": "dcfe75bfbcca227e820476ded85fddf71122ee3b75f13d1f3ee095ea6ae78e6b",
+        "arm64-apple-macosx14.0": "0408cb1f057707cbeb0a5d8f0828af73bb346eda76d20531ea98ed5c8d609422"
+      }
+    },
+    "PDFCatalogCore": {
+      "dependencies": [
+        "PDFCore"
+      ],
+      "package": "PDF",
+      "symbols": {
+        "arm64-apple-ios17.0": "b36de62506d41c4dc0945b5618944384282508d3503567a68259fe7c382027b3",
+        "arm64-apple-macosx14.0": "b36de62506d41c4dc0945b5618944384282508d3503567a68259fe7c382027b3"
+      }
+    },
+    "PDFCore": {
+      "dependencies": [
+        "GraphicsCore",
+        "GraphicsCoreHB",
+        "PDFLabelCore",
+        "PDFObjectStore"
+      ],
+      "package": "PDF",
+      "symbols": {
+        "arm64-apple-ios17.0": "d04e696d765b6bef1e6125cb19c7ab82f2f8ba9cf60eb4adbe29bb30725251ef",
+        "arm64-apple-macosx14.0": "6ab2e8b730716f2ba99df89bd9dea62feb9652fe9b4cd2aa67bd4158cd469e7b"
+      }
+    },
+    "PDFLabelCore": {
+      "dependencies": [],
+      "package": "PDF",
+      "symbols": {
+        "arm64-apple-ios17.0": "830fbe90f49a0bbdd241be911623185af900fab69dd3f7123b5b0eda29534b13",
+        "arm64-apple-macosx14.0": "830fbe90f49a0bbdd241be911623185af900fab69dd3f7123b5b0eda29534b13"
+      }
+    },
+    "PDFRenderer": {
+      "dependencies": [
+        "GraphicsCore",
+        "MVG",
+        "PDFCore"
+      ],
+      "package": "MVG",
+      "symbols": {
+        "arm64-apple-ios17.0": "250c0cea8161c6ed5be7995c4ebf9131ec85c0a649bceb42f2ed23904a423b65",
+        "arm64-apple-macosx14.0": "250c0cea8161c6ed5be7995c4ebf9131ec85c0a649bceb42f2ed23904a423b65"
+      }
+    },
+    "PDFViewer": {
+      "dependencies": [
+        "MVGPresentation",
+        "PDFCore",
+        "PDFRenderer"
+      ],
+      "package": "MVG",
+      "symbols": {
+        "arm64-apple-ios17.0": "ad1bd3c3130d792d47b1463c0f03c7b7350aa5cdf16040d53c96f1197251bded",
+        "arm64-apple-macosx14.0": "68beb722ac31e7a9227648a2af4592c0fedf6b2b7ea055bb29c0754944104348"
       }
     },
     "SVGHBText": {
@@ -337,5 +379,5 @@
     "Sources/SwiftTextPDF/PageLines.swift": "7337cc53d2d67691e4b19c776fb80674c1c3da4c41b63b9ef98074aa9a043af6",
     "Sources/SwiftTextPDF/Styles.swift": "8759fc5f769c7890a241a8e1e37384c11e800b42806f45018cb4a8af72a651af"
   },
-  "version": 4
+  "version": 5
 }

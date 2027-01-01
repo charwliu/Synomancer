@@ -18,17 +18,17 @@
 
 ## 模块依赖
 
-以下按模块列出迁移目标。当前 [包清单](Package.swift) 中 EBookStyles 和 EBookLayout 直接依赖 SwiftMathCore 和 CSS。EBookLayout 通过 GraphicsCoreHB 排版，使用 GraphicsCore、GraphicsCoreCG 和 SVG 将书内图形转换为场景，EBookSystemRenderer 已接入 MVGCG，详见[书内 SVG](#书内-svg)。[CSS 第三阶段](../CSS/DESIGN.md) 统一解析颜色、数值、声明、媒体查询和选择器，负责规则匹配、排序、语言范围与自定义属性展开。EBookStyles 通过原文 CFI 提供可见和隐藏节点、实例根及作者 URL，保留书内导入、资源授权、属性校验、简写扩展及布局特有的继承处理。布局层复用 CSS 的背景、圆角、边框、字体和文字装饰简写、字体特性解析与渐变色标分配。逻辑位置按阅读方向校验，平台颜色、原生字体、度量和绘制策略留在适配层。MathML 仍由 EBookStyles 解析。待公式解析迁入 SwiftMath 后，由布局层提交原文范围。详见[共用颜色、几何和平台转换](../GraphicsCore/DESIGN.md)。
+下表记录当前的布局和绘制依赖。按 [包清单](Package.swift)， EBookStyles 和 EBookLayout 直接依赖 SwiftMathCore 和 CSS。EBookLayout 通过 GraphicsCoreHB 排版，使用 GraphicsCore 和 SVG 将书内图形转换为场景，EBookSystemRenderer 已接入 MVGCG，详见[书内 SVG](#书内-svg)。[CSS 第三阶段](../CSS/DESIGN.md) 统一解析颜色、数值、声明、媒体查询和选择器，负责规则匹配、排序、语言范围与自定义属性展开。EBookStyles 通过原文 CFI 提供可见和隐藏节点、实例根及作者 URL，保留书内导入、资源授权、属性校验、简写扩展及布局特有的继承处理。布局层复用 CSS 的背景、圆角、边框、字体和文字装饰简写、字体特性解析与渐变色标分配。逻辑位置按阅读方向校验，平台颜色、原生字体、度量和绘制策略留在适配层。MathML 仍由 EBookStyles 解析。待公式解析迁入 SwiftMath 后，由布局层提交原文范围。详见[共用颜色、几何和平台转换](../GraphicsCore/DESIGN.md)。
 
 | Target | 共享依赖 | 交接边界 |
 | --- | --- | --- |
-| EBook | GraphicsCore、SVG、SwiftMath | 公开会话、布局和页面输入 |
+| EBook | PublicationCore、格式解码器、EBookStyles、GraphicsCore、EBookLayout | 出版物、布局接入和页面输入 |
 | PublicationCore | GraphicsCore | 使用共享位置、范围和亲和性，不持有设备 |
-| EBookStyles | CSS、GraphicsCore | 以原始标记树提供元素视图，注入阅读偏好、样式来源和书内资源。通用解析与层叠交给 [CSS](../CSS/DESIGN.md) |
-| EBookLayout | GraphicsCore、GraphicsCoreCG、GraphicsCoreHB、CSS、SVG、SwiftMathCore | 提供百分比基准、字体服务、书页及内嵌视口。保留分栏、表格冲突、分页和原文定位。保存 [SVGScene](../SVG/DESIGN.md) 及节点到出版物的映射 |
+| EBookStyles | PublicationCore、CSS、GraphicsCore、SwiftMathCore | 以原始标记树提供元素视图，注入阅读偏好、样式来源和书内资源。通用解析与层叠交给 [CSS](../CSS/DESIGN.md) |
+| EBookLayout | PublicationCore、EBookStyles、GraphicsCore、GraphicsCoreHB、CSS、SVG、SwiftMathCore | 提供百分比基准、字体服务、书页及内嵌视口。保留分栏、表格冲突、分页和原文定位。保存 [SVGScene](../SVG/DESIGN.md) 及节点到出版物的映射 |
 | EBookRendering | EBook | 协调整组页面请求和取消，不导入具体后端 |
-| EBookSystemRenderer | EBook、EBookRendering、MathSystemRenderer、MVGCG、GraphicsCore、GraphicsCoreCG、GraphicsCoreHB | 按片段次序同步绘制，共用平台转换，保持上下文所有权 |
-| EBookRenderer | EBook、EBookRendering、MathMVGRenderer、SVG、GraphicsCore、MVG、MVGPresentation、SVGRenderer | 将相同场景交给 MVG 录制，禁止重新解析或重新塑形 |
+| EBookSystemRenderer | EBook、EBookRendering、EBookLayout、EBookStyles、PublicationCore、MVGCG、GraphicsCore、GraphicsCoreCG、GraphicsCoreHB、GraphicsCoreHBCG | 按片段次序同步绘制，共用平台转换，保持上下文所有权 |
+| EBookRenderer | EBook、EBookLayout、EBookRendering、GraphicsCore、MVG、MVGPresentation、SVGRenderer | 将相同场景交给 MVG 录制，禁止重新解析或重新塑形 |
 
 PublicationCore 与格式解码器不导入绘制后端。EBookRendering 协调整组绘制。排版通过 GraphicsCoreHB 读取字形和度量，平台几何转换通过 GraphicsCoreCG 完成。场景不得反向持有会话、书包或排版器。
 
@@ -39,7 +39,7 @@ PublicationCore 与格式解码器不导入绘制后端。EBookRendering 协调�
 - **绘制**　直接向系统后端与 MVG 交付共享 TextBlob 和 `GraphicsCore.Paint`。书内 SVG 场景使用 `GraphicsCore.Gradient`，布局层无需构造设备色带。后端切换复用布局。
 - **失效与释放**　切换字体、轴、语言、字号或实际回退面时，重新计算受影响的行和后续分页。单改前景色复用定位，描边改变时复核墨迹边界与命中。未改变原文的样式切换不改写 CFI、批注和续读数据。会话关闭后已发布快照保留字体租约，最后一帧完成再回收。先双路径对照字形、页界、命中、颜色和资源释放，再按页面类型启用。
 
-EBook 组合 PublicationCore、EPUBCore、KindleCore、KindleKF8、KindleMOBI、EBookStyles 和 EBookLayout。格式解码器只向下读取受限书包资源。系统绘制和 MVG 绘制各自依赖 EBook，EBookRendering 仅依赖 EBook，后端由客户端注入。格式、布局和系统产品不导入 Metal 或 MVG。宿主持有文件授权、同步、持久化、主题与窗口。EBook 管理会话、缓存、布局和命中。
+EBook 组合 PublicationCore、EPUBCore、KindleCore、KindleKF8、KindleMOBI、EBookStyles 和 EBookLayout。格式解码器只向下读取受限书包资源。系统绘制和 MVG 绘制各自依赖 EBook，EBookRendering 仅依赖 EBook，后端由客户端注入。格式、布局和绘制协调器独立于 MVG。系统绘制产品的书内 SVG 位图处理由 MVGCG 提供。宿主持有文件授权、同步、持久化、主题与窗口。EBook 管理会话、缓存、布局和命中。
 
 ## 文字消费
 
@@ -47,201 +47,14 @@ EBook 组合 PublicationCore、EPUBCore、KindleCore、KindleKF8、KindleMOBI、
 
 ## 冻结接口
 
-本节规定文本、命中与绘制输入。所有调用方直接依赖[共享核心](../GraphicsCore/DESIGN.md)。出版物层负责文档身份和原文投影，排版层生成 TextBlob，系统与 [MVG](../MVG/DESIGN.md#冻结接口) 后端使用同一份结果。运行时源码接口与磁盘记录分开版本化。
+macOS 和 iOS SDK 分别从 EBook 包的实际 SwiftPM 构建产物提取符号图。冻结范围包括 EBook、EBookLayout、BookCompression、EBookRendering、EBookSystemRenderer 和 EBookRenderer。EBookRenderer 的宿主接口由 Reader SPI 提供，该模块的符号图包含 SPI，其他模块以公开接口为准。EBookLayoutDynamic 与 EBookRenderers 复用这些目标，由产品清单验证。
 
-```swift
-// Module: EBook
-import GraphicsCore
-import SVG
-import SwiftMath
+- EBook 与 EBookLayout 管理出版物位置、布局、页面交互和不可变绘制快照。页面几何与资源以一次布局为准，换绘制后端时保留位置和页界。
+- EBookRendering 通过 `EBookRenderCoordinator` 接收同一份 `EBookPageSnapshot` 和注入的绘制操作，报告实际路径。只有 `EBookFallbackReason` 触发配置的系统回退，取消和其他错误直接传播。
+- EBookSystemRenderer 通过 `SystemPageRenderer` 同步绘制到宿主上下文。EBookRenderer 的 `EBookMetalPageRenderer` 和 `EBookMetalSurface` 接收固定或正文布局快照，由 MVG 绘制和呈现。
+- BookCompression 提供带解压大小与输入尾部校验的 Deflate 入口。PDF 是 EBookTests 的直接测试依赖，正式 EBook 目标不依赖 PDFCore。
 
-public struct EBookSpan: Sendable {
-    public let spine: Int
-    public let range: GraphicsCore.TextRange
-    public init(spine: Int, range: GraphicsCore.TextRange) throws { fatalError() }
-}
-public enum EBookLocation: Sendable {
-    case text(point: EBookSpan, affinity: TextAffinity)
-    case fixed(spine: Int, normalized: Point2D)
-}
-public struct EBookSelection: Sendable {
-    public let spans: [EBookSpan]
-    public init(spans: [EBookSpan]) throws { fatalError() }
-}
-public struct EBookTextFragment: Sendable {
-    public let text: TextBlob
-    public let paint: Paint
-    public let geometry: any TextGeometry
-    public let toPage: Affine2D
-    public init(text: TextBlob, paint: Paint, geometry: any TextGeometry, toPage: Affine2D) throws { fatalError() }
-}
-public enum ReadingHit: Sendable {
-    case text(EBookLocation)
-    case link(String)
-    case note(BookLocator)
-    case attachment(String)
-}
-public protocol EBookTextProjection: Sendable {
-    var projections: [TextProjection] { get }
-    func selection(_ selection: EBookSelection) throws -> [TextSelectionGeometry]
-    func logicalRanges(for layoutRange: GraphicsCore.TextRange) throws -> [EBookSpan]
-    func layoutRanges(for span: EBookSpan) throws -> [GraphicsCore.TextRange]
-    func hitTest(_ pagePoint: Point2D) throws -> ReadingHit?
-}
-public enum EBookError: Error {
-    case invalidPublication, unsupported, protectedContent, invalidLocation, staleRevision
-    case ambiguousAnchor, missingResource, budgetExceeded, closed, invalidLayout
-}
-public enum BookFormat: String, Codable, Sendable { case epub, kf8, mobi6 }
-public enum BookAnchor: Codable, Sendable {
-    case epub(cfi: String)
-    case kf8(fragment: Int, byte: Int)
-    case mobi6(filepos: Int)
-}
-public enum StoredPosition: Codable, Sendable {
-    case text(utf8: Int, downstream: Bool)
-    case fixed(x: Double, y: Double)
-}
-public struct BookLocator: Codable, Sendable {
-    public let schemaVersion: Int
-    public let publication, revision, spineID: String
-    public let format: BookFormat
-    public let position: StoredPosition
-    public let anchor: BookAnchor?
-    public let quote: String?
-}
-public struct SavedSelection: Codable, Sendable {
-    public let start, end: BookLocator
-    public init(start: BookLocator, end: BookLocator) throws { fatalError() }
-}
-public protocol BookSource: Sendable {
-    var identity: String { get }
-    var revision: String { get }
-    var byteCount: Int { get }
-    func read(_ range: Range<Int>) async throws -> [UInt8]
-}
-public struct ReadingLayout: Sendable {
-    public let viewport: Size2D
-    public let columns: Int
-    public let font: FontRequest
-    public let styleRevision: UInt64
-    public init(viewport: Size2D, columns: Int, font: FontRequest, styleRevision: UInt64) throws { fatalError() }
-}
-public struct BookChapter: Sendable {
-    public let id, title: String
-    public let fixed: Bool
-}
-public struct BookNavigation: Sendable {
-    public let title: String
-    public let location: BookLocator
-    public let children: [BookNavigation]
-}
-public enum PageContent: Sendable {
-    case text(EBookTextFragment)
-    case image(ImageID, Rect2D)
-    case vector(SVGScene, Affine2D)
-    case formula(MathBox, Affine2D)
-    case path([PathElement2D], Paint)
-    case push(Affine2D, clip: Rect2D?)
-    case pop
-}
-public struct BookPage: Sendable {
-    public let bounds: Rect2D
-    public let content: [PageContent]
-    public let placements: [UInt64]
-    public let spans: [EBookSpan]
-    public let projection: any EBookTextProjection
-    public let resources: ResourceTable
-}
-public struct PageSpread: Sendable {
-    public let pages: [BookPage]
-    public let bounds: Rect2D
-    public let pageToSpread: [Affine2D]
-    public let generation: UInt64
-    public let previous, next: BookLocator?
-    public let overlayRevision: UInt64
-}
-public actor BookSession {
-    private init() {}
-    public static func open(_ source: any BookSource, maxResidentBytes: Int) async throws -> BookSession { fatalError() }
-    public var identity: String { fatalError() }
-    public var revision: String { fatalError() }
-    public var chapters: [BookChapter] { fatalError() }
-    public var navigation: [BookNavigation] { fatalError() }
-    public func text(in spine: Int) async throws -> TextIndexMap { fatalError() }
-    public func projections(in spine: Int) async throws -> [TextProjection] { fatalError() }
-    public func locate(_ point: EBookLocation) throws -> BookLocator { fatalError() }
-    public func resolve(_ locator: BookLocator) async throws -> EBookLocation { fatalError() }
-    public func restore(_ selection: SavedSelection) async throws -> EBookSelection { fatalError() }
-    public func display(at locator: BookLocator?, layout: ReadingLayout,
-        highlights: [EBookSelection], overlayRevision: UInt64) async throws -> PageSpread { fatalError() }
-    public func search(_ query: String) async throws -> [SavedSelection] { fatalError() }
-    public func close() { fatalError() }
-}
-```
-
-### 会话与渲染约定
-
-- 只读源由宿主授权，identity 区分出版物，revision 绑定不可变字节。越界、短读、压缩炸弹、加密保护和解析失败不能提交部分结果。混合 Kindle 只选择一个分支。打开先建立书脊与导航，按请求解析和分页。缓存按修订、资源、排版和可见性分层。内存上限包含解码、页面及未释放租约，超限先逐出可回收项，仍不足报 budgetExceeded。共享任务只有最后一位订阅者离开才取消。close 幂等，取消未完成任务，拒绝新请求，已发布快照可重放。
-- identity、revision 取自当前只读源。chapters 与书脊一一对应。projections 按原始资源分别投影到 text(in:) 的同一逻辑域，禁止跨缓存代次拼接。
-- nil 定位到书首。每次 display 取得单调代次，按阅读序交付一或两叶。pageToSpread 与 pages 长度相等，命中按逆变换定位。重排前保存逻辑锚点，再以新视口恢复；正文、图片、装饰、选区及叠层按 content 次序绘制。placements 与 content 等长，每项标识一次放置，在同一文档修订内未变放置保持稳定。overlayRevision 独立更新，不能改变页界。仅当前代次与叠层均匹配时原子发布。previous、next 在书界为 nil，不依赖全书预分页。
-- 格式层将可寻址的解码范围交给 TextProjection。书脊映射多对多，附件按几何独立命中。页面几何返回片段内真实插入点及旋转轮廓，发布文字与几何必须绑定同一 TextMapping。搜索结果按逻辑阅读顺序返回。空查询不产生匹配。
-
-### 后端产品
-
-```swift
-// Module: EBookRendering
-import EBook
-
-public enum DrawingFailure: Error { case unsupported, capacity, device, invalidSnapshot }
-public protocol SpreadBackend: Sendable {
-    associatedtype Output: Sendable
-    func render(_ spread: PageSpread) async throws -> Output
-}
-public enum RenderChoice<Primary: Sendable, Secondary: Sendable>: Sendable {
-    case primary(Primary)
-    case secondary(Secondary, DrawingFailure)
-}
-public enum SpreadRenderer {
-    public static func render<A: SpreadBackend, B: SpreadBackend>(_ spread: PageSpread,
-        primary: A, secondary: B) async throws -> RenderChoice<A.Output, B.Output> { fatalError() }
-}
-```
-
-```swift
-// Module: EBookSystemRenderer
-import EBook
-import EBookRendering
-import GraphicsCore
-import CoreGraphics
-import MathSystemRenderer
-
-public struct SystemBackend: SpreadBackend {
-    public init(scale: Double, maxBytes: Int) throws { fatalError() }
-    public func draw(_ spread: PageSpread, in context: CGContext) throws { fatalError() }
-    public func render(_ spread: PageSpread) async throws -> ImageResource { fatalError() }
-}
-```
-
-```swift
-// Module: EBookRenderer
-import EBook
-import EBookRendering
-import GraphicsCore
-import MVG
-import SVGRenderer
-import MathMVGRenderer
-
-public struct VectorBackend: SpreadBackend {
-    public init(renderer: MVGRenderer, request: RenderRequest) { fatalError() }
-    public func record(_ spread: PageSpread) throws -> CompiledInput { fatalError() }
-    public func render(_ spread: PageSpread) async throws -> RenderedTile { fatalError() }
-}
-public struct CompiledInput: Sendable {
-    public let pages: [DisplayList]
-    public let spread: DisplayList
-}
-```
+[九包校验](../GraphicsContracts.md)从 EBook 产物编译[绘制客户端](../../Tests/EBookContractClient.swift)，验证布局、压缩、协调器和两种绘制后端。
 
 阅读页使用 `EBookMetalSurface` 输出的不可变纹理。macOS 和 iPad 与 PDF 共用 [MVGPresentation 的三缓冲直接合成](../MVG/DESIGN.md#shared-metal-presentation)。正文、已合成的高亮和动画补丁按画序覆盖，视口外的补丁不提交。挂载和视口变化按需更新，重挂载拒绝旧回调。缺少纹理或呈现失败仍可显示已有位图。
 
@@ -267,7 +80,7 @@ public struct CompiledInput: Sendable {
 
 流式与固定版式的 SVG 统一由 SVGRecorder 录制。导出和预览保留同步接口，由 MVGCG 在独立队列生成 sRGB 预乘位图，按设备裁剪区域和预算预检，最后在调用线程写入 CGContext。无 Metal 设备时无法执行此 SVG 重放。
 
-系统同步入口由调用方保存目标和线程所有权，异步入口输出独立图片。向量后端每叶记录独立列表，嵌套进整组列表，借助 SVGRecorder 处理矢量子树。两后端使用相同的逻辑框和设备缩放。协调器仅对 unsupported、capacity 或 device 用同一份完整快照调用次选一次，保留原因。无效快照、取消和过期结果直接终止，禁止左右叶拼用不同代次。系统单独调用不需要加载 Metal。
+系统同步入口由调用方保存目标和线程所有权，异步入口输出独立图片。向量后端每叶记录独立列表，嵌套进整组列表，借助 SVGRecorder 处理矢量子树。两后端使用相同的逻辑框和设备缩放。协调器仅对 `EBookFallbackReason` 用同一份完整快照调用次选一次，保留原因。无效快照、取消和过期结果直接终止，禁止左右叶拼用不同代次。系统正文路径可单独调用。书内 SVG 的 MVGCG 重放需要 Metal。
 
 ### 映射链
 
@@ -279,9 +92,9 @@ public struct CompiledInput: Sendable {
 
 ### 存储与验收
 
-新定位记录保存 schemaVersion、出版物修订与版本、spineID、原文锚点、逻辑域起算规则、单位、偏移和亲和性。固定页保存归一化点。禁止序列化映射对象、进程标识和字形序号。加载时先验证修订和书脊身份，再在同一逻辑文本上构造范围。不同修订按原文锚点和引文重新定位，歧义或失效须显式报告。
+`EBookLocator` 的 Codable 记录使用版本 1，保存出版物修订、格式、书脊 ID 和索引，可附 EPUB CFI、KF8 偏移或 MOBI6 原文位置。流式书页保存零起点 UTF-16 偏移和亲和性，固定页保存归一化点。数据中不保存映射对象、进程标识或字形序号。解码验证版本、修订、书脊和格式锚点；解析时再确认原文和字素边界。换版依靠原文锚点及引文重新定位，歧义或失效须显式报告。
 
-schemaVersion 为 1。以 UTF-8 JSON 编码 BookLocator 与 SavedSelection，字段和枚举使用上述 Codable 声明，逻辑文本在书脊项内按未正规化 UTF-8 字节从零计数。存储单位由 StoredPosition.text 的 utf8 标签明确，运行时仍接受三种单位。解码验证版本、非空身份、格式与锚点匹配、范围、固定点及有限值，未知版本拒绝。resolve 再验证字素边界及唯一性。跨章选择按两端之间的完整逻辑顺序恢复。以空章、重复引文、补充平面字符及固定双页验证往返。
+`EBookRange` 保存同一修订和格式下有序的起止文本定位器，可以跨书脊项。恢复时按书脊和逻辑偏移还原范围。验收覆盖空章、重复引文、补充平面字符及固定双页。
 
 ## 资源预算
 
@@ -802,11 +615,11 @@ SVG 图形和已有独立布局盒的固定 XHTML 元素都可以使用 CSS `fil
 
 ### 一份布局，两条路径
 
-系统和向量后端共用 [PageSpread](#冻结接口)。书内 CSS、SVG 引用、原文字节和字体匹配由解析与布局阶段解决。每个 BookPage 保存有序内容、资源和投影。平台绘制直接使用相同的 TextBlob、Paint 和变换。
+系统和向量后端共用[页面快照](#冻结接口)。书内 CSS、SVG 引用、原文字节和字体匹配由解析与布局阶段解决。页面快照保存有序内容、资源和投影。平台绘制使用同一次布局的 TextBlob、Paint 和变换。
 
 ### 系统与向量输出
 
-普通页按一叶提交。连续滚动由宿主按可见单元调度。表格局部原点只减一次视口偏移，双页和卷页先对齐设备像素，再按 pageToSpread 放置。SystemBackend.draw 只同步使用 CGContext，render 创建独立图片。VectorBackend 在每叶内按顺序录制，SVG 通过 [SVGRecorder](../MVG/DESIGN.md#冻结接口) 封存子列表。SpreadRenderer 只对明确可恢复的 DrawingFailure 切换一次完整显示单元。
+普通页按一叶提交。连续滚动由宿主按可见单元调度。表格局部原点只减一次视口偏移，双页和卷页按快照中的位置对齐设备像素。`SystemPageRenderer.draw` 同步使用 CGContext。`EBookMetalPageRenderer` 按页内顺序录制，SVG 通过 [SVGRecorder](../MVG/DESIGN.md#冻结接口) 封存子列表。`EBookRenderCoordinator` 按明确的回退原因切换整个显示单元。
 
 ### Quartz 正文字形批量绘制
 
@@ -891,7 +704,7 @@ Mac 分别使用宽窗双栏和打开侧栏后的窄窗，以鼠标、键盘或�
 
 | 层次 | 可重复检查 | 证据边界 |
 | --- | --- | --- |
-| 声明与数据 | 仓库根目录执行 `python3 Tests/verify-shared-contracts.py` | 两端编译接口模型和外部客户端，检查负例与指纹。未运行真实渲染 |
+| 声明与数据 | 仓库根目录执行 `python3 Tests/verify-shared-contracts.py` | 两端核查实际 EBook 产品的公开接口和绘制客户端。行为与实书渲染另行运行 |
 | 格式与排版 | 在包内导出书脊、原文范围、页界、可见几何与错误结果 | 对相同字体、配置与视口逐项核对。任一定位错误或误命中阻止该类型切换 |
 | 宿主与设备 | Mac 与 iPad 真机分别跑冷开、热开、转屏或调整窗口、前后翻页、跨端重开 | 按[宿主验收](../../docs/Product%20Design.md)第 7 节记录设备结果。单独记录时延、峰值和实际绘制路径 |
 

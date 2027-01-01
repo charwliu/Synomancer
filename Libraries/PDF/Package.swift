@@ -10,16 +10,14 @@ let package = Package(
         .library(name: "PDFLabelCore", targets: ["PDFLabelCore"]),
         .library(name: "PDFCatalogCore", targets: ["PDFCatalogCore"])
     ],
-    dependencies: [.package(path: "../GraphicsCore", traits: [])],
+    dependencies: [
+        .package(path: "../GraphicsCore", traits: []),
+        .package(path: "../OpenSSLSupport")
+    ],
     targets: [
         .target(name: "PDFLabelCore"),
         .target(name: "PDFCatalogCore", dependencies: ["PDFCore"]),
-        .binaryTarget(
-            name: "OpenSSL",
-            url: "https://github.com/krzyzanowskim/OpenSSL/releases/download/4.1.1000/OpenSSL.xcframework.zip",
-            checksum: "ddd170787481af63534baaef56ed26839eccbb022d1eb8580dd9d2847fc5fcec"
-        ),
-        .target(name: "PDFObjectStore", dependencies: ["OpenSSL"]),
+        .target(name: "PDFObjectStore", dependencies: [.product(name: "OpenSSL", package: "OpenSSLSupport")]),
         .target(name: "PDFCore", dependencies: [
             "PDFObjectStore", "PDFLabelCore", "GraphicsCore",
             .product(name: "GraphicsCoreHB", package: "GraphicsCore")

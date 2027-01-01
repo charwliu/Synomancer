@@ -16,8 +16,8 @@ MVG 将已经排版的图形和文字录成可重放的页面。一次录制可�
 | GraphicsCoreCG、GraphicsCoreHB | 平台几何转换及字体、塑形服务 | 在适配边界完成坐标转换。原生排版对象不跨设备重放 |
 | [MVG](Package.swift) | 录制、编译、空间查询、设备准备、提交与资源回收 | 自定义图形只需要核心产品。核心不解析文档或样式表 |
 | [SVGRenderer](Sources/SVGRenderer/SVGRecorder.swift) | 将 SVG 场景、定义和资源转换为子列表 | 单向依赖 SVG、SVGHBText、GraphicsCore 和 MVG，系统渲染器只参与对照测试 |
-| [PDFRenderer](Sources/PDFRenderer/Renderer.swift) | 将 PDFCore 页面命令录入 MVG 并重放 | 依赖 PDFCore、GraphicsCore、GraphicsCoreCG 和 MVG，无需 SwiftUI 阅读器 |
-| [PDFViewer](Sources/PDFViewer/NativePDFView.swift) | 提供原生 PDFView、缩略图、查找和分页，阅读器交互由宿主 ReaderPDFView 统一管理 | 使用 PDFCore 和 PDFRenderer |
+| [PDFRenderer](Sources/PDFRenderer/Renderer.swift) | 将 PDFCore 页面命令录入 MVG 并重放 | 依赖 PDFCore、GraphicsCore 和 MVG |
+| [PDFViewer](Sources/PDFViewer/NativePDFView.swift) | 提供原生 PDFView、缩略图、查找和分页，阅读器交互由宿主 ReaderPDFView 统一管理 | 使用 PDFCore、PDFRenderer 和 MVGPresentation |
 | 宿主 | 资源授权、样式求值、分页、交互、窗口调度和最终呈现 | 持有内容代次、可见范围和设备，决定何时替换旧帧 |
 
 [CSS](../CSS/DESIGN.md) 提供求值结果。[SVG](../SVG/DESIGN.md) 负责 XML、样式继承、定义、视口和文本定位。[EBook](../EBook/DESIGN.md) 持有页界与原文位置。[PDF](../PDF/DESIGN.md) 的独立 Metal 对照路径与 PDFRenderer 分别验收。
@@ -607,7 +607,7 @@ TEST_RUNNER_MVG_TIGER="$TIGER_SVG" xcodebuild -scheme MVG-Package \
 
 MVG 核心通过 VectorRenderer.snapshotBytes 返回纹理字节。需要 CGImage 的调用者导入 MVGCG，使用 [VectorRenderer.snapshot 和 VectorPath 的 CGPath 初始化器](Sources/MVGCG/Quartz.swift)。[SVGMetalCanvas](Sources/MVGCG/SVGMetalCanvas.swift) 负责同步位图导出。桥接扩展随 MVGCG 的实际符号图一同冻结。
 
-以下两段声明是[九包验证脚本](../../Tests/verify-shared-contracts.py)读取的唯一 MVG 接口来源。函数体占位仅供类型检查。接口变更须依照[统一契约](../GraphicsContracts.md)评审，文档移动不改变声明指纹。
+[九包验证脚本](../../Tests/verify-shared-contracts.py)将以下 MVG 和 SVGRenderer 的声明模型与实际产品对照。函数体占位仅供类型检查。PDFRenderer 和 PDFViewer 按本包实际产物冻结，职责与客户端见 [PDF 设计](../PDF/DESIGN.md#冻结接口)。接口变更依照[统一契约](../GraphicsContracts.md)评审。
 
 录制、文档与页面、场景、提交和资源管理构成跨包主接口。底层矢量场景与同步绘制、已求值 CSS 参数、字体与排版适配同样公开，分别在声明中分组。两层一起冻结。SVG 桥还公开了定义在外部类型 `VectorPath` 上的初始化器和路径读取属性。新增公开扩展必须与主模块声明一起评审。
 
