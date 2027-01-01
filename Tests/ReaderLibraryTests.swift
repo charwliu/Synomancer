@@ -34378,7 +34378,12 @@ struct ReaderLibraryTests {
         let reflow = try EBookLayout(package: mixedPackage, chapter: mixedPackage.chapter(at: 4),
             configuration: .init(viewport: mixedViewport.bookSize, appearance: appearance))
         let count = reflow.progressPages().leafCount + 3
-        for _ in 0..<160 where mixed.ebookFooter?.count == nil { try await Task.sleep(for: .milliseconds(10)) }
+        // Background pagination can pause while the reader is handling input.
+        let paginationDeadline = ContinuousClock.now + .seconds(8)
+        while mixed.ebookFooter?.count == nil, mixed.previewEbookPosition(1)?.countsPages == true,
+              ContinuousClock.now < paginationDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         precondition(count > 4 && mixed.ebookFooter?.count == count && mixed.ebookFooter?.pages.map(\.number) == [1])
         precondition(mixed.previewEbookPosition(1)?.renderedPage == count)
         precondition(mixed.outline.last.flatMap { mixed.pageNumber(for: $0) } == nil)
