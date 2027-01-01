@@ -5113,6 +5113,7 @@ struct ReaderLibraryTests {
             let renderer = buffer
             view.go(toAdjacentReaderPage: first, viewport: nil)
             buffer.present(first, in: view, viewport: nil)
+            let openingTiles = layers()
             // A staged tile is not a confirmed rollback front. Await the
             // actual drawable before injecting a fault into the next spread.
             guard await buffer.presentOpening(first, in: view, viewport: nil) else {
@@ -5120,6 +5121,7 @@ struct ReaderLibraryTests {
                 exit(EXIT_FAILURE)
             }
             let front = layers()
+            precondition(front == openingTiles)
             let clip = try expect(view.documentView?.enclosingScrollView?.contentView)
             let origin = clip.bounds.origin
             let failed = renderer.metrics.failures

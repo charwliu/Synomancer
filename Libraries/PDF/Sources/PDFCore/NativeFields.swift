@@ -198,7 +198,8 @@ extension PDFDocumentRef {
         }
         if keys["AcroForm"] != nil {
             guard let form = catalog["AcroForm"], let fields = form.value.dictionary,
-                  fields["XFA"] == nil, fields["SigFlags"] == nil || form["SigFlags"]?.integer == 0 else { return false }
+                  fields["SigFlags"] == nil || form["SigFlags"]?.integer == 0 else { return false }
+            if fields["XFA"] != nil, form["XFA"]?.kind != .null { return false }
             if fields["CO"] != nil {
                 guard let count = form["CO"]?.value.array?.count else { return false }
                 if count > 0 {

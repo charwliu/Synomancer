@@ -229,11 +229,19 @@ public final class PDFPageBuffer {
         var canvas: PDFMetalCanvas?
         var pending: PDFMetalCanvas?
         var submitting = false
+        var openingWaiters: [@MainActor @Sendable (PDFPreparation) -> Void] = []
+
+        func finishOpening(_ result: PDFPreparation) {
+            let waiters = openingWaiters
+            openingWaiters.removeAll()
+            for waiter in waiters { waiter(result) }
+        }
 
         func cancelSubmission() {
             submitting = false
             pending?.retire()
             pending = nil
+            finishOpening(.failed)
         }
 
         func clearCanvas() {
@@ -1713,6 +1721,22 @@ public final class PDFPageBuffer {
             confirmation?(.failed)
             return
         }
+        // A synchronous present may already own this opening frame.
+        // Keep its drawable and wait for its real presentation callback.
+        if let confirmation, primary.ticket != nil, staged == primary.displayed,
+           stagedMarks == primary.marks, back.count == primary.layers.count,
+           zip(back, primary.layers).allSatisfy({ $0.host === $1.host && $0.frame == $1.frame }),
+           visibleGroup(page, in: view), primary.submitting || primary.canvas?.presented == true {
+            discardBack()
+            if primary.submitting {
+                primary.openingWaiters.append(confirmation)
+                CATransaction.commit()
+            } else {
+                CATransaction.commit()
+                confirmation(.ready)
+            }
+            return
+        }
         for spread in visible.values where spread !== primary { retire(spread) }
         visible.removeAll()
         if committing, recovery == nil, let restoreOrigin, primary.ticket != nil, backTicket != nil {
@@ -2147,7 +2171,8 @@ public final class PDFPageBuffer {
                       view.currentSelection == nil,
                       let plans = self.markPlans(keys, document: document),
                       Set(plans.values.map(\.key)) == spread.marks else { return }
-                if pending || confirmation != nil {
+                let confirmsOpening = confirmation != nil || !spread.openingWaiters.isEmpty
+                if pending || confirmsOpening {
                     guard let page = target ?? keys.first.flatMap({ document.page(at: $0.index) }),
                           self.visibleGroup(page, in: view) else { return }
                 }
@@ -2166,7 +2191,7 @@ public final class PDFPageBuffer {
                 // Pixel snapping during an in-flight scroll can translate the
                 // entire spread. Reuse only a rigid move on the original host.
                 if frames != spread.layers.map(\.frame) {
-                    guard !navigation, !pending, confirmation == nil,
+                    guard !navigation, !pending, !confirmsOpening,
                           canvas.follow(from: frames, to: spread.layers.map(\.frame), host: host.layer)
                     else { CATransaction.commit(); return }
                 }
@@ -2180,6 +2205,7 @@ public final class PDFPageBuffer {
                 if pending { print("ACCEPT", exchangeStart, CACurrentMediaTime()) }
                 #endif
                 accepted = true
+                spread.finishOpening(.ready)
                 if pending {
                     // Recording the next spread can invoke PDFKit on the main
                     // actor. Start only after this drawable is on screen, while

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import PDFCatalogCore
 @testable import PDFRenderer
 @testable import PDFViewer
 @testable @_spi(PDFRendering) import PDFCore
@@ -21,6 +22,19 @@ extension ProgramTests {
             XCTAssertThrowsError(try PDFEditingDocument.rotating(bytes, pages: pages, quarterTurns: 1))
         }
         XCTAssertThrowsError(try PDFEditingDocument.rotating(bytes, pages: [1], quarterTurns: 0))
+    }
+
+    func testNullXFALeavesOrdinaryAcroFormsEditable() throws {
+        let widget = "<< /Subtype /Widget /FT /Tx /T (Response) /Rect [10 40 86 68] >>"
+        for xfa in ["null", "11 0 R", "99 0 R"] {
+            let data = fixture("", annotation: "/Annots [10 0 R]",
+                               catalog: "/AcroForm << /Fields [10 0 R] /XFA \(xfa) /CO [] >>",
+                               extraObjects: [widget, "null"])
+            let inspection = try PDFCatalogInspection(PDFDocumentRef(data: data))
+            XCTAssertEqual(inspection.allowsEditing, xfa != "99 0 R", xfa)
+            XCTAssertFalse(inspection.hasLibraryAnnotations, xfa)
+            XCTAssertFalse(inspection.linksOnly, xfa)
+        }
     }
 
     @MainActor func testProtectedFormsRemainReadableAndPrintable() async throws {
