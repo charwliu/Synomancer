@@ -16622,6 +16622,9 @@ struct ReaderLibraryTests {
         precondition(narration?.start == stream.position)
 
         session.setViewport(CGSize(width: 400, height: 380))
+        for _ in 0..<400 where session.presentation == presentation {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         precondition(session.presentation != presentation)
         session.showNarrationViewport([previous], for: presentation)
         session.readAloud()
