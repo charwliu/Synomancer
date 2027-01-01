@@ -32,7 +32,7 @@ actor ReaderHomeIndex {
     private var account: UUID?
 
     func scan(_ root: URL) throws -> [Item] {
-        let listing = try ReaderBookFolder.list(in: root, checkCancellation: { try Task.checkCancellation() })
+        let listing = try ReaderBookFolder.listHomeBooks(in: root, checkCancellation: { try Task.checkCancellation() })
         var next = [URL: (ReaderLibrary.FileStamp, Item)]()
         var items = [Item]()
         for entry in listing.entries where !entry.requiresDownload && (entry.format == .pdf || entry.format == .epub) {
@@ -76,7 +76,8 @@ actor ReaderHomeIndex {
             try Task.checkCancellation()
             do {
                 let url = try item.file(in: root)
-                guard registered[url] != item.digest else { continue }
+                guard registered[url] != item.digest,
+                      try await library.allowsAutomaticHomeBook(item.digest, requiresRegistration: true) else { continue }
                 if try await library.registerHomeBook(path: item.path, root: root, digest: item.digest,
                                                        automatic: true) != nil { changed = true }
                 registered[url] = item.digest
@@ -88,12 +89,16 @@ actor ReaderHomeIndex {
     func lookup(_ digest: String, in workspace: ReaderImportSource) async throws -> ReaderBook? {
         let root = workspace.url
         defer { withExtendedLifetime(workspace) {} }
-        guard let item = try scan(root).first(where: { $0.digest == digest }) else { return nil }
+        guard try await library.allowsAutomaticHomeBook(digest, requiresRegistration: true),
+              let item = try scan(root).first(where: { $0.digest == digest }) else { return nil }
         return try await library.registerHomeBook(path: item.path, root: root, digest: digest, automatic: true)
     }
 
     func serve(_ wire: ReaderLANWire, root: URL) async throws {
-        let items = try scan(root)
+        var items = [Item]()
+        for item in try scan(root) {
+            if try await library.allowsAutomaticHomeBook(item.digest, requiresRegistration: true) { items.append(item) }
+        }
         let catalog = Dictionary(items.map { ($0.digest, $0) }, uniquingKeysWith: { first, _ in first })
         try await wire.write(catalog.values.map { item in
             var offer = item
@@ -161,10 +166,12 @@ actor ReaderHomeIndex {
         let catalog = try await wire.receive([Item].self)
         var known = Set(try scan(root).map(\.digest))
         for item in catalog where target == nil || target == item.digest {
-            guard known.insert(item.digest).inserted else { continue }
-            let destination = try item.file(in: root)
+            guard !known.contains(item.digest), try await library.allowsAutomaticHomeBook(item.digest) else { continue }
+            _ = try item.file(in: root)
+            let prefix = ReaderBookFolder.homeBooks + "/"
+            let path = item.path.hasPrefix(prefix) ? item.path : prefix + item.path
+            let destination = try ReaderBookFolder.file(path, in: root)
             let manager = FileManager.default
-            try manager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             let temp = root.appending(path: ".synoread-" + UUID().uuidString)
             defer { try? manager.removeItem(at: temp) }
             try await wire.write(item.digest)
@@ -173,18 +180,16 @@ actor ReaderHomeIndex {
             guard try ReaderLibrary.detectFormat(temp, size: item.bytes).rawValue == destination.pathExtension.lowercased()
             else { throw ReaderLANWire.Failure.invalid }
             guard !cache.values.contains(where: { $0.1.digest == item.digest }) else { continue }
-            var final = try item.file(in: root)
+            var final = destination
             if manager.fileExists(atPath: final.path) {
                 if (try? ReaderLibrary.hashBookFile(final).0) == item.digest { continue }
-                let stem = (item.path as NSString).deletingPathExtension
+                let stem = (path as NSString).deletingPathExtension
                 let alternate = Item(path: stem + "-" + item.digest.prefix(12) + "." + final.pathExtension,
                                      digest: item.digest, bytes: item.bytes)
                 final = try alternate.file(in: root)
             }
-            // Exclusive publication prevents a concurrent local write from being replaced.
-            guard renamex_np(temp.path, final.path, UInt32(RENAME_EXCL)) == 0 else {
-                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-            }
+            guard try await library.publishHomePeerOriginal(temp, to: final, fingerprint: item.digest) else { continue }
+            known.insert(item.digest)
             let relative = final.standardizedFileURL.pathComponents.dropFirst(root.standardizedFileURL.pathComponents.count)
                 .joined(separator: "/")
             _ = try? await library.registerHomeBook(path: relative, root: root, digest: item.digest, automatic: true)

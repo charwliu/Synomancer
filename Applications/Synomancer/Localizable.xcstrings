@@ -11939,7 +11939,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打开书籍"
+            "value" : "打开"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打開"
           }
         }
       }
@@ -12238,7 +12244,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打开书籍"
+            "value" : "正在打开"
           }
         }
       }
@@ -12248,7 +12254,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打开书籍"
+            "value" : "正在打开"
           }
         }
       }
@@ -14483,6 +14489,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "将高亮重新定位到所选文字"
+          }
+        }
+      }
+    },
+    "Register Book" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登记"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登記"
           }
         }
       }
@@ -18918,12 +18940,12 @@
         }
       }
     },
-    "The work folder stores Notes and Translations. Books and Inbox are in Synomancer’s iCloud Drive folder." : {
+    "The work folder contains the main Books folder, Notes and Translations. Synced books and Inbox use Synomancer’s iCloud Drive folder." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "工作目录保存 Notes 和 Translations。Books 和 Inbox 位于 iCloud 云盘中的 Synomancer 资料库。"
+            "value" : "主目录 Books、笔记 Notes 和翻译 Translations 位于工作目录。同步书籍和收件箱位于 Synomancer 的 iCloud 云盘目录。"
           }
         }
       }

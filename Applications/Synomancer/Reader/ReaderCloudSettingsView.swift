@@ -211,8 +211,11 @@ struct ReaderCloudSettingsView: View {
             if ReaderLibrary.usesFixedIPadWorkDirectory {
                 Text("文件 → 在我的 iPad 上 → Synomancer")
                     .font(.caption).textSelection(.enabled)
+                LabeledContent("主目录", value: ReaderBookFolder.homeBooks).font(.caption)
             } else if let workDirectory {
                 Text(verbatim: workDirectory.userVisiblePath)
+                    .font(.caption).textSelection(.enabled)
+                LabeledContent("主目录", value: workDirectory.appending(path: ReaderBookFolder.homeBooks).userVisiblePath)
                     .font(.caption).textSelection(.enabled)
                 #if os(macOS)
                 Button("Show in Finder") {
@@ -224,7 +227,7 @@ struct ReaderCloudSettingsView: View {
                     .font(.caption).textSelection(.enabled)
             }
             if usesICloudBookDirectory {
-                Text("The work folder stores Notes and Translations. Books and Inbox are in Synomancer’s iCloud Drive folder.")
+                Text("The work folder contains the main Books folder, Notes and Translations. Synced books and Inbox use Synomancer’s iCloud Drive folder.")
                     .font(.caption).foregroundStyle(.secondary)
             } else if ReaderLibrary.usesFixedIPadWorkDirectory {
                 Text("书籍、待登记文件、笔记和翻译分别存放在 Books、Inbox、Notes 和 Translations。")
@@ -597,6 +600,7 @@ private struct ReaderMigrationView: View {
                 ProgressView("正在检查书库…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if books.isEmpty {
                 ContentUnavailableView(issue == nil ? "没有待迁移的书籍" : "无法读取旧书库", systemImage: "books.vertical")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 if !locations.contains(where: { $0.id.isEmpty && $0.url != nil }) {
                     Text("请在存储位置设置可写收书目录，或为每本书选择可用分类。").foregroundStyle(.orange)

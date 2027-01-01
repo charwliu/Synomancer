@@ -704,6 +704,11 @@ final class ReaderBookList {
         }
 
         var isBookFolder: Bool { bookFolderSelection != nil }
+
+        var opensFolderBooksIndependently: Bool {
+            if case .bookFolder = self { return true }
+            return false
+        }
     }
 
     enum Sort: String, CaseIterable {

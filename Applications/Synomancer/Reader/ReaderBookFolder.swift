@@ -4,6 +4,7 @@ import Darwin
 enum ReaderBookFolder {
     // Reserved local reference. Resolve against this installation's work directory.
     static let home = "4D9E3245-03CE-4C2B-8BC1-B842F138609C"
+    static let homeBooks = "Books"
     // Providers may omit or coalesce notifications. A change is only a prompt to revalidate.
     static let changed = Notification.Name("ReaderAuthorizedBookFolderChanged")
 
@@ -113,6 +114,8 @@ enum ReaderBookFolder {
     }
 
     struct Plan: Identifiable, Sendable {
+        static let localOnly = "local-only"
+
         struct Item: Identifiable, Sendable {
             let id = UUID()
             let source: ReaderImportSource
@@ -120,6 +123,7 @@ enum ReaderBookFolder {
             let version: Version?
             var existing: Entry?
             var registeredURL: URL?
+            var defaultCategory = ""
 
             struct Version: Equatable, Sendable {
                 let size: Int?
@@ -490,6 +494,16 @@ enum ReaderBookFolder {
         }
         var info = stat()
         return lstat(url.path, &info) == 0 && info.st_flags & UInt32(SF_DATALESS) != 0
+    }
+
+    static func listHomeBooks(in workspace: URL, checkCancellation: () throws -> Void) throws -> Listing {
+        let books = try file(homeBooks, in: workspace)
+        let listing = try list(in: books, checkCancellation: checkCancellation)
+        // Book bindings and LAN offers remain relative to the work directory.
+        let entries = listing.entries.map {
+            Entry(relativePath: homeBooks + "/" + $0.relativePath, format: $0.format, requiresDownload: $0.requiresDownload)
+        }
+        return .init(name: listing.name, entries: entries, root: workspace)
     }
 
     static func list(in folder: URL, siblingInbox: URL? = nil, revisions: Bool = false,

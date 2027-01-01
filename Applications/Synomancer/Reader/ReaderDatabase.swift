@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SQLite3
 
@@ -58,6 +59,11 @@ final class ReaderDatabase {
                 id TEXT NOT NULL,
                 payload BLOB NOT NULL,
                 PRIMARY KEY (kind, id)
+            )
+            """)
+        try execute("""
+            CREATE TABLE IF NOT EXISTS reader_local_books (
+                book_id TEXT PRIMARY KEY NOT NULL
             )
             """)
         try execute("""
@@ -151,6 +157,14 @@ final class ReaderDatabase {
                 filename TEXT NOT NULL,
                 fingerprint TEXT NOT NULL,
                 PRIMARY KEY (kind, filename)
+            );
+            CREATE TABLE IF NOT EXISTS reader_book_trash_files (
+                id INTEGER PRIMARY KEY,
+                payload BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS reader_book_trash_claims (
+                fingerprint TEXT PRIMARY KEY NOT NULL,
+                pid INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS reader_cloud_asset_cleanup (
                 book_id TEXT NOT NULL,
@@ -672,6 +686,23 @@ final class ReaderDatabase {
         }
     }
 
+    func hasRevisionFileBinding(_ reference: ReaderBookFolder.Reference) throws -> Bool {
+        try withStatement("""
+            SELECT 1 FROM reader_located_revisions AS binding
+            JOIN reader_records AS revision ON revision.id = binding.revision
+            WHERE binding.location = ? AND binding.path = ? AND revision.kind IN ('pdfRevision', 'epubRevision')
+            LIMIT 1
+            """) { statement in
+            try bind(reference.location, at: 1, statement)
+            try bind(reference.path, at: 2, statement)
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW: return true
+            case SQLITE_DONE: return false
+            default: throw failure
+            }
+        }
+    }
+
     func migration(_ scope: ReaderBookGeneration) throws -> ReaderBookFolder.Migration? {
         try withStatement("SELECT payload FROM reader_book_migrations WHERE scope=?") {
             try bind(scope.key, at: 1, $0)
@@ -1161,13 +1192,32 @@ final class ReaderDatabase {
         let fingerprint: String
     }
 
-    func readingFileRevisions() throws -> [ReadingFileRevision] {
+    func containsReadingRevision(fingerprint: String) throws -> Bool {
+        try withStatement("""
+            SELECT 1 FROM reader_records
+            WHERE kind IN ('pdfRevision', 'epubRevision')
+                  AND json_extract(CAST(payload AS TEXT), '$.file.fingerprint') = ?1
+            LIMIT 1
+            """) { statement in
+            try bind(fingerprint, at: 1, statement)
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW: return true
+            case SQLITE_DONE: return false
+            default: throw failure
+            }
+        }
+    }
+
+    func readingFileRevisions(fingerprint: String? = nil) throws -> [ReadingFileRevision] {
         try withStatement("""
             SELECT kind, id, json_extract(CAST(payload AS TEXT), '$.bookID'),
                    COALESCE(json_extract(CAST(payload AS TEXT), '$.libraryGeneration'), 0),
                    json_extract(CAST(payload AS TEXT), '$.file.fingerprint')
             FROM reader_records WHERE kind IN ('pdfRevision', 'epubRevision')
+              AND (?1 IS NULL OR json_extract(CAST(payload AS TEXT), '$.file.fingerprint') = ?1)
+            ORDER BY id
             """) { statement in
+            if let fingerprint { try bind(fingerprint, at: 1, statement) }
             var revisions: [ReadingFileRevision] = []
             while true {
                 switch sqlite3_step(statement) {
@@ -1190,7 +1240,7 @@ final class ReaderDatabase {
         try withStatement("""
             SELECT book.payload FROM reader_records book
             LEFT JOIN reader_cloud_base base ON base.kind = book.kind AND base.id = book.id
-            WHERE book.kind = 'book' AND (
+            WHERE book.kind = 'book' AND NOT EXISTS (SELECT 1 FROM reader_local_books local WHERE local.book_id = book.id) AND (
                 (length(base.system_fields) > 0
                     AND json_extract(CAST(book.payload AS TEXT), '$.originalFileUploaded') = 0)
                 OR (?1 AND coalesce(length(base.system_fields), 0) = 0)
@@ -1730,6 +1780,12 @@ final class ReaderDatabase {
     }
 
     func remove(_ kind: ReaderRecordKind, id: String) throws {
+        let payload = try recordPayload(table: "reader_records", kind: kind, id: id)
+        if let scope = try ReaderPendingChange(kind: kind, id: id, version: "", payload: payload).scope(),
+           try isLocalBook(scope.bookID) {
+            try writePayload(nil, kind: kind, id: id)
+            return
+        }
         if kind.tracksCollectionLifecycle {
             try writeCollectionChange(nil, kind: kind, id: id)
             return
@@ -1872,7 +1928,7 @@ final class ReaderDatabase {
 
     func cloudUpload(for change: ReaderPendingChange) throws -> ReaderCloudUpload? {
         if let scope = try change.scope() {
-            if try isClosed(scope) { return nil }
+            if try isClosed(scope) || isLocalBook(scope.bookID) { return nil }
             if let current = try read(.book, id: scope.bookID, as: ReaderBook.self),
                scope.number != current.generation.number { return nil }
         }
@@ -2126,6 +2182,10 @@ final class ReaderDatabase {
         let change = remote.change
         let kind = change.kind
         let id = change.id
+        if let scope = try change.scope(), try isLocalBook(scope.bookID) { return }
+        if change.payload == nil, let payload = try recordPayload(table: "reader_records", kind: kind, id: id),
+           let scope = try ReaderPendingChange(kind: kind, id: id, version: change.version, payload: payload).scope(),
+           try isLocalBook(scope.bookID) { return }
         if kind.isAIHistory {
             guard let payload = change.payload, try acceptsAIRecord(kind: kind, id: id, payload: payload) else { return }
         }
@@ -2163,14 +2223,17 @@ final class ReaderDatabase {
         }
         if kind == .bookClosure {
             guard let payload = change.payload else { return }
+            let closure = try JSONDecoder().decode(ReaderBookClosure.self, from: payload)
+            if try isLocalBook(closure.scope.bookID) {
+                try writeCloudBase(change, systemFields: remote.systemFields)
+                return
+            }
             if try settleSubmittedChange(change, systemFields: remote.systemFields) == true {
-                let closure = try JSONDecoder().decode(ReaderBookClosure.self, from: payload)
                 try queueCloudAssetCleanup(closure.scope)
                 return
             }
             if let base = try recordPayload(table: "reader_cloud_values", kind: kind, id: id),
                ReaderCloudMerge.equivalent(base, payload) { return }
-            let closure = try JSONDecoder().decode(ReaderBookClosure.self, from: payload)
             try applyBookClosure(closure)
             try queueCloudAssetCleanup(closure.scope)
             try writePayload(payload, kind: kind, id: id)
@@ -2368,13 +2431,20 @@ final class ReaderDatabase {
                 }
             }
             try withStatement("""
-                INSERT INTO reader_records (kind, id, payload) VALUES (?, ?, ?)
+                INSERT INTO reader_records (kind, id, payload)
+                SELECT ?1, ?2, ?3 WHERE NOT EXISTS (
+                    SELECT 1 FROM reader_book_trash_claims
+                    WHERE fingerprint = CASE ?1 WHEN 'book' THEN ?2
+                       WHEN 'pdfRevision' THEN json_extract(CAST(?3 AS TEXT), '$.file.fingerprint')
+                       WHEN 'epubRevision' THEN json_extract(CAST(?3 AS TEXT), '$.file.fingerprint') END
+                )
                 ON CONFLICT (kind, id) DO UPDATE SET payload = excluded.payload
                 """) { statement in
                 try bind(kind.rawValue, at: 1, statement)
                 try bind(id, at: 2, statement)
                 try bind(payload, at: 3, statement)
                 guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+                guard sqlite3_changes(connection) == 1 else { throw ReaderBookFolder.Failure.fileUnavailable }
             }
             if kind == .noteLifecycle {
                 let state = try JSONDecoder().decode(ReaderNoteLifecycle.self, from: payload)
@@ -2473,6 +2543,9 @@ final class ReaderDatabase {
     }
 
     private func writePending(_ kind: ReaderRecordKind, id: String, version: String) throws {
+        let payload = try recordPayload(table: "reader_records", kind: kind, id: id)
+        if let scope = try ReaderPendingChange(kind: kind, id: id, version: version, payload: payload).scope(),
+           try isLocalBook(scope.bookID) { return }
         try withStatement("""
             INSERT INTO reader_outbox (kind, id, version) VALUES (?, ?, ?)
             ON CONFLICT (kind, id) DO UPDATE SET version = excluded.version
@@ -2552,6 +2625,65 @@ final class ReaderDatabase {
 
 extension ReaderDatabase {
 
+    func isLocalBook(_ id: String) throws -> Bool {
+        try withStatement("SELECT 1 FROM reader_local_books WHERE book_id = ?") {
+            try bind(id, at: 1, $0)
+            switch sqlite3_step($0) {
+            case SQLITE_ROW: return true
+            case SQLITE_DONE: return false
+            default: throw failure
+            }
+        }
+    }
+
+    func hasSharedBook(format: ReaderFormat, bytes: Int64) throws -> Bool {
+        try withStatement("""
+            SELECT 1 FROM reader_records AS book
+            WHERE book.kind = 'book' AND json_extract(CAST(book.payload AS TEXT), '$.format') = ?1
+                AND json_extract(CAST(book.payload AS TEXT), '$.bytes') = ?2
+                AND json_extract(CAST(book.payload AS TEXT), '$.removedAt') IS NULL
+                AND NOT EXISTS (SELECT 1 FROM reader_local_books WHERE book_id = book.id)
+            LIMIT 1
+            """) {
+            try bind(format.rawValue, at: 1, $0)
+            guard sqlite3_bind_int64($0, 2, bytes) == SQLITE_OK else { throw failure }
+            switch sqlite3_step($0) {
+            case SQLITE_ROW: return true
+            case SQLITE_DONE: return false
+            default: throw failure
+            }
+        }
+    }
+
+    func keepBookLocal(_ id: String) throws {
+        try withStatement("INSERT OR IGNORE INTO reader_local_books VALUES (?)") {
+            try bind(id, at: 1, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    func beginSyncingLocalBook(_ scope: ReaderBookGeneration) throws {
+        try withStatement("""
+            SELECT 1 FROM reader_cloud_values WHERE kind = 'bookClosure' AND id LIKE ?
+              AND json_extract(CAST(payload AS TEXT), '$.scope.number') >= ? LIMIT 1
+            """) {
+            try bind(scope.bookID + ":%", at: 1, $0)
+            guard sqlite3_bind_int64($0, 2, Int64(scope.number)) == SQLITE_OK else { throw failure }
+            switch sqlite3_step($0) {
+            case SQLITE_DONE: break
+            case SQLITE_ROW: throw ReaderFailure.cloudBookGenerationClosed
+            default: throw failure
+            }
+        }
+        try withStatement("DELETE FROM reader_local_books WHERE book_id = ?") {
+            try bind(scope.bookID, at: 1, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+        for record in try backupRecords() where try record.annotationDeleted != true && record.scope() == scope {
+            try recordChange(record.kind, id: record.id)
+        }
+    }
+
     func latestClosedGeneration(for bookID: String) throws -> Int? {
         try withStatement("SELECT MAX(generation) FROM reader_book_closures WHERE book_id = ?1") { statement in
             try bind(bookID, at: 1, statement)
@@ -2564,15 +2696,22 @@ extension ReaderDatabase {
         try latestClosedGeneration(for: scope.bookID).map { scope.number <= $0 } ?? false
     }
 
-    func closeDeletedBooks(_ generations: Set<ReaderBookGeneration>) throws {
+    func closeDeletedBooks(_ generations: Set<ReaderBookGeneration>,
+                           trashFiles: (ReaderBook) throws -> [ReaderBookTrashFile]) throws {
         try transaction {
             let date = Date()
             for generation in generations.sorted(by: { $0.key < $1.key }) {
                 guard let book = try read(.book, id: generation.bookID, as: ReaderBook.self),
                       book.generation == generation, book.removedAt != nil else { throw ReaderFailure.missingBook }
+                for file in try trashFiles(book) {
+                    try withStatement("INSERT INTO reader_book_trash_files (payload) VALUES (?)") {
+                        try bind(JSONEncoder().encode(file), at: 1, $0)
+                        guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+                    }
+                }
                 let closure = ReaderBookClosure(scope: generation, format: book.format, closedAt: date)
                 try applyBookClosure(closure)
-                try save(closure, kind: .bookClosure, id: closure.id)
+                if try !isLocalBook(book.id) { try save(closure, kind: .bookClosure, id: closure.id) }
             }
         }
     }
@@ -2861,46 +3000,191 @@ extension ReaderDatabase {
         }
     }
 
-    func drainClosedFiles(protecting readers: Set<ReaderBookGeneration>, _ remove: (ReaderClosedFile) throws -> Void) throws {
-        try transaction {
-            for reader in readers {
-                if try isClosed(reader) { return }
-            }
-            let pending = try withStatement("SELECT kind, filename, fingerprint FROM reader_closed_files") { statement in
-                var files: [ReaderClosedFile] = []
-                while true {
-                    switch sqlite3_step(statement) {
-                    case SQLITE_DONE: return files
-                    case SQLITE_ROW:
-                        guard let type = text(statement, 0), let kind = ReaderClosedFile.Kind(rawValue: type),
-                              let filename = text(statement, 1), !filename.contains("/"), !filename.contains("\\"),
-                              filename != ".", filename != "..", let fingerprint = text(statement, 2)
-                        else { throw failure }
-                        files.append(.init(kind: kind, filename: filename, fingerprint: fingerprint))
-                    default: throw failure
-                    }
-                }
-            }
-            guard !pending.isEmpty else { return }
-            let bookFingerprints = try Set(read(.book, as: ReaderBook.self).map(\.id))
-            let revisionFingerprints = try Set(read(.pdfRevision, as: ReaderPDFRevision.self).map(\.file.fingerprint))
-            let editionFingerprints = try Set(read(.epubRevision, as: ReaderDerivedEPUB.self).map(\.file.fingerprint))
-            for file in pending {
-                try Task.checkCancellation()
-                let stillReferenced = switch file.kind {
-                case .original, .pendingPDFEdit: false
-                case .derivedEPUB: editionFingerprints.contains(file.fingerprint)
-                case .revision: revisionFingerprints.contains(file.fingerprint)
-                case .recognition:
-                    bookFingerprints.contains(file.fingerprint) || revisionFingerprints.contains(file.fingerprint)
-                }
-                if !stillReferenced {
-                    try remove(file)
-                    if file.kind == .recognition { try clearPDFRecognition(file.fingerprint) }
-                }
-            }
-            try execute("DELETE FROM reader_closed_files")
+    func hasPendingClosedFiles() throws -> Bool {
+        try withStatement("""
+            SELECT EXISTS(SELECT 1 FROM reader_book_trash_files UNION ALL SELECT 1 FROM reader_closed_files)
+            """) {
+            guard sqlite3_step($0) == SQLITE_ROW else { throw failure }
+            return sqlite3_column_int($0, 0) != 0
         }
+    }
+
+    private func closedFileReceipts() throws -> [ReaderClosedFile] {
+        return try withStatement("SELECT kind, filename, fingerprint FROM reader_closed_files") { statement in
+            var files: [ReaderClosedFile] = []
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return files
+                case SQLITE_ROW:
+                    guard let type = text(statement, 0), let kind = ReaderClosedFile.Kind(rawValue: type),
+                          let filename = text(statement, 1), !filename.contains("/"), !filename.contains("\\"),
+                          filename != ".", filename != "..", let fingerprint = text(statement, 2)
+                    else { throw failure }
+                    files.append(.init(kind: kind, filename: filename, fingerprint: fingerprint))
+                default: throw failure
+                }
+            }
+        }
+    }
+
+    private func bookTrashReceipts() throws -> [(Int64, ReaderBookTrashFile)] {
+        return try withStatement("SELECT id, payload FROM reader_book_trash_files ORDER BY id") { statement in
+            var files: [(Int64, ReaderBookTrashFile)] = []
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return files
+                case SQLITE_ROW:
+                    guard let payload = data(statement, 1) else { throw failure }
+                    files.append((sqlite3_column_int64(statement, 0), try JSONDecoder().decode(ReaderBookTrashFile.self, from: payload)))
+                default: throw failure
+                }
+            }
+        }
+    }
+
+
+    private func clearAbandonedTrashClaims() throws {
+        let pids = try withStatement("SELECT DISTINCT pid FROM reader_book_trash_claims") { statement in
+            var pids = [pid_t]()
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return pids
+                case SQLITE_ROW: pids.append(sqlite3_column_int(statement, 0))
+                default: throw failure
+                }
+            }
+        }
+        for pid in pids where pid <= 0 || (kill(pid, 0) == -1 && errno == ESRCH) {
+            try withStatement("DELETE FROM reader_book_trash_claims WHERE pid = ?") {
+                guard sqlite3_bind_int($0, 1, pid) == SQLITE_OK, sqlite3_step($0) == SQLITE_DONE else { throw failure }
+            }
+        }
+    }
+
+    private func trashClaim(_ fingerprint: String) throws -> Bool {
+        try withStatement("""
+            INSERT INTO reader_book_trash_claims (fingerprint, pid) VALUES (?, ?)
+            ON CONFLICT(fingerprint) DO UPDATE SET pid = excluded.pid WHERE pid = excluded.pid
+            """) {
+            try bind(fingerprint, at: 1, $0)
+            guard sqlite3_bind_int($0, 2, getpid()) == SQLITE_OK, sqlite3_step($0) == SQLITE_DONE else { throw failure }
+            return sqlite3_changes(connection) == 1
+        }
+    }
+
+    private func releaseTrashClaim(_ fingerprint: String) throws {
+        try withStatement("DELETE FROM reader_book_trash_claims WHERE fingerprint = ? AND pid = ?") {
+            try bind(fingerprint, at: 1, $0)
+            guard sqlite3_bind_int($0, 2, getpid()) == SQLITE_OK, sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    private func isRetainedTrashFile(_ fingerprint: String) throws -> Bool {
+        try withStatement("""
+            SELECT 1 FROM reader_records WHERE (kind = 'book' AND id = ?1)
+                OR (kind IN ('pdfRevision', 'epubRevision') AND json_extract(CAST(payload AS TEXT), '$.file.fingerprint') = ?1)
+            LIMIT 1
+            """) {
+            try bind(fingerprint, at: 1, $0)
+            switch sqlite3_step($0) {
+            case SQLITE_ROW: return true
+            case SQLITE_DONE: return false
+            default: throw failure
+            }
+        }
+    }
+
+    private func finishClosedFile(_ file: ReaderClosedFile) throws {
+        try withStatement("DELETE FROM reader_closed_files WHERE kind = ? AND filename = ?") {
+            try bind(file.kind.rawValue, at: 1, $0)
+            try bind(file.filename, at: 2, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    private func finishBookTrash(_ id: Int64, _ file: ReaderBookTrashFile) throws {
+        try withStatement("DELETE FROM reader_book_trash_files WHERE id = ?") {
+            guard sqlite3_bind_int64($0, 1, id) == SQLITE_OK, sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+        if let managed = file.managedFile { try finishClosedFile(managed) }
+    }
+
+    private func isQueuedBookTrash(_ id: Int64, _ receipt: ReaderBookTrashFile) throws -> Bool {
+        try withStatement("SELECT payload FROM reader_book_trash_files WHERE id = ?") {
+            guard sqlite3_bind_int64($0, 1, id) == SQLITE_OK else { throw failure }
+            switch sqlite3_step($0) {
+            case SQLITE_DONE: return false
+            case SQLITE_ROW:
+                guard let payload = data($0, 0) else { throw failure }
+                return try JSONDecoder().decode(ReaderBookTrashFile.self, from: payload) == receipt
+            default: throw failure
+            }
+        }
+    }
+
+    func drainClosedFiles(protecting readers: Set<ReaderBookGeneration>,
+                          trash: (ReaderBookTrashFile) throws -> Void,
+                          remove: (ReaderClosedFile) throws -> Void) throws {
+        let receipts = try bookTrashReceipts()
+        let closedReaders = try readers.filter { try isClosed($0) }
+        if !receipts.isEmpty {
+            try transaction { try clearAbandonedTrashClaims() }
+        }
+        // Older receipts and remote closures may lack enough information to
+        // distinguish their files from the ones still held by a reader.
+        guard closedReaders.isSubset(of: Set(receipts.compactMap { $0.1.scope })) else { return }
+        let readingFingerprints = Set(receipts.compactMap { _, file in
+            file.scope.map(closedReaders.contains) == true ? file.identity.fingerprint : nil
+        })
+        var trashError: (any Error)?
+        for (id, file) in receipts {
+            try Task.checkCancellation()
+            let fingerprint = file.identity.fingerprint
+            if !closedReaders.isEmpty, file.scope == nil || readingFingerprints.contains(fingerprint) { continue }
+            let claimed = try transaction {
+                guard try isQueuedBookTrash(id, file), try readers.filter({ try isClosed($0) }) == closedReaders else { return false }
+                if try isRetainedTrashFile(fingerprint) {
+                    try finishBookTrash(id, file)
+                    return false
+                }
+                return try trashClaim(fingerprint)
+            }
+            guard claimed else { continue }
+            do {
+                // SQLite stays writable while a system or provider coordinates the move.
+                // The claim prevents another catalog writer from adding a reference.
+                try trash(file)
+                try transaction {
+                    try finishBookTrash(id, file)
+                    try releaseTrashClaim(fingerprint)
+                }
+            } catch {
+                try? releaseTrashClaim(fingerprint)
+                if error is CancellationError { throw error }
+                if trashError == nil { trashError = error }
+            }
+        }
+        if closedReaders.isEmpty, try !closedFileReceipts().isEmpty {
+            try transaction {
+                guard try readers.allSatisfy({ try !isClosed($0) }) else { return }
+                let pending = try closedFileReceipts()
+                let managedTrash = Set(try bookTrashReceipts().compactMap { $0.1.managedFile })
+                for file in pending where !managedTrash.contains(file) {
+                    try Task.checkCancellation()
+                    let removable: Bool
+                    switch file.kind {
+                    case .original, .pendingPDFEdit: removable = true
+                    case .derivedEPUB, .revision, .recognition: removable = try !isRetainedTrashFile(file.fingerprint)
+                    }
+                    if removable {
+                        try remove(file)
+                        if file.kind == .recognition { try clearPDFRecognition(file.fingerprint) }
+                    }
+                    try finishClosedFile(file)
+                }
+            }
+        }
+        if let trashError { throw trashError }
     }
 
     private func forgetRecord(kind: ReaderRecordKind, id: String) throws {

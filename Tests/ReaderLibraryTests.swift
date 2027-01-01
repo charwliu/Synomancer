@@ -701,6 +701,8 @@ struct ReaderLibraryTests {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             try await checkLinkedBookFolder(in: root)
+            try await checkSharedFolderRegistration(in: root.appending(path: "Shared folder device mirror"))
+            try await checkBookRegistrationChoices(in: root.appending(path: "Registration choices"))
             return
         }
         if CommandLine.arguments.dropFirst().first == "--lan-sync" {
@@ -716,6 +718,21 @@ struct ReaderLibraryTests {
             print("Home index and local reading merge passed")
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--home-book-trash" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkHomeBookTrash(in: root)
+            try checkTrashDoesNotLockCatalog(in: root)
+            return
+        }
+        #if os(macOS)
+        if CommandLine.arguments.dropFirst().first == "--local-book-import" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkLocalBookImport(in: root)
+            return
+        }
+        #endif
         if CommandLine.arguments.dropFirst().first == "--work-inbox" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -1381,7 +1398,7 @@ struct ReaderLibraryTests {
         try await reopened.setWorkDirectory(newWorkDirectory)
         let afterMovingNotes = try await reopened.originalForReading(sharedBook)
         precondition(afterMovingNotes == managedOriginal)
-        let localPDF = newWorkDirectory.appending(path: "Local Book.pdf")
+        let localPDF = newWorkDirectory.appending(path: "Books/Local Book.pdf")
         try makePDF(localPDF, pages: 19)
         let localListing = try expect(await reopened.localBookWorkspaceListing())
         let localRoot = try expect(localListing.root)
@@ -1418,6 +1435,33 @@ struct ReaderLibraryTests {
         let copiedBytes = try Data(contentsOf: copiedNote)
         precondition(copiedBytes == originalBytes)
         precondition(stillSynced == managedOriginal && manager.fileExists(atPath: localPDF.path))
+
+        let notes = fixedDirectory.appending(path: "Notes", directoryHint: .isDirectory)
+        let translations = fixedDirectory.appending(path: "Translations", directoryHint: .isDirectory)
+        let inboxDirectory = fixedDirectory.appending(path: "Inbox", directoryHint: .isDirectory)
+        try manager.removeItem(at: translations)
+        try manager.removeItem(at: inboxDirectory)
+        let repaired = try await reopened.prepareWorkDirectory(at: fixedDirectory)
+        let repairedNote = try Data(contentsOf: copiedNote)
+        precondition(repaired && repairedNote == originalBytes)
+        for folder in [translations, inboxDirectory] {
+            let directory = try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory
+            precondition(directory == true)
+        }
+        let savedTranslation = translations.appending(path: "Existing.md")
+        let savedInboxFile = inboxDirectory.appending(path: "Existing.pdf")
+        try originalBytes.write(to: savedTranslation)
+        try manager.copyItem(at: localPDF, to: savedInboxFile)
+        let savedInboxBytes = try Data(contentsOf: savedInboxFile)
+        try manager.moveItem(at: notes, to: root.appending(path: "Removed Notes"))
+        let repairedNotes = try await reopened.prepareWorkDirectory(at: fixedDirectory)
+        let notesLocation = try await reopened.markdownWorkspaceFolder()
+        let existingTranslation = try Data(contentsOf: savedTranslation)
+        let existingInboxBytes = try Data(contentsOf: savedInboxFile)
+        precondition(repairedNotes && notesLocation?.resolvingSymlinksInPath().path == notes.resolvingSymlinksInPath().path)
+        precondition(manager.fileExists(atPath: notes.path) && existingTranslation == originalBytes && existingInboxBytes == savedInboxBytes)
+        let alreadyRepaired = try await reopened.prepareWorkDirectory(at: fixedDirectory)
+        precondition(!alreadyRepaired)
 
         let resumed = ReaderLocation(pageIndex: 3)
         try await reopened.savePosition(resumed, for: sharedBook.id, reachedEnd: false, readingEditionID: revision.id)
@@ -9439,6 +9483,188 @@ struct ReaderLibraryTests {
         precondition(unchanged)
     }
 
+    #if os(macOS)
+    private static func checkLocalBookImport(in root: URL) async throws {
+        let home = root.appending(path: "Home")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        try await library.setWorkDirectory(home)
+        let original = root.appending(path: "Outside.pdf")
+        try makePDF(original, pages: 2)
+        let source = ReaderImportSource(original)
+        let plan = try expect(await library.previewImports([source]))
+        let item = try expect(plan.items.first)
+        precondition(item.inPlace == nil && item.defaultCategory == ReaderBookFolder.Plan.localOnly)
+        let book = try await library.confirmImport(plan, item: item, category: item.defaultCategory)
+        let mark = ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: "original-0",
+                                 bounds: CGRect(x: 20, y: 20, width: 30, height: 20), kind: .note, contents: "local")
+        try await library.addPDFMarks([mark])
+        let pending = try await library.pendingCloudChanges()
+        let files = try await library.cloudProgress().pendingFiles
+        let homeSync = try await library.allowsAutomaticHomeBook(book.id)
+        precondition(pending.isEmpty && files == 0 && !homeSync)
+        precondition(FileManager.default.fileExists(atPath: original.path))
+
+        let peer = ReaderLibrary(root: root.appending(path: "Peer"))
+        let snapshot = try await peer.snapshot()
+        precondition(snapshot.books.isEmpty)
+        let syncPlan = try expect(await library.previewImports([source]))
+        let syncItem = try expect(syncPlan.items.first)
+        let synced = try await library.confirmImport(syncPlan, item: syncItem, category: "")
+        precondition(synced.id == book.id)
+        let shared = try await library.pendingCloudChanges()
+        precondition(shared.contains { $0.kind == .book && $0.id == book.id })
+        precondition(shared.contains { $0.kind == .pdfMark && $0.id == mark.id })
+        try await peer.stageCloudChanges(shared.map { .init(change: $0, systemFields: Data([1])) })
+        _ = try await peer.advanceCloudCheckpoint("test", to: Data([1]))
+        let sharedShelf = try await peer.snapshot()
+        precondition(sharedShelf.books.map(\.id) == [book.id])
+
+        let other = root.appending(path: "Other.pdf")
+        try makePDF(other, pages: 3)
+        let otherPlan = try expect(await library.previewImports([ReaderImportSource(other)]))
+        let otherItem = try expect(otherPlan.items.first)
+        let privateBook = try await library.confirmImport(otherPlan, item: otherItem, category: otherItem.defaultCategory)
+        try await library.moveToTrash([privateBook.generation])
+        try await library.closeDeletedBook(privateBook.generation)
+        let afterDelete = try await library.pendingCloudChanges()
+        precondition(!afterDelete.contains { $0.id.hasPrefix(privateBook.id) })
+        print("PASS external Mac imports keep the book and PDF annotations local until a sync destination is selected")
+    }
+    #endif
+
+    private static func checkBookRegistrationChoices(in root: URL) async throws {
+        let manager = FileManager.default
+        let home = root.appending(path: "Workspace", directoryHint: .isDirectory)
+        try manager.createDirectory(at: home, withIntermediateDirectories: true)
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        try await library.setWorkDirectory(home)
+        let books = home.appending(path: "Books")
+        for name in ["Revision", "New book"] {
+            try manager.createDirectory(at: books.appending(path: name), withIntermediateDirectories: true)
+        }
+        let original = books.appending(path: "Atlas.pdf")
+        let alias = books.appending(path: "Completely Different Name.pdf")
+        let revision = books.appending(path: "Revision/Atlas.pdf")
+        try makePDF(original, pages: 1)
+        try manager.copyItem(at: original, to: alias)
+        try makePDF(revision, pages: 2)
+        try makePDF(books.appending(path: "New book/Atlas.pdf"), pages: 3)
+
+        let originalEntry = ReaderBookFolder.Entry(relativePath: "Books/Atlas.pdf", format: .pdf)
+        let originalPreview = try await library.previewBookRegistration(originalEntry, home: home)
+        precondition(originalPreview.matches.isEmpty && originalPreview.duplicate == nil)
+        guard case .registered(let book) = try await library.registerFolderBook(originalEntry, home: home, locally: false,
+                                                                                preview: originalPreview) else { preconditionFailure() }
+        let mark = ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: "original-0",
+                                 bounds: CGRect(x: 20, y: 20, width: 40, height: 10), kind: .highlight, contents: "Original note")
+        try await library.addPDFMarks([mark])
+
+        let aliasEntry = ReaderBookFolder.Entry(relativePath: "Books/Completely Different Name.pdf", format: .pdf)
+        let duplicate = try await library.previewBookRegistration(aliasEntry, home: home)
+        precondition(aliasEntry.title != book.title && duplicate.duplicate?.id == book.id && duplicate.matches.isEmpty)
+        guard case .duplicate(let existing) = try await library.registerFolderBook(aliasEntry, home: home, locally: false,
+                                                                                    preview: duplicate) else { preconditionFailure() }
+        precondition(existing.id == book.id)
+        let originalPath = try await library.originalForReading(book)
+        precondition(originalPath.resolvingSymlinksInPath() == original.resolvingSymlinksInPath())
+
+        let editEntry = ReaderBookFolder.Entry(relativePath: "Books/Revision/Atlas.pdf", format: .pdf)
+        let edit = try await library.previewBookRegistration(editEntry, home: home)
+        precondition(edit.duplicate == nil && edit.matches.map(\.id) == [book.id] && edit.supportsRevision(of: book))
+        guard case .registered(let updated) = try await library.registerFolderBook(editEntry, home: home, locally: false,
+                                                                                   preview: edit, revisionOf: book) else { preconditionFailure() }
+        precondition(updated.id == book.id && updated.pdfRevisionID != nil)
+        let marks = try await library.pdfMarks(for: book.id)
+        let revisions = try await library.pdfRevisions(for: book.id)
+        precondition(marks.map(\.id) == [mark.id] && revisions.count == 1 && revisions[0].pages.count == 2)
+        precondition(!revisions[0].pages.contains("original-0") && manager.fileExists(atPath: revision.path))
+        let revisionDuplicate = try await library.previewBookRegistration(editEntry, home: home)
+        precondition(revisionDuplicate.duplicate?.id == book.id)
+        let afterRevision = try await library.snapshot()
+        precondition(afterRevision.books.map(\.id) == [book.id])
+
+        let newEntry = ReaderBookFolder.Entry(relativePath: "Books/New book/Atlas.pdf", format: .pdf)
+        let newPreview = try await library.previewBookRegistration(newEntry, home: home)
+        precondition(newPreview.duplicate == nil && newPreview.matches.map(\.id) == [book.id])
+        guard case .registered(let new) = try await library.registerFolderBook(newEntry, home: home, locally: false,
+                                                                                preview: newPreview) else { preconditionFailure() }
+        let afterNew = try await library.snapshot()
+        precondition(new.id != book.id && Set(afterNew.books.map(\.id)) == [new.id, book.id])
+        print("PASS duplicate contents across filenames, separate same-title books, and revision import preserving the original and its annotation")
+    }
+
+    private static func checkSharedFolderRegistration(in root: URL) async throws {
+        let container = root.appending(path: "Shared Container", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        let tablet = ReaderLibrary(root: root.appending(path: "Tablet"))
+        let computer = ReaderLibrary(root: root.appending(path: "Computer"))
+        try await tablet.useICloudBookDirectory(in: container)
+        try await computer.useICloudBookDirectory(in: container)
+        let folder = container.appending(path: "Documents/Books")
+        let file = folder.appending(path: "From iPad.pdf")
+        try makePDF(file, pages: 3)
+        let entry = ReaderBookFolder.Entry(relativePath: file.lastPathComponent, format: .pdf)
+        let book = try await tablet.openBookFolderEntry(entry)
+
+        let before = try expect(await computer.bookFolderListing(browsing: .books))
+        let unrecognized = try await computer.inspectBookFolderEntry(try expect(before.entries.first))
+        precondition(!unrecognized.registered)
+        let changes = try await tablet.pendingCloudChanges()
+        _ = try await computer.applyCloudCatalogPage(changes.map { .init(change: $0, systemFields: Data([1])) },
+                                                    account: "shared folder", checkpoint: Data([1]))
+        var different = try Data(contentsOf: file)
+        different[different.startIndex + 7] ^= 1
+        try different.write(to: folder.appending(path: "Different.pdf"))
+
+        let after = try expect(await computer.bookFolderListing(browsing: .books))
+        let localEntry = try expect(after.entries.first { $0.filename == file.lastPathComponent })
+        precondition(localEntry.expectedFingerprint == nil)
+        let recognized = try await computer.inspectBookFolderEntry(localEntry)
+        precondition(recognized.registered && recognized.fingerprint == book.id)
+        let decoy = try expect(after.entries.first { $0.filename == "Different.pdf" })
+        let unmatched = try await computer.inspectBookFolderEntry(decoy)
+        precondition(!unmatched.registered)
+        let outgoing = try await computer.pendingCloudChanges()
+        precondition(outgoing.isEmpty)
+        let opened = try await computer.openBookFolderEntry(recognized, expected: recognized.fingerprint)
+        let shelf = try await computer.snapshot()
+        precondition(opened.id == book.id && shelf.books.map(\.id) == [book.id])
+        print("PASS matching synchronized book files show as registered before a second device opens them")
+    }
+
+    private static func checkTrashDoesNotLockCatalog(in root: URL) throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appending(path: "TrashReservation.sqlite")
+        let device = try ReaderDatabase(url: url)
+        let sync = try ReaderDatabase(url: url)
+        let hash = String(repeating: "a", count: 64)
+        var deleted = ReaderBook(id: hash, format: .pdf, bytes: 123, addedAt: .now, title: "Deleted", author: "")
+        deleted.removedAt = .now
+        try device.save(deleted, kind: .book, id: hash)
+        try device.closeDeletedBooks([deleted.generation]) { book in
+            [.init(scope: book.generation, location: .linked(key: "Books/Deleted.pdf", bookmarkDigest: Data()),
+                   identity: ReaderFileIdentity(book), stamp: nil, authorizedFolder: nil)]
+        }
+        let other = ReaderBook(id: String(repeating: "b", count: 64), format: .pdf, bytes: 123,
+                               addedAt: .now, title: "Other", author: "")
+        var reopened = deleted
+        reopened.libraryGeneration = 1
+        reopened.removedAt = nil
+        var ran = false
+        try device.drainClosedFiles(protecting: [], trash: { _ in
+            ran = true
+            try sync.transaction { try sync.save(other, kind: .book, id: other.id) }
+            do {
+                try sync.transaction { try sync.save(reopened, kind: .book, id: hash) }
+                preconditionFailure("A catalog writer referenced a file while its trash move was in progress")
+            } catch ReaderBookFolder.Failure.fileUnavailable {}
+        }, remove: { _ in })
+        precondition(ran)
+        try sync.save(reopened, kind: .book, id: hash)
+        print("PASS catalog writes continue during file trash while the moving file cannot acquire a new reference")
+    }
+
     private static func checkLANSync(in root: URL) async throws {
         let manager = FileManager.default
         let left = root.appending(path: "Mac", directoryHint: .isDirectory)
@@ -9451,20 +9677,26 @@ struct ReaderLibraryTests {
         try await b.setWorkDirectory(right)
         let mac = ReaderHomeIndex(library: a)
         let pad = ReaderHomeIndex(library: b)
-        let pdf = left.appending(path: "Same.pdf")
+        let leftBooks = left.appending(path: "Books", directoryHint: .isDirectory)
+        let rightBooks = right.appending(path: "Books", directoryHint: .isDirectory)
+        let pdf = leftBooks.appending(path: "Same.pdf")
         try makePDF(pdf, pages: 3)
-        try makePDF(right.appending(path: "Same.pdf"), pages: 4)
-        let epub = try makeEPUB(in: left, name: "Sample")
+        try makePDF(rightBooks.appending(path: "Same.pdf"), pages: 4)
+        let epub = try makeEPUB(in: leftBooks, name: "Sample")
         let digest = try ReaderLibrary.hashBookFile(epub).0
         let account = UUID()
+        _ = try await a.openHomeBook(.init(relativePath: "Books/Same.pdf", format: .pdf), root: left)
+        _ = try await a.openHomeBook(.init(relativePath: "Books/" + epub.lastPathComponent, format: .epub), root: left)
+        _ = try await b.openHomeBook(.init(relativePath: "Books/Same.pdf", format: .pdf), root: right)
         try await mac.register(ReaderImportSource(left), account: account)
         try await pad.register(ReaderImportSource(right), account: account)
         let initial = try await a.snapshot()
         precondition(initial.books.count == 2)
-        let hidden = left.appending(path: ".hidden.pdf")
+        let hidden = leftBooks.appending(path: ".hidden.pdf")
         try makePDF(hidden, pages: 1)
-        let linked = left.appending(path: "shortcut.pdf")
-        try manager.createSymbolicLink(at: linked, withDestinationURL: right.appending(path: "Same.pdf"))
+        let linked = leftBooks.appending(path: "shortcut.pdf")
+        try manager.createSymbolicLink(at: linked, withDestinationURL: rightBooks.appending(path: "Same.pdf"))
+        try makePDF(left.appending(path: "Outside main books.pdf"), pages: 1)
         let visible = try await mac.scan(left)
         precondition(visible.count == 2)
         for path in ["../escape.pdf", "/outside.pdf", ".private/a.epub", "test.txt"] {
@@ -9504,7 +9736,8 @@ struct ReaderLibraryTests {
             let selected = try expect(await b.snapshot().books.first { $0.id == original })
             precondition(selected.pdfRevisionID == child.id)
             let childURL = try await b.file(for: child)
-            precondition(childURL.deletingLastPathComponent().lastPathComponent == ReaderBookFolder.revisionFolder)
+            precondition(childURL.deletingLastPathComponent().resolvingSymlinksInPath()
+                == right.appending(path: ReaderBookFolder.revisionFolder).resolvingSymlinksInPath())
             try FileManager.default.removeItem(at: childURL)
             async let repair: Void = mac.serve(sender, root: left)
             try await pad.pull(client, root: right, target: nil)
@@ -9539,6 +9772,43 @@ struct ReaderLibraryTests {
             precondition(unchanged.pdfRevisionID == next.id)
             let branches = try await b.pdfRevisions(for: original)
             precondition(branches.count == 4 && branches.contains { $0.id == branch.id })
+
+            let legacySource = root.appending(path: "Legacy transfer.pdf")
+            try makePDF(legacySource, pages: 8)
+            let (legacyDigest, legacyBytes) = try ReaderLibrary.hashBookFile(legacySource)
+            async let legacyPeer: Void = {
+                try await sender.write([ReaderHomeIndex.Item(path: legacySource.lastPathComponent, digest: legacyDigest,
+                                                            bytes: legacyBytes)])
+                guard try await sender.receive(String.self) == legacyDigest else { throw ReaderLANWire.Failure.invalid }
+                try await sender.transmit(legacySource, bytes: legacyBytes)
+                let end = try await sender.receive(String.self)
+                let readsMetadata = try await sender.receive(Bool.self)
+                precondition(end.isEmpty && !readsMetadata)
+            }()
+            try await pad.pull(client, root: right, target: legacyDigest)
+            try await legacyPeer
+            let saved = rightBooks.appending(path: legacySource.lastPathComponent)
+            let savedDigest = try ReaderLibrary.hashBookFile(saved).0
+            precondition(savedDigest == legacyDigest)
+
+            // The peer still has its own original and revision files after a local permanent delete.
+            try await a.moveToTrash([returned.generation])
+            async let trashedCatalog: Void = mac.serve(sender, root: left)
+            let offered = try await client.receive([ReaderHomeIndex.Item].self)
+            precondition(!offered.contains { $0.digest == original })
+            try await client.write("")
+            try await client.write(false)
+            try await trashedCatalog
+            let trashIssue = try await a.permanentlyDeleteBooks([returned.generation])
+            precondition(trashIssue == nil && !FileManager.default.fileExists(atPath: pdf.path))
+            let peerOriginal = rightBooks.appending(path: "Same-" + original.prefix(12) + ".pdf")
+            precondition(FileManager.default.fileExists(atPath: peerOriginal.path))
+            async let stalePeer: Void = pad.serve(client, root: right)
+            try await mac.pull(sender, root: left, target: original)
+            try await stalePeer
+            precondition(!FileManager.default.fileExists(atPath: pdf.path))
+            let afterDeletion = try await mac.scan(left)
+            precondition(!afterDeletion.contains { $0.digest == original })
             print("Home PDF history, missing-file repair, reverse sync and branch preservation passed")
         }
     }
@@ -9549,28 +9819,29 @@ struct ReaderLibraryTests {
         try manager.createDirectory(at: home, withIntermediateDirectories: true)
         let first = ReaderLibrary(root: root.appending(path: "Local"))
         try await first.setWorkDirectory(home)
-        let pdf = home.appending(path: "Book.pdf")
+        let books = home.appending(path: "Books", directoryHint: .isDirectory)
+        let pdf = books.appending(path: "Book.pdf")
         try makePDF(pdf, pages: 2)
         let digest = try ReaderLibrary.hashBookFile(pdf).0
-        let book = try expect(await first.registerHomeBook(path: "Book.pdf", root: home, digest: digest, automatic: true))
+        let book = try expect(await first.registerHomeBook(path: "Books/Book.pdf", root: home, digest: digest, automatic: true))
         let original = try await first.originalForReading(book)
         precondition(original.resolvingSymlinksInPath().path == pdf.resolvingSymlinksInPath().path)
-        try manager.copyItem(at: pdf, to: home.appending(path: "Duplicate.pdf"))
-        _ = try await first.registerHomeBook(path: "Duplicate.pdf", root: home, digest: digest, automatic: true)
-        let epub = try makeEPUB(in: home, name: "New")
+        let duplicate = books.appending(path: "Duplicate.pdf")
+        try manager.copyItem(at: pdf, to: duplicate)
+        _ = try await first.registerHomeBook(path: "Books/Duplicate.pdf", root: home, digest: digest, automatic: true)
+        let epub = try makeEPUB(in: books, name: "New")
         let epubID = try ReaderLibrary.hashBookFile(epub).0
-        _ = try await first.registerHomeBook(path: "New.epub", root: home, digest: epubID, automatic: true)
+        _ = try await first.registerHomeBook(path: "Books/New.epub", root: home, digest: epubID, automatic: true)
         let snapshot = try await first.snapshot()
         precondition(snapshot.books.count == 2)
         let index = ReaderHomeIndex(library: first)
         let account = UUID()
         try await index.register(ReaderImportSource(home), account: account)
-        let duplicate = home.appending(path: "Duplicate.pdf")
         try manager.removeItem(at: pdf)
         try await index.register(ReaderImportSource(home), account: account)
         let surviving = try await first.originalForReading(book)
         precondition(surviving.resolvingSymlinksInPath() == duplicate.resolvingSymlinksInPath())
-        let folder = home.appending(path: "External", directoryHint: .isDirectory)
+        let folder = books.appending(path: "External", directoryHint: .isDirectory)
         try manager.createDirectory(at: folder, withIntermediateDirectories: true)
         let incoming = folder.appending(path: "New.pdf")
         try Data("%PDF-".utf8).write(to: incoming)
@@ -9579,9 +9850,27 @@ struct ReaderLibraryTests {
         precondition(partial.books.count == 2)
         try makePDF(incoming, pages: 5)
         try await index.register(ReaderImportSource(home), account: account)
+        let directEntry = ReaderBookFolder.Entry(relativePath: "Books/External/New.pdf", format: .pdf)
+        let direct = try await first.openLocalBookWorkspaceEntry(directEntry, from: home)
+        precondition(direct.source.url.resolvingSymlinksInPath() == incoming.resolvingSymlinksInPath())
+        let afterDirect = try await first.snapshot()
+        precondition(afterDirect.books.count == 2)
+        precondition(!afterDirect.books.contains { $0.id == direct.book.id })
+        _ = try await first.openHomeBook(directEntry, root: home)
         let afterCopy = try await first.snapshot()
         precondition(afterCopy.books.count == 3)
-        let moved = home.appending(path: "Moved.pdf")
+        let formerCatalogFile = home.appending(path: "Previous Catalog.pdf")
+        try makePDF(formerCatalogFile, pages: 7)
+        let formerCatalogID = try ReaderLibrary.hashBookFile(formerCatalogFile).0
+        try await index.register(ReaderImportSource(home), account: UUID())
+        let afterAccountChange = try await first.snapshot()
+        precondition(afterAccountChange.books.count == 3)
+        let manuallyOpened = try await first.registerHomeBook(path: "Previous Catalog.pdf", root: home,
+                                                              digest: formerCatalogID, automatic: false)
+        precondition(manuallyOpened?.id == formerCatalogID)
+        let entries = try expect(await first.localBookWorkspaceListing()).entries
+        precondition(entries.allSatisfy { $0.relativePath.hasPrefix("Books/") })
+        let moved = books.appending(path: "Moved.pdf")
         try manager.moveItem(at: incoming, to: moved)
         try await index.register(ReaderImportSource(home), account: account)
         let movedID = try ReaderLibrary.hashBookFile(moved).0
@@ -9600,8 +9889,114 @@ struct ReaderLibraryTests {
         let merged = try await second.snapshot()
         precondition(merged.bookmarks.count == 1 && merged.books.first?.location?.pageIndex == 1)
         try await first.setRemoved(true, for: book.id)
-        let removed = try await first.registerHomeBook(path: "Duplicate.pdf", root: home, digest: digest, automatic: true)
+        let removed = try await first.registerHomeBook(path: "Books/Duplicate.pdf", root: home, digest: digest, automatic: true)
         precondition(removed == nil)
+    }
+
+    private static func checkHomeBookTrash(in root: URL) async throws {
+        let manager = FileManager.default
+        let home = root.appending(path: "Home", directoryHint: .isDirectory)
+        try manager.createDirectory(at: home, withIntermediateDirectories: true)
+        let libraryRoot = root.appending(path: "Library", directoryHint: .isDirectory)
+        let library = ReaderLibrary(root: libraryRoot)
+        try await library.setWorkDirectory(home)
+        let relativePath = "Books/Trash fixture \(UUID()).pdf"
+        let original = home.appending(path: relativePath)
+        try makePDF(original, pages: 2)
+        let digest = try ReaderLibrary.hashBookFile(original).0
+        guard let book = try await library.registerHomeBook(path: relativePath, root: home,
+                                                            digest: digest, automatic: false) else {
+            preconditionFailure("Main-folder fixture was not registered")
+        }
+        let mark = ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: "original-0",
+                                 bounds: CGRect(x: 10, y: 20, width: 25, height: 30), kind: .note, contents: "Keep until permanent deletion")
+        try await library.addPDFMarks([mark])
+        var versions: [ReaderPDFRevision] = []
+        var files: [URL] = []
+        for pages in 3...5 {
+            let source = root.appending(path: "Revision \(pages).pdf")
+            try makePDF(source, pages: pages)
+            let version = try await library.savePDFRevision(from: source, bookID: book.id,
+                expectedParent: versions.last?.id, pages: ReaderPDFAnchor.originalPages(count: pages))
+            versions.append(version)
+            files.append(try await library.file(for: version))
+        }
+        let revisionFolder = home.appending(path: ReaderBookFolder.revisionFolder).resolvingSymlinksInPath()
+        precondition(files.allSatisfy { $0.deletingLastPathComponent().resolvingSymlinksInPath() == revisionFolder })
+        let managed = libraryRoot.appending(path: "PDF Revisions/\(versions[0].file.fingerprint).pdf")
+        try manager.createDirectory(at: managed.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try manager.copyItem(at: files[0], to: managed)
+        let sharedOriginalPath = "Books/Other book.pdf"
+        let sharedOriginal = home.appending(path: sharedOriginalPath)
+        try manager.copyItem(at: files[1], to: sharedOriginal)
+        let other = try await library.registerHomeBook(path: sharedOriginalPath, root: home,
+                                                       digest: versions[1].file.fingerprint, automatic: false)
+        precondition(other?.id == versions[1].file.fingerprint)
+
+        let revisionData = try Data(contentsOf: files[2])
+        let written = revisionData + Data("\n% PDF saved from the reading window\n".utf8)
+        _ = try await library.saveReadingPDF(written, book: try expect(await library.snapshot().books.first { $0.id == book.id }),
+                                             revisionID: versions[2].id, pageCount: 5, replacing: revisionData)
+        let writtenDigest = try ReaderLibrary.hashBookFile(original).0
+        precondition(writtenDigest != digest && writtenDigest != versions[2].file.fingerprint)
+        let rescanned = try await library.registerHomeBook(path: relativePath, root: home,
+                                                          digest: writtenDigest, automatic: true)
+        precondition(rescanned?.id == book.id)
+        try await library.setRemoved(true, for: book.id)
+        let afterTrash = try await library.registerHomeBook(path: relativePath, root: home,
+                                                            digest: writtenDigest, automatic: true)
+        let trashSnapshot = try await library.snapshot()
+        precondition(afterTrash == nil && trashSnapshot.books.count == 2)
+        precondition(trashSnapshot.books.first { $0.id == book.id }?.removedAt != nil)
+        try await library.drainClosedFileCleanup()
+        precondition(([original, managed] + files).allSatisfy { manager.fileExists(atPath: $0.path) })
+        let trashedMarks = try await library.pdfMarks(for: book.id)
+        precondition(trashedMarks == [mark])
+        try await library.setRemoved(false, for: book.id)
+        let restored = try await library.pdfRevisions(for: book.id)
+        precondition(restored.count == 3)
+
+        var readingLease: ReaderReadingLease? = try await library.acquireReadingLease(for: book.generation)
+        try await library.setRemoved(true, for: book.id)
+        try await library.closeDeletedBook(book.generation)
+        let afterClose = try await library.registerHomeBook(path: relativePath, root: home,
+                                                            digest: writtenDigest, automatic: true)
+        precondition(afterClose == nil)
+
+        let independentPath = "Books/Independent trash fixture \(UUID()).pdf"
+        let independentFile = home.appending(path: independentPath)
+        try makePDF(independentFile, pages: 7)
+        let independent = try await library.openBookFolderEntry(.init(relativePath: independentFile.lastPathComponent,
+                                                                      format: .pdf))
+        let independentSource = root.appending(path: "Independent revision.pdf")
+        try makePDF(independentSource, pages: 8)
+        let independentRevision = try await library.savePDFRevision(from: independentSource, bookID: independent.id,
+            expectedParent: nil, pages: ReaderPDFAnchor.originalPages(count: 8))
+        let independentRevisionFile = try await library.file(for: independentRevision)
+        precondition(independentRevisionFile.deletingLastPathComponent().resolvingSymlinksInPath() == revisionFolder)
+        try await library.setRemoved(true, for: independent.id)
+        let deleteIssue = try await library.permanentlyDeleteBooks([independent.generation])
+        precondition(deleteIssue == nil)
+        precondition(!manager.fileExists(atPath: independentFile.path))
+        precondition(!manager.fileExists(atPath: independentRevisionFile.path))
+        let reopened = ReaderLibrary(root: libraryRoot)
+        try await reopened.drainClosedFileCleanup()
+        withExtendedLifetime(readingLease) {
+            precondition(([original, managed] + files).allSatisfy { manager.fileExists(atPath: $0.path) })
+            precondition(!manager.fileExists(atPath: independentFile.path))
+            precondition(!manager.fileExists(atPath: independentRevisionFile.path))
+        }
+        try manager.setAttributes([.posixPermissions: 0o640], ofItemAtPath: files[0].path)
+        readingLease = nil
+        try makePDF(files[2], pages: 6)
+        let replacement = try ReaderLibrary.hashBookFile(files[2]).0
+        try await reopened.drainClosedFileCleanup()
+        try await reopened.drainClosedFileCleanup()
+        precondition([original, managed, files[0]].allSatisfy { !manager.fileExists(atPath: $0.path) })
+        precondition(manager.fileExists(atPath: sharedOriginal.path) && manager.fileExists(atPath: files[1].path))
+        let retained = try ReaderLibrary.hashBookFile(files[2]).0
+        precondition(retained == replacement)
+        print("PASS main-folder deletion trashes only verified unshared files and preserves recoverable book trash")
     }
 
     @MainActor
@@ -44710,7 +45105,7 @@ struct ReaderLibraryTests {
         let plan = try await active.previewImports([ReaderImportSource(nestedBook), ReaderImportSource(copy)])!
         let artID = plan.locations.first { $0.name == "Arts" }!.id
         let scienceID = plan.locations.first { $0.name == "Science" }!.id
-        precondition(plan.locations.first?.id == "" && plan.items[0].inPlace?.id == scienceID)
+        precondition(plan.locations.contains { $0.id.isEmpty } && plan.items[0].inPlace?.id == scienceID)
         precondition(plan.items[1].inPlace == nil && !manager.fileExists(atPath: arts.appending(path: "Book.pdf").path))
         let inPlace = try await active.confirmImport(plan, item: plan.items[0], category: artID)
         let nestedBookPath = try await active.originalForReading(inPlace)

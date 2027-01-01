@@ -92,6 +92,7 @@ struct ReaderRecoveredNote: Identifiable, Sendable {
 /// Keeps a closed generation's files available until its last reader releases them.
 final class ReaderReadingLease: Sendable {
     private static let openBooks = Mutex<[URL: [ReaderBookGeneration: Int]]>([:])
+    private static let cleanupLocks = Mutex<[URL: NSLock]>([:])
     private let root: URL
     private let scope: ReaderBookGeneration
     private let library: ReaderLibrary
@@ -134,10 +135,25 @@ final class ReaderReadingLease: Sendable {
     static func withOpenBooks<Value>(in root: URL, _ body: (Set<ReaderBookGeneration>) throws -> Value) rethrows -> Value {
         try openBooks.withLock { books in try body(Set(books[root]?.keys.map { $0 } ?? [])) }
     }
+
+    static func cleanClosedFiles(in root: URL, _ clean: (Set<ReaderBookGeneration>) throws -> Void) rethrows {
+        let lock = cleanupLocks.withLock { locks in
+            if let existing = locks[root] { return existing }
+            let created = NSLock()
+            locks[root] = created
+            return created
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        // A new lease for a closed generation cannot open the book. Existing
+        // readers are captured here without holding their lock during I/O.
+        let readers = withOpenBooks(in: root) { $0 }
+        try clean(readers)
+    }
 }
 
-struct ReaderClosedFile: Sendable {
-    enum Kind: String {
+struct ReaderClosedFile: Codable, Hashable, Sendable {
+    enum Kind: String, Codable, Sendable {
         case original, revision, derivedEPUB, recognition, pendingPDFEdit
     }
 
@@ -153,6 +169,24 @@ struct ReaderClosedFile: Sendable {
         case .recognition: "PDF Recognition"
         case .pendingPDFEdit: ReaderPendingPDFEdit.directory
         }
+    }
+}
+
+struct ReaderBookTrashFile: Codable, Equatable, Sendable {
+    enum Location: Codable, Equatable, Sendable {
+        case linked(key: String, bookmarkDigest: Data)
+        case managed(ReaderClosedFile)
+    }
+
+    let scope: ReaderBookGeneration?
+    let location: Location
+    let identity: ReaderFileIdentity
+    let stamp: ReaderLibrary.FileStamp?
+    let authorizedFolder: String?
+
+    var managedFile: ReaderClosedFile? {
+        if case .managed(let file) = location { return file }
+        return nil
     }
 }
 

@@ -520,6 +520,8 @@ struct ReaderLibraryView: View {
     @State private var showsLibraryInspector = false
     @State private var previousShelf: Shelf = .all
     @State private var inspectedBookID: String?
+    @State private var inspectedFolderEntry: ReaderBookFolderInspection?
+    @State private var folderInspectionRequest: ReaderBookFolderInspection.Request?
     @State private var revealAfterTrash: String?
     @State private var inspectorSection: ReaderInspectorSection = .details
     @State private var workspaceWidth: CGFloat = 0
@@ -579,6 +581,7 @@ struct ReaderLibraryView: View {
     @State private var importPreview: ReaderBookFolder.Plan?
     @State private var previewOpening = false
     @State private var approvedImports: (ReaderBookFolder.Plan, [UUID: String], Set<UUID>)?
+    @State private var fileCleanupIssue: String?
     @State private var setupBatch: ImportBatch?
     @State private var importsAwaitingWorkDirectory = [ImportBatch]()
     @State private var openingWorkDirectorySettings = false
@@ -1078,6 +1081,8 @@ struct ReaderLibraryView: View {
     private var libraryContent: some View {
         libraryAlerts
         .onChange(of: filter) { previous, current in
+            inspectedFolderEntry = nil
+            folderInspectionRequest = nil
             selectionRange = nil
             selectedBooks.removeAll()
             revealAfterTrash = nil
@@ -1248,6 +1253,7 @@ struct ReaderLibraryView: View {
             if value.showsWorkspace { controls.show() }
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase == .active, !isReadingWindow { scheduleShelfRefresh() }
             if phase != .active { saveReadingPositionsBeforeSuspension() }
         }
         #if os(macOS)
@@ -1274,6 +1280,7 @@ struct ReaderLibraryView: View {
     }
 
     private func resetLibraryAccount() {
+        fileCleanupIssue = nil
         shelfRefresh.cancel()
         importTask?.cancel()
         directOpenTask?.cancel()
@@ -1320,6 +1327,8 @@ struct ReaderLibraryView: View {
         tabs.reconcileNotes(with: [:])
         tabState = tabs
         inspectedBookID = nil
+        inspectedFolderEntry = nil
+        folderInspectionRequest = nil
         revealAfterTrash = nil
         editingDetails = nil
         inspectorSection = .details
@@ -1750,6 +1759,9 @@ struct ReaderLibraryView: View {
                                      categories: bookFolderLocations, thumbnails: thumbnails,
                                      snapshot: snapshot,
                                      query: query, formatFilter: formatFilter,
+                                     opensIndependently: filter?.opensFolderBooksIndependently == true,
+                                     showsInspector: showsLibraryInspector, inspection: $inspectedFolderEntry,
+                                     inspectionRequest: folderInspectionRequest,
                                      openSettings: openAppSettings, openDirect: { book in
                     guard account == cloud.libraryRevision else { return }
                     if usesReadingWindows {
@@ -1779,6 +1791,7 @@ struct ReaderLibraryView: View {
                                    pdfReplaced: { result in
             pdfReplacement = result
             if inspectedBookID == book.id { inspectedBookID = result.book.id }
+            if inspectedFolderEntry?.bookID == book.id { inspectedFolderEntry?.bookID = result.book.id }
         }, openReplacement: { updated in
             perform {}
             showVerifiedBook(updated)
@@ -1873,12 +1886,41 @@ struct ReaderLibraryView: View {
     }
 
     private var shelfInspector: some View {
-        bookInspector(visibleBooks.first { $0.id == inspectedBookID })
+        if filter?.isBookFolder == true {
+            let book = inspectedFolderEntry?.bookID.flatMap { snapshot.book(id: $0) }
+            if filter?.opensFolderBooksIndependently == true, book?.removedAt != nil {
+                return bookInspector(nil, folder: inspectedFolderEntry)
+            }
+            return bookInspector(book, folder: inspectedFolderEntry)
+        }
+        return bookInspector(visibleBooks.first { $0.id == inspectedBookID }, folder: nil)
     }
 
-    private func bookInspector(_ book: ReaderBook?) -> some View {
+    private func bookInspector(_ book: ReaderBook?, folder: ReaderBookFolderInspection?) -> some View {
         ReaderInspectorPanel(title: "Book Inspector", selection: $inspectorSection) {
-            if inspectorSection == .ai {
+            if let folder, book == nil {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text(folder.entry.title).font(.headline)
+                        Text(verbatim: folder.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        Text(folder.entry.format.rawValue.uppercased()).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        HStack(spacing: 10) {
+                            Button("Open Book", systemImage: "book") {
+                                folderInspectionRequest = .init(entryID: folder.entry.id, action: .open)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            if filter?.opensFolderBooksIndependently == true {
+                                Button("Register Book", systemImage: "books.vertical") {
+                                    folderInspectionRequest = .init(entryID: folder.entry.id, action: .register)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                    .padding(20)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else if inspectorSection == .ai {
                 if let book, book.removedAt == nil {
                     #if os(iOS)
                     if UIDevice.current.userInterfaceIdiom == .pad { translationButton(book) }
@@ -1894,7 +1936,7 @@ struct ReaderLibraryView: View {
                 .id(book?.generation)
                 #else
                 if let book {
-                    ReaderBookAIPanel(book: book, openBook: { open(book) }).id(book.generation)
+                    ReaderBookAIPanel(book: book, openBook: { openFromInspector(book, folder: folder) }).id(book.generation)
                 } else {
                     ApplicationEntry(chatDetailOnly: true)
                 }
@@ -1917,7 +1959,7 @@ struct ReaderLibraryView: View {
                         inspectorProgress(book)
                         if book.removedAt == nil {
                             HStack(spacing: 12) {
-                                Button("Open Book", systemImage: "book") { open(book) }
+                                Button("Open Book", systemImage: "book") { openFromInspector(book, folder: folder) }
                                     .buttonStyle(.borderedProminent)
                                 deleteBookButton(book)
                                     .buttonStyle(.bordered)
@@ -1945,6 +1987,11 @@ struct ReaderLibraryView: View {
                 saveMetadata(book)
             }
         }, isEnabled: editingDetails != nil)
+    }
+
+    private func openFromInspector(_ book: ReaderBook, folder: ReaderBookFolderInspection?) {
+        if let folder { folderInspectionRequest = .init(entryID: folder.entry.id, action: .open) }
+        else { open(book) }
     }
 
     private func openSavedNote(_ id: UUID) {
@@ -3084,16 +3131,21 @@ struct ReaderLibraryView: View {
         } else {
             message = String(appLocalized: "\(request.books.count) books will be removed from your library. You can find unsent notes in Recovered Notes.")
         }
-        if cloud.enabled, request.books.contains(where: { $0.generation.number == 0 }) {
-            return message + "\n\n" + String(appLocalized: "Shared files from older versions may remain in iCloud.")
+        var paragraphs = [message]
+        if request.books.contains(where: { snapshot.linkedOriginals.contains($0.id) }) {
+            paragraphs.append(String(appLocalized: "For books in the main folder, verified originals and revision files move to the system Trash. Files shared with another book are kept."))
         }
-        return message
+        if cloud.enabled, request.books.contains(where: { $0.generation.number == 0 }) {
+            paragraphs.append(String(appLocalized: "Shared files from older versions may remain in iCloud."))
+        }
+        return paragraphs.joined(separator: "\n\n")
     }
 
     private func permanentlyDelete(_ request: BookDeletionRequest) {
         pendingDeletion = nil
         perform {
             guard request.libraryRevision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+            // Publish the catalog closure before snapshot refresh drains the file queue.
             try await request.library.closeDeletedBooks(Set(request.books.map(\.generation)))
         }
     }
@@ -3111,8 +3163,9 @@ struct ReaderLibraryView: View {
             else { selectedBooks.insert(book.id) }
             selectionRange = ReaderSelectionRange(anchor: book.id, baseline: selectedBooks)
         } else {
+            let opensBook = book.removedAt == nil && (!showsLibraryInspector || inspectedBookID == book.id)
             inspectedBookID = book.id
-            if !showsLibraryInspector && book.removedAt == nil { open(book) }
+            if opensBook { open(book) }
             else { showsLibraryInspector = true }
         }
     }
@@ -3348,9 +3401,7 @@ struct ReaderLibraryView: View {
             latest.linkedOriginals == snapshot.linkedOriginals &&
             latest.booksWithRemovableFiles == snapshot.booksWithRemovableFiles &&
             latest.cloudBooks == snapshot.cloudBooks && latest.hasRecoveredNotes == snapshot.hasRecoveredNotes {
-            do { try await library.drainClosedFileCleanup() }
-            catch is CancellationError {}
-            catch { if revision == cloud.libraryRevision { self.error = error.localizedDescription } }
+            await drainClosedFiles(in: library, revision: revision)
             return
         }
         snapshot = latest
@@ -3374,9 +3425,19 @@ struct ReaderLibraryView: View {
         readingTabs.reconcile(with: latest.books)
         snapshotRevision = revision
         if !keepMonitor { monitorSession = UUID() }
-        do { try await library.drainClosedFileCleanup() }
-        catch is CancellationError {}
-        catch { if revision == cloud.libraryRevision { self.error = error.localizedDescription } }
+        await drainClosedFiles(in: library, revision: revision)
+    }
+
+    private func drainClosedFiles(in library: ReaderLibrary, revision: UUID) async {
+        do {
+            if try await library.resumeClosedFileCleanup(), revision == cloud.libraryRevision { fileCleanupIssue = nil }
+        } catch is CancellationError {
+        } catch {
+            let issue = error.localizedDescription
+            guard revision == cloud.libraryRevision, fileCleanupIssue != issue else { return }
+            fileCleanupIssue = issue
+            self.error = issue
+        }
     }
 
     private func recoverPDFEdits(in library: ReaderLibrary, libraryRevision: UUID) async {

@@ -1,6 +1,20 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct ReaderBookFolderInspection {
+    struct Request: Equatable {
+        enum Action: Equatable { case open, register }
+
+        let id = UUID()
+        let entryID: String
+        let action: Action
+    }
+
+    let entry: ReaderBookFolder.Entry
+    let path: String
+    var bookID: String?
+}
+
 struct ReaderBookFolderView: View {
     let library: ReaderLibrary
     let location: String?
@@ -10,6 +24,10 @@ struct ReaderBookFolderView: View {
     let snapshot: ReaderLibrarySnapshot
     let query: String
     let formatFilter: String
+    let opensIndependently: Bool
+    let showsInspector: Bool
+    @Binding var inspection: ReaderBookFolderInspection?
+    let inspectionRequest: ReaderBookFolderInspection.Request?
     let openSettings: () -> Void
     let openDirect: (ReaderDirectBook) -> Void
     let open: (ReaderBook) -> Void
@@ -17,6 +35,18 @@ struct ReaderBookFolderView: View {
     private struct MoveRequest {
         let entry: ReaderBookFolder.Entry
         let category: ReaderBookFolder.Location
+    }
+
+    private enum RegistrationChoice {
+        case cancel, newBook, revision(ReaderBook)
+    }
+
+    private struct RegistrationPrompt: Identifiable {
+        let id = UUID()
+        let filename: String
+        let title: String
+        let duplicate: ReaderBook?
+        let revisionTargets: [ReaderBook]
     }
 
     @State private var stopping: ReaderBookFolder.MoveIssue?
@@ -33,6 +63,9 @@ struct ReaderBookFolderView: View {
     @State private var work: Task<Void, Never>?
     @State private var opening: String?
     @State private var error: String?
+    @State private var registrationPrompt: RegistrationPrompt?
+    @State private var registrationChoice = RegistrationChoice.cancel
+    @State private var registrationResponse: CheckedContinuation<RegistrationChoice, Never>?
 
     private var entries: [ReaderBookFolder.Entry] {
         let filter = inboxOnly ? ReaderBookFolder.ListingScope.inbox : scope
@@ -74,13 +107,17 @@ struct ReaderBookFolderView: View {
                         HStack {
                             if location == "", scope == .all { Toggle("只看 Inbox", isOn: $inboxOnly) }
                             Spacer()
-                            Button("登记所选（\(selection.count)）") { registerSelected() }
+                            Button("登记所选（\(selection.count)）") {
+                                register(entries.filter { selection.contains($0.id) && !$0.registered }, in: listing)
+                            }
                                 .disabled(selection.isEmpty)
                         }
                         .padding(.horizontal).disabled(work != nil)
-                        Text(!categories.contains(where: { !$0.id.isEmpty }) ? "打开待登记书籍即可登记。"
-                             : "打开待登记书籍即可登记。用已登记书籍旁的文件夹按钮移动到其他分类或 Inbox。")
-                            .font(.caption).foregroundStyle(.secondary).padding(.horizontal).padding(.bottom, 8)
+                        if !opensIndependently {
+                            Text(!categories.contains(where: { !$0.id.isEmpty }) ? "打开待登记书籍即可登记。"
+                                 : "打开待登记书籍即可登记。用已登记书籍旁的文件夹按钮移动到其他分类或 Inbox。")
+                                .font(.caption).foregroundStyle(.secondary).padding(.horizontal).padding(.bottom, 8)
+                        }
                     }
                     if listing.unresolved > 0 {
                         Text("有 \(listing.unresolved) 个临时文件无法确认归属或仍被占用，已保留。").foregroundStyle(.orange)
@@ -98,6 +135,7 @@ struct ReaderBookFolderView: View {
                     if visible.isEmpty {
                         ContentUnavailableView(query.isEmpty && formatFilter.isEmpty ? "No Books in This Folder" : "No Matching Books",
                                                systemImage: "books.vertical")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if thumbnails {
                         ReaderShelfGrid {
                             ForEach(visible) { entry in
@@ -177,8 +215,29 @@ struct ReaderBookFolderView: View {
         } message: { request in
             Text("将「\(request.entry.filename)」移至 \(request.category.destination?.userVisiblePath ?? "")。核验成功后移除原位置的文件，保留阅读进度和批注。同名异版会自动改名。")
         }
-        .onChange(of: query) { selection.removeAll() }
-        .onChange(of: formatFilter) { selection.removeAll() }
+        .onChange(of: query) {
+            selection.removeAll()
+            clearHiddenInspection()
+        }
+        .onChange(of: formatFilter) {
+            selection.removeAll()
+            clearHiddenInspection()
+        }
+        .onChange(of: inboxOnly) { clearHiddenInspection() }
+        .onChange(of: inspectionRequest) {
+            guard showsInspector, let inspectionRequest, inspection?.entry.id == inspectionRequest.entryID,
+                  let listing, let entry = entries.first(where: { $0.id == inspectionRequest.entryID }) else { return }
+            switch inspectionRequest.action {
+            case .open: openEntry(entry, in: listing)
+            case .register: register([entry], in: listing)
+            }
+        }
+        .task(id: inspection?.entry.id) {
+            guard let selected = inspection, selected.bookID == nil else { return }
+            let owner = try? await library.linkedOwner(for: selected.entry, inHomeFolder: location == nil)
+            guard !Task.isCancelled, inspection?.entry.id == selected.entry.id, let owner else { return }
+            inspection?.bookID = owner.id
+        }
         .task(id: refreshTrigger) {
             guard work == nil else { return }
             if listing != nil {
@@ -204,7 +263,14 @@ struct ReaderBookFolderView: View {
             guard !(event.object is ReaderShelfChange) else { return }
             if work == nil { refreshTrigger = UUID() }
         }
-        .onDisappear { work?.cancel() }
+        .onDisappear {
+            work?.cancel()
+            registrationPrompt = nil
+            finishRegistrationPrompt()
+        }
+        .sheet(item: $registrationPrompt, onDismiss: finishRegistrationPrompt) { prompt in
+            RegistrationSheet(prompt: prompt, dismiss: dismissRegistrationPrompt)
+        }
         .alert("Book Folder", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -245,28 +311,31 @@ struct ReaderBookFolderView: View {
                             in listing: ReaderBookFolder.Listing) -> some View {
         let book = cover.fingerprint.flatMap { snapshot.book(id: $0) }
         return VStack(alignment: .leading, spacing: 7) {
-            Button { openEntry(entry, in: listing) } label: {
-                ReaderShelfCover(entry: cover, listing: listing, library: library, book: book,
-                                 revision: listingRevision)
-                    .equatable()
-                    .contentShape(.rect)
+            Button { choose(entry, in: listing) } label: {
+                VStack(alignment: .leading, spacing: 7) {
+                    ReaderShelfCover(entry: cover, listing: listing, library: library, book: book,
+                                     revision: listingRevision)
+                        .equatable()
+                    Text(entry.title).lineLimit(2).font(.headline)
+                    if !entry.parent.isEmpty {
+                        Text(verbatim: listing.displayParent(for: entry)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(entry.title)
-            Text(entry.title).lineLimit(2).font(.headline)
-            if !entry.parent.isEmpty {
-                Text(verbatim: listing.displayParent(for: entry)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
+            .accessibilityAddTraits(isInspected(entry) ? .isSelected : [])
             HStack(spacing: 5) {
                 selectionButton(entry, in: listing)
                 entryStatus(entry, in: listing)
                 Spacer(minLength: 0)
-                moveMenu(entry, in: listing)
+                entryMenu(entry, in: listing)
             }
             .font(.caption)
         }
         .padding(5)
-        .background(selection.contains(entry.id) ? Color.accentColor.opacity(0.13) : Color.clear,
+        .background(isInspected(entry) || selection.contains(entry.id) ? Color.accentColor.opacity(0.13) : Color.clear,
                     in: .rect(cornerRadius: 8))
         .help(entry.relativePath)
     }
@@ -276,7 +345,7 @@ struct ReaderBookFolderView: View {
     private func folderRow(_ entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) -> some View {
         HStack {
             selectionButton(entry, in: listing)
-            Button { openEntry(entry, in: listing) } label: {
+            Button { choose(entry, in: listing) } label: {
                 HStack(spacing: 12) {
                     Image(systemName: entry.format == .pdf ? "doc.richtext" : "book.closed")
                         .foregroundStyle(.secondary)
@@ -291,14 +360,16 @@ struct ReaderBookFolderView: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            moveMenu(entry, in: listing)
+            .accessibilityAddTraits(isInspected(entry) ? .isSelected : [])
+            entryMenu(entry, in: listing)
         }
+        .listRowBackground(isInspected(entry) ? Color.accentColor.opacity(0.13) : Color.clear)
     }
 
     @ViewBuilder
     private func entryStatus(_ entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) -> some View {
         if entry.requiresDownload {
-            Label(location == nil ? "待下载" : "下载后登记",
+            Label(opensIndependently ? "待下载" : "下载后登记",
                   systemImage: "icloud.and.arrow.down").font(.caption)
         } else if listing.writable && !entry.needsInspection {
             Text(entry.registered ? "已登记" : "待登记").font(.caption)
@@ -324,23 +395,46 @@ struct ReaderBookFolderView: View {
     }
 
     @ViewBuilder
-    private func moveMenu(_ entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) -> some View {
-        if listing.writable && entry.registered {
-            let targets = categories.filter {
-                $0.writable && (entry.location != $0.id || (entry.location.isEmpty && !entry.inInbox))
-            }
-            if !targets.isEmpty {
-                Menu("移动到其他存储位置", systemImage: "folder.badge.plus") {
-                    ForEach(targets) { category in
-                        Button(category.displayName) {
-                            moveRequest = MoveRequest(entry: entry, category: category)
-                        }.disabled(category.url == nil)
+    private func entryMenu(_ entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) -> some View {
+        let targets = listing.writable && entry.registered && entry.expectedFingerprint == entry.fingerprint ? categories.filter {
+            $0.writable && (entry.location != $0.id || (entry.location.isEmpty && !entry.inInbox))
+        } : []
+        if opensIndependently {
+            Menu("Book Actions", systemImage: "ellipsis") {
+                Button("登记", systemImage: "books.vertical") { register([entry], in: listing) }
+                if !targets.isEmpty {
+                    Menu("移动到其他存储位置", systemImage: "folder.badge.plus") {
+                        moveActions(entry, to: targets)
                     }
                 }
+            }
+            .labelStyle(.iconOnly)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        } else if !targets.isEmpty {
+            Menu("移动到其他存储位置", systemImage: "folder.badge.plus") { moveActions(entry, to: targets) }
                 .labelStyle(.iconOnly)
                 .fixedSize()
                 .help("移动到其他存储位置")
-            }
+        }
+    }
+
+    private func moveActions(_ entry: ReaderBookFolder.Entry, to targets: [ReaderBookFolder.Location]) -> some View {
+        ForEach(targets) { category in
+            Button(category.displayName) { moveRequest = MoveRequest(entry: entry, category: category) }
+                .disabled(category.url == nil)
+        }
+    }
+
+    private func isInspected(_ entry: ReaderBookFolder.Entry) -> Bool {
+        showsInspector && inspection?.entry.id == entry.id
+    }
+
+    private func choose(_ entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) {
+        if !showsInspector || isInspected(entry) {
+            openEntry(entry, in: listing)
+        } else {
+            inspection = .init(entry: entry, path: listing.displayPath(for: entry), bookID: entry.fingerprint)
         }
     }
 
@@ -348,37 +442,42 @@ struct ReaderBookFolderView: View {
         run {
             opening = entry.id
             defer { opening = nil }
-            if location == nil, let root = listing.root {
-                if entry.format == .pdf || entry.format == .epub {
-                    guard let book = try await library.openHomeBook(entry, root: root) else { throw ReaderFailure.missingBook }
-                    try Task.checkCancellation()
-                    open(book)
+            if opensIndependently {
+                let file: ReaderDirectBook
+                if location == nil {
+                    guard let root = listing.root else { throw ReaderBookFolder.Failure.unavailable }
+                    file = try await library.openLocalBookWorkspaceEntry(entry, from: root)
                 } else {
-                    let book = try await library.openLocalBookWorkspaceEntry(entry, from: root)
-                    try Task.checkCancellation()
-                    openDirect(book)
-                }
-            } else {
-                let book: ReaderBook
-                if let owner = try await library.linkedOwner(for: entry) {
-                    book = owner
-                } else {
-                    book = try await library.openBookFolderEntry(entry)
+                    file = try await library.openBookFolderFile(entry)
                 }
                 try Task.checkCancellation()
-                open(book)
+                openDirect(file)
+            } else {
+                let book: ReaderBook?
+                if let owner = try await library.linkedOwner(for: entry) {
+                    book = owner
+                } else if entry.registered {
+                    book = try await library.openBookFolderEntry(entry, expected: entry.fingerprint)
+                } else {
+                    book = try await registerEntry(entry, in: listing)
+                }
+                try Task.checkCancellation()
+                if let book { open(book) }
             }
             try await refresh()
         }
     }
 
-    private func registerSelected() {
-        let chosen = entries.filter { selection.contains($0.id) && !$0.registered }
+    private func register(_ chosen: [ReaderBookFolder.Entry], in listing: ReaderBookFolder.Listing) {
         run {
             var failures = [String]()
             for entry in chosen {
                 try Task.checkCancellation()
-                do { _ = try await library.openBookFolderEntry(entry) }
+                do {
+                    if let book = try await registerEntry(entry, in: listing), inspection?.entry.id == entry.id {
+                        inspection?.bookID = book.id
+                    }
+                }
                 catch is CancellationError { throw CancellationError() }
                 catch { failures.append(entry.filename + " · " + error.localizedDescription) }
             }
@@ -386,6 +485,143 @@ struct ReaderBookFolderView: View {
             ReaderCloudController.shared.requestSync()
             try await refresh()
             if !failures.isEmpty { error = failures.joined(separator: "\n") }
+        }
+    }
+
+    private func registerEntry(_ entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) async throws -> ReaderBook? {
+        let home = location == nil ? listing.root : nil
+        guard location != nil || home != nil else { throw ReaderBookFolder.Failure.unavailable }
+        let preview = try await library.previewBookRegistration(entry, home: home)
+        let choice: RegistrationChoice
+        if preview.duplicate != nil || !preview.matches.isEmpty {
+            choice = await askRegistration(entry, preview: preview, duplicate: preview.duplicate)
+        } else {
+            choice = .newBook
+        }
+        try Task.checkCancellation()
+        let revision: ReaderBook?
+        switch choice {
+        case .cancel: return nil
+        case .newBook: revision = nil
+        case .revision(let book): revision = book
+        }
+        switch try await library.registerFolderBook(entry, home: home, locally: opensIndependently,
+                                                   preview: preview, revisionOf: revision) {
+        case .registered(let book): return book
+        case .duplicate(let book):
+            _ = await askRegistration(entry, preview: preview, duplicate: book)
+            return nil
+        }
+    }
+
+    private func askRegistration(_ entry: ReaderBookFolder.Entry, preview: ReaderLibrary.BookRegistration,
+                                 duplicate: ReaderBook?) async -> RegistrationChoice {
+        guard !Task.isCancelled else { return .cancel }
+        let targets = preview.matches.filter { preview.supportsRevision(of: $0) }
+        return await withCheckedContinuation { reply in
+            registrationResponse = reply
+            registrationChoice = .cancel
+            registrationPrompt = .init(filename: entry.filename, title: preview.title, duplicate: duplicate,
+                                       revisionTargets: targets)
+        }
+    }
+
+    private func dismissRegistrationPrompt(_ choice: RegistrationChoice) {
+        registrationChoice = choice
+        registrationPrompt = nil
+    }
+
+    private func finishRegistrationPrompt() {
+        let response = registrationResponse
+        registrationResponse = nil
+        response?.resume(returning: registrationChoice)
+    }
+
+    private struct RegistrationSheet: View {
+        let prompt: RegistrationPrompt
+        let dismiss: (RegistrationChoice) -> Void
+        @State private var selectedID: String?
+
+        private var target: ReaderBook? {
+            if prompt.revisionTargets.count == 1 { return prompt.revisionTargets.first }
+            return prompt.revisionTargets.first { $0.id == selectedID }
+        }
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 12) {
+                ViewThatFits(in: .vertical) {
+                    message.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { message }
+                        .scrollBounceBehavior(.basedOnSize)
+                }
+                if prompt.duplicate != nil {
+                    Button("OK") { dismiss(.cancel) }
+                        .keyboardShortcut(.defaultAction)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            Button("Cancel", role: .cancel) { dismiss(.cancel) }.keyboardShortcut(.cancelAction)
+                            Spacer(minLength: 0)
+                            importButtons
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .trailing, spacing: 8) {
+                            importButtons
+                            Button("Cancel", role: .cancel) { dismiss(.cancel) }.keyboardShortcut(.cancelAction)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            .frame(idealWidth: prompt.duplicate == nil ? 400 : 340, maxWidth: 460, alignment: .leading)
+            .padding(20)
+            .interactiveDismissDisabled()
+            .presentationSizing(.fitted)
+        }
+
+        private var message: some View {
+            VStack(alignment: .leading, spacing: 8) {
+                if let book = prompt.duplicate {
+                    Text(book.removedAt == nil ? "书库中已存在该书籍" : "书库废纸篓中已存在该书籍").font(.headline)
+                    Text("「\(prompt.filename)」与《\(book.title)》的内容相同。")
+                } else {
+                    Text("书库中已有同名书籍").font(.headline)
+                    Text("《\(prompt.title)》与书库中的书籍同名，内容不同。")
+                    if prompt.revisionTargets.isEmpty {
+                        Text("同名书籍的格式不支持导入这份修订。")
+                            .foregroundStyle(.secondary)
+                    } else if prompt.revisionTargets.count == 1, let target {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("修订归入").font(.caption).foregroundStyle(.secondary)
+                            Text(bookLabel(target))
+                        }
+                    } else {
+                        Picker("修订归入", selection: $selectedID) {
+                            Text("选择原书").tag(String?.none)
+                            ForEach(prompt.revisionTargets) { book in
+                                Text(bookLabel(book)).tag(Optional(book.id))
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+
+        @ViewBuilder
+        private var importButtons: some View {
+            Button("导入新书") { dismiss(.newBook) }
+            if !prompt.revisionTargets.isEmpty {
+                Button("作为修订版导入") {
+                    if let target { dismiss(.revision(target)) }
+                }.disabled(target == nil)
+            }
+        }
+
+        private func bookLabel(_ book: ReaderBook) -> String {
+            [book.title, book.author, book.format.rawValue.uppercased(), book.addedAt.formatted()]
+                .filter { !$0.isEmpty }.joined(separator: " · ")
         }
     }
 
@@ -400,6 +636,7 @@ struct ReaderBookFolderView: View {
         catch {
             guard !Task.isCancelled, !automatic || work == nil else { throw CancellationError() }
             listing = nil
+            inspection = nil
             throw error
         }
         try Task.checkCancellation()
@@ -414,6 +651,11 @@ struct ReaderBookFolderView: View {
         if updated?.writable != true { inboxOnly = false }
         listingRevision = UUID()
         listing = updated
+        clearHiddenInspection()
+    }
+
+    private func clearHiddenInspection() {
+        if let inspection, !entries.contains(where: { $0.id == inspection.entry.id }) { self.inspection = nil }
     }
 
     private func run(_ action: @escaping @MainActor () async throws -> Void) {
@@ -523,16 +765,21 @@ struct ReaderImportPreview: View {
     let confirm: ([UUID: String], Set<UUID>) -> Void
     @State private var moving = Set<UUID>()
     @Environment(\.dismiss) private var dismiss
-    @State private var batch = ""
+    @State private var batch = "default"
     @State private var overrides = [UUID: String]()
 
     private func destination(_ item: ReaderBookFolder.Plan.Item) -> ReaderBookFolder.Location? {
-        let id = overrides[item.id] ?? batch
+        let id = category(for: item)
         if let entry = item.existing {
             if !moving.contains(item.id) { return plan.locations.first { $0.id == entry.location } }
+            if id == ReaderBookFolder.Plan.localOnly { return nil }
             if id == entry.location && (!id.isEmpty || entry.inInbox) { return nil }
         } else if let place = item.inPlace { return place }
         return plan.locations.first { $0.id == id }
+    }
+
+    private func category(for item: ReaderBookFolder.Plan.Item) -> String {
+        overrides[item.id] ?? (batch == "default" ? item.defaultCategory : batch)
     }
 
     @ViewBuilder private var choices: some View {
@@ -546,7 +793,10 @@ struct ReaderImportPreview: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("确认收书").font(.title2.bold())
             if plan.items.count > 1 {
-                Picker("默认分类", selection: $batch) { choices }
+                Picker("默认分类", selection: $batch) {
+                    Text("按来源选择").tag("default")
+                    choices
+                }
             }
             Text("默认保留来源文件。重复书籍复用已登记的原件，同名异版自动改名。")
                 .font(.caption).foregroundStyle(.secondary)
@@ -567,12 +817,14 @@ struct ReaderImportPreview: View {
                         Text("原地登记").foregroundStyle(.secondary)
                         Text(verbatim: item.source.url.userVisiblePath).font(.caption).textSelection(.enabled)
                     } else {
-                        Picker("存储位置", selection: Binding(get: { overrides[item.id] ?? (plan.items.count > 1 ? "default" : batch) },
+                        Picker("存储位置", selection: Binding(get: { overrides[item.id] ?? (plan.items.count > 1 ? "default" : item.defaultCategory) },
                                                            set: { overrides[item.id] = $0 == "default" ? nil : $0 })) {
                             if plan.items.count > 1 { Text("跟随默认分类").tag("default") }
                             choices
                         }
-                        if let path = destination(item)?.destination?.userVisiblePath {
+                        if destination(item)?.id == ReaderBookFolder.Plan.localOnly {
+                            Text("书籍和批注只保存在这台 Mac。").font(.caption).foregroundStyle(.secondary)
+                        } else if let path = destination(item)?.destination?.userVisiblePath {
                             Text(verbatim: path).font(.caption).textSelection(.enabled)
                         } else {
                             Text("请选择与原位置不同的可用目录，或在设置中恢复授权。").foregroundStyle(.orange)
@@ -584,7 +836,7 @@ struct ReaderImportPreview: View {
                 Spacer()
                 Button("取消", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(opening ? "收入并打开" : "确认导入") {
-                    confirm(Dictionary(uniqueKeysWithValues: plan.items.map { ($0.id, overrides[$0.id] ?? batch) }), moving)
+                    confirm(Dictionary(uniqueKeysWithValues: plan.items.map { ($0.id, category(for: $0)) }), moving)
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(plan.items.contains { destination($0)?.url == nil })

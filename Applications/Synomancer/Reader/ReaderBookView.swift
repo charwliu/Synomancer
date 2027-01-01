@@ -88,6 +88,7 @@ struct ReaderBookView: View {
     @Environment(\.appearsActive) private var windowActive
     #endif
     @State private var handoffStart: ReaderLocation?
+    @State private var permitsHandoff = false
     #if os(macOS)
     // Reading coordinates are needed immediately for bookmarks and a split
     // pane. Publishing every movement also rebuilds Handoff and the toolbar.
@@ -136,7 +137,7 @@ struct ReaderBookView: View {
         #else
         guard UIDevice.current.userInterfaceIdiom == .pad else { return nil }
         #endif
-        guard isActive, scenePhase == .active, handoffInbox != nil, translationSource == nil,
+        guard permitsHandoff, direct == nil, isActive, scenePhase == .active, handoffInbox != nil, translationSource == nil,
               loadedRevision == cloud.libraryRevision, file != nil, let book, let lastPosition else { return nil }
         guard let payload = ReaderHandoff(book: book, location: lastPosition),
               payload.matchesOpenedBook(book, edition: edition) else { return nil }
@@ -495,6 +496,8 @@ struct ReaderBookView: View {
                 if keepOpen { await positionWriter.flush(bookID: positionKey) }
             }
             guard isCurrentLoad() else { return }
+            let permitsHandoff = try await !resolvedLibrary.isLocalBook(bookID)
+            guard isCurrentLoad() else { return }
             if let source = translationSource {
                 try await source.validate()
                 guard source.book.generation == prepared.book.generation,
@@ -521,12 +524,13 @@ struct ReaderBookView: View {
                 openingPosition = prepared.book.primaryPosition
             }
             // Supply the anchor before creating either renderer, avoiding a jump from the saved page.
-            if let location = takeHandoff(for: prepared.book, edition: prepared.edition) {
+            if permitsHandoff, let location = takeHandoff(for: prepared.book, edition: prepared.edition) {
                 handoffStart = location
                 openingPosition = nil
                 beginPositionBranch(.init(current: prepared.book.primaryPosition))
             }
             previewBook = previewPDF ? prepared.book : nil
+            self.permitsHandoff = permitsHandoff
             readingLease = prepared.lease
             edition = prepared.edition
             file = prepared.file
@@ -555,6 +559,7 @@ struct ReaderBookView: View {
 
     private func closeReader() {
         previewBook = nil
+        permitsHandoff = false
         loadID = UUID()
         book = nil
         file = nil
