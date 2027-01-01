@@ -4921,6 +4921,18 @@ public final class EBookLayout {
                 lineCount += set.columns.reduce(0) { $0 + $1.lines.count }
             }
 
+            func appendBody(_ set: ColumnSet, endingAt limit: Int) {
+                // Keep the start of a paragraph together below a spanning figure.
+                // A single row across columns is not enough room to start a paragraph
+                // that would continue on the next page.
+                if top > page.minY, set.end > offset, set.end < limit, set.floats.isEmpty,
+                   set.columns.allSatisfy({ $0.lines.count == 1 }),
+                   set.end < NSMaxRange(string.paragraphRange(for: NSRange(location: offset, length: 0))) {
+                    return
+                }
+                append(set)
+            }
+
             while offset < end, top < page.maxY {
                 try Task.checkCancellation()
                 guard lineCount <= 120_000 else { throw PublicationReadError.resourceLimit }
@@ -4935,13 +4947,13 @@ public final class EBookLayout {
                 }
 
                 guard let image = layoutText.nextSpan(in: offset..<end) else {
-                    append(try columns(in: remaining, range: offset..<end))
+                    appendBody(try columns(in: remaining, range: offset..<end), endingAt: end)
                     break
                 }
                 let preceding = offset..<image.offset
                 let prefix = preceding.isEmpty ? nil : try columns(in: remaining, range: preceding)
                 if let prefix, prefix.end < image.offset {
-                    append(prefix)
+                    appendBody(prefix, endingAt: image.offset)
                     break
                 }
                 let plan = try spanningPlan(image, in: page.size, spacing: spacing, end: end,
