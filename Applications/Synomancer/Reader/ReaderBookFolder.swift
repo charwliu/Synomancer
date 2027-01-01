@@ -442,6 +442,10 @@ enum ReaderBookFolder {
 
     static let revisionFolder = ".Synomancer-Revisions"
 
+    private static func isRevisionDirectory(_ component: some StringProtocol) -> Bool {
+        component.caseInsensitiveCompare(revisionFolder) == .orderedSame
+    }
+
     static func withInbox<T>(in folder: URL, useInbox: Bool = true, revisions: Bool = false, siblingInbox: URL? = nil,
                              _ body: (Int32) throws -> T) throws -> T {
         if useInbox, !revisions, let siblingInbox {
@@ -490,6 +494,9 @@ enum ReaderBookFolder {
 
     static func list(in folder: URL, siblingInbox: URL? = nil, revisions: Bool = false,
                      browsing scope: ListingScope? = nil, checkCancellation: () throws -> Void) throws -> Listing {
+        if !revisions, folder.resolvingSymlinksInPath().pathComponents.contains(where: isRevisionDirectory) {
+            return Listing(name: folder.lastPathComponent, entries: [], root: folder, siblingInbox: siblingInbox)
+        }
         if scope == .inbox, let siblingInbox {
             let inbox = try list(in: siblingInbox, browsing: .all, checkCancellation: checkCancellation)
             let entries = inbox.entries.map {
@@ -516,6 +523,10 @@ enum ReaderBookFolder {
         var entries = [Entry]()
         for case let file as URL in files {
             try checkCancellation()
+            if !revisions, isRevisionDirectory(file.lastPathComponent) {
+                files.skipDescendants()
+                continue
+            }
             if scope != nil, excludeInbox || scope == .inbox, file.hasDirectoryPath, files.level == 1 {
                 let isInbox = file.lastPathComponent == "Inbox"
                 if (excludeInbox && isInbox) || (scope == .inbox && !isInbox) {
@@ -535,6 +546,7 @@ enum ReaderBookFolder {
                 guard path.starts(with: prefix), path.count > prefix.count else { continue }
                 relative = path.dropFirst(prefix.count).joined(separator: "/")
             }
+            if !revisions, relative.split(separator: "/").contains(where: isRevisionDirectory) { continue }
             if excludeInbox && relative.hasPrefix("Inbox/") { continue }
             if scope == .inbox && !relative.hasPrefix("Inbox/") { continue }
             entries.append(.init(relativePath: relative, format: format,

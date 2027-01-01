@@ -44118,7 +44118,10 @@ struct ReaderLibraryTests {
         let folder = root.appending(path: "Books # %25", directoryHint: .isDirectory)
         let books = ["Other/Inbox/中文 #? %2F.PDF", "Other/Volume 2.epub", "Other/Volume 10.epub"]
         let inbox = ["Inbox/One.pdf", "Inbox/Two.epub"]
-        for path in books + inbox + [".hidden.pdf", ".private/Hidden.pdf", "Other/Ignore.txt"] {
+        let revisionFolder = ReaderBookFolder.revisionFolder
+        let revisions = ["Saved.pdf", ".Pending.pdf"]
+        let privatePaths = revisions.map { "\(revisionFolder)/\($0)" } + ["Other/\(revisionFolder)/Nested.pdf"]
+        for path in books + inbox + privatePaths + [".hidden.pdf", ".private/Hidden.pdf", "Other/Ignore.txt"] {
             let file = folder.appending(path: path, directoryHint: .notDirectory)
             try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data().write(to: file)
@@ -44130,6 +44133,12 @@ struct ReaderLibraryTests {
         let eager = try ReaderBookFolder.list(in: folder) {}
         precondition(all.entries.map(\.id) == eager.entries.map(\.id))
         precondition(Set(all.entries.map(\.id)) == Set(books + inbox))
+        let history = folder.appending(path: revisionFolder, directoryHint: .isDirectory)
+        let mainDirectoryHistory = try ReaderBookFolder.list(in: history) {}
+        let ordinaryHistory = try ReaderBookFolder.list(in: history, browsing: .all) {}
+        let revisionHistory = try ReaderBookFolder.list(in: history, revisions: true) {}
+        precondition(mainDirectoryHistory.entries.isEmpty && ordinaryHistory.entries.isEmpty)
+        precondition(Set(revisionHistory.entries.map(\.id)) == Set(revisions))
         for entry in all.entries {
             let expected = folder.appending(path: entry.relativePath, directoryHint: .notDirectory)
             precondition(all.url(for: entry)?.path == expected.path && fm.fileExists(atPath: expected.path))
