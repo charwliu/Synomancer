@@ -9,6 +9,7 @@ struct ScreenLinkRegion: Equatable, Sendable {
     let title: String?
     let density: CGFloat
     var selection: Selection = .none
+    var annotationIndex: Int?
 
     enum Selection: Equatable, Sendable { case none, outline, resize }
 
@@ -38,6 +39,22 @@ struct ScreenLinkRegion: Equatable, Sendable {
         }
         return tints
     }
+}
+
+struct ScreenLinkOverlays: Equatable, Sendable {
+    struct Replacement: Equatable, Sendable {
+        let page: Int
+        let annotationIndex: Int
+        let rect: CGRect
+    }
+
+    struct Draft: Equatable, Sendable {
+        let page: Int
+        let region: ScreenLinkRegion
+    }
+
+    var replacement: Replacement?
+    var drafts: [Draft] = []
 }
 
 /// Integral top-left device pixels relative to the current viewport.
@@ -385,14 +402,18 @@ extension ScreenFrame: MVGTextureFrame {
         try forEachTile { _, tile, projection in try visit(tile.texture, projection) }
     }
 
-    var linkRegions: [ScreenLinkRegion] {
+    func linkRegions(overlays: ScreenLinkOverlays) -> [ScreenLinkRegion] {
         pages.flatMap { page -> [ScreenLinkRegion] in
             guard windows[page.number] != nil else { return [] }
             let map = CGAffineTransform(a: page.frame.width, b: 0, c: 0, d: page.frame.height,
                                         tx: page.frame.minX, ty: page.frame.minY)
-            return page.linkRegions.map {
-                ScreenLinkRegion(rect: $0.rect.applying(map), title: $0.title, density: $0.density,
-                                 selection: $0.selection)
+            let replacement = overlays.replacement.flatMap { $0.page == page.number ? $0 : nil }
+            let regions = page.linkRegions + overlays.drafts.filter { $0.page == page.number }.map(\.region)
+            return regions.map { region in
+                let rect = replacement.flatMap { $0.annotationIndex == region.annotationIndex ? $0.rect : nil }
+                    ?? region.rect
+                return ScreenLinkRegion(rect: rect.applying(map), title: region.title, density: region.density,
+                                        selection: region.selection)
             }
         }
     }

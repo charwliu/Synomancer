@@ -39,6 +39,7 @@ struct ReaderPDFIPadContentEditor: View {
     let linksOnly: Bool
     @Binding var showsProperties: Bool
     let edit: (ReaderPDFEditing.Change) -> Void
+    let moveLink: (ReaderPDFPageContent.Link) -> Void
     let redact: ([ReaderPDFPageContent.Region], ReaderPDFPageContent.Redaction, Bool, Bool) -> Void
     let dismiss: () -> Void
     let error: (String) -> Void
@@ -49,7 +50,6 @@ struct ReaderPDFIPadContentEditor: View {
     @State private var paragraphCache: (page: PDFPage, regions: [ReaderPDFBodyText.Paragraph])?
 
     @State private var linkDraft: LinkDraft?
-    @State private var linkDragFrame: CGRect?
     @State private var linkBaseline: ReaderPDFPageContent.Link.Destination?
     @FocusState private var linkDestinationFocused: Bool
     @State private var imageTarget: ImageTarget?
@@ -82,7 +82,7 @@ struct ReaderPDFIPadContentEditor: View {
         var alignment = ReaderPDFBodyText.Alignment.left
     }
 
-    private struct LinkDraft: Identifiable {
+    private struct LinkDraft: Identifiable, Equatable {
         let id = UUID()
         let region: ReaderPDFPageContent.Region
         var original: ReaderPDFPageContent.ExistingLink?
@@ -152,12 +152,16 @@ struct ReaderPDFIPadContentEditor: View {
             paragraphCache = nil
         }
         .onChange(of: textDraft != nil) { refreshParagraphOutline() }
-        .onChange(of: linkDraft?.original, initial: true) { updateLinkSelectionRendering() }
+        .onChange(of: linkDraft, initial: true) { updateLinkSelectionRendering() }
         .onChange(of: showsProperties) { wasShown, shown in
             if floatingProperties, tool == .link, wasShown, !shown { applyLinkDraft() }
         }
         .onDisappear {
-            if tool == .link { pdfView.selectLinkRegion(nil) }
+            if tool == .link {
+                pdfView.clearLinkRegionPreview()
+                pdfView.showDraftLinkRegions([])
+                pdfView.selectLinkRegion(nil)
+            }
             if tool == .link { pdfView.dismissAnnotationActions() }
         }
         .onChange(of: canEdit) { if !canEdit { updateTextPointer(nil) } }
@@ -166,9 +170,23 @@ struct ReaderPDFIPadContentEditor: View {
             paragraphCache = nil
             imageTarget = nil
             imageRegion = nil
-            linkDraft = nil
-            linkBaseline = nil
-            linkDragFrame = nil
+            if let draft = linkDraft, let annotation = pdfView.selectedLinkRegion,
+               let page = annotation.page, page.document === document {
+                let index = document.index(for: page)
+                let matches = page.annotations.filter { $0.type == "Link" && $0.bounds == annotation.bounds }
+                if pageIDs.indices.contains(index), let occurrence = matches.firstIndex(where: { $0 === annotation }) {
+                    let region = ReaderPDFPageContent.Region(pageID: pageIDs[index], bounds: annotation.bounds)
+                    let target = ReaderPDFPageContent.ExistingLink(pageID: region.pageID, bounds: region.bounds,
+                                                                 occurrence: occurrence)
+                    linkDraft = LinkDraft(region: region, original: target, webpage: draft.webpage,
+                                          destination: draft.destination)
+                } else {
+                    linkDraft = nil
+                }
+            } else {
+                linkDraft = nil
+            }
+            linkBaseline = linkDraft?.resolvedDestination(pages: pageIDs)
             objectMenuAnchor = nil
             manualMarks = []
             matches = []
@@ -197,8 +215,7 @@ struct ReaderPDFIPadContentEditor: View {
             if let drag {
                 context.stroke(Path(drag), with: .color(.accentColor), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             }
-            let newLinkRegion = floatingProperties && linkDraft?.original == nil ? linkDraft?.region : nil
-            if let rect = linkDragFrame ?? (imageTarget?.region ?? newLinkRegion).flatMap(screenBounds) {
+            if let rect = imageTarget.flatMap({ screenBounds($0.region) }) {
                 context.stroke(Path(rect), with: .color(.accentColor), lineWidth: 1.5)
             }
             if matches.indices.contains(cursor) {
@@ -473,17 +490,26 @@ struct ReaderPDFIPadContentEditor: View {
     }
 
     private func dragged(from start: CGPoint, to end: CGPoint, finished: Bool) {
-        guard canEdit, pdfView.document === document else { drag = nil; linkDragFrame = nil; return }
+        guard canEdit, pdfView.document === document else {
+            drag = nil
+            if tool == .link { pdfView.clearLinkRegionPreview(unlessAwaitingRevision: true) }
+            return
+        }
         if tool == .link, let draft = linkDraft, let target = draft.original,
-           let page = page(for: draft.region), screenBounds(draft.region)?.contains(start) == true {
+           let annotation = linkAnnotation(for: draft), let page = annotation.page,
+           screenBounds(draft.region)?.contains(start) == true {
             let first = pdfView.convert(start, to: page)
             let last = pdfView.convert(end, to: page)
             let bounds = ReaderPDFAnnotations.movedNoteBounds(target.bounds, from: first, to: last,
                                                               in: page.bounds(for: .cropBox))
             let didMove = first != last && bounds != target.bounds
-            if didMove { pdfView.dismissAnnotationActions() }
-            linkDragFrame = finished ? nil : pdfView.convert(bounds, from: page).standardized
-            if finished && didMove { edit(.link(.moving(target, to: bounds))) }
+            if didMove {
+                pdfView.dismissAnnotationActions()
+                pdfView.previewLinkRegion(annotation, at: bounds, awaitingRevision: finished)
+                if finished { moveLink(.moving(target, to: bounds)) }
+            } else {
+                pdfView.clearLinkRegionPreview()
+            }
             return
         }
         guard !linksOnly else { return }
@@ -523,14 +549,28 @@ struct ReaderPDFIPadContentEditor: View {
     }
 
 
+    private func linkAnnotation(for draft: LinkDraft) -> PDFAnnotation? {
+        guard let target = draft.original, let page = page(for: draft.region) else { return nil }
+        let matches = page.annotations.filter { $0.type == "Link" && $0.bounds == target.bounds }
+        return matches.indices.contains(target.occurrence) ? matches[target.occurrence] : nil
+    }
+
     private func updateLinkSelectionRendering() {
-        var annotation: PDFAnnotation?
-        if floatingProperties, tool == .link, let target = linkDraft?.original,
-           let draft = linkDraft, let page = page(for: draft.region) {
-            let matches = page.annotations.filter { $0.type == "Link" && $0.bounds == target.bounds }
-            if matches.indices.contains(target.occurrence) { annotation = matches[target.occurrence] }
+        guard tool == .link else { return }
+        if let draft = linkDraft, draft.original == nil, floatingProperties, let page = page(for: draft.region) {
+            let title: String
+            switch draft.resolvedDestination(pages: pageIDs) {
+            case .web(let url): title = String(appLocalized: "to \(url.absoluteString)")
+            case .page:
+                if let number = Int(draft.destination) { title = String(appLocalized: "to Page \(number)") }
+                else { title = String(appLocalized: "No Destination") }
+            case nil: title = String(appLocalized: "No Destination")
+            }
+            pdfView.showDraftLinkRegions([.init(page: page, bounds: draft.region.bounds, title: title)])
+        } else {
+            pdfView.showDraftLinkRegions([])
         }
-        if tool == .link { pdfView.selectLinkRegion(annotation) }
+        pdfView.selectLinkRegion(linkDraft.flatMap(linkAnnotation(for:)))
     }
 
     private func showLinkMenu(for target: LinkDraft) {

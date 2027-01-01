@@ -66,6 +66,8 @@ final class PDFMetalSurface: MVGMetalHost {
 
     private var work: Task<Void, Never>?
     private var pending: ScreenFrame?
+    private var compositedFrame: ScreenFrame?
+    private var linkOverlays = ScreenLinkOverlays()
     private var deferredViewport: [ScreenPage]?
     private var continuing = false
     private var cachedPan = false
@@ -92,7 +94,15 @@ final class PDFMetalSurface: MVGMetalHost {
         }
     }
 
-    func reset(for document: PDFDocumentRef? = nil) {
+    func setLinkOverlays(_ overlays: ScreenLinkOverlays, redraw: Bool = true) {
+        guard overlays != linkOverlays else { return }
+        linkOverlays = overlays
+        guard redraw else { return }
+        if pending == nil { pending = compositedFrame }
+        if pending != nil { requestDisplay() }
+    }
+
+    func reset(for document: PDFDocumentRef? = nil, keepingDrawable: Bool = false) {
         generation &+= 1
         cancelRefresh()
         pageWindow.reset(for: document)
@@ -102,9 +112,13 @@ final class PDFMetalSurface: MVGMetalHost {
         cachedPan = false
         continuing = false
         pending = nil
+        compositedFrame = nil
+        linkOverlays = ScreenLinkOverlays()
         requested = []
-        isHidden = true
-        active = []
+        if !keepingDrawable {
+            isHidden = true
+            active = []
+        }
     }
 
     func update(document: PDFDocumentRef, base: PDFPage.ScreenRevision, pages: [ScreenPage], size: CGSize,
@@ -143,6 +157,7 @@ final class PDFMetalSurface: MVGMetalHost {
         generation &+= 1
         work?.cancel()
         work = nil
+        compositedFrame = nil
         requested = pages
         if drawableSize != size { drawableSize = size }
         retries = 0
@@ -279,6 +294,7 @@ final class PDFMetalSurface: MVGMetalHost {
         // A later invalidation of the same viewport must be able to retry.
         requested = []
         pending = nil
+        compositedFrame = nil
         active = []
         changed?()
     }
@@ -353,7 +369,8 @@ final class PDFMetalSurface: MVGMetalHost {
                                  stream: continuing, drawableCount: (layer as? CAMetalLayer)?.maximumDrawableCount ?? 2,
                                  panTime: cachedPan ? CACurrentMediaTime() : nil) else { return }
         let drawTime = observe == nil ? 0 : CACurrentMediaTime()
-        let links = frame.linkRegions.filter { $0.rect.intersects(CGRect(origin: .zero, size: frame.size)) }
+        let links = frame.linkRegions(overlays: linkOverlays)
+            .filter { $0.rect.intersects(CGRect(origin: .zero, size: frame.size)) }
         let tints = links.map { MVGFrameTint(rect: $0.rect, color: SIMD4(0.16, 0.61, 0.94, $0.title == nil ? 0.16 : 0.72)) }
             + links.flatMap(\.selectionTints)
         let labels = links.compactMap(linkLabel)
@@ -363,6 +380,7 @@ final class PDFMetalSurface: MVGMetalHost {
         }
         let token = generation
         pending = nil
+        compositedFrame = frame
         pageWindow.submitted(presentation)
         // Leave room for the displayed drawable. A two-buffer layer may
         // otherwise block the main thread in currentDrawable.

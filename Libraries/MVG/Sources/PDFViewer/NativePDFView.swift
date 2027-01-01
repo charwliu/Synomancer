@@ -182,11 +182,73 @@ private final class PDFScroller: UIScrollView {
         didSet { if linkRegionDisplay != oldValue { updateMetal() } }
     }
     @_spi(PDFRendering) public var linkRegionTitle: ((PDFAnnotation, PDFDocument) -> String)?
-    @_spi(PDFRendering) public weak var linkRegionUnderDrag: PDFAnnotation? {
-        didSet { if linkRegionUnderDrag !== oldValue { updateMetal() } }
-    }
-    private weak var selectedLinkRegion: PDFAnnotation?
+    @_spi(PDFRendering) public private(set) weak var selectedLinkRegion: PDFAnnotation?
     private var linkRegionSelection: ScreenLinkRegion.Selection = .none
+    @_spi(PDFRendering) public struct LinkRegionDraft {
+        let page: PDFPage
+        let bounds: CGRect
+        let title: String?
+        let resizeHandles: Bool
+
+        public init(page: PDFPage, bounds: CGRect, title: String?, resizeHandles: Bool = false) {
+            self.page = page
+            self.bounds = bounds
+            self.title = title
+            self.resizeHandles = resizeHandles
+        }
+    }
+
+    private struct LinkRegionMove {
+        let source: PDFAnnotation
+        let page: PDFPage
+        let pageIndex: Int
+        let annotationIndex: Int
+        var bounds: CGRect
+        var awaitingRevision: Bool
+    }
+
+    private var linkRegionMove: LinkRegionMove?
+    private var draftLinkRegions: [LinkRegionDraft] = []
+
+    @_spi(PDFRendering) public func showDraftLinkRegions(_ drafts: [LinkRegionDraft]) {
+        draftLinkRegions = drafts
+        updateLinkOverlays()
+    }
+
+    @_spi(PDFRendering) public func previewLinkRegion(_ annotation: PDFAnnotation, at bounds: CGRect,
+                                                     awaitingRevision: Bool = false) {
+        if var move = linkRegionMove, move.source === annotation {
+            move.bounds = bounds
+            move.awaitingRevision = awaitingRevision
+            linkRegionMove = move
+        } else {
+            guard let document, let page = annotation.page, page.document === document,
+                  let index = page.annotations.filter({ $0.type == "Link" }).firstIndex(where: { $0 === annotation })
+            else { return }
+            linkRegionMove = LinkRegionMove(source: annotation, page: page, pageIndex: document.index(for: page),
+                                           annotationIndex: index, bounds: bounds, awaitingRevision: awaitingRevision)
+        }
+        updateLinkOverlays()
+    }
+
+    @_spi(PDFRendering) public func clearLinkRegionPreview(unlessAwaitingRevision: Bool = false) {
+        guard let move = linkRegionMove, !unlessAwaitingRevision || !move.awaitingRevision else { return }
+        linkRegionMove = nil
+        updateLinkOverlays()
+    }
+
+    @_spi(PDFRendering) public func replacementForLinkRegion(in document: PDFDocument) -> PDFAnnotation? {
+        guard let move = linkRegionMove, move.awaitingRevision, move.page.document !== document,
+              let page = document.page(at: move.pageIndex) else { return nil }
+        let links = page.annotations.filter { $0.type == "Link" }
+        guard links.indices.contains(move.annotationIndex) else { return nil }
+        let annotation = links[move.annotationIndex]
+        let actual = annotation.bounds
+        let expected = move.bounds
+        guard abs(actual.minX - expected.minX) < 0.001, abs(actual.minY - expected.minY) < 0.001,
+              abs(actual.maxX - expected.maxX) < 0.001, abs(actual.maxY - expected.maxY) < 0.001 else { return nil }
+        return annotation
+    }
 
     @_spi(PDFRendering) public func selectLinkRegion(_ annotation: PDFAnnotation?, resizeHandles: Bool = false) {
         let selection: ScreenLinkRegion.Selection = annotation == nil ? .none : (resizeHandles ? .resize : .outline)
@@ -251,7 +313,14 @@ private final class PDFScroller: UIScrollView {
     public var document: PDFDocument? {
         didSet {
             guard oldValue !== document else { return }
-            metalSurface?.reset()
+            let movedLink = document.flatMap(replacementForLinkRegion(in:))
+            let linkViewport = movedLink == nil ? nil : viewport.origin
+            let previousPage = currentPage.flatMap { oldValue?.index(for: $0) }
+            linkRegionMove = nil
+            draftLinkRegions.removeAll()
+            selectedLinkRegion = movedLink
+            if movedLink == nil { linkRegionSelection = .none }
+            metalSurface?.reset(for: document?.documentRef, keepingDrawable: movedLink != nil)
             screenRevisions.removeAll()
             clearMetalHighlight()
             detectedLinks.removeAll()
@@ -274,8 +343,13 @@ private final class PDFScroller: UIScrollView {
             following.removeAll()
             currentSelection = nil
             highlightedSelections = nil
-            currentPage = document?.page(at: 0)
-            layoutDocumentView()
+            currentPage = document?.page(at: linkViewport == nil ? 0 : (previousPage ?? 0))
+            if let linkViewport {
+                arrange(center: nil, keeping: linkViewport)
+                post(.thumbnailLayoutChanged)
+            } else {
+                layoutDocumentView()
+            }
             post(.PDFViewDocumentChanged)
             post(.PDFViewPageChanged)
         }
@@ -626,7 +700,7 @@ private final class PDFScroller: UIScrollView {
         post(.thumbnailLayoutChanged)
     }
 
-    private func arrange(center: PDFDestination?, zoomOnly: Bool = false) {
+    private func arrange(center: PDFDestination?, zoomOnly: Bool = false, keeping origin: CGPoint? = nil) {
         guard !positioning else { return }
         positioning = true
         let oldScale = scale
@@ -692,7 +766,9 @@ private final class PDFScroller: UIScrollView {
         scroll.contentSize = extent
         scroll.isScrollEnabled = paging == nil || extent.width > viewport.width || extent.height > viewport.height
         #endif
-        if let center, let page = center.page, let point = canvasPoint(center.point, on: page) {
+        if let origin {
+            move(to: origin)
+        } else if let center, let page = center.page, let point = canvasPoint(center.point, on: page) {
             move(to: CGPoint(x: point.x - viewport.width / 2, y: point.y - viewport.height / 2))
         } else if let target = frames[index] {
             move(to: CGPoint(x: target.minX - m.left * scale, y: target.minY - m.top * scale))
@@ -785,16 +861,14 @@ private final class PDFScroller: UIScrollView {
             if let snapshot { screenRevisions[page] = snapshot }
             guard var item = ScreenPage(page: page, number: index + 1, box: displayBox, frame: frame,
                                         viewport: viewport, density: density, snapshot: snapshot) else { continue }
-            if linkRegionDisplay != .hidden, let map = matrix(page) {
-                item.linkRegions = page.annotations.compactMap { annotation in
-                    guard annotation.type == "Link", annotation.shouldDisplay, annotation !== linkRegionUnderDrag else { return nil }
-                    let area = annotation.bounds.applying(map).intersection(frame)
-                    guard !area.isEmpty else { return nil }
-                    let region = CGRect(x: (area.minX - frame.minX) / frame.width, y: (area.minY - frame.minY) / frame.height,
-                                        width: area.width / frame.width, height: area.height / frame.height)
+            if linkRegionDisplay != .hidden {
+                item.linkRegions = page.annotations.filter { $0.type == "Link" }.enumerated().compactMap { index, annotation in
+                    guard annotation.shouldDisplay, let region = normalizedLinkBounds(annotation.bounds, on: page)
+                    else { return nil }
                     let title = linkRegionDisplay == .destinations ? linkRegionTitle?(annotation, document) : nil
                     let selection = annotation === selectedLinkRegion ? linkRegionSelection : .none
-                    return ScreenLinkRegion(rect: region, title: title, density: density, selection: selection)
+                    return ScreenLinkRegion(rect: region, title: title, density: density,
+                                            selection: selection, annotationIndex: index)
                 }
             }
             pages.append(item)
@@ -815,6 +889,7 @@ private final class PDFScroller: UIScrollView {
             metalSurface = view
         }
         metalSurface?.frame = viewport
+        updateLinkOverlays(redraw: false)
         // Task inherits the display options. Each option change resets the
         // document renderer so an old scene cannot satisfy a new sampling mode.
         func submit() {
@@ -838,6 +913,39 @@ private final class PDFScroller: UIScrollView {
             submit()
             #endif
         }
+    }
+
+    private func normalizedLinkBounds(_ bounds: CGRect, on page: PDFPage) -> CGRect? {
+        guard let document, let frame = frames[document.index(for: page)], let map = matrix(page) else { return nil }
+        let area = bounds.applying(map).intersection(frame)
+        guard !area.isEmpty, !frame.isEmpty else { return nil }
+        return CGRect(x: (area.minX - frame.minX) / frame.width, y: (area.minY - frame.minY) / frame.height,
+                      width: area.width / frame.width, height: area.height / frame.height)
+    }
+
+    private func updateLinkOverlays(redraw: Bool = true) {
+        guard let metalSurface else { return }
+        guard linkRegionDisplay != .hidden, let document, let window else {
+            metalSurface.setLinkOverlays(ScreenLinkOverlays(), redraw: redraw)
+            return
+        }
+        #if os(macOS)
+        let nativeScale = window.backingScaleFactor
+        #else
+        let nativeScale = window.screen.scale
+        #endif
+        let density = ScreenPage.density(nativeScale, for: viewport.size)
+        let replacement = linkRegionMove.flatMap { move -> ScreenLinkOverlays.Replacement? in
+            guard let rect = normalizedLinkBounds(move.bounds, on: move.page) else { return nil }
+            return .init(page: move.pageIndex + 1, annotationIndex: move.annotationIndex, rect: rect)
+        }
+        let drafts = draftLinkRegions.compactMap { draft -> ScreenLinkOverlays.Draft? in
+            guard let rect = normalizedLinkBounds(draft.bounds, on: draft.page) else { return nil }
+            return .init(page: document.index(for: draft.page) + 1,
+                         region: ScreenLinkRegion(rect: rect, title: draft.title, density: density,
+                                                  selection: draft.resizeHandles ? .resize : .outline))
+        }
+        metalSurface.setLinkOverlays(.init(replacement: replacement, drafts: drafts), redraw: redraw)
     }
 
     private func removeOverlays(using provider: PDFPageOverlayViewProvider?) {

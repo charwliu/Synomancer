@@ -2,13 +2,14 @@ import MetalKit
 @_spi(PDFRendering) import PDFCore
 @_spi(PDFReplay) import PDFRenderer
 @_spi(Reader) import MVGPresentation
-@testable import PDFViewer
+@_spi(PDFRendering) @testable import PDFViewer
 import XCTest
 
 final class SurfaceTests: XCTestCase {
     private let content = "1 0 0 rg 8 10 40 40 re f 0 0 1 rg 48 10 40 40 re f"
 
-    @MainActor private func pixels(_ frame: ScreenFrame, preferCompute: Bool = true) async throws -> [UInt32] {
+    @MainActor private func pixels(_ frame: ScreenFrame, preferCompute: Bool = true,
+                                  tints: [MVGFrameTint] = []) async throws -> [UInt32] {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let engine = try ScreenCompositor(device: device, preferCompute: preferCompute)
         #if os(macOS)
@@ -30,7 +31,7 @@ final class SurfaceTests: XCTestCase {
             }
         }
         let request = try PDFMetalWindow().request(frame.pages, size: frame.size)
-        let buffer = try engine.encode(frame.presenting(request), into: texture)
+        let buffer = try engine.encode(frame.presenting(request), into: texture, tints: tints)
         let ok = await withCheckedContinuation { continuation in
             buffer.addCompletedHandler { continuation.resume(returning: $0.status == .completed) }
             buffer.commit()
@@ -41,6 +42,68 @@ final class SurfaceTests: XCTestCase {
             texture.getBytes($0.baseAddress!, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
         }
         return result
+    }
+
+    @MainActor func testLinkPreviewAndLandingUseTheSameMetalGeometry() async throws {
+        let document = try PDFMetalDocument(data: fixture(content))
+        let pageRect = CGRect(x: 8, y: 12, width: 128, height: 96)
+        var page = ScreenPage(number: 1, box: .mediaBox, rotation: 0, frame: pageRect,
+                              visible: CGRect(origin: .zero, size: pageRect.size))
+        let from = CGRect(x: 0.125, y: 0.125, width: 0.25, height: 0.25)
+        let to = from.offsetBy(dx: 0.5, dy: 0.5)
+        let size = CGSize(width: 144, height: 120)
+        let replacement = ScreenLinkOverlays.Replacement(page: 1, annotationIndex: 1, rect: to)
+        for title in [nil, "Page 2"] as [String?] {
+            page.linkRegions = [
+                ScreenLinkRegion(rect: from, title: nil, density: 1, annotationIndex: 0),
+                ScreenLinkRegion(rect: from, title: title, density: 1, selection: .resize, annotationIndex: 1)
+            ]
+            let source = try await ScreenFrame.render([page], size: size, document: document, previous: nil)
+            let before = source.linkRegions(overlays: .init())
+            let moving = source.linkRegions(overlays: .init(replacement: replacement))
+            page.linkRegions[1] = ScreenLinkRegion(rect: to, title: title, density: 1, selection: .resize, annotationIndex: 1)
+            let landed = ScreenFrame(size: size, pages: [page], windows: source.windows)
+            let after = landed.linkRegions(overlays: .init())
+            XCTAssertEqual(moving.count, 2)
+            XCTAssertEqual(moving[0], before[0])
+            XCTAssertNotEqual(moving[1].rect, before[1].rect)
+            XCTAssertEqual(moving, after)
+            func tints(_ links: [ScreenLinkRegion]) -> [MVGFrameTint] {
+                links.map { MVGFrameTint(rect: $0.rect, color: SIMD4(0.16, 0.61, 0.94, $0.title == nil ? 0.16 : 0.72)) }
+                    + links.flatMap(\.selectionTints)
+            }
+            let previewPixels = try await pixels(source, tints: tints(moving))
+            let landingPixels = try await pixels(landed, tints: tints(after))
+            XCTAssertEqual(previewPixels, landingPixels)
+        }
+    }
+
+    @MainActor func testLinkMoveBindsSelectionToTheMatchingRevision() throws {
+        let originalBounds = CGRect(x: 8, y: 8, width: 16, height: 12)
+        let movedBounds = originalBounds.offsetBy(dx: 30, dy: 20)
+        func document(_ bounds: CGRect) throws -> (PDFDocument, PDFAnnotation) {
+            let document = try XCTUnwrap(PDFDocument(data: fixture(content)))
+            let page = try XCTUnwrap(document.page(at: 0))
+            page.addAnnotation(PDFAnnotation(bounds: originalBounds, forType: .link, withProperties: nil))
+            let link = PDFAnnotation(bounds: bounds, forType: .link, withProperties: nil)
+            page.addAnnotation(link)
+            return (document, link)
+        }
+        let (original, link) = try document(originalBounds)
+        let (updated, moved) = try document(movedBounds)
+        let (unrelated, _) = try document(originalBounds)
+        let view = PDFView(frame: CGRect(x: 0, y: 0, width: 144, height: 120))
+        view.document = original
+        view.selectLinkRegion(link, resizeHandles: true)
+        view.previewLinkRegion(link, at: movedBounds)
+        XCTAssertNil(view.replacementForLinkRegion(in: updated))
+        view.previewLinkRegion(link, at: movedBounds, awaitingRevision: true)
+        view.clearLinkRegionPreview(unlessAwaitingRevision: true)
+        XCTAssertNil(view.replacementForLinkRegion(in: unrelated))
+        XCTAssertTrue(view.replacementForLinkRegion(in: updated) === moved)
+        view.document = updated
+        XCTAssertTrue(view.selectedLinkRegion === moved)
+        XCTAssertNil(view.replacementForLinkRegion(in: original))
     }
 
     @MainActor func testPageAndTransparentMargin() async throws {
