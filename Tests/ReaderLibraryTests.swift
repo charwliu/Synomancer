@@ -45105,9 +45105,16 @@ struct ReaderLibraryTests {
         let plan = try await active.previewImports([ReaderImportSource(nestedBook), ReaderImportSource(copy)])!
         let artID = plan.locations.first { $0.name == "Arts" }!.id
         let scienceID = plan.locations.first { $0.name == "Science" }!.id
-        precondition(plan.locations.contains { $0.id.isEmpty } && plan.items[0].inPlace?.id == scienceID)
+        precondition(plan.locations.contains { $0.id.isEmpty })
+        #if os(macOS)
+        precondition(plan.items[0].inPlace == nil && plan.items[0].defaultCategory == ReaderBookFolder.Plan.localOnly)
+        let inPlaceCategory = scienceID
+        #else
+        precondition(plan.items[0].inPlace?.id == scienceID)
+        let inPlaceCategory = artID
+        #endif
         precondition(plan.items[1].inPlace == nil && !manager.fileExists(atPath: arts.appending(path: "Book.pdf").path))
-        let inPlace = try await active.confirmImport(plan, item: plan.items[0], category: artID)
+        let inPlace = try await active.confirmImport(plan, item: plan.items[0], category: inPlaceCategory)
         let nestedBookPath = try await active.originalForReading(inPlace)
         precondition(nestedBookPath.standardizedFileURL == nestedBook.standardizedFileURL, "\(nestedBookPath) != \(nestedBook)")
         precondition(sqlite3_exec(connection, trigger, nil, nil, nil) == SQLITE_OK)
