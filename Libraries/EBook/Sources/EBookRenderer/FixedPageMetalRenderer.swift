@@ -446,9 +446,7 @@ import SVGRenderer
         do {
             try Task.checkCancellation()
             let width = viewport.pixelWidth, height = viewport.pixelHeight
-            let scale = Double(viewport.pixelsPerPoint)
-            let matrix = Affine2D(a: scale, b: 0, c: 0, d: scale,
-                                              tx: -viewport.crop.minX * scale, ty: -viewport.crop.minY * scale)
+            let matrix = viewport.pageToPixels
             let strip = patch?.rect ?? update?.exposed ?? Rect2D(x: 0, y: 0, width: Double(width), height: Double(height))
             let region = try PixelRegion(x: Int(strip.minX), y: Int(strip.minY),
                                          width: Int(strip.width), height: Int(strip.height))

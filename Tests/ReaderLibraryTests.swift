@@ -5,6 +5,8 @@ import struct GraphicsCore.RGBColor
 @testable import PDF
 @_spi(PDFText) import GraphicsCoreHB
 @_spi(PDFText) import GraphicsCoreHBCG
+@_spi(Reader) import struct EBook.EBookDetailSnapshot
+@_spi(Reader) import struct EBookRenderer.EBookMetalPageRenderer
 @_spi(Reader) import EBookSystemRenderer
 @testable import EBookLayout
 import struct KindleCore.KindleCompression
@@ -209,7 +211,7 @@ struct ReaderLibraryTests {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             try checkNativeEPUBTallIllustration(in: root)
-            try checkNativeEPUBTables(in: root)
+            try await checkNativeEPUBTables(in: root)
             try checkEPUBListInsets(in: root, sample: CommandLine.arguments.dropFirst(2).first)
             try await checkNativeEPUBChapterJumps(in: root)
             return
@@ -15865,7 +15867,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGForeignObject(in: root)
         try await checkNativeEPUBSVGConditionalArtwork(in: root)
         try await checkNativeEPUBSVGStaticAnimations(in: root)
-        try checkNativeEPUBTables(in: root)
+        try await checkNativeEPUBTables(in: root)
         try await checkNativeEPUBAccessibleTableLinks(in: root)
         try await checkNativeEPUBTableResume(in: root)
         try await checkNativeEPUBReflowVerticalTables(in: root)
@@ -23774,12 +23776,12 @@ struct ReaderLibraryTests {
         print("EPUB accessibility table links retained headers, fragment order, preview hit targets, and confirmed navigation")
     }
 
-    private static func checkNativeEPUBTables(in root: URL) throws {
+    private static func checkNativeEPUBTables(in root: URL) async throws {
         let tall = (1...54).map { String(format: "Ledger line %03d", $0) }.joined(separator: "<br/>")
         let markup = """
         <html xmlns="http://www.w3.org/1999/xhtml"><body>
           <p id="before">The table follows this paragraph.</p>
-          <table id="ledger" style="min-width: 700px; width: 720px">
+          <table id="ledger" style="min-width: 700px; width: 720px; border-bottom: 0.65px solid black">
             <caption id="caption">December ledger</caption>
             <thead>
               <tr><th id="site" rowspan="2" scope="col">Station</th><th id="totals" colspan="2" scope="colgroup">Measured totals</th>
@@ -23814,6 +23816,7 @@ struct ReaderLibraryTests {
         precondition(anchor.quote == "42" && EBookAnchor.resolve(anchor, in: chapter, revision: "table") == second)
         let encoded = try JSONEncoder().encode(anchor)
         let otherDevice = try JSONDecoder().decode(ReaderLocation.self, from: encoded)
+        let metal = try EBookMetalPageRenderer.makeDefault()
 
         for (size, font) in [(CGSize(width: 310, height: 330), 100), (CGSize(width: 460, height: 350), 140)] {
             let layout = try EBookLayout(package: package, chapter: chapter,
@@ -23918,6 +23921,19 @@ struct ReaderLibraryTests {
                 precondition(FormulaBitmap.hasRule(in: bottom, buffer: preview, threshold: 188),
                              "The table preview clipped the final row’s bottom border")
             }
+            let height = 160.625
+            let detail = try EBookDetailSnapshot(layout: layout, table: whole,
+                crop: .init(x: 0, y: whole.height - height, width: whole.width, height: height), pixelsPerPoint: 2)
+            let frame = try await metal.frame(detail)
+            let bytes = try frame.bgraBytes()
+            let pixels = bytes.bytes.assumingMemoryBound(to: UInt8.self)
+            let lastRow = (frame.height - 1) * frame.bytesPerRow
+            let samples = 2..<(frame.width - 2)
+            let coverage = samples.filter { x in
+                let offset = lastRow + x * 4
+                return Int(pixels[offset]) + 255 - Int(pixels[offset + 3]) < 188
+            }.count
+            precondition(coverage >= samples.count * 3 / 4, "The Metal table tile lost the bottom border on its last pixel row")
         }
         let spreadSize = CGSize(width: 960, height: 620)
         let spreadConfiguration = EBookLayout.Configuration(viewport: spreadSize.bookSize, appearance: .init(columns: .double),

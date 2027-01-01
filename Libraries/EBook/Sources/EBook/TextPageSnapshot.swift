@@ -113,10 +113,9 @@ import EBookLayout
 
     public init(layout: EBookLayout, table: EBookTableLayout.Fragment, crop: Rect2D, pixelsPerPoint scale: Double) throws {
         let bounds = Rect2D(x: 0, y: 0, width: table.width, height: table.height)
-        let viewport = try EBookArtworkSurface.Viewport(bounds: bounds, crop: crop, pixelsPerPoint: scale)
-        let pixels = Affine2D(a: scale, b: 0, c: 0, d: scale,
-                              tx: -viewport.crop.minX * scale, ty: -viewport.crop.minY * scale)
-        let artwork = try layout.tableArtwork(table, crop: viewport.crop, pixels: pixels)
+        let viewport = try EBookArtworkSurface.Viewport(bounds: bounds, crop: crop, pixelsPerPoint: scale,
+                                                       fillsPixelExtent: true)
+        let artwork = try layout.tableArtwork(table, crop: viewport.crop, pixels: viewport.pageToPixels)
         surface = EBookArtworkSurface(artwork: artwork, viewport: viewport)
     }
 
