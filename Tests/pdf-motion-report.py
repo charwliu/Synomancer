@@ -128,13 +128,37 @@ def refill_summary(path, name, events, verify):
     return hits
 
 
-def report(path, prefix, expected_hits=None, expected_refills=None, verify_startup=False):
+def zoom_intervals(path, ordered, start, frames, gpu):
+    """Decompose the initial pair and slow intervals in display order."""
+    for index, ((first, i), (second, j)) in enumerate(zip(ordered, ordered[1:])):
+        if index and second - first <= 0.020:
+            continue
+        request, ready, draw, commit, begin, finish, _ = map(float, gpu[j][2:])
+        stages = {
+            "offset": first - start,
+            "gap": second - first,
+            "commit_gap": commit - float(gpu[i][5]),
+            "previous_gpu_end_to_show": first - float(gpu[i][7]),
+            "show_to_next_commit": commit - first,
+            "request_to_ready": ready - request,
+            "ready_to_draw": draw - ready,
+            "encode": commit - draw,
+            "queue": begin - commit,
+            "execution": finish - begin,
+            "gpu_end_to_show": second - finish,
+        }
+        print(path.name, "zoom", "slow" if index else "initial", f"ids={i},{j}",
+              f"previews={frames[i][2]},{frames[j][2]}",
+              *(f"{k}_ms={v*1000:.3f}" for k, v in stages.items()), file=sys.stderr)
+
+
+def report(path, prefix, expected_hits=None, expected_refills=None, verify_startup=False, verify_zoom=False):
     log = path.read_text()
     phases = log.split("BEGIN ")[1:]
     if len(phases) != 3 or "\nPASS " not in log:
         raise ValueError(f"{path}: incomplete run")
     hits, refills = [], []
-    startup_seen = False
+    startup_seen = zoom_seen = False
     for phase in phases:
         timed, separator, jump = phase.partition("\nREPOSITION")
         if separator:
@@ -197,6 +221,14 @@ def report(path, prefix, expected_hits=None, expected_refills=None, verify_start
                 raise ValueError("Reference checks require readback")
             check_blank_frames(rows, blank, prefix)
         ordered = sorted((t, i) for i, t in shown.items() if start <= t <= stop)
+        if name == "zoom":
+            if verify_zoom:
+                if len(ordered) < 2 or [int(i) for _, i in ordered[:2]] != [int(before) + 1, int(before) + 2]:
+                    raise ValueError(f"{path}: missing or reordered initial zoom presentations")
+                if len(frames) != len(shown) or partial or empty:
+                    raise ValueError(f"{path}: skipped or incomplete zoom frames")
+            zoom_seen = True
+            zoom_intervals(path, ordered, start, frames, gpu)
         if name == "scroll" and len(ordered) >= 2:
             # Join by submission ID, not by callback order. The next request can
             # arrive before the first presentation, so preserve the signed gap.
@@ -265,6 +297,8 @@ def report(path, prefix, expected_hits=None, expected_refills=None, verify_start
               f"skipped={len(frames)-len(shown)}", f"partial={partial}",
               f"empty={empty}", f"no_ink={white}", f"peak_MiB={int(end[5])/2**20:.2f}")
 
+    if verify_zoom and not zoom_seen:
+        raise ValueError(f"{path}: missing zoom phase")
     if verify_startup and not startup_seen:
         raise ValueError(f"{path}: missing initial scroll presentations")
     if expected_refills is not None and refills != expected_refills:
@@ -283,7 +317,9 @@ if __name__ == "__main__":
                         help="Ordered current-page refill hits in a motionTrace run, e.g. 25")
     parser.add_argument("--verify-startup", action="store_true",
                         help="Check actual displacement and first two presentations in a motionTrace run")
+    parser.add_argument("--verify-zoom", action="store_true",
+                        help="Require both initial zoom frames in order and all zoom frames fully presented")
     parser.add_argument("logs", type=Path, nargs="+")
     args = parser.parse_args()
     for path in args.logs:
-        report(path, args.reference, args.expect_prefetch, args.expect_refill, args.verify_startup)
+        report(path, args.reference, args.expect_prefetch, args.expect_refill, args.verify_startup, args.verify_zoom)

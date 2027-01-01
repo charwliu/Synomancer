@@ -1,5 +1,4 @@
 import PDFCore
-#if os(macOS)
 import CoreGraphics
 import Metal
 import QuartzCore
@@ -88,4 +87,71 @@ extension PDFMetalDocument {
         return (view, presentation.submit(tile, presented: presented))
     }
 }
-#endif
+
+/// Recovery for a skipped first presentation. Feed visible display-link ticks
+/// from the same window only. Cancel on page, layer or size changes.
+@MainActor
+@_spi(PDFReplay)
+public final class FirstPageRecovery {
+    public enum Status: Equatable, Sendable {
+        case needsRefresh, inFlight, presented(Double), fallback, cancelled
+    }
+
+    private var tile: PDFReplayTile?
+    private let queue: any MTLCommandQueue
+    private weak var layer: CAMetalLayer?
+    private var lastRefresh = -Double.infinity
+    private var remaining = 8
+    public private(set) var status: Status = .needsRefresh
+
+    public init(tile: PDFReplayTile, queue: any MTLCommandQueue, layer: CAMetalLayer) {
+        self.tile = tile
+        self.queue = queue
+        self.layer = layer
+    }
+
+    public func cancel() {
+        guard tile != nil else { return }
+        tile = nil
+        status = .cancelled
+    }
+
+    /// Returns the synchronous state. Only an accepted submission invokes
+    /// completion. A skipped frame re-arms the next refresh, never a tight loop.
+    public func refresh(timestamp: Double, visible: Bool,
+                        completion: @escaping @MainActor @Sendable (Status, Double) -> Void) -> Status {
+        guard status == .needsRefresh, visible, timestamp.isFinite, timestamp > lastRefresh,
+              let tile else { return status }
+        lastRefresh = timestamp
+        guard let layer, layer.device === queue.device, !layer.framebufferOnly,
+              layer.drawableSize == CGSize(width: tile.texture.width, height: tile.texture.height),
+              layer.pixelFormat == tile.texture.pixelFormat else { return finish(.fallback) }
+
+        remaining -= 1
+        guard let drawable = layer.nextDrawable() else {
+            return remaining == 0 ? finish(.fallback) : status
+        }
+        let request = FirstPagePresentation(queue: queue, drawable: drawable)
+        status = .inFlight
+        let accepted = request.submit(tile) { [weak self] commit, time in
+            Task { @MainActor in
+                guard let self, self.status == .inFlight else { return }
+                if time > 0 {
+                    _ = self.finish(.presented(time))
+                } else if self.remaining == 0 {
+                    _ = self.finish(.fallback)
+                } else {
+                    self.status = .needsRefresh
+                }
+                completion(self.status, commit)
+            }
+        }
+        return accepted ? status : finish(.fallback)
+    }
+
+    private func finish(_ result: Status) -> Status {
+        tile = nil
+        status = result
+        return result
+    }
+}

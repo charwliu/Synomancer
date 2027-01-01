@@ -204,14 +204,14 @@ struct ScreenFrame: Sendable {
         }
     }
 
-    // A fitted page can cross the viewport in a few refreshes. On a vertical
-    // miss, finish the small page once instead of rerasterizing overlapping
-    // 256-pixel margins. Keep the original visible rect for composition.
+    // Once scrolling runs out of overscan on a view covering most of the
+    // page width, finish a bounded page instead of rasterizing a succession of
+    // overlapping windows. The visible rect used for composition stays intact.
     static func scrollRegion(_ page: ScreenPage, previous: ScreenFrame?, remaining: Int) -> CGRect {
         let bounds = CGRect(origin: .zero, size: page.frame.size)
         let area = bounds.width * bounds.height
-        guard area <= 2_097_152, area * 4 <= CGFloat(remaining),
-              page.visible.width == bounds.width, page.revision == nil,
+        guard area <= 4_194_304, area * 4 <= CGFloat(remaining),
+              page.visible.width >= bounds.width * 0.75,
               previous?.windows[page.number]?.coverage.contains(page.visible) != true else {
             return page.visible
         }

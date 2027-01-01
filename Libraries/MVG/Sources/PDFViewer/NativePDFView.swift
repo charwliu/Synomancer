@@ -1495,6 +1495,11 @@ private final class PDFScroller: UIScrollView {
     }
     #endif
 
+    @_spi(PDFRendering) public func finishAfterAnnotationPresentation(_ completion: @escaping () -> Void) {
+        if let metalSurface { metalSurface.finishAfterNextPresentation(completion) }
+        else { completion() }
+    }
+
     open func annotationsChanged(on page: PDFPage) {
         guard let document, page.document === document else { return }
         updateMetal()

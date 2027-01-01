@@ -13,16 +13,16 @@ struct ScreenSubmissions {
     var busy: Bool { scheduler.busy }
 
     func allows(generation: Int, preview: Bool, stream: Bool = false, drawableCount: Int = 3,
-                panTime: @autoclosure () -> Double? = nil) -> Bool {
+                motionTime: @autoclosure () -> Double? = nil) -> Bool {
         scheduler.allows(generation: generation, preview: preview, drawableCount: drawableCount,
-                         stream: stream, coveredTime: panTime())
+                         stream: stream, coveredTime: motionTime())
     }
 
     mutating func begin(zoomPreview: Int?, time: Double? = nil, continuous: Bool = false,
-                        panRate: @autoclosure () -> Int = 0) -> Int {
+                        motionRate: @autoclosure () -> Int = 0) -> Int {
         func delay() -> Double? {
-            let rate = zoomPreview == nil ? panRate() : 0
-            return rate > 0 ? 1.5 / Double(rate) : nil
+            let rate = motionRate()
+            return rate > 0 ? (zoomPreview == nil ? 1.5 : 2.5) / Double(rate) : nil
         }
         return scheduler.begin(previewGeneration: zoomPreview, time: time, continuous: continuous,
                                recoveryDelay: delay())
@@ -79,7 +79,22 @@ final class PDFMetalSurface: MVGMetalHost {
     var changed: (() -> Void)?
     private(set) var presented = 0
     private(set) var lastPresentationTime = 0.0
+    private var afterFinalPresentation: (() -> Void)?
     var submitted: Int { submissions.submitted }
+
+    func finishAfterNextPresentation(_ completion: @escaping () -> Void) {
+        guard window != nil, !requested.isEmpty, work != nil || pending != nil || submissions.busy else {
+            completion()
+            return
+        }
+        afterFinalPresentation = completion
+    }
+
+    private func finishPresentation() {
+        let completion = afterFinalPresentation
+        afterFinalPresentation = nil
+        completion?()
+    }
 
     override func windowChanged(attached: Bool) {
         submissions.detach()
@@ -91,6 +106,7 @@ final class PDFMetalSurface: MVGMetalHost {
             }
         } else {
             pageWindow.trimCache()
+            finishPresentation()
         }
     }
 
@@ -119,6 +135,7 @@ final class PDFMetalSurface: MVGMetalHost {
             isHidden = true
             active = []
         }
+        finishPresentation()
     }
 
     func update(document: PDFDocumentRef, base: PDFPage.ScreenRevision, pages: [ScreenPage], size: CGSize,
@@ -138,7 +155,7 @@ final class PDFMetalSurface: MVGMetalHost {
         let incomplete = scaling && preview?.coversPreview(pages) != true
         // Keep one interpreter pass alive when every display tick asks for
         // another nearby window. Only the newest viewport may consume it.
-        if (pan || incomplete), work != nil {
+        if (pan || incomplete), work != nil, preview?.coversPreview(pages) != true {
             motionProbe?("defer", generation, CACurrentMediaTime())
             deferredViewport = pages
             return
@@ -226,6 +243,9 @@ final class PDFMetalSurface: MVGMetalHost {
         let token = generation
         motionProbe?("prepare", token, CACurrentMediaTime())
         let old = cached
+        // A bounded vertical viewport can prepare its first page once before
+        // motion exhausts overscan. Keep the normal preview path for zooms.
+        let prepareScrollCoverage = vertical || (continuousColumn && old == nil && pages.count == 1)
         let trim = trimZoomOverscan
         let extend = extendZoomWindow
         let serial = serialSpreads
@@ -239,7 +259,7 @@ final class PDFMetalSurface: MVGMetalHost {
                 self?.compositor = pipeline
                 let source = PDFMetalWindow.RasterSource(document: doc, pages: pages, previous: old,
                                                          serial: serial, trimOverscan: trim, extendTrimmed: extend,
-                                                         scrolling: vertical, probe: probe)
+                                                         scrolling: prepareScrollCoverage, probe: probe)
                 let output = try await viewport.prepare(from: source, quality: .final)
                 guard let self, self.generation == token, self.pageWindow.accepts(output.presentation),
                       !Task.isCancelled else { return }
@@ -297,6 +317,7 @@ final class PDFMetalSurface: MVGMetalHost {
         compositedFrame = nil
         active = []
         changed?()
+        finishPresentation()
     }
 
     private struct LinkLabelKey: Hashable {
@@ -362,12 +383,16 @@ final class PDFMetalSurface: MVGMetalHost {
         retryWhenVisible()
     }
 
+    private func coversMotion(_ frame: ScreenFrame) -> Bool {
+        cachedPan || (frame.isZoomPreview && frame.coversPreview(requested))
+    }
+
     override func draw(_ rect: CGRect) {
         guard !awaitingRefresh, let frame = pending, let presentation = frame.presentation,
               pageWindow.accepts(presentation), let compositor, window != nil,
               submissions.allows(generation: generation, preview: frame.isPreview,
                                  stream: continuing, drawableCount: (layer as? CAMetalLayer)?.maximumDrawableCount ?? 2,
-                                 panTime: cachedPan ? CACurrentMediaTime() : nil) else { return }
+                                 motionTime: coversMotion(frame) ? CACurrentMediaTime() : nil) else { return }
         let drawTime = observe == nil ? 0 : CACurrentMediaTime()
         let links = frame.linkRegions(overlays: linkOverlays)
             .filter { $0.rect.intersects(CGRect(origin: .zero, size: frame.size)) }
@@ -393,7 +418,7 @@ final class PDFMetalSurface: MVGMetalHost {
         #if os(macOS)
         let id = submissions.begin(zoomPreview: overlap ? token : nil,
                                    time: CACurrentMediaTime(), continuous: continuing,
-                                   panRate: cachedPan ? (window?.screen?.maximumFramesPerSecond ?? 0) : 0)
+                                   motionRate: coversMotion(frame) ? (window?.screen?.maximumFramesPerSecond ?? 0) : 0)
         #else
         let id = submissions.begin(zoomPreview: overlap ? token : nil)
         #endif
@@ -428,6 +453,7 @@ final class PDFMetalSurface: MVGMetalHost {
                 if self.generation == token, presentation.quality == .final {
                     self.lastPresentationTime = stamp
                     self.presented += 1
+                    self.finishPresentation()
                 }
             }
             #if os(macOS)

@@ -305,17 +305,42 @@ final class SurfaceTests: XCTestCase {
                 var queue = ScreenSubmissions()
                 let initial = queue.begin(zoomPreview: nil, time: 0)
                 XCTAssertTrue(queue.finish(initial))
-                let first = queue.begin(zoomPreview: nil, time: 1, continuous: true, panRate: rate)
+                let first = queue.begin(zoomPreview: nil, time: 1, continuous: true, motionRate: rate)
                 let early = 1 + 1.1 / Double(rate), next = 1 + 1.9 / Double(rate)
-                XCTAssertFalse(queue.allows(generation: 3, preview: false, stream: true, panTime: early))
-                XCTAssertFalse(queue.allows(generation: 4, preview: false, panTime: next))
-                XCTAssertFalse(queue.allows(generation: 4, preview: true, stream: true, panTime: next))
+                XCTAssertFalse(queue.allows(generation: 3, preview: false, stream: true, motionTime: early))
+                XCTAssertFalse(queue.allows(generation: 4, preview: false, motionTime: next))
+                XCTAssertFalse(queue.allows(generation: 4, preview: true, stream: true, motionTime: next))
                 XCTAssertFalse(queue.allows(generation: 4, preview: false, stream: true))
-                XCTAssertTrue(queue.allows(generation: 4, preview: false, stream: true, panTime: next))
-                let second = queue.begin(zoomPreview: nil, time: next, continuous: true, panRate: rate)
-                XCTAssertFalse(queue.allows(generation: 5, preview: false, stream: true, panTime: 1.1))
+                XCTAssertTrue(queue.allows(generation: 4, preview: false, stream: true, motionTime: next))
+                let second = queue.begin(zoomPreview: nil, time: next, continuous: true, motionRate: rate)
+                XCTAssertFalse(queue.allows(generation: 5, preview: false, stream: true, motionTime: 1.1))
                 XCTAssertEqual(queue.finish(newestFirst ? second : first), newestFirst)
-                XCTAssertEqual(queue.allows(generation: 5, preview: false, stream: true, panTime: 1.1), !newestFirst)
+                XCTAssertEqual(queue.allows(generation: 5, preview: false, stream: true, motionTime: 1.1), !newestFirst)
+                XCTAssertEqual(queue.finish(newestFirst ? first : second), !newestFirst)
+                XCTAssertFalse(queue.busy)
+            }
+        }
+    }
+
+    func testCoveredZoomOverlapAfterIdle() {
+        for rate in [60, 120] {
+            for newestFirst in [true, false] {
+                var queue = ScreenSubmissions()
+                let idle = queue.begin(zoomPreview: nil, time: 0)
+                XCTAssertTrue(queue.finish(idle))
+                let first = queue.begin(zoomPreview: 2, time: 1, continuous: true, motionRate: rate)
+                let early = 1 + 2.1 / Double(rate), next = 1 + 2.9 / Double(rate)
+                XCTAssertFalse(queue.allows(generation: 3, preview: true, stream: true, motionTime: early))
+                XCTAssertFalse(queue.allows(generation: 4, preview: true, motionTime: next))
+                XCTAssertFalse(queue.allows(generation: 4, preview: true, stream: true))
+                XCTAssertFalse(queue.allows(generation: 2, preview: true, stream: true, motionTime: next))
+                XCTAssertFalse(queue.allows(generation: 2, preview: false, stream: true, motionTime: next))
+                XCTAssertFalse(queue.allows(generation: 4, preview: false, stream: true, motionTime: next))
+                XCTAssertTrue(queue.allows(generation: 4, preview: true, stream: true, motionTime: next))
+                let second = queue.begin(zoomPreview: 4, time: next, continuous: true, motionRate: rate)
+                XCTAssertFalse(queue.allows(generation: 4, preview: false))
+                XCTAssertEqual(queue.finish(newestFirst ? second : first), newestFirst)
+                XCTAssertEqual(queue.allows(generation: 4, preview: false), !newestFirst)
                 XCTAssertEqual(queue.finish(newestFirst ? first : second), !newestFirst)
                 XCTAssertFalse(queue.busy)
             }
@@ -332,8 +357,16 @@ final class SurfaceTests: XCTestCase {
         }
         let top = page(0)
         XCTAssertEqual(ScreenFrame.scrollRegion(top, previous: nil, remaining: 768 * 640 * 4 - 1), top.visible)
+        let zoomed = ScreenPage(number: 1, box: .mediaBox, rotation: 0,
+                                frame: CGRect(x: 0, y: 0, width: 1536, height: 2048),
+                                visible: CGRect(x: 0, y: 0, width: 1280, height: 1024))
+        let zoomedPage = CGRect(origin: .zero, size: zoomed.frame.size)
+        XCTAssertEqual(ScreenFrame.scrollRegion(zoomed, previous: nil, remaining: 96 << 20), zoomedPage)
+        let narrow = ScreenPage(number: 1, box: .mediaBox, rotation: 0, frame: zoomed.frame,
+                                visible: CGRect(x: 0, y: 0, width: 900, height: 1024))
+        XCTAssertEqual(ScreenFrame.scrollRegion(narrow, previous: nil, remaining: 96 << 20), narrow.visible)
         let large = ScreenPage(number: 1, box: .mediaBox, rotation: 0,
-                               frame: CGRect(x: 0, y: 0, width: 768, height: 4096), visible: top.visible)
+                               frame: CGRect(x: 0, y: 0, width: 768, height: 6144), visible: top.visible)
         XCTAssertEqual(ScreenFrame.scrollRegion(large, previous: nil, remaining: 96 << 20), large.visible)
         let frame = try await ScreenFrame.render([top], size: size, document: doc,
                                                  previous: nil, scrolling: true)

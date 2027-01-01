@@ -20,7 +20,6 @@ final class ViewportTests: XCTestCase {
         return bytes
     }
 
-    #if os(macOS)
     @MainActor func testFirstPagePresentationTransfersOnce() async throws {
         let doc = try PDFMetalDocument(data: fixture("1 0 0 rg 24 22 32 32 re f 0 0 1 rg 32 30 8 16 re f"))
         let rect = CGRect(x: 0, y: 0, width: 96, height: 80)
@@ -59,7 +58,40 @@ final class ViewportTests: XCTestCase {
         XCTAssertEqual(pixels, read(view, rect))
         XCTAssertNotEqual(pixels[40 * 96 + 36], pixels[40 * 96 + 26])
     }
-    #endif
+
+    private final class UnavailableLayer: CAMetalLayer {
+        override func nextDrawable() -> (any CAMetalDrawable)? { nil }
+    }
+
+    @MainActor func testFirstPageRecoveryUsesOnlyNewVisibleRefreshes() async throws {
+        let doc = try PDFMetalDocument(data: fixture("1 0 0 rg 24 22 32 32 re f"))
+        let rect = CGRect(x: 0, y: 0, width: 96, height: 80)
+        let view = try await doc.renderViewport(page: 1, box: .mediaBox, rotation: 0,
+                                                pixels: rect.size, visible: rect)
+        let tile = try XCTUnwrap(view.tiles.first)
+        let queue = try XCTUnwrap(tile.texture.device.makeCommandQueue())
+        let layer = UnavailableLayer()
+        layer.device = queue.device
+        layer.framebufferOnly = false
+        layer.drawableSize = rect.size
+        layer.pixelFormat = tile.texture.pixelFormat
+        let recovery = FirstPageRecovery(tile: tile, queue: queue, layer: layer)
+        for time in 1...7 {
+            let tick = Double(time)
+            for (timestamp, visible) in [(tick, false), (tick, true), (tick, true), (tick - 1, true)] {
+                XCTAssertEqual(recovery.refresh(timestamp: timestamp, visible: visible) { _, _ in XCTFail() },
+                               .needsRefresh)
+            }
+        }
+        XCTAssertEqual(recovery.refresh(timestamp: 8, visible: true) { _, _ in XCTFail() }, .fallback)
+        XCTAssertEqual(recovery.refresh(timestamp: 9, visible: true) { _, _ in XCTFail() }, .fallback)
+        let cancelled = FirstPageRecovery(tile: tile, queue: queue, layer: layer)
+        cancelled.cancel()
+        XCTAssertEqual(cancelled.refresh(timestamp: 1, visible: true) { _, _ in XCTFail() }, .cancelled)
+        let resized = FirstPageRecovery(tile: tile, queue: queue, layer: layer)
+        layer.drawableSize = CGSize(width: 97, height: 80)
+        XCTAssertEqual(resized.refresh(timestamp: 1, visible: true) { _, _ in XCTFail() }, .fallback)
+    }
 
     @MainActor func testViewportGridAndPan() async throws {
         let data = fixture("1 0 0 rg 24 22 32 32 re f 0 0 1 rg 32 30 8 16 re f")
