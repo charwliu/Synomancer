@@ -704,9 +704,11 @@ final class EBookSession: ReaderReflowSession {
                     guard id == sessionID else { return }
                 }
             }
-            // A resumed EPUB must preserve the same seam as a sequential turn.
-            if package is any ChapterFlowPublication, !chapter.isFixedPage, opening.section > 0 {
-                openingSection = usesEPUBSettings ? nil : opening.section
+            // An explicit opening starts its own spread. An EPUB resuming its stored
+            // position can keep the spread it shared with the previous chapter.
+            if package is any ChapterFlowPublication, !chapter.isFixedPage, opening.section > 0,
+               initialPosition != nil || !usesEPUBSettings {
+                openingSection = opening.section
             }
             address = opening
             exactOpeningPosition = exact != nil
