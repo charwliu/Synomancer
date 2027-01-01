@@ -30,8 +30,14 @@ struct SBIXRaster {
         try withTable(font, glyph, ppem: ppem) { strike, data in
             let bytes = Data(UnsafeRawBufferPointer(rebasing: data[strike.payload]))
             let unit = 1 / Double(strike.ppem)
+            // Apple Color Emoji's zero-offset strikes sit one eighth of an em
+            // below the baseline on the platform. Preserve authored offsets.
+            let name = strike.y == 0
+                ? OpenTypeFace.name(in: hb_font_get_face(font), id: HB_OT_NAME_ID_POSTSCRIPT_NAME.rawValue)
+                : nil
+            let baselineOffset = name == "applecoloremoji" ? 0.125 : 0
             func image(_ width: Int, _ height: Int, _ pixels: [UInt8]) throws -> GlyphImage {
-                let origin = Point2D(x: Double(strike.x) * unit, y: -Double(strike.y + height) * unit)
+                let origin = Point2D(x: Double(strike.x) * unit, y: baselineOffset - Double(strike.y + height) * unit)
                 let size = Size2D(width: Double(width) * unit, height: Double(height) * unit)
                 return try GlyphImage(format: .premultipliedSRGBA8, width: width, height: height,
                                       bytes: pixels, emBounds: Rect2D(origin: origin, size: size))

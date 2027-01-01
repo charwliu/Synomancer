@@ -486,9 +486,13 @@ public struct EBookFixedPage {
                     builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(glyph.color), glyph.path.elements))
                 }
             } else if let hb {
-                let map = hb.axis.concatenating(.init(translationX: baseline.x, y: baseline.y)).concatenating(transform)
-                let placement = map
-                try EBookHBText.paint(hb.row, at: .init(x: 0, y: 0), cell: hb) { path, ink in
+                let placement = hb.axis.concatenating(.init(translationX: baseline.x, y: baseline.y)).concatenating(transform)
+                try EBookHBText.paint(hb.row, at: .zero, cell: hb, bitmap: { glyph, rect in
+                    builder.commands.append(.save)
+                    builder.commands.append(.transform(placement))
+                    try builder.strike(glyph, in: rect)
+                    builder.commands.append(.restore)
+                }) { path, ink in
                     builder.commands.append(.fillPath(ink, path.placed(by: placement)))
                 }
             } else {

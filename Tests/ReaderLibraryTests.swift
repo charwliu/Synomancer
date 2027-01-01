@@ -30991,6 +30991,8 @@ struct ReaderLibraryTests {
         let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         let link = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let renderer = try EBookMetalPageRenderer.makeDefault()
+        let pixelsPerPoint = 2.0
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
             let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 500, height: 380), appearance: .init(fixedZoom: zoom)))
@@ -31011,6 +31013,19 @@ struct ReaderLibraryTests {
             precondition(pixel(87, 112)[1] < 16 && layout.graphicalLink(at: point(87, 112).bookPoint, onPage: 0) == link,
                          "The painted ring must retain its link")
             precondition(layout.sourceCharacter(at: point(87, 112).bookPoint, onPage: 0) == nil)
+            let snapshot = try EBookFixedPageSnapshot(EBookNativePage(layout: layout, index: 0),
+                                                      pixelsPerPoint: pixelsPerPoint)!
+            let frame = try await renderer.frame(snapshot)
+            let metalBytes = try frame.bgraBytes() as Data
+            func metalPixel(at point: CGPoint) -> [Int] {
+                let index = Int(point.y * pixelsPerPoint) * frame.bytesPerRow + 4 * Int(point.x * pixelsPerPoint)
+                return [2, 1, 0].map { Int(metalBytes[index + $0]) }
+            }
+            let hole = point(87, 79), ring = point(87, 112)
+            precondition(metalPixel(at: hole) == [255, 255, 255] && snapshot.link(atPosition: hole.bookPoint) == nil,
+                         "The Metal bitmap clip must preserve the transparent hole")
+            precondition(metalPixel(at: ring) == [255, 0, 0] && snapshot.link(atPosition: ring.bookPoint) == link,
+                         "The Metal bitmap clip must paint the ring and retain its link")
             for (name, rows) in [("first", 29..<142), ("second", 150..<266), ("third", 282..<385)] {
                 var visible = 0
                 var mismatches = 0
