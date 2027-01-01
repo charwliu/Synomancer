@@ -619,7 +619,9 @@ public struct EBookTypography {
                         case .middle, .mathematical: return font.xHeight / 2
                         case .textTop: return font.ascent
                         case .textBottom, .ideographic: return -font.descent
-                        case .hanging: return font.size * 0.6
+                        case .hanging:
+                            // Match the SVG renderer’s ascent-based hanging baseline fallback.
+                            return font.ascent * 0.8
                         }
                     })
                 if element.name == "foreignobject" {
