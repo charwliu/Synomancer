@@ -2221,10 +2221,27 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func waitForEPUB(
+        _ milestone: String,
+        function: StaticString = #function,
+        line: UInt = #line,
+        until ready: @MainActor () async throws -> Bool
+    ) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(8)
+        while !(try await ready()) {
+            guard clock.now < deadline else {
+                throw ReaderFailure.storage("\(function):\(line) timed out waiting for \(milestone).")
+            }
+            try await clock.sleep(until: min(deadline, clock.now + .milliseconds(10)))
+        }
+    }
+
+    @MainActor
     private static func checkNativeSearchCancellation(in root: URL) async throws {
         func chapter(_ text: String) -> String { "<html><body><p>\(text)</p></body></html>" }
         func waitFor(_ description: String, until ready: () -> Bool) async throws {
-            for _ in 0..<200 where !ready() { try await Task.sleep(for: .milliseconds(5)) }
+            try await waitForEPUB(description) { ready() }
             precondition(ready(), description)
         }
 
@@ -16633,9 +16650,7 @@ struct ReaderLibraryTests {
         let destination = EBookAnchor.location(in: chapter, range: 0..<0, revision: book.id,
             spineID: publication.spine[1].resource.id, sectionCount: publication.spine.count)!
         let jump = Task { await session.goToAnchor(destination, recordsReading: false) }
-        for _ in 0..<400 where session.layout?.chapter.spineIndex != 1 {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await waitForEPUB("the narrated chapter presentation") { session.layout?.chapter.spineIndex == 1 }
         session.showReadingViewport(CGRect(origin: .zero, size: initialSize), for: session.presentation)
         let confirmed = await jump.value
         precondition(confirmed != nil)
@@ -16663,9 +16678,7 @@ struct ReaderLibraryTests {
         precondition(narration?.start == stream.position)
 
         session.setViewport(CGSize(width: 400, height: 380))
-        for _ in 0..<400 where session.presentation == presentation {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await waitForEPUB("the resized narration presentation") { session.presentation != presentation }
         precondition(session.presentation != presentation)
         session.showNarrationViewport([previous], for: presentation)
         session.readAloud()
@@ -18221,9 +18234,8 @@ struct ReaderLibraryTests {
         let initialEvents = locationEvents
         let target = ReaderAICitationTarget(label: "Cross-chapter citation", anchor: .reflow(anchor), text: text)
         let opening = Task { await session.openAICitation(target) }
-        for _ in 0..<200 where session.presentation == before {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        defer { opening.cancel() }
+        try await waitForEPUB("the citation presentation") { session.presentation != before }
         let current = session.presentation
         precondition(current != before && locationEvents == initialEvents)
         let layout = session.layout!
@@ -18234,10 +18246,7 @@ struct ReaderLibraryTests {
         precondition(!session.canGoBack && session.displayedHighlights(in: layout).isEmpty)
 
         session.showReadingViewport(pageBounds, for: current)
-        for _ in 0..<200 where locationEvents == initialEvents {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        if locationEvents == initialEvents { opening.cancel() }
+        try await waitForEPUB("the confirmed citation location") { locationEvents != initialEvents }
         let opened = await opening.value
         let visible = session.displayedHighlights(in: layout)
         precondition(opened && session.canGoBack && locationEvents == initialEvents + 1 && navigationWrites == 0)
@@ -18255,9 +18264,7 @@ struct ReaderLibraryTests {
         let previous = session.presentation
         let canceledEvents = locationEvents
         let canceled = Task { await session.openAICitation(target) }
-        for _ in 0..<200 where session.presentation == previous {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await waitForEPUB("the presentation to cancel") { session.presentation != previous }
         precondition(session.presentation != previous)
         let abandoned = session.presentation
         session.deactivate()
@@ -18322,12 +18329,12 @@ struct ReaderLibraryTests {
 
         session.beginSpineSelection(14..<19, on: first)
         session.turnDuringSelection(advance: true)
-        for _ in 0..<400 where session.layout === first { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForEPUB("the next chapter during selection") { session.layout !== first }
         let second = session.layout!
         precondition(second.chapter.spineIndex == 2)
         session.extendSpineSelection(to: 12, on: second)
         session.finishSpineSelection()
-        for _ in 0..<200 where !session.hasCompletedSelection { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForEPUB("the cross-chapter selection") { session.hasCompletedSelection }
         session.addTextMark(color: .green)
         session.dismissSelection()
         let start = session.displayedHighlights(in: first)
@@ -18496,7 +18503,7 @@ struct ReaderLibraryTests {
             }
             locations.removeAll()
             let resume = Task { await session.resumeReading(at: target) }
-            for _ in 0..<200 where session.presentation == origin { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the resumed chapter presentation") { session.presentation != origin }
             guard let layout = session.layout, layout.chapter.spineIndex == scenario.section,
                   session.readingOffset == scenario.offset, session.presentation != origin else {
                 resume.cancel()
@@ -18519,7 +18526,7 @@ struct ReaderLibraryTests {
             let current = session.presentation
             let section = layout.chapter.spineIndex
             let canceled = Task { await session.resumeReading(at: scenario.exact ? missing : exact) }
-            for _ in 0..<200 where session.presentation == current { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the pending resume presentation") { session.presentation != current }
             precondition(session.presentation != current)
             canceled.cancel()
             let unconfirmed = await canceled.value
@@ -18596,10 +18603,15 @@ struct ReaderLibraryTests {
         precondition(session.chapterNavigation?.hasPrevious == false)
         func jump(_ direction: EBookSession.ChapterJump, section: Int, text: String) async throws {
             let before = writes
+            let origin = session.presentation
             session.jumpChapter(direction)
-            for _ in 0..<200 where writes == before {
-                try await Task.sleep(for: .milliseconds(10))
-                expose()
+            var exposed = origin
+            try await waitForEPUB("the confirmed chapter jump") {
+                if writes == before, session.presentation != exposed {
+                    exposed = session.presentation
+                    expose()
+                }
+                return writes != before
             }
             guard writes > before, let chapter = session.layout?.chapter, chapter.spineIndex == section,
                   session.readingOffset == (chapter.text.string as NSString).range(of: text).location else {
@@ -18699,9 +18711,7 @@ struct ReaderLibraryTests {
                          location: { _, _, reading in if reading { readingWrites += 1 } }, restored: nil, external: { _ in })
         let original = other.presentation
         let jump = Task { await other.goToAnchor(resume, recordsReading: true) }
-        for _ in 0..<200 where other.presentation == original {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await waitForEPUB("the bookmark chapter presentation") { other.presentation != original }
         guard other.presentation != original, let destination = other.layout else {
             jump.cancel()
             throw ReaderFailure.storage("The legacy bookmark did not navigate to its saved chapter path.")
@@ -18768,7 +18778,7 @@ struct ReaderLibraryTests {
                      "A new chapter reused the old ID and received the highlight.")
         let origin = session.presentation
         let jump = Task { await session.goToAnchor(bookmark.location, recordsReading: true) }
-        for _ in 0..<200 where session.presentation == origin { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForEPUB("the bookmark presentation in the new edition") { session.presentation != origin }
         guard session.presentation != origin, let layout = session.layout, layout.chapter.reference.path == "chapter.xhtml" else {
             jump.cancel()
             throw ReaderFailure.storage("The bookmark did not reach the original resource in the new edition.")
@@ -18907,7 +18917,7 @@ struct ReaderLibraryTests {
         guard outcome as? String == "ok" else {
             throw ReaderFailure.storage("WebKit fixed point edition: \(String(describing: outcome))")
         }
-        for _ in 0..<30 where capture.readingLocations.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForEPUB("the confirmed WebKit bookmark") { !capture.readingLocations.isEmpty }
         guard capture.readingLocations.map(\.resource) == ["chapter-2.xhtml"] else {
             throw ReaderFailure.storage("Only the successfully confirmed fixed-page bookmark should publish a reading position.")
         }
@@ -18985,7 +18995,7 @@ struct ReaderLibraryTests {
             switch entry {
             case .contents:
                 session.navigate("location", outline[1].href!)
-                for _ in 0..<150 where session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
+                try await waitForEPUB("rejection of the mismatched contents target") { session.positionError != nil }
                 precondition(session.positionError != nil && session.presentation == initial && writes.count == initialWrites)
                 session.clearPositionError()
                 session.navigate("location", outline[0].href!)
@@ -18996,13 +19006,13 @@ struct ReaderLibraryTests {
                 let link = opening.chapter.elements.compactMap(\.link).first!
                 session.tapLink(link, on: opening, point: nil)
             }
-            for _ in 0..<150 where session.presentation == initial { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the corrected CFI presentation") { session.presentation != initial }
             guard let layout = session.layout, layout.chapter.spineIndex == 1, session.presentation != initial else {
                 preconditionFailure("The corrected \(entry) target did not mount the second chapter")
             }
             precondition(writes.count == initialWrites)
             session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize), for: session.presentation)
-            for _ in 0..<150 where writes.count == initialWrites { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the confirmed CFI position") { writes.count != initialWrites }
             precondition(writes.count == initialWrites + 1)
             precondition(writes.last?.selector.flatMap(chapter.logicalRange(for:)) == point)
             precondition(session.progress?.chapterID == outline[0].id && session.progress?.pageID == session.pages[0].id)
@@ -19559,7 +19569,7 @@ struct ReaderLibraryTests {
         await imageSession.open(file: file, book: entry, edition: nil,
                                 initialPosition: ReaderLocation(resource: illustration.reference.path, sectionProgression: 0),
                                 appearance: configuration.appearance, location: { _, _, _ in }, restored: nil, external: { _ in })
-        for _ in 0..<300 where imageSession.ebookFooter?.count == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForEPUB("pagination of the illustration spread") { imageSession.ebookFooter?.count != nil }
         precondition(imageSession.layout?.chapter.spineIndex == 1 && imageSession.layout?.openingLeaf == nil)
         precondition(imageSession.ebookFooter?.pages.map(\.number) == [2, 3])
 
@@ -19588,7 +19598,7 @@ struct ReaderLibraryTests {
         await session.open(file: file, book: entry, edition: nil, initialPosition: nil,
                            appearance: configuration.appearance, location: { _, _, _ in }, restored: nil, external: { _ in })
         defer { session.stop() }
-        for _ in 0..<300 where session.ebookFooter?.count == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForEPUB("pagination of the joined illustration") { session.ebookFooter?.count != nil }
         precondition(session.ebookFooter?.pages.map(\.number) == [1, 2])
         precondition(session.ebookFooter?.pages.map { Double($0.center) } == spread.positionPageCenters(onPage: 0))
         let followingBookmark = EBookAnchor.location(in: followingLayout.chapter, range: next.lowerBound..<next.lowerBound,
@@ -19605,9 +19615,7 @@ struct ReaderLibraryTests {
         func turnFromEdge(_ right: Bool, to section: Int, index: Int) async throws {
             let previous = session.presentation
             session.turnFromEdge(right)
-            for _ in 0..<100 where session.presentation == previous {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            try await waitForEPUB("the page turn from the viewport edge") { session.presentation != previous }
             precondition(session.presentation != previous)
             precondition(session.layout?.chapter.spineIndex == section && session.pageIndex == index)
         }
@@ -19693,7 +19701,7 @@ struct ReaderLibraryTests {
         session.setViewport(CGSize(width: 960, height: 630))
         await session.open(file: file, book: entry, edition: nil, initialPosition: nil,
                            appearance: .init(columns: .double), location: { _, _, _ in }, restored: nil, external: { _ in })
-        for _ in 0..<300 where session.ebookFooter?.count == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForEPUB("pagination of the shared opening leaf") { session.ebookFooter?.count != nil }
         precondition(session.ebookFooter?.pages.map(\.number) == [1, 2])
         guard let opening = session.visibleContinuation, opening.isChapterOpening,
               let first = opening.layout.logicalRange(onPage: 0), first.lowerBound == 0 else {
@@ -19747,7 +19755,7 @@ struct ReaderLibraryTests {
         #if os(macOS)
         let beforeJump = session.presentation
         let jump = Task { await session.goToAnchor(location, recordsReading: true) }
-        for _ in 0..<200 where session.presentation == beforeJump { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForEPUB("the shared-leaf bookmark presentation") { session.presentation != beforeJump }
         precondition(session.presentation != beforeJump && session.layout === host)
         precondition(session.visibleContinuation?.layout.chapter.spineIndex == 1 && session.showsBookmark(location))
         precondition(session.ebookFooter?.pages.map(\.number) == [1, 2] && !session.canGoToPreviousPage)
@@ -19759,9 +19767,7 @@ struct ReaderLibraryTests {
         #endif
         let previous = session.presentation
         session.jumpToEbookPage(1)
-        for _ in 0..<150 where session.presentation == previous {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await waitForEPUB("the shared-leaf page jump presentation") { session.presentation != previous }
         precondition(session.layout?.chapter.spineIndex == 0 && session.ebookFooter?.pages.map(\.number) == [1, 2])
         if let layout = session.layout {
             session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize),
@@ -19825,8 +19831,8 @@ struct ReaderLibraryTests {
         let reachable = 0.85
         session.prepareEbookPreview(unreadable)
         precondition(session.previewEbookPosition(unreadable)?.countsPages == true)
-        for _ in 0..<300 where session.previewEbookPosition(unreadable)?.countsPages != false {
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitForEPUB("the unreadable chapter's preview result") {
+            session.previewEbookPosition(unreadable)?.countsPages == false
         }
         guard let failed = session.previewEbookPosition(unreadable) else {
             preconditionFailure("An unreadable chapter should retain its progress preview")
@@ -19841,8 +19847,8 @@ struct ReaderLibraryTests {
         session.prepareEbookPreview(unreadable)
         precondition(session.previewEbookPosition(unreadable)?.countsPages == true)
         session.prepareEbookPreview(reachable)
-        for _ in 0..<300 where session.previewEbookPosition(reachable)?.chapterPage == nil {
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitForEPUB("the readable chapter's page preview") {
+            session.previewEbookPosition(reachable)?.chapterPage != nil
         }
         guard let valid = session.previewEbookPosition(reachable) else {
             preconditionFailure("The readable chapter after a damaged one should still offer a preview")
@@ -19853,20 +19859,22 @@ struct ReaderLibraryTests {
 
         session.prepareEbookPreview(nil)
         session.seekEbookPosition(unreadable)
-        for _ in 0..<300 where session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForEPUB("rejection of the unreadable chapter") { session.positionError != nil }
         precondition(session.positionError != nil && session.presentation == presentation
             && session.readingOffset == initialOffset && writes.isEmpty && !session.canGoBack)
         session.clearPositionError()
 
         session.seekEbookPosition(reachable)
-        for _ in 0..<300 where session.presentation == presentation && session.positionError == nil {
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitForEPUB("the readable chapter's presentation or error") {
+            session.presentation != presentation || session.positionError != nil
         }
         guard let layout = session.layout, layout.chapter.spineIndex == 2 else {
             preconditionFailure("The readable chapter should remain reachable from the progress bar")
         }
         session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize), for: session.presentation)
-        for _ in 0..<300 where writes.isEmpty && session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForEPUB("the readable progress jump confirmation or error") {
+            !writes.isEmpty || session.positionError != nil
+        }
         precondition(session.positionError == nil && writes.count == 1 && writes.first?.resource == "chapter-3.xhtml"
             && session.canGoBack && session.ebookPageCount == nil)
         print("Native EPUB progress preview recovered from a damaged chapter and confirmed only the readable jump")
@@ -23794,21 +23802,21 @@ struct ReaderLibraryTests {
             precondition(opened == [website] && session.layout?.chapter.spineIndex == 0)
             let writes = locations.count
             session.tap(noteHit, on: layout, point: nil)
-            for _ in 0..<150 where session.layout?.chapter.spineIndex != 1 { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the table link's note presentation") { session.layout?.chapter.spineIndex == 1 }
             guard let destination = session.layout, destination.chapter.spineIndex == 1 else { preconditionFailure("Table link did not navigate") }
             precondition(locations.count == writes)
             session.showReadingViewport(CGRect(origin: .zero, size: destination.pages[session.pageIndex].size.platformSize), for: session.presentation)
-            for _ in 0..<150 where !session.canGoBack || locations.last?.resource != "notes.xhtml" {
-                try await Task.sleep(for: .milliseconds(10))
+            try await waitForEPUB("the table link's confirmed note position") {
+                session.canGoBack && locations.last?.resource == "notes.xhtml"
             }
             precondition(session.canGoBack && locations.last?.resource == "notes.xhtml")
             session.navigate("back", "")
-            for _ in 0..<150 where session.layout?.chapter.spineIndex != 0 { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the table link's return presentation") { session.layout?.chapter.spineIndex == 0 }
             guard let returned = session.layout, returned.chapter.spineIndex == 0 else { preconditionFailure("Back lost the table location") }
             session.showReadingViewport(CGRect(origin: .zero, size: returned.pages[session.pageIndex].size.platformSize),
                                         tableOffset: 0, for: session.presentation)
-            for _ in 0..<150 where !session.canGoForward || locations.last?.resource != "chapter.xhtml" {
-                try await Task.sleep(for: .milliseconds(10))
+            try await waitForEPUB("the table link's confirmed return position") {
+                session.canGoForward && locations.last?.resource == "chapter.xhtml"
             }
             precondition(session.canGoForward && locations.last?.resource == "chapter.xhtml")
         }
@@ -33487,7 +33495,7 @@ struct ReaderLibraryTests {
             let count = writes.count
             let couldGoBack = session.canGoBack
             action()
-            for _ in 0..<150 where session.presentation == initial { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the fixed region presentation") { session.presentation != initial }
             guard let layout = session.layout, session.presentation != initial, let pan = session.fixedPanOffset() else {
                 preconditionFailure("The fixed region did not reach the reading surface")
             }
@@ -33503,7 +33511,7 @@ struct ReaderLibraryTests {
                 }
             }
             session.showReadingViewport(visible, for: session.presentation)
-            for _ in 0..<150 where writes.count == count { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the fixed region confirmation") { writes.count != count }
             precondition(writes.count == count + 1)
             if let expected {
                 precondition(writes.last?.pagePoint == EBookPageRegion.center(of: expected.bookRect))
@@ -33520,7 +33528,7 @@ struct ReaderLibraryTests {
         let presentation = session.presentation
         let count = writes.count
         session.navigate("location", session.outline.first { $0.label == "Unavailable panel" }!.href!)
-        for _ in 0..<150 where session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForEPUB("rejection of the unavailable panel") { session.positionError != nil }
         precondition(session.positionError != nil && session.presentation == presentation && writes.count == count)
         viewport = CGSize(width: 450, height: 650)
         session.setViewport(viewport)
@@ -33536,7 +33544,7 @@ struct ReaderLibraryTests {
         let circularPresentation = session.presentation
         let circularWrites = writes.count
         session.navigate("location", session.outline.first { $0.label == "Missing SVG region" }!.href!)
-        for _ in 0..<150 where session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForEPUB("rejection of the missing SVG region") { session.positionError != nil }
         precondition(session.positionError != nil && session.presentation == circularPresentation && writes.count == circularWrites)
         let rasterRegion = EBookPageRegion(raster)!.normalized(in: pageSize.bookSize)!.platformRect
         try await present({ session.navigate("location", session.outline.first { $0.label == "Raster panel" }!.href!) },
@@ -33592,7 +33600,7 @@ struct ReaderLibraryTests {
         precondition(!session.isReadingPanels && session.layout?.configuration.focusedRegion == nil)
         let ordinaryTurnStart = writes.count
         session.navigate("next", "")
-        for _ in 0..<150 where writes.count == ordinaryTurnStart { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForEPUB("the ordinary page turn after leaving panels") { writes.count != ordinaryTurnStart }
         precondition(session.layout?.chapter.reference.path == "chapter-2.xhtml" && writes.count == ordinaryTurnStart + 1)
         let balloon = session.outline.first { $0.label == "Balloon" }!
         let conversation = session.outline.first { $0.label == "Conversation" }!
@@ -33692,13 +33700,13 @@ struct ReaderLibraryTests {
             let count = writes.count
             let region = EBookPageRegion(selector)!.normalized(in: CGSize(width: 800, height: 600).bookSize)!.platformRect
             action()
-            for _ in 0..<150 where session.presentation == previous { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the route destination presentation") { session.presentation != previous }
             precondition(session.presentation != previous && writes.count == count, line: line)
             let visible = CGRect(origin: session.fixedPanOffset()!, size: viewport)
             precondition(session.layout!.configuration.focusedRegion?.platformRect == region &&
                          session.layout!.showsFixedRegion(region.bookRect, onPage: session.pageIndex, in: visible.bookRect), line: line)
             session.showReadingViewport(visible, for: session.presentation)
-            for _ in 0..<150 where writes.count == count { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the route location confirmation") { writes.count != count }
             precondition(writes.count == count + 1 && writes.last?.pagePoint == EBookPageRegion.center(of: region.bookRect)
                          && session.progress?.chapterID == item(title).id, line: line)
         }
@@ -33790,11 +33798,11 @@ struct ReaderLibraryTests {
                 let previous = session.presentation
                 let count = writes.count
                 action()
-                for _ in 0..<150 where session.presentation == previous { try await Task.sleep(for: .milliseconds(10)) }
+                try await waitForEPUB("the spread region presentation") { session.presentation != previous }
                 precondition(session.presentation != previous && writes.count == count, line: line)
                 precondition((session.fixedSpread?.geometry.focusedBounds != nil) == joined, line: line)
                 session.showReadingViewport(visibleRegion(joined: joined), for: session.presentation)
-                for _ in 0..<150 where writes.count == count { try await Task.sleep(for: .milliseconds(10)) }
+                try await waitForEPUB("the spread region confirmation") { writes.count != count }
                 precondition(writes.count == count + 1 && session.progress?.chapterID == row(title).id, line: line)
             }
             try await arrive("Before") { jump("Before") }
@@ -33839,7 +33847,7 @@ struct ReaderLibraryTests {
             let after = session.presentation
             let beforeInvalid = writes.count
             jump("Distant sheets")
-            for _ in 0..<150 where session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("rejection of the unavailable spread region") { session.positionError != nil }
             precondition(session.positionError != nil && session.presentation == after && writes.count == beforeInvalid)
             try await arrive("Joined panel", joined: true) { jump("Joined panel") }
             try await arrive("After") { session.navigate("back", "") }
@@ -33921,10 +33929,10 @@ struct ReaderLibraryTests {
         }
         let opening = first.presentation
         first.navigate("location", row("Saved joint scene", in: first).href!)
-        for _ in 0..<150 where first.presentation == opening { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForEPUB("the saved joint scene presentation") { first.presentation != opening }
         precondition(first.fixedSpread?.geometry.focusedBounds != nil && sent.isEmpty)
         expose(first, size: wide)
-        for _ in 0..<150 where sent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForEPUB("the saved joint scene confirmation") { !sent.isEmpty }
         let saved = sent.last!
         precondition(sent.count == 1 && saved.epubPanel?.locator == .init(document: "guides/routes.xhtml", path: [1, 0, 0]))
         precondition(saved.epubPanel?.detailed == true && saved.resource == "chapter.svg")
@@ -33974,9 +33982,9 @@ struct ReaderLibraryTests {
         precondition(rightSession.progress?.chapterID == row("Saved joint scene", in: rightSession).id)
         let joined = peer.presentation
         peer.navigate("next", "")
-        for _ in 0..<150 where peer.presentation == joined { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForEPUB("the peer's next panel presentation") { peer.presentation != joined }
         expose(peer, size: narrow)
-        for _ in 0..<150 where received.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForEPUB("the peer's next panel confirmation") { !received.isEmpty }
         let next = received.last!
         precondition(peer.progress?.chapterID == row("Detail after scene", in: peer).id)
         precondition(next.epubPanel?.locator.path == [1, 0, 1] && next.epubPanel?.detailed == true)
@@ -33986,7 +33994,7 @@ struct ReaderLibraryTests {
         precondition(latest == next)
         let beforeResume = first.presentation
         let resume = Task { await first.resumeReading(at: latest) }
-        for _ in 0..<150 where first.presentation == beforeResume { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForEPUB("the resumed panel presentation") { first.presentation != beforeResume }
         precondition(first.presentation != beforeResume && first.progress?.chapterID == row("Detail after scene", in: first).id)
         expose(first, size: wide)
         let confirmed = await resume.value
@@ -34004,7 +34012,7 @@ struct ReaderLibraryTests {
         peer.resetMagnification()
         precondition(!peer.isReadingPanels && received.count == 1)
         expose(peer, size: narrow)
-        for _ in 0..<150 where received.count == 1 { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForEPUB("the peer's panel exit confirmation") { received.count != 1 }
         precondition(received.count == 2 && received.last?.epubPanel == nil)
         _ = try await cached.savePosition(received.last!, for: book.id, reachedEnd: false)
         try await deliver(cached, to: firstLibrary, at: 3)
@@ -34121,7 +34129,7 @@ struct ReaderLibraryTests {
             let old = session.presentation
             let count = writes.count
             action()
-            for _ in 0..<150 where session.presentation == old { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the repeated target's presentation") { session.presentation != old }
             let layout = session.layout!
             precondition(session.presentation != old && layout.chapter.spineIndex == section)
             let visible = if layout.configuration.focusedRegion != nil, let offset = session.fixedPanOffset() {
@@ -34130,7 +34138,7 @@ struct ReaderLibraryTests {
                 CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize)
             }
             session.showReadingViewport(visible, for: session.presentation)
-            for _ in 0..<150 where writes.count == count { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the repeated target's confirmation") { writes.count != count }
             precondition(writes.count == count + 1)
         }
         func verifyNoJump(_ action: () -> Void) async throws {
@@ -34139,7 +34147,7 @@ struct ReaderLibraryTests {
             let count = writes.count
             let back = session.canGoBack
             action()
-            for _ in 0..<150 where session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("rejection of an unresolved fixed target") { session.positionError != nil }
             precondition(session.positionError != nil && session.presentation == before)
             precondition(writes.count == count && session.canGoBack == back)
             session.clearPositionError()
@@ -34320,12 +34328,12 @@ struct ReaderLibraryTests {
             let origin = session.presentation
             let count = positions.count
             activate()
-            for _ in 0..<160 where origin == session.presentation { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the fixed reading-order presentation") { session.presentation != origin }
             guard let layout = session.layout, layout.chapter.spineIndex == section else {
                 preconditionFailure("Expected section \(section), reached \(String(describing: session.layout?.chapter.spineIndex))")
             }
             session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize), for: session.presentation)
-            for _ in 0..<160 where positions.count == count { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the fixed reading-order position") { positions.count != count }
             precondition(positions.count == count + 1 && positions.last?.resource == "\(paths[section]).xhtml")
         }
         try await arrive(2) { session.navigate("next", "") }
@@ -34379,17 +34387,15 @@ struct ReaderLibraryTests {
             configuration: .init(viewport: mixedViewport.bookSize, appearance: appearance))
         let count = reflow.progressPages().leafCount + 3
         // Background pagination can pause while the reader is handling input.
-        let paginationDeadline = ContinuousClock.now + .seconds(8)
-        while mixed.ebookFooter?.count == nil, mixed.previewEbookPosition(1)?.countsPages == true,
-              ContinuousClock.now < paginationDeadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitForEPUB("the mixed reading-order pagination") {
+            mixed.ebookFooter?.count != nil || mixed.previewEbookPosition(1)?.countsPages != true
         }
         precondition(count > 4 && mixed.ebookFooter?.count == count && mixed.ebookFooter?.pages.map(\.number) == [1])
         precondition(mixed.previewEbookPosition(1)?.renderedPage == count)
         precondition(mixed.outline.last.flatMap { mixed.pageNumber(for: $0) } == nil)
         let previous = mixed.presentation
         mixed.jumpToEbookPage(count - 2)
-        for _ in 0..<160 where mixed.presentation == previous { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForEPUB("the mixed reading-order page jump") { mixed.presentation != previous }
         precondition(mixed.layout?.chapter.spineIndex == 4 && mixed.ebookFooter?.pages.map(\.number) == [count - 1])
         if let layout = mixed.layout {
             mixed.showReadingViewport(CGRect(origin: .zero, size: layout.pages[mixed.pageIndex].size.platformSize), for: mixed.presentation)
@@ -35081,8 +35087,8 @@ struct ReaderLibraryTests {
         }
         let jump = Task { await session.goToAnchor(bookmark.location, recordsReading: true) }
         defer { jump.cancel() }
-        for _ in 0..<200 where session.presentation == presentation && session.positionError == nil {
-            try await Task.sleep(for: .milliseconds(5))
+        try await waitForEPUB("the SVG bookmark presentation or error") {
+            session.presentation != presentation || session.positionError != nil
         }
         guard session.presentation != presentation, session.layout?.chapter.spineIndex == 0,
               session.fixedPagePoint == point else {
@@ -35125,7 +35131,7 @@ struct ReaderLibraryTests {
 
         func search(_ query: String) async throws -> [ReaderSearchHit] {
             session.search(query)
-            for _ in 0..<200 where session.textIndex.isWorking { try await Task.sleep(for: .milliseconds(5)) }
+            try await waitForEPUB("the SVG search index") { !session.textIndex.isWorking }
             precondition(!session.textIndex.isWorking && session.textIndex.error == nil)
             precondition(session.textIndex.indexedUnits == package.spine.count)
             return session.textIndex.matches
@@ -35148,7 +35154,7 @@ struct ReaderLibraryTests {
         }
         let beforeSearch = session.presentation
         session.openSearchHit(result)
-        for _ in 0..<200 where session.presentation == beforeSearch { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForEPUB("the SVG search result presentation") { session.presentation != beforeSearch }
         guard beforeSearch != session.presentation, let layout = session.layout,
               let visible = layout.selectionRects(for: expected, onPage: 0).first else {
             throw ReaderFailure.storage("The search target did not mount a drawable SVG caption.")
@@ -35156,7 +35162,7 @@ struct ReaderLibraryTests {
         session.showReadingViewport(CGRect(x: 0, y: 0, width: 10, height: 10), for: session.presentation)
         precondition(session.selection == nil && writes.count == 1)
         session.showReadingViewport(visible.platformRect, for: session.presentation)
-        for _ in 0..<200 where session.selection == nil { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForEPUB("the SVG search selection") { session.selection != nil }
         precondition(session.selection == expected && writes.count == 2 && session.searchNavigationError == nil)
 
         let embeddedFile = try makeEPUB(in: root, name: "Hidden embedded SVG text", chapterMarkup: """
@@ -35202,7 +35208,7 @@ struct ReaderLibraryTests {
         precondition(link == .book(.init(path: "right.xhtml", fragment: "panel")))
         func confirmMove(from origin: UUID, section: Int, expected point: ReaderPagePoint) async throws {
             let previousWrites = writes.count
-            for _ in 0..<150 where session.presentation == origin { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the graphic link presentation") { session.presentation != origin }
             guard let measured = session.fixedPagePoint, abs(measured.x - point.x) < 0.0001,
                   abs(measured.y - point.y) < 0.0001, let slot = session.fixedSpread?.geometry.rect(for: section),
                   let pan = session.fixedPanOffset(), let page = session.layout, page.chapter.spineIndex == section else {
@@ -35211,7 +35217,7 @@ struct ReaderLibraryTests {
             let visible = CGRect(origin: pan, size: viewport).offsetBy(dx: -slot.minX, dy: -slot.minY)
             precondition(writes.count == previousWrites && page.showsFixedPoint(point, onPage: 0, in: visible.bookRect))
             session.showReadingViewport(visible, for: session.presentation)
-            for _ in 0..<100 where writes.count == previousWrites { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the graphic link confirmation") { writes.count != previousWrites }
             precondition(writes.count == previousWrites + 1 && writes.last?.resource == page.chapter.reference.path
                 && writes.last?.spineID == package.spine[section].fixedLocationID)
         }
@@ -35249,7 +35255,7 @@ struct ReaderLibraryTests {
         guard let right = session.layout else { throw ReaderFailure.storage("The illustration page did not open.") }
         origin = session.presentation
         session.tapLink(.book(.init(path: "right.xhtml", fragment: "hidden")), on: right, point: nil)
-        for _ in 0..<100 where session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForEPUB("rejection of the missing graphic target") { session.positionError != nil }
         precondition(session.positionError != nil && session.presentation == origin && writes.count == 3)
         session.clearPositionError()
         session.navigate("location", plates[0].href!)
@@ -35281,10 +35287,7 @@ struct ReaderLibraryTests {
                            appearance: .init(columns: .double, fixedZoom: .actualSize),
                            location: { if $2 { updates.append(($0, $1)) } }, restored: nil, external: { _ in })
         session.navigate("next", "")
-        for _ in 0..<200 {
-            if !updates.isEmpty { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await waitForEPUB("the last spread location") { !updates.isEmpty }
         guard let geometry = session.fixedSpread?.geometry, let first = geometry.rect(for: 1),
               let last = geometry.rect(for: 2), let opened = updates.last else {
             throw ReaderFailure.storage("The final fixed spread did not open.")
@@ -35386,10 +35389,7 @@ struct ReaderLibraryTests {
                            appearance: .init(columns: .double, fixedZoom: zoom),
                            location: { if $2 { updates.append(($0, $1)) } }, restored: nil, external: { _ in })
             fit.navigate("next", "")
-            for _ in 0..<200 {
-                if !updates.isEmpty { break }
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            try await waitForEPUB("the fitted last spread location") { !updates.isEmpty }
             precondition(updates.last?.location.resource == "left.xhtml" && updates.last?.finished == true)
         }
     }
@@ -36173,12 +36173,12 @@ struct ReaderLibraryTests {
             let original = session.presentation
             let count = writes.count
             activate()
-            for _ in 0..<150 where session.presentation == original { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the fallback resource presentation") { session.presentation != original }
             guard let layout = session.layout, session.presentation != original, layout.chapter.spineIndex == index else {
                 preconditionFailure("Expected spine item \(index), got \(String(describing: session.layout?.chapter.spineIndex))")
             }
             session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize), for: session.presentation)
-            for _ in 0..<150 where writes.count == count { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the fallback resource confirmation") { writes.count != count }
             precondition(writes.count == count + 1)
         }
         try await arrive(at: 1) { session.navigate("next", "") }
@@ -36187,7 +36187,7 @@ struct ReaderLibraryTests {
         for unresolved in session.outline[1...2] {
             session.clearPositionError()
             session.navigate("location", unresolved.href!)
-            for _ in 0..<150 where session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("rejection of the unresolved fallback") { session.positionError != nil }
             precondition(session.positionError != nil && session.presentation == unchanged && writes.count == committed)
         }
         try await arrive(at: 0) { session.navigate("location", session.outline[0].href!) }
@@ -36261,14 +36261,14 @@ struct ReaderLibraryTests {
             let originalWrites = writes.count
             if let destination = entry?.href { session.navigate("location", destination) }
             else { session.navigate("next", "") }
-            for _ in 0..<150 where session.presentation == originalPresentation { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the recovered navigation presentation") { session.presentation != originalPresentation }
             guard let layout = session.layout, layout.chapter.spineIndex == 1,
                   session.presentation != originalPresentation else {
                 preconditionFailure("\(example.name): navigation did not mount the second chapter")
             }
             if entry != nil { precondition(writes.count == originalWrites, "\(example.name): a jump requires viewport confirmation") }
             session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize), for: session.presentation)
-            for _ in 0..<150 where writes.count == originalWrites { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the recovered navigation confirmation") { writes.count != originalWrites }
             precondition(writes.count == originalWrites + 1 && writes.last?.resource == "chapter-2.xhtml", example.name)
             if let entry {
                 let fragment = example.pages.isEmpty ? "heading" : "folio"
@@ -38190,8 +38190,8 @@ struct ReaderLibraryTests {
         guard result as? String == "ok" else {
             throw ReaderFailure.storage("Web search navigation: \(String(describing: result))")
         }
-        for _ in 0..<100 where !capture.positions.contains(where: { $0.resource == "chapter-3.xhtml" && $0.reading }) {
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitForEPUB("the replacement Web search position") {
+            capture.positions.contains { $0.resource == "chapter-3.xhtml" && $0.reading }
         }
         guard !capture.positions.contains(where: { $0.resource == "chapter-2.xhtml" }),
               capture.positions.filter({ $0.reading && $0.resource == "chapter-3.xhtml" }).count == 1 else {
@@ -38343,24 +38343,24 @@ struct ReaderLibraryTests {
             let initialWrites = locations.count
             guard case .text(let noteHit) = note.activation else { preconditionFailure("Missing chapter note action") }
             session.tap(noteHit, on: layout, point: note.point)
-            for _ in 0..<150 where session.layout?.chapter.spineIndex != 1 { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the accessible note presentation") { session.layout?.chapter.spineIndex == 1 }
             guard let noteLayout = session.layout, noteLayout.chapter.spineIndex == 1 else {
                 preconditionFailure("Activating the link did not open the note")
             }
             precondition(locations.count == initialWrites)
             session.showReadingViewport(CGRect(origin: .zero, size: noteLayout.pages[session.pageIndex].size.platformSize), for: session.presentation)
-            for _ in 0..<150 where !session.canGoBack || locations.last?.resource != "notes.xhtml" {
-                try await Task.sleep(for: .milliseconds(10))
+            try await waitForEPUB("the accessible note confirmation") {
+                session.canGoBack && locations.last?.resource == "notes.xhtml"
             }
             precondition(session.canGoBack && locations.last?.resource == "notes.xhtml", "Note was not confirmed in \(mode), fixed \(fixed)")
             session.navigate("back", "")
-            for _ in 0..<150 where session.layout?.chapter.spineIndex != 0 { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the accessible link's return presentation") { session.layout?.chapter.spineIndex == 0 }
             guard let restored = session.layout, restored.chapter.spineIndex == 0 else {
                 preconditionFailure("The history action did not return to the source")
             }
             session.showReadingViewport(CGRect(origin: .zero, size: restored.pages[session.pageIndex].size.platformSize), for: session.presentation)
-            for _ in 0..<150 where !session.canGoForward || locations.last?.resource != "chapter.xhtml" {
-                try await Task.sleep(for: .milliseconds(10))
+            try await waitForEPUB("the accessible link's return confirmation") {
+                session.canGoForward && locations.last?.resource == "chapter.xhtml"
             }
             precondition(session.canGoForward && locations.last?.resource == "chapter.xhtml", "Return was not confirmed in \(mode), fixed \(fixed)")
         }
@@ -38412,20 +38412,20 @@ struct ReaderLibraryTests {
             let action = images[0].link!
             let initialWrites = locations.count
             session.tapLink(action.destination, on: layout, point: action.point)
-            for _ in 0..<150 where session.layout?.chapter.spineIndex != 1 { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the accessible graphic note presentation") { session.layout?.chapter.spineIndex == 1 }
             guard let note = session.layout, note.chapter.spineIndex == 1 else { preconditionFailure("Graphic link did not open the note") }
             precondition(locations.count == initialWrites)
             session.showReadingViewport(CGRect(origin: .zero, size: note.pages[session.pageIndex].size.platformSize), for: session.presentation)
-            for _ in 0..<150 where !session.canGoBack || locations.last?.resource != "notes.xhtml" {
-                try await Task.sleep(for: .milliseconds(10))
+            try await waitForEPUB("the accessible graphic note confirmation") {
+                session.canGoBack && locations.last?.resource == "notes.xhtml"
             }
             precondition(session.canGoBack && locations.last?.resource == "notes.xhtml")
             session.navigate("back", "")
-            for _ in 0..<150 where session.layout?.chapter.spineIndex != 0 { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitForEPUB("the accessible graphic link's return presentation") { session.layout?.chapter.spineIndex == 0 }
             guard let source = session.layout, source.chapter.spineIndex == 0 else { preconditionFailure("Graphic link history did not return") }
             session.showReadingViewport(CGRect(origin: .zero, size: source.pages[session.pageIndex].size.platformSize), for: session.presentation)
-            for _ in 0..<150 where !session.canGoForward || locations.last?.resource != "chapter.xhtml" {
-                try await Task.sleep(for: .milliseconds(10))
+            try await waitForEPUB("the accessible graphic link's return confirmation") {
+                session.canGoForward && locations.last?.resource == "chapter.xhtml"
             }
             precondition(session.canGoForward && locations.last?.resource == "chapter.xhtml")
         }
@@ -38706,11 +38706,8 @@ struct ReaderLibraryTests {
         if let handler { configuration.userContentController.add(handler, name: "reader") }
         let browser = WKWebView(frame: CGRect(x: 0, y: 0, width: width, height: 640), configuration: configuration)
         browser.load(URLRequest(url: ReaderWebResources.page))
-        for _ in 0..<80 {
-            if (try? await browser.evaluateJavaScript("typeof window.reader?.openBook === 'function'")) as? Bool == true {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(100))
+        try await waitForEPUB("the publication's WebKit reader API") {
+            (try? await browser.evaluateJavaScript("typeof window.reader?.openBook === 'function'")) as? Bool == true
         }
         _ = try await browser.callAsyncJavaScript("await window.reader.openBook({format, size, revision, position, appearance: {columns: 'single', flow, textSize}})",
                                                  arguments: ["size": size, "revision": revision, "format": file.pathExtension,
