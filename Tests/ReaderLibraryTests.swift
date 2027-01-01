@@ -243,7 +243,7 @@ struct ReaderLibraryTests {
             return
         }
         if CommandLine.arguments.dropFirst().first == "--pdf-previews" {
-            checkPDFSlideDrawing()
+            try checkPDFSlideDrawing()
             checkPDFDragPreview()
             for path in CommandLine.arguments.dropFirst(2) {
                 let file = URL(fileURLWithPath: path)
@@ -1013,7 +1013,7 @@ struct ReaderLibraryTests {
         precondition(one.id == copy.id && one.id != two.id)
         checkReaderTabs(first: one, second: two)
         checkPDFNavigation()
-        checkPDFSlideDrawing()
+        try checkPDFSlideDrawing()
         try await checkPDFRestoreAcrossFocusChanges(source: second)
         try await checkPDFSearchRegionNavigation(in: temporary)
         try checkPDFTranslation(in: temporary)
@@ -6364,20 +6364,18 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
-    private static func checkPDFSlideDrawing() {
-        let bytes = NSMutableData()
-        let consumer = CGDataConsumer(data: bytes)!
-        var media = CGRect(x: 0, y: 0, width: 300, height: 400)
-        let writer = CGContext(consumer: consumer, mediaBox: &media, nil)!
-        writer.beginPDFPage(nil)
-        let colors: [(CGFloat, CGFloat, CGFloat)] = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0)]
-        for (index, color) in colors.enumerated() {
-            writer.setFillColor(red: color.0, green: color.1, blue: color.2, alpha: 1)
-            writer.fill(CGRect(x: 50 + (index % 2) * 100, y: 60 + (index / 2) * 125, width: 100, height: 125))
+    private static func checkPDFSlideDrawing() throws {
+        // Use explicit DeviceRGB operands for the byte-exact pixel samples.
+        let output = try PDFOutput()
+        let media = CGRect(x: 0, y: 0, width: 300, height: 400)
+        let colors: [(Double, Double, Double)] = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0)]
+        try output.drawPage(in: media) { page in
+            for (index, color) in colors.enumerated() {
+                page.setFillColor(red: color.0, green: color.1, blue: color.2, alpha: 1)
+                page.fill(CGRect(x: 50 + (index % 2) * 100, y: 60 + (index / 2) * 125, width: 100, height: 125))
+            }
         }
-        writer.endPDFPage()
-        writer.closePDF()
-        let document = PDFDocument(data: bytes as Data)!
+        let document = PDFDocument(data: try output.finish())!
         let page = document.page(at: 0)!
         page.setBounds(CGRect(x: 50, y: 60, width: 200, height: 250), for: .cropBox)
         let paper = CGRect(x: 13, y: 11, width: 100, height: 125)

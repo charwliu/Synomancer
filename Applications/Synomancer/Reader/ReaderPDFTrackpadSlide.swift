@@ -2,7 +2,7 @@
 import AppKit
 import PDFViewer
 @_spi(PDFRendering) import PDFCore
-import GraphicsCore
+@_spi(PDFRendering) import GraphicsCore
 
 extension ReaderPDFNavigationView {
     func revisionViewportPixels(hiding replacement: (page: PDFPage, body: PDFPage)? = nil,
