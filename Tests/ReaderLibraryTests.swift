@@ -19229,12 +19229,12 @@ struct ReaderLibraryTests {
         let authored = verticalChapter.element(withFragment: "authored")!.range.lowerBound + 2
         let english = (verticalChapter.text.string as NSString).range(of: "Mixed English").location + 6
         let plain = english + 2
-        let spacing = NSAttributedString.Key.ebookKern
-        let authoredKern = typography.attributed.attribute(spacing, at: authored, effectiveRange: nil) as? NSNumber
-        let tightKern = override.attributed.attribute(spacing, at: plain, effectiveRange: nil) as? NSNumber
-        precondition(authoredKern.map { abs($0.doubleValue - 2.2) < 0.01 } == true)
+        let spacing = NSAttributedString.Key.ebookTracking
+        let authoredTracking = typography.attributed.attribute(spacing, at: authored, effectiveRange: nil) as? NSNumber
+        let tightTracking = override.attributed.attribute(spacing, at: plain, effectiveRange: nil) as? NSNumber
+        precondition(authoredTracking.map { abs($0.doubleValue - 2.2) < 0.01 } == true)
         precondition(typography.attributed.attribute(spacing, at: plain, effectiveRange: nil) == nil)
-        precondition(tightKern.map { $0.doubleValue < 0 } == true)
+        precondition(tightTracking.map { $0.doubleValue < 0 } == true)
         let wordText = typography.attributed.attributedSubstring(from: NSRange(location: english, length: 7))
         let shaped = try EBookHBText(wordText, embedded: typography.embeddedFonts, mode: .verticalRightToLeft)
         let row = try shaped.svgRow(0..<wordText.length, nativeVertical: true)
@@ -41837,30 +41837,29 @@ struct ReaderLibraryTests {
         let reopened = PDFDocument(data: result)!.page(at: 0)!
         precondition(reopened.string?.contains(text.text) == true)
         precondition(reopened.annotations.compactMap(\.contents).sorted() == ["Edited note text", "New note"])
-        let raw = reopened.comparisonPage!.dictionary!
-        var items: CGPDFArrayRef?
-        precondition(CGPDFDictionaryGetArray(raw, "Annots", &items) && CGPDFArrayGetCount(items!) == 2)
-        for index in 0..<CGPDFArrayGetCount(items!) {
-            var item: CGPDFDictionaryRef?
-            precondition(CGPDFArrayGetDictionary(items!, index, &item))
-            var noteContents: CGPDFStringRef?
-            precondition(CGPDFDictionaryGetString(item!, "Contents", &noteContents))
-            let contents = CGPDFStringCopyTextString(noteContents!) as String?
-            var rect: CGPDFArrayRef?
-            precondition(CGPDFDictionaryGetArray(item!, "Rect", &rect))
-            let coordinates: [CGFloat] = (0..<4).map {
-                var number: CGFloat = 0
-                precondition(CGPDFArrayGetNumber(rect!, $0, &number))
-                return number
+        let items = reopened.pageRef!.dictionary["Annots"]!
+        precondition(items.kind == .array && items.count == 2)
+        for index in 0..<items.count! {
+            let item = items[index]!
+            precondition(item.kind == .dictionary)
+            let contents = item["Contents"]?.text
+            precondition(contents != nil)
+            let rect = item["Rect"]!
+            precondition(rect.kind == .array)
+            let coordinates = (0..<4).map {
+                let number = rect[$0]?.number
+                precondition(number != nil)
+                return number!
             }
             if contents == "Edited note text" {
                 precondition(coordinates == [50, 72, 68, 90])
-                var resources: CGPDFDictionaryRef?
-                var normal: CGPDFStreamRef?
-                precondition(CGPDFDictionaryGetDictionary(item!, "AP", &resources))
-                precondition(CGPDFDictionaryGetStream(resources!, "N", &normal))
-                var format: CGPDFDataFormat = .raw
-                precondition(CGPDFStreamCopyData(normal!, &format) as Data? == Data(appearance.utf8))
+                let resources = item["AP"]!
+                precondition(resources.kind == .dictionary)
+                let normal = resources["N"]!
+                precondition(normal.kind == .stream)
+                var format = ImagePayloadFormat.raw
+                let savedAppearance = try normal.streamData(format: &format)
+                precondition(savedAppearance == Data(appearance.utf8))
             } else {
                 precondition(contents == "New note" && coordinates == [105, 66, 129, 90])
             }
