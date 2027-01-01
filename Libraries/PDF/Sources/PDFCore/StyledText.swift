@@ -72,7 +72,7 @@ public struct PDFTextBoxStyle: Sendable, Equatable {
         let compact = anchor.width <= 24
         let limit = min(available, compact ? 360 : anchor.width)
         let sample = text.isEmpty ? " " : text
-        let fonts = try HBSystemFonts.pdf.fonts(for: sample, families: families)
+        let fonts = try HBSystemFonts.pdfAuthoringFonts(for: sample, families: families, preferred: font)
         let range = try TextIndexMap(sample).range(0..<sample.utf8.count, in: .utf8)
         let request = try FontRequest(descriptor: FontDescriptor(families: families), size: size, style: .normal,
             language: nil, script: nil, features: FontFeatures([:]), orientation: .horizontal)
@@ -197,7 +197,7 @@ struct StyledText {
         let area = Rect2D(x: inset, y: width / 2, width: w - 2 * inset, height: h - width)
         let layout = try TextAppearance(text: text, box: area, pageToUser: transform, requested: style.size,
                                         shrink: true, alignment: style.alignment, multiline: true, measure: true,
-                                        flexibleVerticalPadding: true, families: style.families)
+                                        flexibleVerticalPadding: true, preferredInstalledFont: style.font, families: style.families)
         let center = layout.inkBounds
         let dx = !center.isEmpty && sideways ? box.midX - center.midX : 0
         let dy = !center.isEmpty && !sideways ? box.midY - center.midY : 0

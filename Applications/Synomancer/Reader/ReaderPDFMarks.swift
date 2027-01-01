@@ -115,6 +115,7 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     var isHandwrittenSignature: Bool { kind == .signature || nativeStampSignature == true }
     var isInlineNote: Bool { kind == .note && nativeOriginID == nil && textStyle != nil && noteStyle == nil }
     var isStickyNote: Bool { kind == .note && !isInlineNote }
+    var isInlineTextAnnotation: Bool { kind == .textBox || isInlineNote }
 
     var effectiveNoteStyle: ReaderPDFNoteStyle {
         if let noteStyle { return noteStyle }

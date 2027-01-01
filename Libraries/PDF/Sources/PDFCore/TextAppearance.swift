@@ -12,7 +12,7 @@ struct TextAppearance {
 
     init(text: String, box: Rect2D, pageToUser: Affine2D, requested: Double, shrink: Bool,
          alignment: Int = 0, multiline: Bool = false, measure: Bool = false,
-         flexibleVerticalPadding: Bool = false,
+         flexibleVerticalPadding: Bool = false, preferredInstalledFont: String? = nil,
          families: [String] = ["Helvetica", "PingFang SC", "SF Arabic"]) throws {
         guard box.width > 4, box.height > 4, box.width < 1e6, box.height < 1e6,
             (4...144).contains(requested), text.utf8.count <= 8192
@@ -23,7 +23,7 @@ struct TextAppearance {
             return
         }
         let ink = measure ? PathBuffer2D() : nil
-        let fonts = try HBSystemFonts.pdf.fonts(for: text, families: families)
+        let fonts = try HBSystemFonts.pdfAuthoringFonts(for: text, families: families, preferred: preferredInstalledFont)
         let input = try TextIndexMap(text).range(0..<text.utf8.count, in: .utf8)
         var pointSize = requested
         var lines: [HBLine]

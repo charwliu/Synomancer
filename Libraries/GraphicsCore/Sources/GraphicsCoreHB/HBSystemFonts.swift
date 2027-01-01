@@ -26,6 +26,18 @@ public final class HBSystemFonts: Sendable {
         return HBFonts(scope: scope, ordered: faces)
     }()
 
+    /// Respect a font explicitly requested for authored text while keeping
+    /// document substitution and the implicit fallback catalog unchanged.
+    @_spi(PDFText) public static func pdfAuthoringFonts(
+        for text: String, families: [String], preferred: String?
+    ) throws -> HBFonts {
+        if let preferred, !preferred.isEmpty, pdf.matches(preferred).isEmpty,
+           !shared.matches(preferred).isEmpty {
+            return try shared.fonts(for: text, families: families)
+        }
+        return try pdf.fonts(for: text, families: families)
+    }
+
     /// Only exact PostScript matches are eligible. Other platforms and
     /// installations may store these faces under different file names.
     @_spi(PDFText) public static func pdfFonts(postScriptNames names: [String]) throws -> HBFonts {

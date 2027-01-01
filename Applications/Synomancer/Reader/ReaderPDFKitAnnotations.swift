@@ -377,11 +377,21 @@ extension ReaderPDFAnnotations {
             textSource = annotation
         }
         let originalFont = textBox ? originalTextFont(textSource) : nil
+        var originalFontName = originalFont?.fontName
+        #if os(iOS)
+        if textBox {
+            let css = textSource.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/DS")) as? String
+            if let name = (styledFontFamilies(css) + [textSource.textBoxStyle?.font].compactMap { $0 })
+                .first(where: { isHannotate($0) }) {
+                originalFontName = annotationFont(name, size: originalFont?.pointSize ?? 12)?.fontName ?? name
+            }
+        }
+        #endif
         let border = annotation.border
         mark.nativeStyle = ReaderPDFAnnotationStyle(
             color: components(annotation.color), interiorColor: annotation.interiorColor.flatMap(components),
             fontColor: textBox ? textSource.fontColor.flatMap(components) : nil,
-            fontName: originalFont?.fontName, fontSize: originalFont?.pointSize,
+            fontName: originalFontName, fontSize: originalFont?.pointSize,
             alignment: textBox ? annotation.alignment.rawValue : nil, author: annotation.userName,
             displayed: annotation.shouldDisplay, printed: annotation.shouldPrint,
             noteIcon: kind == .note ? annotation.iconType.rawValue : nil,
@@ -562,7 +572,7 @@ extension ReaderPDFAnnotations {
         if mark.markupColor != nil { annotation.color = strokeColor }
         if mark.kind == .highlight { annotation.color = readableHighlightColor(annotation.color) }
         if let textStyle, subtype == .freeText {
-            annotation.font = textStyle.fontName.flatMap { AnnotationFont(name: $0, size: textStyle.size) }
+            annotation.font = annotationFont(textStyle.fontName, size: textStyle.size)
                 ?? .systemFont(ofSize: textStyle.size)
             annotation.fontColor = textStyle.foreground.map(platformColor) ?? .black
             annotation.color = textStyle.background.map(platformColor) ?? .clear
@@ -629,7 +639,7 @@ extension ReaderPDFAnnotations {
                     artwork.bounds = bounds
                     if artwork.textStyle == nil {
                         let ink = annotation.fontColor.flatMap(components)
-                        artwork.textStyle = .init(fontName: annotation.font?.fontName,
+                        artwork.textStyle = .init(fontName: mark.nativeStyle?.fontName ?? annotation.font?.fontName,
                                                   size: annotation.font?.pointSize ?? 12, foreground: ink)
                     }
                 }
@@ -842,7 +852,7 @@ extension ReaderPDFAnnotations {
                 annotation.alignment = alignment
             }
             let size = mark.fontSize ?? style.fontSize ?? 12
-            annotation.font = style.fontName.flatMap { AnnotationFont(name: $0, size: size) }
+            annotation.font = annotationFont(style.fontName, size: size)
                 ?? AnnotationFont.systemFont(ofSize: size)
             annotation.fontColor = mark.color == nil ? style.fontColor.map(platformColor) ?? strokeColor : strokeColor
         }

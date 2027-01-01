@@ -13,7 +13,7 @@ import Foundation
     public init(_ text: String, font: String? = nil, size: Double, width: Double = 1e7,
                 alignment: Alignment = .left) throws {
         let families = [font, "Helvetica", "PingFang SC", "SF Arabic"].compactMap { $0 }
-        let fonts = try HBSystemFonts.pdf.fonts(for: text, families: families)
+        let fonts = try HBSystemFonts.pdfAuthoringFonts(for: text, families: families, preferred: font)
         let input = try TextIndexMap(text).range(0..<text.utf8.count, in: .utf8)
         let request = try FontRequest(descriptor: FontDescriptor(families: families), size: size,
             style: .normal, language: nil, script: nil, features: FontFeatures([:]), orientation: .horizontal)

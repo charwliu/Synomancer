@@ -2,6 +2,7 @@
 import PhotosUI
 @_spi(PDFRendering) import PDFCore
 import PDFRenderer
+@_spi(PDFRendering) import GraphicsCore
 @_spi(PDFRendering) import PDFViewer
 import SwiftUI
 import UniformTypeIdentifiers
@@ -47,6 +48,7 @@ struct ReaderPDFIPadContentEditor: View {
     let error: (String) -> Void
 
     @State private var textDraft: TextDraft?
+    @State private var selectedText: TextDraft?
     @State private var textPointer: CGPoint?
     @State private var paragraphOutline: CGRect?
     @State private var paragraphCache: (page: PDFPage, regions: [ReaderPDFBodyText.Paragraph])?
@@ -55,6 +57,7 @@ struct ReaderPDFIPadContentEditor: View {
     @State private var linkBaseline: ReaderPDFPageContent.Link.Destination?
     @FocusState private var linkDestinationFocused: Bool
     @State private var imageTarget: ImageTarget?
+    @State private var selectedRedaction: ReaderPDFPageContent.Region?
     @State private var objectMenuAnchor: (region: ReaderPDFPageContent.Region, frame: CGRect)?
     @State private var imageRegion: ReaderPDFPageContent.Region?
     @State private var importingImage = false
@@ -90,6 +93,7 @@ struct ReaderPDFIPadContentEditor: View {
         let frame: CGRect
         var text: String
         var style: ReaderPDFTextStyle
+        var insertionOffset: Int?
         var alignment = ReaderPDFBodyText.Alignment.left
     }
 
@@ -111,7 +115,7 @@ struct ReaderPDFIPadContentEditor: View {
         }
     }
 
-    private struct ImageTarget {
+    private struct ImageTarget: Equatable {
         let region: ReaderPDFPageContent.Region
         let id: ReaderPDFPageContent.ImageID
     }
@@ -137,13 +141,9 @@ struct ReaderPDFIPadContentEditor: View {
                     .padding(8)
             }
         }
-        .sheet(item: $textDraft) { draft in
-            BodyTextSheet(draft: draft, artwork: pdfView.artwork.previewOriginal(on: draft.page).map { [$0] } ?? []) { result in
-                guard canEdit, pdfView.document === document, result.page.document === document,
-                      pageIDs.contains(result.pageID) else { return }
-                edit(.bodyText(.init(pageID: result.pageID, original: result.original, text: result.text,
-                                     frame: result.frame, style: result.style, alignment: result.alignment)))
-            }
+        .sheet(item: floatingProperties ? .constant(nil) : $textDraft) { draft in
+            BodyTextSheet(draft: draft, artwork: pdfView.artwork.previewOriginal(on: draft.page).map { [$0] } ?? [],
+                          save: saveText)
         }
         .sheet(item: floatingProperties ? .constant(nil) : $linkDraft) { draft in
             LinkSheet(draft: draft, pages: pageIDs) { result in
@@ -195,10 +195,16 @@ struct ReaderPDFIPadContentEditor: View {
                 pdfView.showDraftLinkRegions([])
                 pdfView.selectLinkRegion(nil)
             }
-            if tool == .link || objectMenuAnchor != nil { pdfView.dismissAnnotationActions() }
+            if floatingProperties { finishInlineText(save: true) }
+            if selectedText != nil || objectMenuAnchor != nil { pdfView.dismissAnnotationActions() }
         }
         .onChange(of: canEdit) { if !canEdit { updateTextPointer(nil) } }
         .onChange(of: ObjectIdentifier(document)) {
+            if floatingProperties {
+                textDraft = nil
+                if selectedText != nil { pdfView.dismissAnnotationActions() }
+                selectedText = nil
+            }
             updateTextPointer(nil)
             paragraphCache = nil
             imageTarget = nil
@@ -223,6 +229,7 @@ struct ReaderPDFIPadContentEditor: View {
                 linkDraft = nil
             }
             linkBaseline = linkDraft?.resolvedDestination(pages: pageIDs)
+            selectedRedaction = nil
             objectMenuAnchor = nil
             manualMarks = []
             matches = []
@@ -234,7 +241,26 @@ struct ReaderPDFIPadContentEditor: View {
     private var editingOverlay: some View {
         GeometryReader { _ in
             editingCanvas
-            IPadPDFEditingInput(pdfView: pdfView, enabled: canEdit, taps: tool != .redact,
+            if floatingProperties, (tool == .text || textDraft != nil), let frame = paragraphOutline {
+                if let draft = textDraft {
+                    inlineTextEditor(inlineTextBinding(for: draft), frame: frame)
+                } else if let selectedText {
+                    Color.clear
+                        .contentShape(.rect)
+                        .frame(width: frame.width, height: frame.height)
+                        .onTapGesture { point in
+                            var target = selectedText
+                            let pagePoint = pdfView.convert(CGPoint(x: frame.minX + point.x, y: frame.minY + point.y), to: target.page)
+                            target.insertionOffset = target.sourceLayout?.insertionOffset(atPDFPoint: pagePoint)
+                            beginInlineText(target)
+                        }
+                        .onLongPressGesture { showTextMenu(for: selectedText, at: frame) }
+                        .accessibilityLabel(selectedText.text)
+                        .accessibilityAction(named: Text("Edit")) { beginInlineText(selectedText) }
+                        .position(x: frame.midX, y: frame.midY)
+                }
+            }
+            IPadPDFEditingInput(pdfView: pdfView, enabled: canEdit, taps: tool != .redact || floatingProperties,
                                 drags: tool == .link || tool == .redact || (tool == .image && imageTarget != nil),
                                 hovers: tool == .text,
                                 createsLinkByHolding: tool == .link && !linksOnly && textDraft == nil && !showsProperties,
@@ -246,8 +272,9 @@ struct ReaderPDFIPadContentEditor: View {
 
     private var editingCanvas: some View {
         Canvas { context, _ in
-            if let paragraphOutline {
-                context.stroke(Path(paragraphOutline), with: .color(.accentColor), lineWidth: 1)
+            if let paragraphOutline, textDraft == nil {
+                let style = StrokeStyle(lineWidth: 1, dash: selectedText == nil ? [] : [4, 3])
+                context.stroke(Path(paragraphOutline), with: .color(.accentColor), style: style)
             }
             if let drag {
                 context.stroke(Path(drag), with: .color(.accentColor), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
@@ -265,7 +292,8 @@ struct ReaderPDFIPadContentEditor: View {
             for region in redactionRegions {
                 if let rect = screenBounds(region) {
                     context.fill(Path(rect), with: .color(.red.opacity(0.22)))
-                    context.stroke(Path(rect), with: .color(.red), lineWidth: 1)
+                    context.stroke(Path(rect), with: .color(region == selectedRedaction ? .accentColor : .red),
+                                   lineWidth: region == selectedRedaction ? 2 : 1)
                 }
             }
         }
@@ -286,7 +314,11 @@ struct ReaderPDFIPadContentEditor: View {
             Group {
                 switch tool {
                 case .text:
-                    Text("Tap a paragraph to edit it, or tap an empty area to add a text block.")
+                    if floatingProperties, let draft = textDraft {
+                        BodyTextFormatControls(draft: inlineTextBinding(for: draft))
+                    } else {
+                        Text("Tap a paragraph to edit it, or tap an empty area to add a text block.")
+                    }
                 case .image:
                     if let target = imageTarget {
                         Button("Replace Image…") { imageRegion = target.region; importingImage = true }
@@ -328,7 +360,7 @@ struct ReaderPDFIPadContentEditor: View {
                     Text("Drag over sensitive content. The exported copy contains flattened pages.")
                     findControls
                     if !redactionRegions.isEmpty {
-                        Button("Clear Marks") { manualMarks = []; marked = [] }
+                        Button("Clear Marks") { manualMarks = []; marked = []; selectedRedaction = nil }
                         Button("Export Redacted Copy…") { redact(redactionRegions, redactionStyle, false, false) }
                         Button("Export Searchable Redacted Copy…") { redact(redactionRegions, redactionStyle, true, false) }
                         Text("精确模式重排字形，移除批注和外链，目录改用页码。复杂裁切与透明组所在页的图形会转成位图。图片和 Form 按每次绘制单独删改，其他位置的副本仍会保留。").font(.caption)
@@ -396,7 +428,19 @@ struct ReaderPDFIPadContentEditor: View {
     }
 
     private func tapped(_ location: CGPoint) {
-        guard canEdit, pdfView.document === document, let page = pdfView.page(for: location, nearest: false) else { return }
+        guard canEdit, pdfView.document === document else { return }
+        if floatingProperties, textDraft != nil {
+            finishInlineText(save: true)
+            return
+        }
+        guard let page = pdfView.page(for: location, nearest: false) else {
+            if selectedText != nil {
+                selectedText = nil
+                pdfView.dismissAnnotationActions()
+                refreshParagraphOutline()
+            }
+            return
+        }
         let index = document.index(for: page)
         let point = pdfView.convert(location, to: page)
         let crop = page.bounds(for: .cropBox)
@@ -407,8 +451,10 @@ struct ReaderPDFIPadContentEditor: View {
             prepareText(at: point, page: page, pageID: id)
         case .image:
             if let image = ReaderPDFPageContent.placedImages(on: page).last(where: { $0.contains(point) }) {
-                imageTarget = .init(region: .init(pageID: id, bounds: image.bounds), id: image.id)
+                let target = ImageTarget(region: .init(pageID: id, bounds: image.bounds), id: image.id)
+                imageTarget = target
                 resizeImage = false
+                if floatingProperties { showImageMenu(for: target, image: image, page: page) }
             } else {
                 imageTarget = nil
                 imageRegion = .init(pageID: id, bounds: placement(at: point, in: crop, width: 144, height: 108))
@@ -444,7 +490,12 @@ struct ReaderPDFIPadContentEditor: View {
             } else {
                 linkDraft = next
             }
-        case .redact: break
+        case .redact:
+            guard floatingProperties else { return }
+            selectedRedaction = redactionRegions.filter { $0.pageID == id && $0.bounds.contains(point) }
+                .min { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
+            if let selectedRedaction { showRedactionMenu(for: selectedRedaction) }
+            else { pdfView.dismissAnnotationActions() }
         }
     }
 
@@ -461,7 +512,11 @@ struct ReaderPDFIPadContentEditor: View {
     }
 
     private func refreshParagraphOutline() {
-        let outline: CGRect? = if let textPointer, canEdit, tool == .text, textDraft == nil,
+        let selection = floatingProperties ? textDraft ?? selectedText : nil
+        let outline: CGRect? = if let selection, selection.page.document === document,
+                                 pdfView.visiblePages.contains(where: { $0 === selection.page }) {
+            pdfView.convert(selection.frame, from: selection.page).standardized
+        } else if let textPointer, canEdit, tool == .text, textDraft == nil, selectedText == nil,
                                   pdfView.document === document, pdfView.bounds.contains(textPointer),
                                   let page = pdfView.page(for: textPointer, nearest: false), page.rotation == 0,
                                   let paragraph = paragraph(at: pdfView.convert(textPointer, to: page), on: page) {
@@ -469,7 +524,10 @@ struct ReaderPDFIPadContentEditor: View {
         } else {
             nil
         }
-        if paragraphOutline != outline { paragraphOutline = outline }
+        if paragraphOutline != outline {
+            if selectedText != nil { pdfView.dismissAnnotationActions() }
+            paragraphOutline = outline
+        }
     }
 
     private func prepareText(at point: CGPoint, page: PDFPage, pageID: String) {
@@ -499,8 +557,85 @@ struct ReaderPDFIPadContentEditor: View {
         let layout = paragraph.flatMap { paragraph in
             selected.flatMap { ReaderPDFBodyText.SourceLayout(paragraph: paragraph, lines: $0.lines, page: page) }
         }
-        textDraft = .init(pageID: pageID, original: source, page: page, sourceLayout: layout, initialStyle: style,
-                          frame: frame, text: source?.string ?? "", style: style)
+        let target = TextDraft(pageID: pageID, original: source, page: page, sourceLayout: layout, initialStyle: style,
+                               frame: frame, text: source?.string ?? "", style: style,
+                               insertionOffset: layout?.insertionOffset(atPDFPoint: point))
+        guard floatingProperties else { textDraft = target; return }
+        if source == nil || (selectedText?.page === page && selectedText?.original?.paragraphRanges == source?.paragraphRanges) {
+            beginInlineText(target)
+        } else {
+            selectedText = target
+            refreshParagraphOutline()
+            if let paragraphOutline { showTextMenu(for: target, at: paragraphOutline) }
+        }
+    }
+
+    private func showTextMenu(for target: TextDraft, at frame: CGRect) {
+        guard canEdit, selectedText?.id == target.id else { return }
+        var actions = [UIAction(title: String(appLocalized: "Properties"), image: UIImage(systemName: "slider.horizontal.3")) { _ in
+            guard selectedText?.id == target.id else { return }
+            beginInlineText(target)
+            if textDraft?.id == target.id { showsProperties = true }
+        }, UIAction(title: String(appLocalized: "Edit"), image: UIImage(systemName: "square.and.pencil")) { _ in
+            guard selectedText?.id == target.id else { return }
+            beginInlineText(target)
+        }]
+        if document.allowsCopying {
+            actions.append(UIAction(title: String(appLocalized: "Copy"), image: UIImage(systemName: "doc.on.doc")) { _ in
+                guard selectedText?.id == target.id, document.allowsCopying else { return }
+                UIPasteboard.general.string = target.text
+            })
+        }
+        pdfView.presentAnnotationActions(actions, at: frame)
+    }
+
+    private func beginInlineText(_ target: TextDraft) {
+        guard canEdit, target.page.document === pdfView.document else { return }
+        pdfView.dismissAnnotationActions()
+        selectedText = nil
+        textDraft = target
+        refreshParagraphOutline()
+    }
+
+    private func finishInlineText(save: Bool) {
+        guard let draft = textDraft else { return }
+        textDraft = nil
+        if showsProperties { showsProperties = false }
+        refreshParagraphOutline()
+        if save { saveText(draft) }
+    }
+
+    private func saveText(_ draft: TextDraft) {
+        guard canEdit, draft.page.document === pdfView.document, !draft.unchanged,
+              draft.original != nil || !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        edit(.bodyText(.init(pageID: draft.pageID, original: draft.original, text: draft.text,
+                             frame: draft.frame, style: draft.style, alignment: draft.alignment)))
+    }
+
+    private func inlineTextBinding(for draft: TextDraft) -> Binding<TextDraft> {
+        Binding(get: { textDraft.flatMap { $0.id == draft.id ? $0 : nil } ?? draft }, set: { updated in
+            if textDraft?.id == draft.id { textDraft = updated }
+        })
+    }
+
+    private func inlineTextEditor(_ draft: Binding<TextDraft>, frame: CGRect) -> some View {
+        let scale = frame.width / max(1, draft.wrappedValue.frame.width)
+        return ParagraphEditor(draft: draft, scale: scale, wantsFocus: !showsProperties, ended: {
+            if !showsProperties { finishInlineText(save: true) }
+        }, cancel: { finishInlineText(save: false) })
+        .id(draft.wrappedValue.id)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: frame.width)
+        .background {
+            if !draft.wrappedValue.unchanged {
+                let target = draft.wrappedValue
+                BodyTextPreview(draft: target, artwork: pdfView.artwork.previewOriginal(on: target.page).map { [$0] } ?? [],
+                                viewportScale: scale)
+            }
+        }
+        .overlay { Rectangle().strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
+        .offset(x: frame.minX, y: frame.minY)
+        .accessibilityLabel("Page Text")
     }
 
     private func placement(at point: CGPoint, in crop: CGRect, width: CGFloat, height: CGFloat) -> CGRect {
@@ -663,7 +798,6 @@ struct ReaderPDFIPadContentEditor: View {
         }
     }
 
-
     private func adjustedLinkBounds(_ bounds: CGRect, from start: CGPoint, to end: CGPoint, on page: PDFPage) -> CGRect? {
         let crop = page.bounds(for: .cropBox)
         guard let handle = pdfView.selectedLinkResizeHandle(at: start, radius: 12) else {
@@ -682,6 +816,58 @@ struct ReaderPDFIPadContentEditor: View {
         let resized = CGRect(x: left, y: top, width: right - left, height: bottom - top)
         let result = pdfView.convert(resized, to: page).intersection(crop)
         return result.isEmpty ? nil : result
+    }
+
+    private func showObjectMenu(at region: ReaderPDFPageContent.Region,
+                                actions: [UIAction], properties: @escaping () -> Void) {
+        guard let frame = screenBounds(region) else { return }
+        objectMenuAnchor = (region, frame)
+        let inspector = UIAction(title: String(appLocalized: "Properties"), image: UIImage(systemName: "slider.horizontal.3")) { _ in
+            guard canEdit, pdfView.document === document else { return }
+            properties()
+        }
+        pdfView.presentAnnotationActions([inspector] + actions, at: frame)
+    }
+
+    private func showImageMenu(for target: ImageTarget, image: ReaderPDFPageContent.PlacedImage, page: PDFPage) {
+        var actions: [UIAction] = []
+        if document.allowsCopying {
+            actions.append(UIAction(title: String(appLocalized: "Cut"), image: UIImage(systemName: "scissors")) { _ in
+                if copyImage(image, target: target, page: page) { removeImage(target) }
+            })
+            actions.append(UIAction(title: String(appLocalized: "Copy"), image: UIImage(systemName: "doc.on.doc")) { _ in
+                _ = copyImage(image, target: target, page: page)
+            })
+        }
+        actions.append(UIAction(title: String(appLocalized: "Replace Image…"), image: UIImage(systemName: "photo")) { _ in
+            guard canEdit, imageTarget == target else { return }
+            imageRegion = target.region
+            importingImage = true
+        })
+        actions.append(UIAction(title: String(appLocalized: "Delete Image"), image: UIImage(systemName: "trash"),
+                                attributes: .destructive) { _ in removeImage(target) })
+        showObjectMenu(at: target.region, actions: actions) {
+            if imageTarget == target { showsProperties = true }
+        }
+    }
+
+    private func copyImage(_ image: ReaderPDFPageContent.PlacedImage, target: ImageTarget, page: PDFPage) -> Bool {
+        guard canEdit, document.allowsCopying, page.document === pdfView.document, imageTarget == target else { return false }
+        do {
+            let pixels = try ReaderPDFPageContent.imagePixels(for: target.id, on: page, maximumSide: 8192)
+            let preview = try image.preview(using: pixels, pageRotation: page.rotation)
+            UIPasteboard.general.setData(try preview.pngData(), forPasteboardType: UTType.png.identifier)
+            return true
+        } catch let failure {
+            error(failure.localizedDescription)
+            return false
+        }
+    }
+
+    private func removeImage(_ target: ImageTarget) {
+        guard canEdit, imageTarget == target else { return }
+        imageTarget = nil
+        edit(.image(.init(region: target.region, data: nil, target: target.id, removesTarget: true)))
     }
 
     private func linkAnnotation(for draft: LinkDraft) -> PDFAnnotation? {
@@ -756,6 +942,19 @@ struct ReaderPDFIPadContentEditor: View {
         edit(.link(.removing(original)))
     }
 
+    private func showRedactionMenu(for region: ReaderPDFPageContent.Region) {
+        let remove = UIAction(title: String(appLocalized: "Remove Mark"), image: UIImage(systemName: "trash"),
+                              attributes: .destructive) { _ in
+            guard canEdit, selectedRedaction == region else { return }
+            manualMarks.removeAll { $0 == region }
+            marked = Set(marked.map { $0.filter { $0 != region } }.filter { !$0.isEmpty })
+            selectedRedaction = nil
+        }
+        showObjectMenu(at: region, actions: [remove]) {
+            if selectedRedaction == region { showsProperties = true }
+        }
+    }
+
     private func importImage(_ result: Result<URL, any Error>) {
         guard canEdit, pdfView.document === document, let region = imageRegion, case .success(let url) = result else { return }
         defer { imageRegion = nil }
@@ -783,11 +982,47 @@ struct ReaderPDFIPadContentEditor: View {
 
     private struct ParagraphEditor: UIViewRepresentable {
         @Binding var draft: TextDraft
+        var scale: CGFloat? = nil
+        var wantsFocus = false
+        var ended: (() -> Void)? = nil
+        var cancel: (() -> Void)? = nil
 
         final class Editor: UITextView, UITextViewDelegate {
             var changed: ((String) -> Void)?
+            var ended: (() -> Void)?
+            var cancel: (() -> Void)?
             var source: ReaderPDFBodyText.SourceLayout?
+            var viewportScale: CGFloat?
+            var insertionOffset: Int?
             var ink = UIColor.black
+            var wantsFocus = false {
+                didSet { if oldValue != wantsFocus { requestFocus() } }
+            }
+
+            override var keyCommands: [UIKeyCommand]? {
+                guard cancel != nil else { return super.keyCommands }
+                let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(cancelInlineEditing))
+                escape.wantsPriorityOverSystemBehavior = true
+                return (super.keyCommands ?? []) + [escape]
+            }
+
+            @objc private func cancelInlineEditing() { cancel?() }
+
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                requestFocus()
+            }
+
+            private func requestFocus() {
+                guard wantsFocus, window != nil, !isFirstResponder else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, wantsFocus, window != nil, !isFirstResponder, becomeFirstResponder() else { return }
+                    if let insertionOffset {
+                        selectedRange = NSRange(location: min(insertionOffset, text.utf16.count), length: 0)
+                        self.insertionOffset = nil
+                    }
+                }
+            }
 
             override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
                 // Show composition text before UIKit starts managing the marked range.
@@ -798,7 +1033,7 @@ struct ReaderPDFIPadContentEditor: View {
                 super.setMarkedText(markedText, selectedRange: selectedRange)
             }
 
-            private var scale: CGFloat { min(1, bounds.width / max(1, source?.frame.width ?? 1)) }
+            private var scale: CGFloat { viewportScale ?? min(1, bounds.width / max(1, source?.frame.width ?? 1)) }
 
             override func caretRect(for position: UITextPosition) -> CGRect {
                 guard let source, scale > 0, markedTextRange == nil else { return super.caretRect(for: position) }
@@ -815,6 +1050,11 @@ struct ReaderPDFIPadContentEditor: View {
             }
 
             func textViewDidChange(_ textView: UITextView) { changed?(textView.text) }
+
+            func textViewDidEndEditing(_ textView: UITextView) {
+                changed?(textView.text)
+                ended?()
+            }
         }
 
         func makeUIView(context: Context) -> Editor {
@@ -824,16 +1064,29 @@ struct ReaderPDFIPadContentEditor: View {
             editor.textContainerInset = .zero
             editor.textContainer.lineFragmentPadding = 0
             editor.delegate = editor
+            editor.insertionOffset = draft.insertionOffset
             return editor
+        }
+
+        static func dismantleUIView(_ view: Editor, coordinator: ()) {
+            view.wantsFocus = false
+            view.ended = nil
+            view.changed = nil
+            view.cancel = nil
         }
 
         func updateUIView(_ view: Editor, context: Context) {
             view.changed = { draft.text = $0 }
+            view.ended = ended
+            view.cancel = cancel
+            view.viewportScale = scale
+            view.wantsFocus = wantsFocus
             guard view.markedTextRange == nil else { return }
             view.source = draft.unchanged ? draft.sourceLayout : nil
             if view.text != draft.text { view.text = draft.text }
             let style = draft.style
-            let font = UIFont(name: style.fontName ?? "", size: style.size) ?? .systemFont(ofSize: style.size)
+            let pointSize = style.size * (scale ?? 1)
+            let font = ReaderPDFAnnotations.annotationFont(style.fontName, size: pointSize) ?? .systemFont(ofSize: pointSize)
             if view.font != font { view.font = font }
             let ink = style.foreground.map { UIColor(cgColor: $0.cgColor) } ?? .black
             view.ink = ink
@@ -850,12 +1103,11 @@ struct ReaderPDFIPadContentEditor: View {
 
         func sizeThatFits(_ proposal: ProposedViewSize, uiView: Editor, context: Context) -> CGSize? {
             guard let available = proposal.width, available > 0 else { return nil }
-            let width = min(available, max(1, draft.frame.width))
-            if draft.unchanged {
-                return CGSize(width: width, height: draft.frame.height * width / max(1, draft.frame.width))
-            }
+            let width = scale == nil ? min(available, max(1, draft.frame.width)) : available
+            let sourceHeight = draft.frame.height * width / max(1, draft.frame.width)
+            if draft.unchanged { return CGSize(width: width, height: sourceHeight) }
             let measured = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-            return CGSize(width: width, height: measured.height)
+            return CGSize(width: width, height: max(sourceHeight, measured.height))
         }
     }
 
@@ -871,42 +1123,11 @@ struct ReaderPDFIPadContentEditor: View {
                     ParagraphEditor(draft: $draft)
                         .frame(maxWidth: .infinity, minHeight: 170, alignment: .topLeading)
                         .background {
-                            Canvas { context, size in
-                                let frame = draft.frame
-                                let scale = min(1, size.width / max(1, frame.width))
-                                let crop = draft.page.bounds(for: .cropBox)
-                                let native = draft.unchanged ? [] : draft.page.annotations.filter(\.shouldDisplay)
-                                let marks = (native + artwork).filter { $0.bounds.intersects(frame) }
-                                PDFMetalDocument.installPageDrawing()
-                                let preview = draft.page.rasterPreview(for: .cropBox, foreground: { marks },
-                                                                      overlaysOnly: !draft.unchanged)
-                                let paper = CGRect(x: (crop.minX - frame.minX) * scale, y: (frame.maxY - crop.maxY) * scale,
-                                                   width: crop.width * scale, height: crop.height * scale)
-                                let area = CGRect(x: 0, y: 0, width: frame.width * scale, height: frame.height * scale)
-                                if let (pixels, rect) = ReaderPageTurnScene.pagePixels(preview, frame: paper, visible: area,
-                                                      scale: context.environment.displayScale, opaque: draft.unchanged),
-                                    let image = try? PDFPlatformImage.make(pixels) {
-                                    context.draw(Image(decorative: image, scale: 1), in: rect)
-                                }
-                            }
-                            .background(.white)
+                            BodyTextPreview(draft: draft, artwork: artwork)
                         }
                         .clipped()
                         .accessibilityLabel("Page Text")
-                    Picker("Font", selection: $draft.style.fontName) {
-                        Text("System").tag(nil as String?)
-                        if let name = draft.style.fontName, !Self.fonts.contains(name) { Text(name).tag(Optional(name)) }
-                        ForEach(Self.fonts, id: \.self) { Text($0).tag(Optional($0)) }
-                    }
-                    Stepper("Size \(Int(draft.style.size)) pt", value: $draft.style.size, in: 4...144)
-                    Picker("Alignment", selection: $draft.alignment) {
-                        Text("Left").tag(ReaderPDFBodyText.Alignment.left)
-                        Text("Center").tag(ReaderPDFBodyText.Alignment.center)
-                        Text("Right").tag(ReaderPDFBodyText.Alignment.right)
-                        Text("Justify").tag(ReaderPDFBodyText.Alignment.justified)
-                    }
-                    ReaderPDFColorChoices(role: .bodyText, title: "Text Color", selection: $draft.style.foreground,
-                                          defaultColor: .black, presets: [.red, .black, .blue, .green, .orange])
+                    BodyTextFormatControls(draft: $draft)
                 }
                 .navigationTitle("Edit Page Text")
                 .toolbar {
@@ -920,6 +1141,55 @@ struct ReaderPDFIPadContentEditor: View {
                     }
                 }
             }
+        }
+
+    }
+
+    private struct BodyTextPreview: View {
+        let draft: TextDraft
+        let artwork: [PDFAnnotation]
+        var viewportScale: CGFloat? = nil
+
+        var body: some View {
+            Canvas { context, size in
+                let frame = draft.frame
+                let scale = viewportScale ?? min(1, size.width / max(1, frame.width))
+                let crop = draft.page.bounds(for: .cropBox)
+                let native = draft.unchanged ? [] : draft.page.annotations.filter(\.shouldDisplay)
+                let marks = (native + artwork).filter { $0.bounds.intersects(frame) }
+                PDFMetalDocument.installPageDrawing()
+                let preview = draft.page.rasterPreview(for: .cropBox, foreground: { marks }, overlaysOnly: !draft.unchanged)
+                let paper = CGRect(x: (crop.minX - frame.minX) * scale, y: (frame.maxY - crop.maxY) * scale,
+                                   width: crop.width * scale, height: crop.height * scale)
+                let area = CGRect(x: 0, y: 0, width: frame.width * scale, height: frame.height * scale)
+                if let (pixels, rect) = ReaderPageTurnScene.pagePixels(preview, frame: paper, visible: area,
+                    scale: context.environment.displayScale, opaque: draft.unchanged),
+                   let image = try? PDFPlatformImage.make(pixels) {
+                    context.draw(Image(decorative: image, scale: 1), in: rect)
+                }
+            }
+            .background(.white)
+        }
+    }
+
+    private struct BodyTextFormatControls: View {
+        @Binding var draft: TextDraft
+
+        var body: some View {
+            Picker("Font", selection: $draft.style.fontName) {
+                Text("System").tag(nil as String?)
+                if let name = draft.style.fontName, !Self.fonts.contains(name) { Text(name).tag(Optional(name)) }
+                ForEach(Self.fonts, id: \.self) { Text($0).tag(Optional($0)) }
+            }
+            Stepper("Size \(Int(draft.style.size)) pt", value: $draft.style.size, in: 4...144)
+            Picker("Alignment", selection: $draft.alignment) {
+                Text("Left").tag(ReaderPDFBodyText.Alignment.left)
+                Text("Center").tag(ReaderPDFBodyText.Alignment.center)
+                Text("Right").tag(ReaderPDFBodyText.Alignment.right)
+                Text("Justify").tag(ReaderPDFBodyText.Alignment.justified)
+            }
+            ReaderPDFColorChoices(role: .bodyText, title: "Text Color", selection: $draft.style.foreground,
+                                  defaultColor: .black, presets: [.red, .black, .blue, .green, .orange])
         }
 
         private static var fonts: [String] {

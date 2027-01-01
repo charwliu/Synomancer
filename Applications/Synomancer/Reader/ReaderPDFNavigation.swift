@@ -2,7 +2,7 @@ import EBookSystemRenderer
 import Foundation
 @_spi(Rendering) import GraphicsCore
 import PDFRenderer
-import PDFViewer
+@_spi(PDFRendering) import PDFViewer
 @_spi(PDFRendering) import PDFCore
 @_spi(PDFRendering) import struct PDFCore.PDFReadingPage
 import struct PDFCore.PageGeometry
@@ -591,8 +591,7 @@ class ReaderPDFArtworkPage: ReaderPDFRasterOverlay {
 
     override func renderOverlay() {
         guard let page, let reader, page.displaysAnnotations,
-              let owner, let original = owner.previewOriginal(on: page),
-              let preview = owner.preview(for: original) else {
+              let preview = owner?.displayedPreview(on: page) else {
             present([])
             return
         }
@@ -608,6 +607,12 @@ class ReaderPDFArtworkPage: ReaderPDFRasterOverlay {
 final class ReaderPDFArtwork {
     private let views = NSHashTable<ReaderPDFArtworkPage>.weakObjects()
     private var replacement: (original: PDFAnnotation, preview: PDFAnnotation)?
+    var landing: (page: PDFPage, annotation: PDFAnnotation)? { didSet { refresh() } }
+
+    func displayedPreview(on page: PDFPage) -> PDFAnnotation? {
+        if let replacement, replacement.original.page === page { return replacement.preview }
+        return landing?.page === page ? landing?.annotation : nil
+    }
 
     var hasPreview: Bool { replacement != nil }
 
@@ -672,6 +677,7 @@ final class ReaderPDFArtwork {
     }
 
     func reset() {
+        landing = nil
         if let original = replacement?.original { previewDrawing(original, as: nil) }
     }
 
@@ -714,6 +720,33 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
             continuousPage = page
             fixedReadingViewport = viewport
             moveToPageOffset(offset, in: scroll)
+            #endif
+        }
+    }
+
+    #if os(macOS)
+    private var annotationLanding: (page: PDFPage, annotation: PDFAnnotation)?
+    #endif
+
+    func holdAnnotationLanding(_ annotation: PDFAnnotation, on page: PDFPage) {
+        #if os(macOS)
+        annotationLanding = (page, annotation)
+        updateAnnotationSurface()
+        #else
+        artwork.landing = (page, annotation)
+        #endif
+    }
+
+    func releaseAnnotationLandingAfterPresentation(_ annotation: PDFAnnotation) {
+        finishAfterAnnotationPresentation { [weak self, weak annotation] in
+            guard let self, let annotation else { return }
+            #if os(macOS)
+            guard annotationLanding?.annotation === annotation else { return }
+            annotationLanding = nil
+            updateAnnotationSurface()
+            #else
+            guard artwork.landing?.annotation === annotation else { return }
+            artwork.landing = nil
             #endif
         }
     }
@@ -869,7 +902,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
             annotationSurface.removeFromSuperview()
             return
         }
-        guard !surfaceAnnotations.isEmpty ||
+        guard !surfaceAnnotations.isEmpty || annotationLanding != nil ||
                 !pendingMarkup.isEmpty || !markupPreview.isEmpty else {
             if annotationSurface.superview != nil {
                 annotationSurface.pages = []
@@ -883,7 +916,10 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         let pendingByPage = Dictionary(grouping: pendingMarkup.values, by: \.page)
         var pages: [ReaderPDFAnnotationSurface.Page] = []
         for page in visible {
-            let displayedAnnotations = (surfaceAnnotations[page] ?? []) + (pendingByPage[page] ?? []).map(\.annotation) + (markupPreview[page] ?? [])
+            var displayedAnnotations = (surfaceAnnotations[page] ?? []) + (pendingByPage[page] ?? []).map(\.annotation) + (markupPreview[page] ?? [])
+            if let annotationLanding, annotationLanding.page === page {
+                displayedAnnotations.append(annotationLanding.annotation)
+            }
             guard !displayedAnnotations.isEmpty else { continue }
             let box = page.bounds(for: displayBox)
             let size = page.rotation.isMultiple(of: 180) ? box.size : CGSize(width: box.height, height: box.width)
@@ -978,6 +1014,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         #endif
         annotationSurface.annotationMove = nil
         annotationSurface.drawingPreview = nil
+        annotationLanding = nil
         markupPreview.removeAll()
         pendingMarkup.removeAll()
         for annotations in surfaceAnnotations.values {

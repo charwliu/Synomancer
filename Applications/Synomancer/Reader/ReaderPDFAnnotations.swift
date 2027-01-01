@@ -5,6 +5,7 @@ import MVG
 #if os(macOS)
 import AppKit
 #else
+import CoreText
 import UIKit
 #endif
 import struct PDFCatalogCore.PDFCatalogAnnotation
@@ -664,7 +665,7 @@ enum ReaderPDFAnnotations {
     static func fitCalloutText(_ mark: inout ReaderPDFMark, in page: CGRect) {
         guard var callout = mark.callout?.attached(to: mark.bounds), !mark.bounds.isEmpty, !page.isEmpty else { return }
         let style = mark.textStyle ?? ReaderPDFTextStyle()
-        let font = style.fontName.flatMap { AnnotationFont(name: $0, size: style.size) } ?? .systemFont(ofSize: style.size)
+        let font = annotationFont(style.fontName, size: style.size) ?? .systemFont(ofSize: style.size)
         let layout = ReaderPDFAnnotationTextLayout(mark.contents, font: font,
                                                 width: mark.bounds.width - 2 * callout.textHorizontalInset(imported: mark.nativeOriginID != nil))
         let height = min(page.height, max(16, ceil(layout.height) + callout.width + 6))
@@ -700,7 +701,7 @@ enum ReaderPDFAnnotations {
         }
         if leader.width > 0 { artwork.stroke(contour, border, width: thickness, dash: dashes) }
         let textFrame = frame.insetBy(dx: leader.textHorizontalInset(imported: false), dy: leader.width / 2)
-        let font = style.fontName.flatMap { AnnotationFont(name: $0, size: style.size) } ?? .systemFont(ofSize: style.size)
+        let font = annotationFont(style.fontName, size: style.size) ?? .systemFont(ofSize: style.size)
         let layout = ReaderPDFAnnotationTextLayout(String(appLocalized: "Sample"), font: font, width: textFrame.width)
         layout.append(to: &artwork, in: textFrame, color: ink)
         return artwork
@@ -863,8 +864,58 @@ enum ReaderPDFAnnotations {
         return result
     }
 
-    static func styledFont(_ style: String?, fallback: AnnotationFont?) -> AnnotationFont? {
-        guard let style, style.utf8.count <= 8192 else { return fallback }
+    static func annotationFont(_ name: String?, size: CGFloat) -> AnnotationFont? {
+        guard let name else { return nil }
+        #if os(iOS)
+        if let installed = hannotateFont(name, size: size) {
+            return UIFont(name: CTFontCopyPostScriptName(installed) as String, size: size)
+        }
+        #endif
+        return AnnotationFont(name: name, size: size)
+    }
+
+    #if os(iOS)
+    private static let hannotateNames = [
+        ("HannotateSC-W5", "Regular · SC"), ("HannotateSC-W7", "Bold · SC"),
+        ("HannotateTC-W5", "Regular · TC"), ("HannotateTC-W7", "Bold · TC")
+    ]
+
+    static func isHannotate(_ name: String?) -> Bool {
+        guard let name = name?.lowercased() else { return false }
+        return name.hasPrefix("hannotate") || name.hasPrefix("手札体") || name.hasPrefix("手札體")
+    }
+
+    static var hannotateFaces: [(name: String, title: String)] {
+        hannotateNames.filter { hannotateFont($0.0, size: 13) != nil }
+    }
+
+    static func hannotateFont(_ name: String?, size: CGFloat) -> CTFont? {
+        guard let name, isHannotate(name) else { return nil }
+        let lower = name.lowercased()
+        let candidates: [String]
+        if let exact = hannotateNames.first(where: { $0.0.lowercased() == lower }) {
+            candidates = [exact.0]
+        } else {
+            let traditional = lower.contains("tc") || lower.contains("繁")
+            let simplified = lower.contains("sc") || lower.contains("简") || lower.contains("簡")
+            let bold = lower.contains("bold") || lower.hasSuffix("w7")
+            let weight = bold ? "-w7" : "-w5"
+            candidates = hannotateNames.map(\.0).filter {
+                let face = $0.lowercased()
+                return face.hasSuffix(weight) && (!traditional || face.contains("tc")) && (!simplified || face.contains("sc"))
+            }
+        }
+        for candidate in candidates {
+            let font = CTFontCreateWithName(candidate as CFString, size, nil)
+            if CTFontCopyPostScriptName(font) as String == candidate { return font }
+        }
+        return nil
+    }
+    #endif
+
+    static func styledFontFamilies(_ style: String?) -> [String] {
+        guard let style, style.utf8.count <= 8192 else { return [] }
+        var names: [String] = []
         for property in style.split(separator: ";") {
             let pair = property.split(separator: ":", maxSplits: 1)
             guard pair.count == 2, pair[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "font-family" else { continue }
@@ -872,8 +923,15 @@ enum ReaderPDFAnnotations {
             for family in pair[1].split(separator: ",") {
                 let name = family.trimmingCharacters(in: trim)
                 guard !name.isEmpty, name.utf8.count <= 128 else { continue }
-                if let font = AnnotationFont(name: name, size: fallback?.pointSize ?? 12) { return font }
+                names.append(name)
             }
+        }
+        return names
+    }
+
+    static func styledFont(_ style: String?, fallback: AnnotationFont?) -> AnnotationFont? {
+        for name in styledFontFamilies(style) {
+            if let font = annotationFont(name, size: fallback?.pointSize ?? 12) { return font }
         }
         return fallback
     }
@@ -1830,7 +1888,7 @@ enum ReaderPDFAnnotations {
         let sideways = style.rotation % 180 != 0
         let available = sideways ? page.height : page.width
         let widthLimit = min(available, resizeWidth ? 360 : max(24, anchor.width))
-        let font = style.fontName.flatMap { AnnotationFont(name: $0, size: style.size) }
+        let font = annotationFont(style.fontName, size: style.size)
             ?? .systemFont(ofSize: style.size)
         let size = styledTextSize(text, style: style, width: widthLimit)
         let textWidth = resizeWidth ? min(widthLimit, max(24, size.width.rounded(.up) + 12)) : widthLimit
@@ -1845,7 +1903,7 @@ enum ReaderPDFAnnotations {
     }
 
     private static func styledTextSize(_ text: String, style: ReaderPDFTextStyle, width: CGFloat) -> CGSize {
-        let font = style.fontName.flatMap { AnnotationFont(name: $0, size: style.size) }
+        let font = annotationFont(style.fontName, size: style.size)
             ?? .systemFont(ofSize: style.size)
         return (text as NSString).boundingRect(
             with: CGSize(width: max(1, width - 10), height: .greatestFiniteMagnitude),
