@@ -6158,9 +6158,13 @@ public struct EBookFixedPage {
                 return []
             }
 
-            func replacingText(_ text: NSAttributedString) throws -> SVGShaper {
+            func replacingText(_ text: NSAttributedString, includesNewCharacters: Bool = false) throws -> SVGShaper {
                 switch self {
                 case .hb(let body, _):
+                    if includesNewCharacters {
+                        // The chapter's font set only covers its own text. Include fonts for generated markers.
+                        return .hb(try EBookHBText(text, embedded: [body.fonts], mode: .horizontal), text)
+                    }
                     return .hb(try EBookHBText(text, embedded: [], mode: .horizontal, resources: body.fonts), text)
                 }
             }
@@ -7631,7 +7635,7 @@ public struct EBookFixedPage {
             var layers: [Layer] = []
             var chunks: [Range<Int>] = []
             var markers: [OverflowMarker] = []
-            var ellipsisGlyph: (cluster: PositionedText.Cluster, baseline: Double)?
+            var ellipsisGlyphs: [String?: PositionedText.Cluster] = [:]
             var enclosing = Rect2D.null
             var cursor = Point2D.zero
             var originX: Double = 0
@@ -7643,37 +7647,59 @@ public struct EBookFixedPage {
             var activeLine: Int?
             // A kept line break counts in the author’s coordinate lists even though it draws no glyph.
             var blockOrigin = Point2D(x: entries.first?.x ?? 0, y: entries.first?.y ?? 0)
+            func shapeEllipsis(_ text: NSAttributedString, at edge: EBookHBText.SVGCell?) throws -> PositionedText.Cluster? {
+                var family: String?
+                let font = text.attribute(.ebookHBFont, at: 0, effectiveRange: nil) as? EBookHBFont
+                if let edge, let font, edge.style.font.descriptor.families == font.families,
+                   let fonts = edge.row.blob.fonts as? HBFonts {
+                    // Use the RTL edge's script fallback when it shares the block's font request.
+                    // Keep the block's size, style, baseline and paint for the marker itself.
+                    let face = edge.row.blob.runs[edge.runIndex].font
+                    let names = try fonts.names(for: face)
+                    if let primary = font.families.first?.lowercased(), !names.contains(primary) {
+                        family = names.first
+                    }
+                }
+                if let cached = ellipsisGlyphs[family] { return cached }
+                let marker: NSAttributedString
+                if let family, let font {
+                    let variant = NSMutableAttributedString(attributedString: text)
+                    variant.addAttribute(.ebookHBFont, value: EBookHBFont(families: [family] + font.families,
+                        size: font.size, italic: font.italic, features: font.features, metrics: font.metrics, weight: font.weight),
+                        range: NSRange(location: 0, length: variant.length))
+                    marker = variant
+                } else {
+                    marker = text
+                }
+                let shaper = try typesetter.replacingText(marker, includesNewCharacters: true)
+                let cluster = try shaper.clusters(in: 0..<marker.length, string: marker.string as NSString,
+                                                 measureAdvance: true, vertical: vertical).first
+                ellipsisGlyphs[family] = cluster
+                return cluster
+            }
             func finishChunk() throws {
                 guard !chunk.isEmpty else { return }
                 let start = layers.count
                 var shift = enclosing.isNull ? 0 : originX - (enclosing.minX + enclosing.width * anchor)
                 var retained: Set<Int>?
-                if let wrapping, let ellipsis, enclosing.width > wrapping.width + 0.01 {
-                    if ellipsisGlyph == nil {
-                        let tokenShaper = try typesetter.replacingText(ellipsis)
-                        let clusters = try tokenShaper.clusters(in: 0..<ellipsis.length,
-                            string: ellipsis.string as NSString, measureAdvance: true, vertical: vertical)
-                        if let cluster = clusters.first {
-                            let baseline = ellipsis.attribute(EBookTypography.svgBaselineOffset, at: 0, effectiveRange: nil)
-                                as? Double ?? 0
-                            ellipsisGlyph = (cluster, baseline)
-                        }
+                if let wrapping, let ellipsis, ellipsis.length > 0, enclosing.width > wrapping.width + 0.01 {
+                    let minimum = originX - wrapping.width * anchor
+                    let maximum = minimum + wrapping.width
+                    let alignedShift = anchorDirection ? maximum - enclosing.maxX : minimum - enclosing.minX
+                    let cells = chunk.map { text, origin in text.cell.offsetBy(dx: origin.x - text.x, dy: 0) }
+                    // Bidi runs use visual order so an overflowing run is elided at the line's inline end.
+                    let order = chunk.indices.filter { chunk[$0].text.alignsLine }.sorted {
+                        anchorDirection ? cells[$0].maxX > cells[$1].maxX : cells[$0].minX < cells[$1].minX
                     }
-                    if let token = ellipsisGlyph {
-                        let minimum = originX - wrapping.width * anchor
-                        let maximum = minimum + wrapping.width
-                        shift = anchorDirection ? maximum - enclosing.maxX : minimum - enclosing.minX
-                        let width = token.cluster.bounds.width * token.cluster.advanceScale
-                        let cells = chunk.map { text, origin in text.cell.offsetBy(dx: origin.x - text.x + shift, dy: 0) }
-                        // Bidi runs use visual order so an overflowing run is elided at the line's inline end.
-                        let order = chunk.indices.filter { chunk[$0].text.alignsLine }.sorted {
-                            anchorDirection ? cells[$0].maxX > cells[$1].maxX : cells[$0].minX < cells[$1].minX
-                        }
+                    let edge = anchorDirection ? order.last.flatMap { chunk[$0].text.glyphs.hb } : nil
+                    if let token = try shapeEllipsis(ellipsis, at: edge) {
+                        shift = alignedShift
+                        let width = token.bounds.width * token.advanceScale
                         var visible: Set<Int> = []
                         var trailing = anchorDirection ? maximum : minimum
                         for index in order {
                             try Task.checkCancellation()
-                            let cell = cells[index]
+                            let cell = cells[index].offsetBy(dx: shift, dy: 0)
                             let edge = anchorDirection ? min(trailing, cell.minX) : max(trailing, cell.maxX)
                             let fits = anchorDirection ? edge - width >= minimum - 0.01 : edge + width <= maximum + 0.01
                             if !visible.isEmpty, !fits { break }
@@ -7683,11 +7709,13 @@ public struct EBookFixedPage {
                         }
                         if anchorDirection ? trailing > minimum : trailing < maximum {
                             let x = anchorDirection ? trailing - width : trailing
-                            let map = Affine2D(translationX: x, y: cursor.y + token.baseline)
-                                .scaledBy(x: token.cluster.advanceScale, y: 1)
-                                .translatedBy(x: -token.cluster.bounds.minX, y: 0)
+                            let baseline = ellipsis.attribute(EBookTypography.svgBaselineOffset, at: 0, effectiveRange: nil)
+                                as? Double ?? 0
+                            let map = Affine2D(translationX: x, y: cursor.y + baseline)
+                                .scaledBy(x: token.advanceScale, y: 1)
+                                .translatedBy(x: -token.bounds.minX, y: 0)
                                 .concatenating(axes).concatenating(transform)
-                            let marker = PositionedText(baseline: .zero, transform: map, cluster: token.cluster)
+                            let marker = PositionedText(baseline: .zero, transform: map, cluster: token)
                             var hidden: [Range<Int>] = []
                             for index in chunk.indices where !visible.contains(index) {
                                 let range = chunk[index].text.glyphs.range
