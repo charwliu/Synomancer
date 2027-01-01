@@ -34,14 +34,15 @@ struct LegacySecurity {
     }
 
     init(_ fields: PDFDictionary, password: PDFCredential, id: Data, revision: Int, flags: Int32, metadata: Bool) throws {
+        // Revision 3 permissions can accompany the original 40-bit cipher (V = 1).
         guard !id.isEmpty, let version = fields["V"]?.integer,
-              [(2, 1), (3, 2), (4, 4)].contains(where: { $0 == (revision, version) }),
+              [(2, 1), (3, 1), (3, 2), (4, 4)].contains(where: { $0 == (revision, version) }),
               let o = try fields["O"]?.stringBytes(), o.count == 32,
               let u = try fields["U"]?.stringBytes(), u.count == 32,
               password.bytes.count <= 32
         else { throw PDFObjectError.unsupported }
         let bits = fields["Length"]?.integer ?? 40
-        guard (40...128).contains(bits), bits.isMultiple(of: 8), revision != 2 || bits == 40 else {
+        guard (40...128).contains(bits), bits.isMultiple(of: 8), version != 1 || bits == 40 else {
             throw PDFObjectError.unsupported
         }
         let length = bits / 8
