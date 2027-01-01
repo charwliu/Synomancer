@@ -598,19 +598,28 @@ struct ReaderPDFIPadContentEditor: View {
                                    image: UIImage(systemName: "link")) { _ in
             if canEdit, linkDraft?.id == target.id { showsProperties = true }
         }
-        let clipboardText: String? = if target.webpage, !target.destination.isEmpty {
-            target.destination
-        } else if let page = Int(target.destination), !target.webpage {
-            ReaderPDFPageContent.LinkTarget.page(page).clipboardText
-        } else { nil }
-        let copy = UIAction(title: String(appLocalized: "Copy"), image: UIImage(systemName: "doc.on.doc"),
-                            attributes: document.allowsCopying && clipboardText != nil ? [] : .disabled) { _ in
-            guard document.allowsCopying, linkDraft?.id == target.id, let clipboardText else { return }
+        let clipboardText = linkAnnotation(for: target).flatMap {
+            ReaderPDFPageContent.LinkTarget($0, in: document).clipboardText
+        }
+        let canCopy = document.allowsCopying && clipboardText != nil
+        func copyLinkDestination() -> Bool {
+            guard pdfView.document === document, document.allowsCopying,
+                  linkDraft?.id == target.id, let clipboardText else { return false }
             UIPasteboard.general.string = clipboardText
+            return true
+        }
+        let cut = UIAction(title: String(appLocalized: "Cut"), image: UIImage(systemName: "scissors"),
+                           attributes: canEdit && canCopy ? [] : .disabled) { _ in
+            guard canEdit, copyLinkDestination() else { return }
+            removeLink(original)
+        }
+        let copy = UIAction(title: String(appLocalized: "Copy"), image: UIImage(systemName: "doc.on.doc"),
+                            attributes: canCopy ? [] : .disabled) { _ in
+            _ = copyLinkDestination()
         }
         let delete = UIAction(title: String(appLocalized: "Delete"), image: UIImage(systemName: "trash"),
                               attributes: .destructive) { _ in removeLink(original) }
-        pdfView.presentAnnotationActions([destination, copy, delete], at: frame)
+        pdfView.presentAnnotationActions([destination, cut, copy, delete], at: frame)
     }
 
     private func applyLinkDraft() {
