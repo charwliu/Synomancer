@@ -333,7 +333,7 @@ final class ReaderLibraryPresentation {
         // Retain the scoped source immediately, then reveal the reader afterwards.
         DispatchQueue.main.async {
             guard existingReader(id) === destination else { return }
-            reveal(id, using: openWindow)
+            reveal(id, using: openWindow, openingFile: true)
         }
         #else
         reveal(id, using: openWindow)
@@ -370,9 +370,9 @@ final class ReaderLibraryPresentation {
         reveal(id, using: openWindow)
     }
 
-    private static func reveal(_ window: String, using openWindow: OpenWindowAction) {
+    private static func reveal(_ window: String, using openWindow: OpenWindowAction, openingFile: Bool = false) {
         #if os(macOS)
-        reader(window).windowSlot.reveal(key: ReaderWindow.frameKey(for: window)) {
+        reader(window).windowSlot.reveal(key: ReaderWindow.frameKey(for: window), openingFile: openingFile) {
             openWindow(id: ReaderWindow.readingGroupID, value: window)
         }
         #else
@@ -3416,7 +3416,12 @@ struct ReaderLibraryView: View {
         directOpenTask = Task {
             defer {
                 directOpenTask = nil
-                if !Task.isCancelled { startOpeningFiles() }
+                if !Task.isCancelled {
+                    #if os(macOS)
+                    presentation.windowSlot.fileOpenFinished()
+                    #endif
+                    startOpeningFiles()
+                }
             }
             #if os(iOS)
             do {

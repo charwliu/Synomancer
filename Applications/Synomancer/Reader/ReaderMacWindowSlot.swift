@@ -139,6 +139,7 @@ final class ReaderMacWindowSlot: NSObject {
     private static var openingFrame: CGRect?
     // SwiftUI can finish mounting multiple requested windows out of order.
     private static weak var pendingFront: ReaderMacWindowSlot?
+    private static weak var pendingFileFront: ReaderMacWindowSlot?
 
     static func defaultFrame(builtIn: CGSize?, available: CGRect) -> CGRect {
         let desired = builtIn ?? available.size
@@ -185,8 +186,9 @@ final class ReaderMacWindowSlot: NSObject {
                                   fallback: fallback)
     }
 
-    func reveal(key: String? = nil, create: () -> Void) {
+    func reveal(key: String? = nil, openingFile: Bool = false, create: () -> Void) {
         Self.pendingFront = self
+        Self.pendingFileFront = openingFile ? self : nil
         if let owner {
             if frameKey != nil { Self.pendingFront = nil }
             if owner.isMiniaturized { owner.deminiaturize(nil) }
@@ -202,6 +204,15 @@ final class ReaderMacWindowSlot: NSObject {
         Self.openingFrame = key.flatMap { savedFrame($0, fallback: NSScreen.main?.visibleFrame) }
         defer { Self.openingFrame = previous }
         create()
+    }
+
+    func fileOpenFinished() {
+        guard Self.pendingFileFront === self else { return }
+        Self.pendingFileFront = nil
+        guard let owner else { return }
+        // The system may have raised the library while the file was loading.
+        if owner.isMiniaturized { owner.deminiaturize(nil) }
+        owner.makeKeyAndOrderFront(nil)
     }
 
     func claim(_ window: NSWindow, onClose: @escaping () -> Void) -> Bool {
@@ -274,6 +285,7 @@ final class ReaderMacWindowSlot: NSObject {
         NotificationCenter.default.removeObserver(self)
         frameKey = nil
         if Self.pendingFront === self { Self.pendingFront = nil }
+        if Self.pendingFileFront === self { Self.pendingFileFront = nil }
         owner = nil
         let action = didClose
         didClose = nil

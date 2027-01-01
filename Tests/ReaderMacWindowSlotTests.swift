@@ -85,8 +85,26 @@ struct ReaderMacWindowSlotTests {
         precondition(NSApp.orderedWindows.first === library)
         older.reveal { preconditionFailure("Should reuse the mounted window") }
         precondition(NSApp.orderedWindows.first === background)
+
+        older.reveal(openingFile: true) { preconditionFailure("Should reuse the mounted window") }
+        library.makeKeyAndOrderFront(nil)
+        older.fileOpenFinished()
+        precondition(NSApp.orderedWindows.first === background)
+
+        older.reveal(openingFile: true) { preconditionFailure("Should reuse the mounted window") }
+        latest.reveal(openingFile: true) { preconditionFailure("Should reuse the mounted window") }
+        library.makeKeyAndOrderFront(nil)
+        older.fileOpenFinished()
+        precondition(NSApp.orderedWindows.first === library)
+        latest.fileOpenFinished()
+        precondition(NSApp.orderedWindows.first === foreground)
+
+        older.reveal(openingFile: true) { preconditionFailure("Should reuse the mounted window") }
+        latest.reveal { preconditionFailure("Should reuse the mounted window") }
+        older.fileOpenFinished()
+        precondition(NSApp.orderedWindows.first === foreground)
         for window in [background, foreground, library] { window.close() }
-        print("PASS foreground after mounting, reverse completion, reattachment and explicit reopen")
+        print("PASS foreground after mounting, file-open completion, reattachment and explicit reopen")
 
         for (index, key) in ["pdf", "epub"].enumerated() {
             let original = makeWindow()
