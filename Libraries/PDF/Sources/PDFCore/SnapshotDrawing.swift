@@ -130,7 +130,7 @@ public struct PDFSnapshotDrawing: Sendable {
         self.width = width
         let x = (end.x - start.x) / length, y = (end.y - start.y) / length
         let depth = min(length / 3, width * 6)
-        let halfSpan = max(width * 0.55, depth * 0.35)
+        let halfSpan = max(width * 0.55, depth * 0.375)
         // Overlap the shaft slightly before taking the union. The resulting
         // single fill has no antialiasing seam or double opacity at either joint.
         let inset = depth - min(width / 2, depth / 4)
