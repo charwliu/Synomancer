@@ -313,13 +313,42 @@ extension HBFonts {
                             last -= 1
                         }
                     }
+                    let needsEmergencyBreak = last == first
                     if inserted == nil && afterSpaces > low && allowed[edges[afterSpaces]] != 0 {
                         last = afterSpaces
-                    } else if last == first {
+                    } else if needsEmergencyBreak {
                         last = low
                     }
-                    var result = try inserted ?? measure(min(last, low))
+                    var drawnEnd = min(last, low)
+                    var result = try inserted ?? measure(drawnEnd)
                     let limit = edges.count - 1
+                    if vertical, needsEmergencyBreak, last == low {
+                        // In a narrow column, compact punctuation before splitting a group
+                        // across a boundary ICU marked as prohibited.
+                        var candidate = low
+                        let searchLimit = min(limit, low + 4)
+                        while candidate < searchLimit, allowed[edges[candidate]] == 0,
+                              VerticalPunctuation.opens(units[edges[candidate - 1]])
+                                || VerticalPunctuation.closes(units[edges[candidate]]) {
+                            candidate += 1
+                        }
+                        if candidate > low, allowed[edges[candidate]] != 0 {
+                            let wider = try measure(candidate)
+                            let overflow = wider.advance - available
+                            let expansion = try wider.blob.mapping?.compactVerticalPunctuation(
+                                overflow, units: units, paragraphStart: start)
+                            if let expansion {
+                                var fitted = expansion.isEmpty ? wider : try measure(candidate, expansion: expansion)
+                                let roundoff = available.ulp * Double(max(8, candidate - first)) * 2
+                                if fitted.advance - available <= roundoff {
+                                    fitted.advance = min(available, fitted.advance)
+                                    result = fitted
+                                    last = candidate
+                                    drawnEnd = candidate
+                                }
+                            }
+                        }
+                    }
                     // Try the next legal break only. A modest reduction in glue can
                     // keep the next word or a closing punctuation mark on this row.
                     let originalRTL = rtl
@@ -342,6 +371,7 @@ extension HBFonts {
                                         fitted.advance = min(available, fitted.advance)
                                         result = fitted
                                         last = candidate
+                                        drawnEnd = candidate
                                         suffix = nil
                                     }
                                 }
@@ -357,7 +387,7 @@ extension HBFonts {
                         let expansion = try mapping.justification(available - result.advance,
                             paragraphStart: start, allowed: allowed, em: initial.font.size)
                         if !expansion.isEmpty {
-                            var justified = try measure(min(last, low), hyphen: suffix, expansion: expansion)
+                            var justified = try measure(drawnEnd, hyphen: suffix, expansion: expansion)
                             let roundoff = available.ulp * Double(max(8, last - first)) * 2
                             if justified.advance - available <= roundoff {
                                 justified.advance = min(justified.advance, available)
@@ -391,7 +421,41 @@ extension HBFonts {
     }
 }
 
+private enum VerticalPunctuation {
+    static func opens(_ codeUnit: UInt16) -> Bool {
+        switch Unicode.Scalar(codeUnit)?.properties.generalCategory {
+        case .openPunctuation, .initialPunctuation: true
+        default: false
+        }
+    }
+
+    static func closes(_ codeUnit: UInt16) -> Bool {
+        guard let scalar = Unicode.Scalar(codeUnit) else { return false }
+        switch scalar.properties.generalCategory {
+        case .closePunctuation, .finalPunctuation: return true
+        default: return "、。，．：；！？,.!?;:".unicodeScalars.contains(scalar)
+        }
+    }
+}
+
 private extension TextMapping {
+    func compactVerticalPunctuation(_ overflow: Double, units: [UInt16], paragraphStart: Int) throws -> [Int: Double]? {
+        var remaining = overflow
+        var changes: [Int: Double] = [:]
+        for cluster in clusters.reversed() {
+            if remaining <= 1e-8 { break }
+            let offset = try cluster.source.source.convert(cluster.source, to: .utf16).bounds.lowerBound - paragraphStart
+            guard VerticalPunctuation.opens(units[offset]) || VerticalPunctuation.closes(units[offset]) else { continue }
+            let run = runs[cluster.runIndex]
+            let advance = run.glyphs[cluster.glyphRange].reduce(0.0) { $0 + $1.advance.y }
+            // Retain at least half the punctuation cell and keep the glyph outline intact.
+            let reduction = max(0, min(remaining, advance / 2))
+            changes[cluster.source.bounds.lowerBound] = -reduction
+            remaining -= reduction
+        }
+        return remaining <= 1e-8 ? changes : nil
+    }
+
     /// Distribute adjustments over shaped clusters. ICU controls legal breaks,
     /// including opening and closing punctuation. Keep source and caret maps intact.
     func justification(_ slack: Double, paragraphStart: Int, allowed: [UInt8], em: Double) throws -> [Int: Double] {
