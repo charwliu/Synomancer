@@ -344,6 +344,7 @@ private final class PDFScroller: UIScrollView {
             currentSelection = nil
             highlightedSelections = nil
             currentPage = document?.page(at: linkViewport == nil ? 0 : (previousPage ?? 0))
+            frames.removeAll(keepingCapacity: true)
             if let linkViewport {
                 arrange(center: nil, keeping: linkViewport)
                 post(.thumbnailLayoutChanged)
@@ -696,14 +697,18 @@ private final class PDFScroller: UIScrollView {
     }
 
     open func layoutDocumentView() {
-        arrange(center: nil)
+        arrange(center: nil, keepViewportIfUnchanged: true)
         post(.thumbnailLayoutChanged)
     }
 
-    private func arrange(center: PDFDestination?, zoomOnly: Bool = false, keeping origin: CGPoint? = nil) {
+    private func arrange(center: PDFDestination?, zoomOnly: Bool = false, keeping origin: CGPoint? = nil,
+                         keepViewportIfUnchanged: Bool = false) {
         guard !positioning else { return }
         positioning = true
         let oldScale = scale
+        let oldOrigin = keepViewportIfUnchanged && layoutMode.isContinuous ? viewport.origin : nil
+        let oldPageFrame = frames[index]
+        let oldExtent = canvas.bounds.size
 
         let count = document?.pageCount ?? 0
         if currentPage?.document !== document { currentPage = document?.page(at: 0) }
@@ -768,6 +773,9 @@ private final class PDFScroller: UIScrollView {
         #endif
         if let origin {
             move(to: origin)
+        } else if let oldOrigin, let oldPageFrame, oldPageFrame == frames[index],
+                  oldExtent == extent, oldScale == scale {
+            move(to: oldOrigin)
         } else if let center, let page = center.page, let point = canvasPoint(center.point, on: page) {
             move(to: CGPoint(x: point.x - viewport.width / 2, y: point.y - viewport.height / 2))
         } else if let target = frames[index] {
