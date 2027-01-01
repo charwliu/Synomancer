@@ -50,10 +50,12 @@ final class SurfaceTests: XCTestCase {
         var page = ScreenPage(number: 1, box: .mediaBox, rotation: 0, frame: pageRect,
                               visible: CGRect(origin: .zero, size: pageRect.size))
         let from = CGRect(x: 0.125, y: 0.125, width: 0.25, height: 0.25)
-        let to = from.offsetBy(dx: 0.5, dy: 0.5)
+        let moved = from.offsetBy(dx: 0.5, dy: 0.5)
+        let resized = CGRect(origin: from.origin, size: CGSize(width: 0.5, height: 0.375))
         let size = CGSize(width: 144, height: 120)
-        let replacement = ScreenLinkOverlays.Replacement(page: 1, annotationIndex: 1, rect: to)
-        for title in [nil, "Page 2"] as [String?] {
+        let cases: [(String?, CGRect)] = [(nil, moved), (nil, resized), ("Page 2", resized)]
+        for (title, to) in cases {
+            let replacement = ScreenLinkOverlays.Replacement(page: 1, annotationIndex: 1, rect: to)
             page.linkRegions = [
                 ScreenLinkRegion(rect: from, title: nil, density: 1, annotationIndex: 0),
                 ScreenLinkRegion(rect: from, title: title, density: 1, selection: .resize, annotationIndex: 1)
@@ -94,7 +96,18 @@ final class SurfaceTests: XCTestCase {
         let (unrelated, _) = try document(originalBounds)
         let view = PDFView(frame: CGRect(x: 0, y: 0, width: 144, height: 120))
         view.document = original
+        view.linkRegionDisplay = .regions
+        let page = try XCTUnwrap(link.page)
+        let frame = view.convert(originalBounds, from: page)
+        XCTAssertFalse(frame.isEmpty)
+        let corner = CGPoint(x: frame.minX - 2, y: frame.minY - 2)
+        view.selectLinkRegion(link)
+        XCTAssertNil(view.selectedLinkResizeHandle(at: corner, radius: 12))
         view.selectLinkRegion(link, resizeHandles: true)
+        let handle = view.selectedLinkResizeHandle(at: corner, radius: 12)
+        XCTAssertEqual(handle?.horizontal, -1)
+        XCTAssertEqual(handle?.vertical, -1)
+        XCTAssertNil(view.selectedLinkResizeHandle(at: CGPoint(x: frame.midX, y: frame.midY), radius: 12))
         view.previewLinkRegion(link, at: movedBounds)
         XCTAssertNil(view.replacementForLinkRegion(in: updated))
         view.previewLinkRegion(link, at: movedBounds, awaitingRevision: true)

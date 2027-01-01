@@ -484,7 +484,8 @@ struct ReaderPDFIPadContentEditor: View {
     private func canDrag(_ point: CGPoint) -> Bool {
         if tool == .link {
             guard !showsProperties, let draft = linkDraft, draft.original != nil else { return false }
-            return screenBounds(draft.region)?.contains(point) == true
+            return pdfView.selectedLinkResizeHandle(at: point, radius: 12) != nil
+                || screenBounds(draft.region)?.contains(point) == true
         }
         return tool != .image || imageTarget.flatMap { screenBounds($0.region) }?.contains(point) == true
     }
@@ -497,13 +498,9 @@ struct ReaderPDFIPadContentEditor: View {
         }
         if tool == .link, let draft = linkDraft, let target = draft.original,
            let annotation = linkAnnotation(for: draft), let page = annotation.page,
-           screenBounds(draft.region)?.contains(start) == true {
-            let first = pdfView.convert(start, to: page)
-            let last = pdfView.convert(end, to: page)
-            let bounds = ReaderPDFAnnotations.movedNoteBounds(target.bounds, from: first, to: last,
-                                                              in: page.bounds(for: .cropBox))
-            let didMove = first != last && bounds != target.bounds
-            if didMove {
+           canDrag(start) {
+            if start != end, let bounds = adjustedLinkBounds(target.bounds, from: start, to: end, on: page),
+               bounds != target.bounds {
                 pdfView.dismissAnnotationActions()
                 pdfView.previewLinkRegion(annotation, at: bounds, awaitingRevision: finished)
                 if finished { moveLink(.moving(target, to: bounds)) }
@@ -549,6 +546,26 @@ struct ReaderPDFIPadContentEditor: View {
     }
 
 
+    private func adjustedLinkBounds(_ bounds: CGRect, from start: CGPoint, to end: CGPoint, on page: PDFPage) -> CGRect? {
+        let crop = page.bounds(for: .cropBox)
+        guard let handle = pdfView.selectedLinkResizeHandle(at: start, radius: 12) else {
+            return ReaderPDFAnnotations.movedNoteBounds(bounds, from: pdfView.convert(start, to: page),
+                                                        to: pdfView.convert(end, to: page), in: crop)
+        }
+        let frame = pdfView.convert(bounds.intersection(crop), from: page)
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let width = min(max(4, pdfView.scaleFactor), frame.width)
+        let height = min(max(4, pdfView.scaleFactor), frame.height)
+        let left = handle.horizontal < 0 ? min(frame.maxX - width, frame.minX + dx) : frame.minX
+        let right = handle.horizontal > 0 ? max(frame.minX + width, frame.maxX + dx) : frame.maxX
+        let top = handle.vertical < 0 ? min(frame.maxY - height, frame.minY + dy) : frame.minY
+        let bottom = handle.vertical > 0 ? max(frame.minY + height, frame.maxY + dy) : frame.maxY
+        let resized = CGRect(x: left, y: top, width: right - left, height: bottom - top)
+        let result = pdfView.convert(resized, to: page).intersection(crop)
+        return result.isEmpty ? nil : result
+    }
+
     private func linkAnnotation(for draft: LinkDraft) -> PDFAnnotation? {
         guard let target = draft.original, let page = page(for: draft.region) else { return nil }
         let matches = page.annotations.filter { $0.type == "Link" && $0.bounds == target.bounds }
@@ -570,7 +587,8 @@ struct ReaderPDFIPadContentEditor: View {
         } else {
             pdfView.showDraftLinkRegions([])
         }
-        pdfView.selectLinkRegion(linkDraft.flatMap(linkAnnotation(for:)))
+        // The edit is temporarily disabled while the resized link is being saved.
+        pdfView.selectLinkRegion(linkDraft.flatMap(linkAnnotation(for:)), resizeHandles: true)
     }
 
     private func showLinkMenu(for target: LinkDraft) {

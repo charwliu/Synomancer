@@ -13,6 +13,19 @@ struct ScreenLinkRegion: Equatable, Sendable {
 
     enum Selection: Equatable, Sendable { case none, outline, resize }
 
+    static func resizeHandles(in rect: CGRect, density: CGFloat) -> [(horizontal: Int, vertical: Int, center: CGPoint)] {
+        let padding = min(3 * density, rect.width / 4, rect.height / 4)
+        let frame = rect.insetBy(dx: padding, dy: padding)
+        let columns = [frame.minX, frame.midX, frame.maxX]
+        let rows = [frame.minY, frame.midY, frame.maxY]
+        return rows.enumerated().flatMap { row, y in
+            columns.enumerated().compactMap { column, x in
+                guard row != 1 || column != 1 else { return nil }
+                return (column - 1, row - 1, CGPoint(x: x, y: y))
+            }
+        }
+    }
+
     var selectionTints: [MVGFrameTint] {
         guard selection != .none else { return [] }
         let blue = SIMD4<Float>(0, 0.53, 1, 1)
@@ -25,16 +38,12 @@ struct ScreenLinkRegion: Equatable, Sendable {
         ]
         var tints = sides.map { MVGFrameTint(rect: $0, color: blue) }
         if selection == .resize {
-            let padding = min(3 * density, rect.width / 4, rect.height / 4)
-            let frame = rect.insetBy(dx: padding, dy: padding)
             let radius = 4.5 * density
-            for y in [frame.minY, frame.midY, frame.maxY] {
-                for x in [frame.minX, frame.midX, frame.maxX] where x != frame.midX || y != frame.midY {
-                    let outer = CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius)
-                    tints.append(MVGFrameTint(rect: outer, color: blue, isEllipse: true))
-                    tints.append(MVGFrameTint(rect: outer.insetBy(dx: 1.4 * density, dy: 1.4 * density),
-                                              color: SIMD4(repeating: 1), isEllipse: true))
-                }
+            for (_, _, center) in Self.resizeHandles(in: rect, density: density) {
+                let outer = CGRect(x: center.x - radius, y: center.y - radius, width: 2 * radius, height: 2 * radius)
+                tints.append(MVGFrameTint(rect: outer, color: blue, isEllipse: true))
+                tints.append(MVGFrameTint(rect: outer.insetBy(dx: 1.4 * density, dy: 1.4 * density),
+                                          color: SIMD4(repeating: 1), isEllipse: true))
             }
         }
         return tints

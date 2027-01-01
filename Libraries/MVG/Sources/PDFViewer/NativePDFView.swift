@@ -258,6 +258,27 @@ private final class PDFScroller: UIScrollView {
         updateMetal(reusingScreenRevisions: true)
     }
 
+    @_spi(PDFRendering) public func selectedLinkResizeHandle(at point: CGPoint, radius: CGFloat)
+        -> (horizontal: Int, vertical: Int)? {
+        guard linkRegionDisplay != .hidden, linkRegionSelection == .resize,
+              let annotation = selectedLinkRegion, let page = annotation.page else { return nil }
+        let rect = convert(annotation.bounds.intersection(page.bounds(for: displayBox)), from: page)
+        guard !rect.isEmpty else { return nil }
+        // Reserve the center for moving even when touch targets overlap on a short link.
+        let center = rect.insetBy(dx: rect.width / 3, dy: rect.height / 3)
+        guard !center.contains(point) else { return nil }
+        var nearest: (horizontal: Int, vertical: Int)?
+        var distance = radius
+        for handle in ScreenLinkRegion.resizeHandles(in: rect, density: 1) {
+            let hit = hypot(handle.center.x - point.x, handle.center.y - point.y)
+            if hit <= distance {
+                distance = hit
+                nearest = (handle.horizontal, handle.vertical)
+            }
+        }
+        return nearest
+    }
+
     /// Legacy selectors retained for source compatibility. Screen presentation
     /// always uses Metal. Explicit draw(_:to:) remains available offscreen.
     open var supportsMetalPages: Bool { true }
