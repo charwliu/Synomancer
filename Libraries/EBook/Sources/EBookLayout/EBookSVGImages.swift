@@ -191,6 +191,22 @@ public final class EBookSVGImages {
         return true
     }
 
+    /// Capture a legacy flowed SVG as image artwork without exposing its text or links to the host page.
+    func appendFlowArtwork(for reference: EBookReference, viewport: Size2D, svgImageElement: Bool,
+                           to builder: inout EBookPageArtwork.Builder,
+                           image: (EBookReference, Rect2D, Bool, Double?, inout EBookPageArtwork.Builder) throws -> Void) throws {
+        guard case .document(let document, _) = resources.image(for: reference),
+              document.chapter.elements.contains(where: { $0.name == "flowroot" }),
+              let layout = layout(for: document, reference: reference, viewport: viewport,
+                                  svgImageElement: svgImageElement) else {
+            try Task.checkCancellation()
+            throw EBookPageArtwork.ArtworkError.unsupported
+        }
+        try layout.page.appendArtwork(to: &builder, pageTransform: .identity, collectsHits: false, text: { _, _ in
+            throw EBookPageArtwork.ArtworkError.unsupported
+        }, image: image)
+    }
+
     func sharedArtwork(for reference: EBookReference, viewport: Size2D) -> SVGScene? {
         guard !Task.isCancelled, reference.fragment == nil,
               case .document(let document, _) = resources.image(for: reference), document.view == nil,

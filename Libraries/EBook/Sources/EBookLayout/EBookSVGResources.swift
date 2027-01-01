@@ -422,7 +422,8 @@ final class EBookSVGResources {
         let hasAspectRatio = EBookFixedPage.viewBox(element).map { !$0.isEmpty } == true || (width != nil && height != nil)
         let artwork: SVGDocument?
         if chapter.elements.allSatisfy({ element in
-            !["text", "image", "switch", "foreignobject"].contains(element.name.lowercased())
+            !EBookMarkup.svgTextRoots.contains(element.name)
+                && !["image", "switch", "foreignobject"].contains(element.name)
                 && element.attributes.keys.allSatisfy {
                     !["systemlanguage", "requiredextensions", "requiredfeatures", "shape-rendering"].contains($0.lowercased())
                 }

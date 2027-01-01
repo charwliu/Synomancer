@@ -1211,7 +1211,7 @@ public struct EBookFixedPage {
     typealias DrawImage = (EBookReference, Rect2D, any BookCanvas, Double?, Bool, EBookImageSampling) -> Void
 
     /// Captures the static subset of the same ordered layers used by native drawing.
-    func appendArtwork(to builder: inout EBookPageArtwork.Builder, pageTransform: Affine2D,
+    func appendArtwork(to builder: inout EBookPageArtwork.Builder, pageTransform: Affine2D, collectsHits: Bool = true,
                        text: ([Int], inout EBookPageArtwork.Builder) throws -> Void,
                        image: (EBookReference, Rect2D, Bool, Double?, inout EBookPageArtwork.Builder) throws -> Void) throws {
         typealias ArtworkError = EBookPageArtwork.ArtworkError
@@ -1278,6 +1278,7 @@ public struct EBookFixedPage {
         if usesBlending { builder.commands.append(.beginGroup(Rect2D(origin: .zero, size: size), 1, .normal)) }
         try append(layers, in: layers.indices, scale: pageTransform.a, to: &builder)
         if usesBlending { builder.commands.append(.endGroup) }
+        guard collectsHits else { return }
         let paper = Rect2D(origin: .zero, size: size).applying(pageTransform)
         builder.hits = try Self.staticHits(layers, parentClip: { paper.contains($0) },
                                             inverse: pageTransform.inverted())

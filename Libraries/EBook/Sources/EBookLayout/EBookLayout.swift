@@ -3572,19 +3572,29 @@ public final class EBookLayout {
 
     private func appendArtworkImage(_ placement: ImagePlacement, to builder: inout EBookPageArtwork.Builder,
                                     followsTheme: Bool = true, svgImageElement: Bool = false,
-                                    decodeSize: Double? = nil) throws {
+                                    decodeSize: Double? = nil, svgAncestors: Set<String> = []) throws {
         try Task.checkCancellation()
         let reference = placement.reference
         let rect = placement.rect
         guard !rect.isEmpty, imageDimensions[reference] != .pending else { throw EBookPageArtwork.ArtworkError.unsupported }
         if package.isSVGImage(reference) {
-            guard !svgImageElement, let scene = svgImages.sharedArtwork(for: reference, viewport: rect.size) else {
-                try Task.checkCancellation()
+            guard svgAncestors.count < 16, !svgAncestors.contains(reference.path) else {
                 throw EBookPageArtwork.ArtworkError.unsupported
             }
             builder.commands.append(.save)
             try builder.clip(BookPath(rect: rect, transform: nil))
-            builder.commands += [.transform(.init(a: 1, b: 0, c: 0, d: 1, tx: rect.minX, ty: rect.minY)), .svg(scene), .restore]
+            builder.commands.append(.transform(.init(translationX: rect.minX, y: rect.minY)))
+            if !svgImageElement, let scene = svgImages.sharedArtwork(for: reference, viewport: rect.size) {
+                builder.commands.append(.svg(scene))
+            } else {
+                let nested = svgAncestors.union([reference.path])
+                try svgImages.appendFlowArtwork(for: reference, viewport: rect.size, svgImageElement: svgImageElement,
+                                                to: &builder) { image, frame, svgElement, size, artwork in
+                    try appendArtworkImage(.init(reference: image, rect: frame), to: &artwork, followsTheme: false,
+                                           svgImageElement: svgElement, decodeSize: size, svgAncestors: nested)
+                }
+            }
+            builder.commands.append(.restore)
             return
         }
         let request = imageRequest(for: reference, in: rect, decodeSize: decodeSize, followsTheme: followsTheme, sampling: .auto)
