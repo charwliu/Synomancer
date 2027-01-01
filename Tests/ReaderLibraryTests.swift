@@ -6,6 +6,8 @@ import struct GraphicsCore.RGBColor
 @_spi(PDFText) import GraphicsCoreHB
 @_spi(PDFText) import GraphicsCoreHBCG
 @_spi(Reader) import struct EBook.EBookDetailSnapshot
+@_spi(Reader) import struct EBook.EBookFixedPageSnapshot
+@_spi(Reader) import struct EBook.EBookNativePage
 @_spi(Reader) import struct EBookRenderer.EBookMetalPageRenderer
 @_spi(Reader) import EBookSystemRenderer
 @testable import EBookLayout
@@ -25799,22 +25801,29 @@ struct ReaderLibraryTests {
         precondition(native)
         let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
+        let renderer = try EBookMetalPageRenderer.makeDefault()
+        let pixelsPerPoint = 2.0
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
             let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 497, height: 337), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 560
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
-            layout.draw(page: 0, in: bitmap)
-            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            let pageSnapshot = try EBookFixedPageSnapshot(EBookNativePage(layout: layout, index: 0),
+                                                          pixelsPerPoint: pixelsPerPoint)!
+            let frame = try await renderer.frame(pageSnapshot)
+            let bytes = try frame.bgraBytes() as Data
+            // Sample each authored point once at the Retina output density.
+            let sampleScale = scale * pixelsPerPoint
+            let sampleX = page.minX * pixelsPerPoint
+            let sampleY = page.minY * pixelsPerPoint
             func count(_ xs: Range<Int>, _ ys: Range<Int>, _ sample: [Int], tolerance: Int = 12) -> Int {
                 var count = 0
                 for y in ys {
                     for x in xs {
-                        let column = Int(page.minX + CGFloat(x) * scale)
-                        let row = Int(page.minY + CGFloat(y) * scale)
-                        let index = row * bitmap.bytesPerRow + column * 4
-                        if (0..<3).allSatisfy({ abs(Int(bytes[index + $0]) - sample[$0]) <= tolerance }) { count += 1 }
+                        let column = Int(sampleX + CGFloat(x) * sampleScale)
+                        let row = Int(sampleY + CGFloat(y) * sampleScale)
+                        let index = row * frame.bytesPerRow + column * 4
+                        if (0..<3).allSatisfy({ abs(Int(bytes[index + 2 - $0]) - sample[$0]) <= tolerance }) { count += 1 }
                     }
                 }
                 return count
@@ -25829,6 +25838,8 @@ struct ReaderLibraryTests {
             precondition(count(313..<365, 122..<172, [22, 140, 204]) > 100)
             precondition(count(415..<534, 106..<175, [8, 54, 136]) > 35)
             precondition(count(415..<534, 106..<175, [246, 223, 154]) > 85)
+            precondition(count(415..<534, 106..<175, [125, 123, 92]) > 100,
+                         "The translucent fill must composite over the blue stroke")
             precondition(count(23..<200, 197..<270, [20, 124, 66]) > 150)
             precondition(count(306..<352, 215..<262, [233, 144, 170]) > 70)
             precondition(count(354..<417, 215..<262, [210, 33, 85]) > 70)
