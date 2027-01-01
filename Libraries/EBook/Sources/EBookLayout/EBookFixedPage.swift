@@ -6808,24 +6808,41 @@ public struct EBookFixedPage {
          * @brief 区域流排版形状的展平轮廓表示，用于计算任意水平行带内完全落在形状内部的可用线段区间。
          */
         private struct FlowContour {
-            /// @brief 原始区域路径（用于中点内外包含判定）。
-            let path: BookPath
-            /// @brief 展平后的轮廓边集合，每条边按 `top.y <= bottom.y` 排序。
+            /// @brief 原始区域的路径度量，用于判断候选区间是否落在填充内部。
+            private let measure: PathMeasure?
+            /// @brief 将行带采样点映射回原始区域坐标的变换。
+            private let axes: Affine2D
+            /// @brief 展平后的实际轮廓边，每条边按 `top.y <= bottom.y` 排序。
             let edges: [(top: Point2D, bottom: Point2D)]
 
             /**
-             * @brief 将指定矢量路径展平并收集其所有非退化闭合轮廓边。
+             * @brief 展平矢量路径并收集闭合轮廓的外露边。
              *
-             * @param path 目标流区域路径。
+             * @param path SVG 用户空间中的目标流区域路径。
+             * @param axes 从行带坐标到 SVG 用户空间的变换。
              */
-            init(_ path: BookPath) {
-                self.path = path
-                var edges: [(Point2D, Point2D)] = []
+            init(_ path: BookPath, axes: Affine2D) {
+                measure = try? PathMeasure(path.elements, tolerance: 0.01)
+                self.axes = axes
+                let inverse = axes.inverted()
+                var edges: [(top: Point2D, bottom: Point2D)] = []
+                var horizontal: [Double: [Double: Int]] = [:]
                 var first: Point2D?
                 var current: Point2D?
+                func project(_ from: Point2D, _ to: Point2D) {
+                    let start = from.applying(inverse)
+                    let end = to.applying(inverse)
+                    edges.append(start.y <= end.y ? (start, end) : (end, start))
+                }
                 func addEdge(to point: Point2D) {
                     if let current, current != point {
-                        edges.append(current.y <= point.y ? (current, point) : (point, current))
+                        if current.y == point.y {
+                            let sign = current.x < point.x ? 1 : -1
+                            horizontal[current.y, default: [:]][min(current.x, point.x), default: 0] += sign
+                            horizontal[current.y, default: [:]][max(current.x, point.x), default: 0] -= sign
+                        } else {
+                            project(current, point)
+                        }
                     }
                     current = point
                 }
@@ -6841,6 +6858,22 @@ public struct EBookFixedPage {
                     }
                 }
                 if let first { addEdge(to: first) }
+                // Path booleans tile the filled area with trapezoids. Oppositely directed horizontal
+                // seams cancel where they overlap, while exposed edges still constrain the line band.
+                // Cancel before projecting axes so the same seams also disappear in vertical text.
+                for (y, events) in horizontal {
+                    var winding = 0
+                    var start: Double?
+                    for x in events.keys.sorted() {
+                        let next = winding + events[x, default: 0]
+                        if winding == 0, next != 0 { start = x }
+                        if next == 0, let lower = start {
+                            project(.init(x: lower, y: y), .init(x: x, y: y))
+                            start = nil
+                        }
+                        winding = next
+                    }
+                }
                 self.edges = edges
             }
 
@@ -6864,7 +6897,9 @@ public struct EBookFixedPage {
                 var start = band.minX
                 var spans: [Range<Double>] = []
                 func append(to end: Double) {
-                    if end - start > 0.00001, path.contains(Point2D(x: (start + end) / 2, y: band.midY)) {
+                    guard end - start > 0.00001 else { return }
+                    let middle = Point2D(x: (start + end) / 2, y: band.midY).applying(axes)
+                    if measure?.contains(middle, rule: .nonZero) == true {
                         spans.append(start..<end)
                     }
                 }
@@ -7217,7 +7252,7 @@ public struct EBookFixedPage {
                 let area = EBookSVGClips.map(path, through: axes.inverted())
                 let bounds = area.boundingBoxOfPath
                 guard !bounds.isEmpty, !bounds.isInfinite else { continue }
-                let contour = FlowContour(area)
+                let contour = FlowContour(path, axes: axes)
                 var start = reverse ? bounds.maxY : bounds.minY
                 var lastEmpty: Double?
                 while paragraph < hardLines.count, remainingBands > 0 {
