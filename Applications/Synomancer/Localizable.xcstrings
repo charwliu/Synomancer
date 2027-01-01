@@ -11128,6 +11128,22 @@
         }
       }
     },
+    "Note Details and AI" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "笔记详情与 AI"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "筆記詳情與 AI"
+          }
+        }
+      }
+    },
     "Note Deletion Status" : {
       "localizations" : {
         "zh-Hans" : {
@@ -15341,6 +15357,22 @@
         }
       }
     },
+    "Search Knowledge Bases" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索知识库"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜尋知識庫"
+          }
+        }
+      }
+    },
     "Search Notes" : {
       "localizations" : {
         "zh-Hans" : {
@@ -15530,6 +15562,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "选择一个PDF页面区域"
+          }
+        }
+      }
+    },
+    "Select Notes" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "多选笔记"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "多選筆記"
           }
         }
       }

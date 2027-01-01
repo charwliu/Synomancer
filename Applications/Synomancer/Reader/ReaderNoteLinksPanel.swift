@@ -4,7 +4,6 @@ struct ReaderNoteLinksPanel: View {
     let noteID: UUID
     let revision: UUID
     let library: ReaderLibrary
-    let close: () -> Void
     let openLink: (ReaderNoteLinks.Outgoing) -> Void
     let openPassage: (ReaderNoteLinks.Passage) -> Void
     let linkMention: (ReaderNoteLinks.Mention, ReaderNoteWikiLink.Destination) async throws -> Void
@@ -17,16 +16,6 @@ struct ReaderNoteLinksPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Label("Note Links", systemImage: "link").font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button("Close Note Links", systemImage: "xmark", action: close)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-            }
-            .padding(12)
-            Divider()
             if let result {
                 rows(result)
             } else if let loadError {

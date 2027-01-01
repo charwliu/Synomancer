@@ -97,8 +97,10 @@ struct ReaderKnowledgeView: View {
     @State private var scope: UUID?
     @State private var bases = [ReaderKnowledgeBase]()
     @State private var baseQuery = ""
+    @AppStorage("reader.knowledge.grid") private var grid = false
     @State private var items = [ReaderKnowledgeItem]()
     @State private var base: ReaderKnowledgeBase?
+    @State private var showingBaseDetail = false
     @State private var editing = false
     @State private var name = ""
     @State private var members = Set<ReaderKnowledgeBase.Member>()
@@ -110,8 +112,8 @@ struct ReaderKnowledgeView: View {
     @State private var query = ""
     @State private var choosingCollection = false
     @State private var exporting = false
-    @State private var asking = false
-    @State private var citation: ReaderKnowledgeHit?
+    @State private var showsInspector = false
+    @State private var inspectorSection: ReaderInspectorSection = .details
     @State private var searchFilter = ReaderKnowledgeFilter()
     @State private var results: ReaderKnowledgeResults?
     @State private var coverage = [UUID: ReaderKnowledgeCoverage]()
@@ -123,14 +125,95 @@ struct ReaderKnowledgeView: View {
     @State private var issue: String?
     @State private var work: Task<Void, Never>?
 
+    private var shelfSearch: ReaderWorkspaceSearch {
+        .init(prompt: "Search Knowledge Bases", text: $baseQuery, identifier: "ReaderKnowledgeSearch")
+    }
+
     var body: some View {
-        ReaderWorkspaceColumns(showsDetail: editing || base != nil) {
+        Group {
+            #if os(iOS)
+            workspace.searchable(text: shelfSearch.text, prompt: Text(shelfSearch.prompt))
+            #else
+            workspace
+            #endif
+        }
+        .toolbar {
+            ReaderWorkspaceToolbar(
+                search: shelfSearch,
+                knowledgeIsLocal: true,
+                backup: .init(title: "导出知识库目录", icon: "externaldrive", enabled: canEditSelectedBase) {
+                    exporting = true
+                },
+                select: .init(title: "多选知识库成员", icon: "checkmark.circle", enabled: canEditSelectedBase) { edit() },
+                display: .display(grid: grid) { grid.toggle() }
+            ) {
+                Button("新建知识库", systemImage: "plus") {
+                    select(nil)
+                    edit()
+                }
+                .disabled(scope == nil || editing || indexTask != nil || work != nil)
+            } filters: {
+                Button("刷新", systemImage: "arrow.clockwise", action: refreshBases)
+                    .disabled(editing || indexTask != nil || work != nil)
+            } inspector: {
+                Button("知识库详情与 AI", systemImage: "sidebar.trailing") { showsInspector.toggle() }
+                    .accessibilityValue(showsInspector ? "Shown" : "Hidden")
+            }
+        }
+        .readerWorkspaceInspector(isPresented: $showsInspector) { knowledgeInspector }
+    }
+
+    private var canEditSelectedBase: Bool { base != nil && !editing && indexTask == nil && work == nil }
+
+    private var knowledgeInspector: some View {
+        ReaderInspectorPanel(title: "知识库详情与 AI", selection: $inspectorSection) {
+            if editing {
+                ContentUnavailableView("完成编辑后查看知识库", systemImage: "books.vertical")
+            } else if inspectorSection == .ai {
+                if let base, let scope {
+                    ReaderKnowledgeQuestionView(account: account, scope: scope, base: base, query: query,
+                                                filter: searchFilter, results: results ?? .init(), embedded: true) { hit in
+                        #if os(iOS)
+                        showsInspector = false
+                        #endif
+                        show(hit.reference.entry.member, hit: hit)
+                    }
+                    .id([base.id.uuidString, String(base.revision)])
+                } else {
+                    ApplicationEntry(chatDetailOnly: true)
+                }
+            } else if let base {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(verbatim: base.name).font(.headline)
+                        LabeledContent("成员", value: base.entries.count.formatted())
+                        LabeledContent("修订", value: base.revision.formatted())
+                        Button("导出知识库目录", systemImage: "square.and.arrow.up") { exporting = true }
+                            .disabled(!canEditSelectedBase)
+                    }
+                    .padding()
+                }
+            } else {
+                ContentUnavailableView("选择知识库", systemImage: "books.vertical")
+            }
+        }
+        .accessibilityIdentifier("LibraryKnowledgeInspector")
+    }
+
+    private func openQuestions() {
+        inspectorSection = .ai
+        showsInspector = true
+    }
+
+    private var workspace: some View {
+        ReaderWorkspaceColumns(showsDetail: editing || showingBaseDetail) {
             baseList.disabled(editing || indexTask != nil)
         } detail: { split in
             if editing || base != nil {
                 basePane(split: split)
             } else {
                 ContentUnavailableView("选择知识库", systemImage: "books.vertical")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .disabled(work != nil)
@@ -163,6 +246,7 @@ struct ReaderKnowledgeView: View {
         }
         .onChange(of: cloud.libraryRevision) { work?.cancel(); indexTask?.cancel() }
         .onChange(of: base?.id) { _, id in selectionChanged(id) }
+        .onChange(of: baseQuery) { if !editing { showingBaseDetail = false } }
         .onChange(of: query) { results = nil }
         .onChange(of: searchFilter) { results = nil }
         .sheet(isPresented: $choosingCollection) {
@@ -176,17 +260,6 @@ struct ReaderKnowledgeView: View {
         .sheet(isPresented: $exporting) {
             if let base, let scope {
                 ReaderKnowledgeExportView(account: account, scope: scope, base: base)
-            }
-        }
-        .sheet(isPresented: $asking, onDismiss: {
-            if let hit = citation {
-                citation = nil
-                show(hit.reference.entry.member, hit: hit)
-            }
-        }) {
-            if let base, let scope {
-                ReaderKnowledgeQuestionView(account: account, scope: scope, base: base, query: query,
-                                            filter: searchFilter, results: results ?? .init()) { citation = $0 }
             }
         }
         .sheet(item: $jump) { $0 }
@@ -221,44 +294,68 @@ struct ReaderKnowledgeView: View {
         }
     }
 
+    private var matchingBases: [ReaderKnowledgeBase] {
+        let term = baseQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return bases.filter { term.isEmpty || $0.name.localizedStandardContains(term) }
+    }
+
     private var baseList: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("知识库").font(.headline)
                 Spacer()
                 if work != nil { ProgressView().controlSize(.small) }
-                Button("刷新", systemImage: "arrow.clockwise") {
-                    run {
-                        try await reload()
-                        if let base {
-                            let updated = bases.first { $0.id == base.id }
-                            if updated != base { select(updated) }
-                        }
-                    }
-                }.labelStyle(.iconOnly)
             }
             .padding(.horizontal, 12)
             if !editing, base == nil, let issue {
                 Text(verbatim: issue).foregroundStyle(.orange).padding(.horizontal, 12)
             }
-            TextField("按名称查找知识库", text: $baseQuery)
-                .textFieldStyle(.roundedBorder)
-                .padding(.horizontal, 12)
-            List(bases.filter { baseQuery.isEmpty || $0.name.localizedStandardContains(baseQuery) }) { value in
-                ReaderWorkspaceSidebarRow(selected: value.id == base?.id, action: {
-                    if value.id != base?.id { select(value) }
-                }) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: value.name).font(.headline).lineLimit(2)
-                        Text("\(value.entries.count) 个成员").font(.caption).foregroundStyle(.secondary)
+            if bases.isEmpty && work == nil {
+                ContentUnavailableView("还没有知识库", systemImage: "books.vertical")
+            } else if matchingBases.isEmpty && !baseQuery.isEmpty {
+                ContentUnavailableView.search(text: baseQuery)
+            } else if grid {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
+                        ForEach(matchingBases) { value in
+                            baseRow(value)
+                                .padding(10)
+                                .frame(maxWidth: .infinity, minHeight: 78, alignment: .topLeading)
+                                .background(value.id == base?.id ? Color.accentColor.opacity(0.16) : .clear,
+                                            in: .rect(cornerRadius: 8))
+                                .background(.quaternary, in: .rect(cornerRadius: 8))
+                        }
                     }
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 12)
                 }
-            }.overlay {
-                if bases.isEmpty && work == nil { Text("还没有知识库").foregroundStyle(.secondary) }
+            } else {
+                List(matchingBases) { baseRow($0) }
             }
         }
         .padding(.top, 12)
+    }
+
+    private func baseRow(_ value: ReaderKnowledgeBase) -> some View {
+        ReaderWorkspaceSidebarRow(selected: value.id == base?.id, action: {
+            if value.id != base?.id { select(value) }
+            showingBaseDetail = true
+        }) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: value.name).font(.headline).lineLimit(2)
+                Text("\(value.entries.count) 个成员").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    private func refreshBases() {
+        run {
+            try await reload()
+            if let base {
+                let updated = bases.first { $0.id == base.id }
+                if updated != base { select(updated) }
+            }
+        }
     }
 
     private func basePane(split: Bool) -> some View {
@@ -323,7 +420,7 @@ struct ReaderKnowledgeView: View {
 
     @ViewBuilder
     private func baseActions(_ value: ReaderKnowledgeBase) -> some View {
-        Button("问答历史") { asking = true }
+        Button("问答历史", action: openQuestions)
         Button("从收藏加入…") { choosingCollection = true }
         if let openPARA { Button("加入 PARA 分组") { openPARA(.knowledge(value.id)) } }
         Button("导出目录…") { exporting = true }
@@ -376,7 +473,7 @@ struct ReaderKnowledgeView: View {
                     }
                 }.disabled(query.isEmpty)
                 if let results, !results.hits.isEmpty {
-                    Button("选片段提问…") { asking = true }.disabled(indexTask != nil)
+                    Button("选片段提问…", action: openQuestions).disabled(indexTask != nil)
                 }
                 if results != nil { Button("查看成员") { query = ""; results = nil } }
             }
@@ -542,6 +639,7 @@ struct ReaderKnowledgeView: View {
         refresh = UUID()
         queue = []
         base = value
+        showingBaseDetail = value != nil
         if let value, let scope {
             Task {
                 guard let prior = try? await library.knowledgeSearch(scope: scope, base: value),

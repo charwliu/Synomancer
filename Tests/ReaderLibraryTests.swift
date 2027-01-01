@@ -12115,6 +12115,7 @@ struct ReaderLibraryTests {
         try await checkPersonalNoteSearch(in: root)
         try await checkNoteAttachments(in: root)
         try await checkPersonalNoteLifecycle(in: root)
+        try await checkBatchNoteTrash(in: root)
         try await checkNoteAttachmentCacheReclamation(in: root)
         #if READER_LIBRARY_TESTS
         try await ReaderCloudAssetJournalTests.main()
@@ -12245,6 +12246,34 @@ struct ReaderLibraryTests {
         try await checkScannedBookExcerpts(in: root)
         try await checkAppendToPickedNote(in: root)
         print("Personal notes preserved exact Markdown, offline edits, revision replay, and backup records")
+    }
+
+    private static func checkBatchNoteTrash(in root: URL) async throws {
+        let library = ReaderLibrary(root: root.appending(path: "Batch Note Trash"))
+        let scope = try await library.researchLocation().scope
+        let ids = [UUID(), UUID()]
+        let body = Data("Preserve this text.\n".utf8)
+        for id in ids {
+            _ = try await library.savePersonalNote(noteID: id, revisionID: UUID(), baseID: nil,
+                                                   title: "Batch note", source: body)
+        }
+        do {
+            try await library.trashPersonalNotes(ids, scope: UUID())
+            preconditionFailure("A stale partition must reject the selection")
+        } catch ReaderFailure.cloudAccountChanged {}
+        do {
+            try await library.trashPersonalNotes(ids + [UUID()], scope: scope)
+            preconditionFailure("A missing note must roll back the whole selection")
+        } catch ReaderNoteError.unavailable {}
+        let afterFailure = try await library.personalNoteShelf()
+        precondition(Set(afterFailure.notes.map(\.id)) == Set(ids) && afterFailure.trashed.isEmpty)
+
+        try await library.trashPersonalNotes(ids, scope: scope)
+        try await library.trashPersonalNotes(ids, scope: scope)
+        let afterTrash = try await library.personalNoteShelf()
+        precondition(afterTrash.notes.isEmpty && Set(afterTrash.trashed.map(\.id)) == Set(ids))
+        precondition(afterTrash.trashed.allSatisfy { $0.current.source == body })
+        print("PASS batch note trash, rollback, partition guard, retries and unchanged note bodies")
     }
 
     @MainActor

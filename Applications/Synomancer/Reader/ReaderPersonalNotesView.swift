@@ -52,6 +52,7 @@ struct ReaderPersonalNotesView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var compactEditorToolbar = false
     @AppStorage("reader.notes.sort") private var sort = ReaderNoteSort.modified
+    @AppStorage("reader.notes.grid") private var grid = false
     @SceneStorage("reader.notes.sidebar.expanded") private var notesExpanded = true
     @Environment(\.scenePhase) private var scenePhase
     @State private var scope: Scope? = .all
@@ -64,6 +65,7 @@ struct ReaderPersonalNotesView: View {
     @AppStorage("reader.sticky.showInstructions") private var showStickyInstructions = true
     @AppStorage("reader.sticky.showOverview") private var showStickyOverview = true
     @Environment(\.openReaderPARA) private var openPARA
+    @Environment(\.openReaderSourceCitation) private var openSourceCitation
     @State private var showingProcessed = false
     @State private var processing: ReaderInboxEditor.Request?
     @State private var compactColumn: NavigationSplitViewColumn = .content
@@ -101,8 +103,13 @@ struct ReaderPersonalNotesView: View {
     @State private var noteLinkRepair: NoteLinkRepair?
     @State private var repairDestination: ReaderNoteWikiLink.Destination?
     @State private var savedSearchPassage: ReaderCitedNote?
-    @State private var showsAI = false
-    @State private var showsLinks = false
+    @State private var showsInspector = false
+    @State private var inspectorSection: ReaderInspectorSection = .details
+    @State private var showingBackup = false
+    @State private var selectingNotes = false
+    @State private var selectedNotes = Set<UUID>()
+    @State private var trashSelection = [UUID]()
+    @State private var movingNotesToTrash = false
     @State private var noteLinksRevision = UUID()
     @State private var graphRequest: ReaderNoteGraphRequest?
     let drafts: ReaderNoteDrafts
@@ -147,36 +154,8 @@ struct ReaderPersonalNotesView: View {
     }
 
     var body: some View {
-        let request = searchRequest
-        navigation
-        .onAppear {
-            if let tab = workspace?.tab, tab != .library {
-                restoreSelectedTab()
-            } else if let position = drafts.takeReturnPosition() {
-                positionToReturn = position
-            }
-        }
-        .onChange(of: scope) { _, _ in
-            if let selection, !isShowingNoteTab, !visibleNotes.contains(where: { $0.id == selection }) {
-                changeSelection(nil)
-            }
-            if scope == .recentlyDeleted || scope == .recoveredDrafts {
-                showsAI = false
-                showsLinks = false
-            }
-        }
-        .onChange(of: selectedTagID) { _, _ in
-            if let selection, !isShowingNoteTab, !visibleNotes.contains(where: { $0.id == selection }) {
-                changeSelection(nil)
-            }
-        }
-        .onChange(of: requestedNote) { _, id in
-            if let id {
-                positionToReturn = nil
-                openRequestedNote(id)
-            }
-        }
-        .onChange(of: workspace?.tab) { _, _ in restoreSelectedTab() }
+        observedNavigation
+        .sheet(isPresented: $showingBackup) { ReaderBackupView() }
         .sheet(item: $processing) { request in
             if let library {
                 ReaderInboxEditor(request: request, library: library, drafts: drafts) { result in
@@ -201,40 +180,6 @@ struct ReaderPersonalNotesView: View {
                     openRequestedNote(id)
                 }
             }
-        }
-        .task { await openLibrary() }
-        .task(id: cloud.progressRevision) { await refresh() }
-        .task(id: request) {
-            do {
-                try await Task.sleep(for: .milliseconds(160))
-                await search(request)
-            } catch {}
-        }
-        .task(id: scenePhase == .active && notesAreActive) {
-            guard scenePhase == .active, notesAreActive else { return }
-            while !Task.isCancelled {
-                await readMarkdownFolder()
-                if markdownFolder != nil { await reconcileMarkdownFolder() }
-                do { try await Task.sleep(for: .seconds(3)) }
-                catch { return }
-            }
-        }
-        .task(id: scenePhase == .active && notesAreActive && githubBinding?.automatic == true ? githubBinding?.credentialID : nil) {
-            guard scenePhase == .active, notesAreActive, githubBinding?.automatic == true else { return }
-            while !Task.isCancelled {
-                if Date().timeIntervalSince(lastGitHubSync) >= 45 { await synchronizeGitHub() }
-                do { try await Task.sleep(for: .seconds(45)) }
-                catch { return }
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .readerNoteConnectionsChanged)) { _ in
-            Task {
-                await readGitHubBinding()
-                await readMarkdownFolder()
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
-            Task { await refresh() }
         }
         .alert("Notes Unavailable", isPresented: Binding(
             get: { error != nil }, set: { if !$0 { error = nil } }
@@ -266,6 +211,82 @@ struct ReaderPersonalNotesView: View {
         } message: { note in
             Text(note.displayTitle)
         }
+        .confirmationDialog("将所选笔记移到废纸篓？", isPresented: Binding(
+            get: { !trashSelection.isEmpty }, set: { if !$0 { trashSelection = [] } }
+        ), titleVisibility: .visible, presenting: trashSelection) { ids in
+            Button("Move to Trash", role: .destructive) { moveToTrash(ids) }
+        } message: { ids in
+            Text("将把 \(ids.count) 条笔记移到废纸篓。")
+        }
+    }
+
+    private var observedNavigation: some View {
+        let request = searchRequest
+        let active = scenePhase == .active && notesAreActive
+        let automaticGitHub = active && githubBinding?.automatic == true ? githubBinding?.credentialID : nil
+        return navigation
+        .onAppear {
+            if let tab = workspace?.tab, tab != .library {
+                restoreSelectedTab()
+            } else if let position = drafts.takeReturnPosition() {
+                positionToReturn = position
+            }
+        }
+        .onChange(of: scope) { _, _ in
+            if let selection, !isShowingNoteTab, !visibleNotes.contains(where: { $0.id == selection }) {
+                changeSelection(nil)
+            }
+            clearNoteSelection()
+        }
+        .onChange(of: selectedTagID) { _, _ in
+            if let selection, !isShowingNoteTab, !visibleNotes.contains(where: { $0.id == selection }) {
+                changeSelection(nil)
+            }
+        }
+        .onChange(of: requestedNote) { _, id in
+            if let id {
+                positionToReturn = nil
+                openRequestedNote(id)
+            }
+        }
+        .onChange(of: workspace?.tab) { _, _ in restoreSelectedTab() }
+        .onChange(of: notesAreActive) { _, active in if !active { clearNoteSelection() } }
+        .onChange(of: searchRequest) { _, _ in selectedNotes.removeAll() }
+        .onChange(of: visibleNotes.map(\.id)) { _, ids in selectedNotes.formIntersection(ids) }
+        .task { await openLibrary() }
+        .task(id: cloud.progressRevision) { await refresh() }
+        .task(id: request) {
+            do {
+                try await Task.sleep(for: .milliseconds(160))
+                await search(request)
+            } catch {}
+        }
+        .task(id: active) {
+            guard active else { return }
+            while !Task.isCancelled {
+                await readMarkdownFolder()
+                if markdownFolder != nil { await reconcileMarkdownFolder() }
+                do { try await Task.sleep(for: .seconds(3)) }
+                catch { return }
+            }
+        }
+        .task(id: automaticGitHub) {
+            guard automaticGitHub != nil else { return }
+            while !Task.isCancelled {
+                if Date().timeIntervalSince(lastGitHubSync) >= 45 { await synchronizeGitHub() }
+                do { try await Task.sleep(for: .seconds(45)) }
+                catch { return }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .readerNoteConnectionsChanged)) { _ in
+            Task {
+                await readGitHubBinding()
+                await readMarkdownFolder()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
+            Task { await refresh() }
+        }
     }
 
     private var notesAreActive: Bool { workspace?.showsNotes ?? true }
@@ -279,7 +300,7 @@ struct ReaderPersonalNotesView: View {
     private var navigation: some View {
         if case .note(let id) = workspace?.tab {
             if selection == id {
-                editor(for: id)
+                editor(for: id).readerWorkspaceInspector(isPresented: $showsInspector) { notesInspector }
             } else {
                 ProgressView("Opening Note")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -290,7 +311,8 @@ struct ReaderPersonalNotesView: View {
                     .navigationSplitViewColumnWidth(min: 175, ideal: 220)
             } detail: {
                 if workspace.showsNotes {
-                    unifiedNotePane
+                    notesShelfChrome(unifiedNotePane)
+                        .readerWorkspaceInspector(isPresented: $showsInspector) { notesInspector }
                         .navigationTitle(scopeTitle)
                         #if os(iOS)
                         // Measure the shared navigation column, not just the editor.
@@ -311,14 +333,140 @@ struct ReaderPersonalNotesView: View {
                     .navigationTitle("Notes")
                     .navigationSplitViewColumnWidth(min: 150, ideal: 185, max: 265)
             } content: {
-                noteShelf
+                notesShelfChrome(noteShelf)
                     .navigationTitle(scopeTitle)
                     .navigationSplitViewColumnWidth(min: 225, ideal: 285, max: 405)
             } detail: {
                 selectedNoteEditor
             }
             .navigationSplitViewStyle(.balanced)
+            .readerWorkspaceInspector(isPresented: $showsInspector) { notesInspector }
         }
+    }
+
+    private var notesSearch: ReaderWorkspaceSearch? {
+        switch scope {
+        case .stickies, .recentlyDeleted, .recoveredDrafts: nil
+        default: .init(prompt: "Search Notes", text: $query, identifier: "ReaderNotesSearch")
+        }
+    }
+
+    private func notesShelfChrome<Content: View>(_ content: Content) -> some View {
+        Group {
+            #if os(iOS)
+            if let notesSearch {
+                content.searchable(text: notesSearch.text, prompt: Text(notesSearch.prompt))
+            } else {
+                content
+            }
+            #else
+            content
+            #endif
+        }
+        .toolbar {
+            ReaderWorkspaceToolbar(
+                search: notesSearch,
+                backup: .init(title: "Library Backup", icon: "externaldrive") { showingBackup = true },
+                select: notesSearch == nil ? nil : .init(
+                    title: selectingNotes ? "Done Selecting" : "Select Notes",
+                    icon: selectingNotes ? "checkmark" : "checkmark.circle",
+                    enabled: selectingNotes || !visibleNotes.isEmpty
+                ) {
+                    selectingNotes.toggle()
+                    selectedNotes.removeAll()
+                    if selectingNotes { compactColumn = .content }
+                },
+                display: notesSearch == nil ? nil : .display(grid: grid) { grid.toggle() },
+                pinsInspector: true
+            ) {
+                if notesSearch != nil {
+                    Button("New Note", systemImage: "square.and.pencil") { createNote() }
+                        .disabled(library == nil || creating)
+                    Button("Note Graph", systemImage: "point.3.connected.trianglepath.dotted") {
+                        graphRequest = .init(isPrivate: scope == .privateNotes)
+                    }
+                    .accessibilityIdentifier("OpenNoteGraph")
+                    .disabled(library == nil)
+                }
+            } filters: {
+                if notesSearch != nil {
+                    Menu("Filter and Sort", systemImage: "line.3.horizontal.decrease.circle") {
+                        if scope != .inbox {
+                            Picker("Sort Notes", selection: $sort) {
+                                Text("Date Modified").tag(ReaderNoteSort.modified)
+                                Text("Title").tag(ReaderNoteSort.title)
+                            }
+                        }
+                        Picker("Filter by Tag", selection: $selectedTagID) {
+                            Text("All Tags").tag(nil as UUID?)
+                            ForEach(tags) { tag in Text(tag.name).tag(Optional(tag.id)) }
+                        }
+                    }
+                }
+            } inspector: {
+                Button("Note Details and AI", systemImage: "sidebar.trailing") {
+                    if selection == nil && !showsInspector { inspectorSection = .ai }
+                    showsInspector.toggle()
+                }
+                .accessibilityValue(showsInspector ? "Shown" : "Hidden")
+            }
+        }
+    }
+
+    private var notesInspector: some View {
+        ReaderInspectorPanel(title: "Note Details and AI", selection: $inspectorSection) {
+            if let selection, let editing = drafts.editors[selection] {
+                if inspectorSection == .ai {
+                    noteAIInspector(editing)
+                } else if let library {
+                    ReaderNoteLinksPanel(noteID: selection, revision: noteLinksRevision,
+                                         library: library, openLink: openIndexedLink,
+                                         openPassage: openLinkPassage, linkMention: linkMention)
+                } else {
+                    ContentUnavailableView("Note Links", systemImage: "link")
+                }
+            } else if selection == nil && inspectorSection == .ai {
+                ApplicationEntry(chatDetailOnly: true)
+            } else {
+                ContentUnavailableView("Select a Note", systemImage: "note.text")
+            }
+        }
+        .accessibilityIdentifier("LibraryNoteInspector")
+    }
+
+    private func noteAIInspector(_ editing: ReaderNoteEditing) -> some View {
+        let noteID = editing.base.noteID
+        let privateSession = editing.base.isPrivate
+        let account = cloud.libraryRevision
+        return ReaderSourceAIPanel(
+            key: .note(noteID),
+            source: .init(title: editing.title.isEmpty ? String(appLocalized: "Untitled Note") : editing.title,
+                          noteMarkdown: editing.markdown),
+            isPrivate: privateSession,
+            readNote: {
+                let revision = try await editing.savedVersionForAI()
+                guard revision.isPrivate == privateSession else { throw ReaderNoteError.versionsChanged }
+                if !privateSession { try await editing.library.validatePublicNote(revision) }
+                guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+                return revision
+            },
+            openCitation: { target in
+                guard selection == noteID, account == cloud.libraryRevision, let openSourceCitation else { return false }
+                do {
+                    try await openSourceCitation(.init(source: .note(noteID), target: target))
+                    return true
+                } catch is CancellationError {
+                    return false
+                } catch {
+                    if selection == noteID && account == cloud.libraryRevision { self.error = error.localizedDescription }
+                    return false
+                }
+            },
+            appendToNote: { draft, operation in
+                try await editing.appendAIAnswer(draft, operation: operation)
+            }
+        )
+        .id(noteID)
     }
 
     @ViewBuilder
@@ -868,6 +1016,7 @@ struct ReaderPersonalNotesView: View {
         if items.isEmpty {
             ContentUnavailableView(isTrash ? "No Notes in Trash" : "No Recovered Drafts",
                                    systemImage: isTrash ? "trash" : "note.text")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             List(items) { note in
                 ForEach(note.versions, id: \.id) { version in
@@ -929,36 +1078,21 @@ struct ReaderPersonalNotesView: View {
         let pinned = shown.filter(\.isPinned)
         let unpinned = shown.filter { !$0.isPinned }
         return VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                TextField("Search Notes", text: $query)
-                    .textFieldStyle(.roundedBorder)
-                Button("Note Graph", systemImage: "point.3.connected.trianglepath.dotted") {
-                    graphRequest = .init(isPrivate: scope == .privateNotes)
-                }
-                .labelStyle(.iconOnly)
-                .accessibilityIdentifier("OpenNoteGraph")
-                .disabled(library == nil)
-                Menu("Filter and Sort", systemImage: "line.3.horizontal.decrease") {
-                    if scope != .inbox {
-                        Picker("Sort Notes", selection: $sort) {
-                            Text("Date Modified").tag(ReaderNoteSort.modified)
-                            Text("Title").tag(ReaderNoteSort.title)
-                        }
+            if selectingNotes {
+                HStack(spacing: 10) {
+                    let ids = Set(shown.map(\.id))
+                    let all = !ids.isEmpty && selectedNotes == ids
+                    Button(all ? "Deselect All" : "Select All") { selectedNotes = all ? [] : ids }
+                        .disabled(ids.isEmpty || movingNotesToTrash)
+                    Spacer()
+                    Button("Move to Trash", systemImage: "trash", role: .destructive) {
+                        trashSelection = shown.map(\.id).filter(selectedNotes.contains)
                     }
-                    Picker("Filter by Tag", selection: $selectedTagID) {
-                        Text("All Tags").tag(nil as UUID?)
-                        ForEach(tags) { tag in Text(tag.name).tag(Optional(tag.id)) }
-                    }
+                    .labelStyle(.iconOnly)
+                    .disabled(selectedNotes.isDisjoint(with: ids) || movingNotesToTrash)
                 }
-                .labelStyle(.iconOnly)
-                if horizontalSizeClass == .compact {
-                    Button { createNote() } label: {
-                        Label("New Note", systemImage: "square.and.pencil").labelStyle(.iconOnly)
-                    }
-                    .disabled(library == nil || creating)
-                }
+                .padding(10)
             }
-            .padding(12)
             if scope == .inbox {
                 Picker("处理状态", selection: $showingProcessed) {
                     Text("待处理").tag(false)
@@ -990,14 +1124,32 @@ struct ReaderPersonalNotesView: View {
                 } actions: {
                     Button("Retry") { Task { await search(request) } }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if request != nil && results == nil {
                 ProgressView("Searching Notes").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if shown.isEmpty {
-                if request != nil {
-                    ContentUnavailableView.search(text: query)
-                } else {
-                    ContentUnavailableView(scope == .conflicts ? "No Conflicting Notes" : "No Notes",
-                                           systemImage: "note.text")
+                Group {
+                    if request != nil {
+                        ContentUnavailableView.search(text: query)
+                    } else {
+                        ContentUnavailableView(scope == .conflicts ? "No Conflicting Notes" : "No Notes",
+                                               systemImage: "note.text")
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if grid {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
+                        ForEach(pinned + unpinned) { note in
+                            VStack(alignment: .leading, spacing: 8) {
+                                noteLinks(note, matches: results?.hits[note.id])
+                            }
+                            .padding(8)
+                            .frame(maxWidth: .infinity, minHeight: 88, alignment: .topLeading)
+                            .background(.quaternary, in: .rect(cornerRadius: 8))
+                        }
+                    }
+                    .padding(8)
                 }
             } else {
                 List(selection: Binding(get: { selection }, set: { changeSelection($0) })) {
@@ -1029,19 +1181,41 @@ struct ReaderPersonalNotesView: View {
 
     @ViewBuilder
     private func noteLinks(_ note: ReaderPersonalNote, matches: [ReaderNoteSearchHit]?) -> some View {
-        if let matches {
+        if let matches, !selectingNotes {
             ForEach(matches) { hit in
                 noteLink(note, hit: hit)
             }
         } else {
-            noteLink(note)
+            noteLink(note, hit: matches?.first)
         }
     }
 
     private func noteLink(_ note: ReaderPersonalNote, hit: ReaderNoteSearchHit? = nil) -> some View {
         Group {
-            if let hit {
-                Button { openSearchHit(hit, in: note) } label: {
+            if selectingNotes {
+                let selected = selectedNotes.contains(note.id)
+                Button {
+                    if selected { selectedNotes.remove(note.id) } else { selectedNotes.insert(note.id) }
+                } label: {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(selected ? Color.accentColor : .secondary)
+                        noteRow(note, hit: hit)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .disabled(movingNotesToTrash)
+            } else if hit != nil || grid {
+                Button {
+                    if let hit { openSearchHit(hit, in: note) }
+                    else {
+                        changeSelection(note.id)
+                        if selection == note.id { compactColumn = .detail }
+                    }
+                } label: {
                     noteRow(note, hit: hit)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
@@ -1058,14 +1232,41 @@ struct ReaderPersonalNotesView: View {
                 NavigationLink(value: note.id) { noteRow(note) }
             }
         }
-        .contextMenu { noteActions(note) }
+        .contextMenu { if !selectingNotes { noteActions(note) } }
         #if os(iOS)
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            if UIDevice.current.userInterfaceIdiom == .pad {
+            if UIDevice.current.userInterfaceIdiom == .pad && !selectingNotes {
                 deleteNoteButton(note)
             }
         }
         #endif
+    }
+
+    private func clearNoteSelection() {
+        selectingNotes = false
+        selectedNotes.removeAll()
+        trashSelection = []
+    }
+
+    private func moveToTrash(_ ids: [UUID]) {
+        guard !movingNotesToTrash, let library else { return }
+        let account = cloud.libraryRevision
+        movingNotesToTrash = true
+        Task {
+            defer { movingNotesToTrash = false }
+            do {
+                let scope = try await library.researchLocation().scope
+                for id in ids { try await drafts.flushBeforeAppend(to: id) }
+                guard account == cloud.libraryRevision else { return }
+                try await library.trashPersonalNotes(ids, scope: scope)
+                guard account == cloud.libraryRevision else { return }
+                clearNoteSelection()
+                ReaderNoteEditing.didSave()
+                await refresh()
+            } catch {
+                if account == cloud.libraryRevision { self.error = error.localizedDescription }
+            }
+        }
     }
 
     private func prepareInbox(_ note: ReaderPersonalNote, kind: ReaderLibrary.InboxAction.Kind) {
@@ -1390,7 +1591,7 @@ struct ReaderPersonalNotesView: View {
             error = ReaderNoteError.versionsChanged.localizedDescription
             return
         }
-        if horizontalSizeClass == .compact { showsLinks = false }
+        if horizontalSizeClass == .compact { showsInspector = false }
         openNoteLink(match, markdown: editor.markdown, from: link.passage.noteID)
     }
 
@@ -1401,7 +1602,7 @@ struct ReaderPersonalNotesView: View {
         }
         openRequestedNote(note.id)
         guard let editing = drafts.editors[note.id] else { return }
-        if horizontalSizeClass == .compact { showsLinks = false }
+        if horizontalSizeClass == .compact { showsInspector = false }
         let passage = ReaderCitedNote(revision: note.current, sourceBytes: link.id.range)
         if editing.hasEdits || editing.saving || passage.sourceRange.flatMap({
             ReaderMarkdownDocument(note.current.markdown).visibleRange(overlapping: $0)
@@ -1517,7 +1718,9 @@ struct ReaderPersonalNotesView: View {
     @ViewBuilder
     private func editor(for id: UUID) -> some View {
         if let editing = drafts.editors[id], let note = notes.first(where: { $0.id == id }) {
-            ReaderNoteEditor(showsAI: $showsAI, showsLinks: $showsLinks, compactToolbar: compactEditorToolbar,
+            ReaderNoteEditor(showsInspector: $showsInspector,
+                             showsInspectorButton: workspace == nil || isShowingNoteTab,
+                             compactToolbar: compactEditorToolbar,
                              editing: editing, versions: note.versions, searchFocus: searchFocus,
                              drafts: drafts, returnedPosition: $returnedPosition,
                              openNoteLink: { openNoteLink($0, markdown: $1, from: id) },
@@ -1526,7 +1729,6 @@ struct ReaderPersonalNotesView: View {
                              networkLibrary: library, noteLinksRevision: noteLinksRevision, openGraph: {
                                  graphRequest = .init(isPrivate: note.current.isPrivate, focus: id)
                              },
-                             openIndexedLink: openIndexedLink, openLinkPassage: openLinkPassage, linkMention: linkMention,
                              markdownFolder: note.current.isPrivate ? nil : markdownFolder,
                              gitLibrary: library, githubBinding: githubBinding, gitSync: cloud.progressRevision)
             .id(id)
@@ -1700,8 +1902,6 @@ struct ReaderPersonalNotesView: View {
             workspace?.didRefreshNotes(notes)
             if let selection, !availableNoteIDs.contains(selection) {
                 changeSelection(nil)
-                showsAI = false
-                showsLinks = false
                 compactColumn = .content
             }
             if let requestedNote {
@@ -2895,8 +3095,8 @@ private struct ReaderNoteEditor: View {
     @State private var choosingPhoto = false
     @State private var photo: PhotosPickerItem?
     #endif
-    @Binding var showsAI: Bool
-    @Binding var showsLinks: Bool
+    @Binding var showsInspector: Bool
+    let showsInspectorButton: Bool
     let compactToolbar: Bool
     @Environment(\.openReaderSourceCitation) private var openSourceCitation
     @State private var exportError: String?
@@ -2933,9 +3133,6 @@ private struct ReaderNoteEditor: View {
     let networkLibrary: ReaderLibrary?
     let noteLinksRevision: UUID
     let openGraph: () -> Void
-    let openIndexedLink: (ReaderNoteLinks.Outgoing) -> Void
-    let openLinkPassage: (ReaderNoteLinks.Passage) -> Void
-    let linkMention: (ReaderNoteLinks.Mention, ReaderNoteWikiLink.Destination) async throws -> Void
 
     private var searchPassage: ReaderCitedNote? {
         guard !editing.hasEdits, searchFocus?.revision.id == editing.base.id else { return nil }
@@ -3017,10 +3214,10 @@ private struct ReaderNoteEditor: View {
             .padding(10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        #if os(iOS)
         .toolbar {
+            #if os(iOS)
             if usesNavigationToolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItemGroup {
                     editModeButton
                     if compactToolbar {
                         Menu("More", systemImage: "ellipsis") { editorActions }
@@ -3029,8 +3226,15 @@ private struct ReaderNoteEditor: View {
                     }
                 }
             }
+            #endif
+            if showsInspectorButton {
+                #if os(macOS)
+                ToolbarItem(placement: .primaryAction) { inspectorButton }
+                #else
+                ToolbarItem(placement: .topBarPinnedTrailing) { inspectorButton }
+                #endif
+            }
         }
-        #endif
         .alert("Could Not Edit Linked Note", isPresented: Binding(
             get: { editing.linkCompletionError != nil }, set: { if !$0 { editing.linkCompletionError = nil } }
         )) {
@@ -3132,23 +3336,6 @@ private struct ReaderNoteEditor: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(sourceSearchError ?? "")
-        }
-        .inspector(isPresented: Binding(get: { showsAI || showsLinks }, set: { presented in
-            if !presented {
-                showsAI = false
-                showsLinks = false
-            }
-        })) {
-            Group {
-                if showsLinks, let networkLibrary {
-                    ReaderNoteLinksPanel(noteID: editing.base.noteID, revision: noteLinksRevision, library: networkLibrary,
-                                         close: { showsLinks = false }, openLink: openIndexedLink,
-                                         openPassage: openLinkPassage, linkMention: linkMention)
-                } else {
-                    noteAIInspector
-                }
-            }
-            .inspectorColumnWidth(min: 250, ideal: 350, max: 540)
         }
         .task(id: GitLinkRequest(revision: editing.base.id, sync: gitSync, binding: githubBinding?.credentialID)) {
             let revision = editing.base
@@ -3285,41 +3472,6 @@ private struct ReaderNoteEditor: View {
             } catch {
                 if account == ReaderCloudController.shared.libraryRevision { attachmentError = error.localizedDescription }
             }
-        }
-    }
-
-    private var noteAIInspector: some View {
-        let privateSession = editing.base.isPrivate
-        let account = ReaderCloudController.shared.libraryRevision
-        return VStack(spacing: 0) {
-            HStack {
-                Label("Note AI", systemImage: "sparkles").font(.headline)
-                Spacer()
-                Button("Close Note AI", systemImage: "xmark") { showsAI = false }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-            }
-            .padding(12)
-            Divider()
-            ReaderSourceAIPanel(
-                key: .note(editing.base.noteID),
-                source: .init(title: editing.title.isEmpty ? String(appLocalized: "Untitled Note") : editing.title,
-                              noteMarkdown: editing.markdown),
-                isPrivate: privateSession,
-                readNote: {
-                    let revision = try await editing.savedVersionForAI()
-                    guard revision.isPrivate == privateSession else { throw ReaderNoteError.versionsChanged }
-                    if !privateSession { try await editing.library.validatePublicNote(revision) }
-                    guard account == ReaderCloudController.shared.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
-                    return revision
-                },
-                openCitation: { target in
-                    beginCitationOpening(.source(.init(source: .note(editing.base.noteID), target: target)))
-                },
-                appendToNote: { draft, operation in
-                    try await editing.appendAIAnswer(draft, operation: operation)
-                }
-            )
         }
     }
 
@@ -3728,6 +3880,12 @@ private struct ReaderNoteEditor: View {
         let binding: UUID?
     }
 
+    private var inspectorButton: some View {
+        Button("Note Details and AI", systemImage: "sidebar.trailing") { showsInspector.toggle() }
+            .labelStyle(.iconOnly)
+            .accessibilityValue(showsInspector ? "Shown" : "Hidden")
+    }
+
     @ViewBuilder
     private var editorActions: some View {
         if !preview {
@@ -3774,22 +3932,9 @@ private struct ReaderNoteEditor: View {
             }
             .labelStyle(.iconOnly)
         }
-        Button("Note Links", systemImage: "link") {
-            showsLinks.toggle()
-            if showsLinks { showsAI = false }
-        }
-        .labelStyle(.iconOnly)
-        .help("Note Links")
-        .accessibilityIdentifier("OpenNoteLinks")
-        .accessibilityValue(showsLinks ? "Shown" : "Hidden")
         Button("Local Note Graph", systemImage: "point.3.connected.trianglepath.dotted", action: openGraph)
             .labelStyle(.iconOnly)
             .accessibilityIdentifier("OpenLocalNoteGraph")
-        Button("AI", systemImage: "sparkles") {
-            showsAI.toggle()
-            if showsAI { showsLinks = false }
-        }
-        .accessibilityValue(showsAI ? "Shown" : "Hidden")
     }
 
     private var formatMenu: some View {

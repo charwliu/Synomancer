@@ -145,24 +145,11 @@ struct ReaderTabBar: View {
             } else if usesWindowTitlebar {
                 Group {
                     if usesCompactWindowTitlebar {
-                        // Keep the native toolbar item small enough for AppKit to leave it visible.
+                        titlebarNavigationMenu
+                    } else {
                         HStack(spacing: 6) {
                             titlebarNavigationMenu
-                            newTabButton
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        .accessibilityElement(children: .contain)
-                    } else {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 6) {
-                                tabsRow.fixedSize(horizontal: true, vertical: false)
-                                newTabButton
-                            }
-                            HStack(spacing: 6) {
-                                scrollingTabs
-                                titlebarNavigationMenu
-                                newTabButton
-                            }
+                            scrollingTabs
                         }
                     }
                 }
@@ -189,22 +176,6 @@ struct ReaderTabBar: View {
             .fixedSize()
             .accessibilityIdentifier("ReaderOpenTabs")
             .help("Open Tabs")
-    }
-
-    @ViewBuilder
-    private var newTabButton: some View {
-        if let openNewTab {
-            Button(action: openNewTab) {
-                Image(systemName: "plus")
-                    .font(.system(size: 14, weight: .medium))
-                    .frame(width: 30, height: 30)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("New Tab")
-            .accessibilityIdentifier("ReaderNewTab")
-            .help("New Tab")
-        }
     }
 
     private var visibleTabs: [ReaderTabs.Selection] {
@@ -254,11 +225,11 @@ struct ReaderTabBar: View {
     }
 
     var navigationMenu: some View {
-        Menu(usesWindowTitlebar ? "Open Tabs" : "Open Books", systemImage: "books.vertical") {
-            if !usesWindowTitlebar {
-                Button("Library", systemImage: "books.vertical") { select(.library) }
-                Divider()
-            }
+        Menu(usesWindowTitlebar ? "Open Tabs" : "Open Books",
+             systemImage: usesWindowTitlebar ? "square.on.square" : "books.vertical") {
+            Button("Library", systemImage: "books.vertical") { select(.library) }
+            if let openNewTab { Button("New Tab", systemImage: "plus", action: openNewTab) }
+            Divider()
             ForEach(visibleTabs, id: \.self) { item in
                 Button { select(item) } label: {
                     if tabs.selection == item {

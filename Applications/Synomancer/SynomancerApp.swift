@@ -268,8 +268,6 @@ private struct ReaderWorkspaceScene: View {
     @State private var ownsLibrary = false
     private let presentation = ReaderLibraryPresentation.shared
     @State private var showingLibrary = false
-    @State private var showingChat = false
-    @State private var queuedBooks: [ReaderImportSource] = []
 
     var body: some View {
         Group {
@@ -300,40 +298,17 @@ private struct ReaderWorkspaceScene: View {
     }
 
     private var library: some View {
-        ReaderLibraryView(onOpenChat: { showingChat = true }, presentation: presentation)
+        ReaderLibraryView(presentation: presentation)
             .onChange(of: scenePhase == .active ? presentation.returningReaders : [], initial: true) { _, pending in
                 guard !pending.isEmpty, scenePhase == .active else { return }
-                showingChat = false
                 presentation.finishReturns(using: dismissWindow)
-            }
-            .fullScreenCover(isPresented: $showingChat, onDismiss: enqueueQueuedBooks) {
-                ApplicationEntry()
-                    .safeAreaInset(edge: .top, spacing: 0) {
-                        HStack {
-                            Button("Library", systemImage: "chevron.left") { showingChat = false }
-                            Spacer()
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                    }
             }
     }
 
     private func openBookInLibrary(_ url: URL) {
-        if showingChat || !queuedBooks.isEmpty {
-            guard ReaderLibraryPresentation.canOpen(url) else { return }
-            if !queuedBooks.contains(where: { $0.url == url }) {
-                queuedBooks.append(ReaderImportSource(url))
-            }
-            showingChat = false
-        } else if presentation.enqueue(url), UIDevice.current.userInterfaceIdiom != .pad {
+        if presentation.enqueue(url), UIDevice.current.userInterfaceIdiom != .pad {
             showingLibrary = true
         }
-    }
-
-    private func enqueueQueuedBooks() {
-        for source in queuedBooks { presentation.enqueue(source) }
-        queuedBooks.removeAll()
     }
 }
 

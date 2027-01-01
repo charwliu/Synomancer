@@ -473,9 +473,6 @@ struct ReaderLibraryView: View {
     }
 
     @Environment(\.scenePhase) private var scenePhase
-    #if os(iOS)
-    var onOpenChat: (() -> Void)? = nil
-    #endif
     var onClose: (() -> Void)? = nil
     var presentation = ReaderLibraryPresentation.shared
     var readingWindowID: String? = nil
@@ -509,8 +506,6 @@ struct ReaderLibraryView: View {
     @State private var controls = ReaderControls()
     #if os(macOS)
     @State private var windowWidth: CGFloat = 0
-    private var chatWidth = ReaderChatSidebarWidth()
-    @FocusState private var librarySearchFocused: Bool
     #endif
     @State private var pdfMergeRequest: ReaderPDFMergeRequest?
     @State private var orderedPDFsToMerge: [ReaderBook] = []
@@ -526,7 +521,7 @@ struct ReaderLibraryView: View {
     @State private var previousShelf: Shelf = .all
     @State private var inspectedBookID: String?
     @State private var revealAfterTrash: String?
-    @State private var inspectorSection: BookInspectorSection = .details
+    @State private var inspectorSection: ReaderInspectorSection = .details
     @State private var workspaceWidth: CGFloat = 0
     @State private var showsReadingNavigation = false
     @State private var bookAI = ReaderBookAIWorkspace()
@@ -603,7 +598,6 @@ struct ReaderLibraryView: View {
     @State private var editingDetails: ReaderBookGeneration?
     @State private var bookTitle = ""
     @State private var bookAuthor = ""
-    @State private var showingSync = false
     @State private var showingBackup = false
     @State private var shelfDrafts = ReaderShelfDrafts()
     @State private var knowledgeID: UUID?
@@ -623,7 +617,6 @@ struct ReaderLibraryView: View {
 
     private typealias Shelf = ReaderBookList.Shelf
 
-    private enum BookInspectorSection: Hashable { case details, ai }
 
     private var filter: Shelf? {
         get {
@@ -1158,6 +1151,7 @@ struct ReaderLibraryView: View {
     private var readerSurface: some View {
         titledWorkspace
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { workspaceWidth = $0 }
+        .environment(\.readerWorkspaceWidth, workspaceWidth)
         .environment(\.openReaderPARA, ReaderAction(owner: noteActionOwner) { member in
             showPARA(member)
         })
@@ -1193,12 +1187,10 @@ struct ReaderLibraryView: View {
         .modifier(ReaderWindowReadingChrome(windowWidth: $windowWidth, immersive: isImmersive,
                                             isEPUB: isEPUBReader,
                                             showsWorkspaceTitle: isPDFReader || (!isReadingWindow && showsWorkspaceTitle),
-                                            showsTabs: readingWindowID == nil && snapshotRevision == cloud.libraryRevision,
+                                            showsTabs: readingWindowID == nil && !readingTabs.order.isEmpty
+                                                && snapshotRevision == cloud.libraryRevision,
                                             revealControls: readingWindowID == nil && !isPDFReader ? nil : { controls.show() }) {
-            HStack(spacing: 6) {
-                windowLibraryTab
-                windowTabs
-            }
+            windowTabs
         })
         .onExitCommand {
             if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
@@ -1461,13 +1453,6 @@ struct ReaderLibraryView: View {
         let available = showsWorkspaceTitle ? windowWidth * 0.4 : 900
         let width = max(108, min(available, windowWidth - 208))
         let usesCompactTabs = windowWidth < 760 && !readingTabs.order.isEmpty
-        let tabWidth: CGFloat? = if readingTabs.order.isEmpty {
-            36
-        } else if usesCompactTabs {
-            nil
-        } else {
-            width
-        }
         return ReaderTabBar(tabs: readingTabs, select: { readingTabs.select($0) }, close: { tab in
             closeReaderTab(tab)
             if case .newTab(let id) = tab { newTabShelves.removeValue(forKey: id) }
@@ -1480,34 +1465,7 @@ struct ReaderLibraryView: View {
                }
            },
            openNewTab: { readingTabs.openNewTab() })
-        .frame(width: tabWidth)
-    }
-
-    private var windowLibraryTab: some View {
-        Button {
-            readingTabs.select(.library)
-            showShelf(.all)
-        } label: {
-            Image(nsImage: NSApplication.shared.applicationIconImage)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 25, height: 25)
-                .frame(width: 40, height: 32)
-                .contentShape(.rect)
-                .overlay {
-                    if selection == .library {
-                        Capsule()
-                            .strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 1)
-                            .allowsHitTesting(false)
-                    }
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Library")
-        .accessibilityIdentifier("ReaderWindowLibraryTab")
-        .accessibilityAddTraits(selection == .library ? .isSelected : [])
-        .help("Library")
-        .readerTitlebarControls()
+        .frame(width: usesCompactTabs ? nil : width)
     }
     #endif
 
@@ -1730,19 +1688,22 @@ struct ReaderLibraryView: View {
     @ViewBuilder
     private var libraryDetail: some View {
         #if os(macOS)
-        HStack(spacing: 0) {
-            catalogShelf.frame(maxWidth: .infinity, maxHeight: .infinity)
-            if showsLibraryInspector {
-                chatWidth.column(in: max(0, windowWidth - 220)) {
-                    bookInspector(visibleBooks.first { $0.id == inspectedBookID })
-                }
-            }
+        if filter == .knowledge {
+            catalogShelf.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .navigationTitle(shelfTitle)
+        } else {
+            catalogShelf
+                .readerWorkspaceInspector(isPresented: $showsLibraryInspector) { shelfInspector }
+                .navigationTitle(shelfTitle)
+                .toolbar { libraryToolbar }
         }
-        .navigationTitle(shelfTitle)
-        .toolbar { libraryToolbar }
         #else
         if filter == .myFiles {
             NavigationStack { MyFilesView() }
+        } else if filter == .knowledge {
+            catalogShelf
+                .navigationTitle(shelfTitle)
+                .navigationBarTitleDisplayMode(.inline)
         } else {
             Group {
                 if organizing {
@@ -1751,17 +1712,13 @@ struct ReaderLibraryView: View {
                     catalogShelf.searchable(text: $query, prompt: filter?.isBookFolder == true ? Text("Book filename") : Text("Title or author"))
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .navigationTitle(shelfTitle)
             // Folder headers sit above the scrolling list or grid. Keep the iPad
             // navigation bar at one height when switching shelves and layouts.
             .navigationBarTitleDisplayMode(UIDevice.current.userInterfaceIdiom == .pad ? .inline : .automatic)
             .toolbar { libraryToolbar }
-            .inspector(isPresented: $showsLibraryInspector) {
-                ReaderDeferredContent {
-                    bookInspector(visibleBooks.first { $0.id == inspectedBookID })
-                }
-                .inspectorColumnWidth(min: 245, ideal: 310, max: 450)
-            }
+            .readerWorkspaceInspector(isPresented: $showsLibraryInspector) { shelfInspector }
         }
         #endif
     }
@@ -1915,23 +1872,12 @@ struct ReaderLibraryView: View {
             .padding(.vertical, 8)
     }
 
+    private var shelfInspector: some View {
+        bookInspector(visibleBooks.first { $0.id == inspectedBookID })
+    }
+
     private func bookInspector(_ book: ReaderBook?) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Picker("Book Inspector", selection: $inspectorSection) {
-                    Label("Details", systemImage: "info.circle").tag(BookInspectorSection.details)
-                    Label("AI", systemImage: "sparkles").tag(BookInspectorSection.ai)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                #if os(iOS)
-                Button("Close Book Inspector", systemImage: "xmark") { showsLibraryInspector = false }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                #endif
-            }
-            .padding(12)
-            Divider()
+        ReaderInspectorPanel(title: "Book Inspector", selection: $inspectorSection) {
             if inspectorSection == .ai {
                 if let book, book.removedAt == nil {
                     #if os(iOS)
@@ -1992,7 +1938,6 @@ struct ReaderLibraryView: View {
                 ContentUnavailableView("Select a Book", systemImage: "book.closed")
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityIdentifier("LibraryBookInspector")
         .modifier(ReaderRevisionTapScope())
         .simultaneousGesture(SpatialTapGesture(coordinateSpace: .global).onEnded { tap in
@@ -2064,23 +2009,22 @@ struct ReaderLibraryView: View {
             }
         }
         #endif
-        #if os(iOS)
-        if let onOpenChat {
-            ToolbarItem {
-                Button("Chat", systemImage: "bubble.left.and.bubble.right", action: onOpenChat)
-            }
-        }
-        #endif
-        ToolbarItemGroup {
-            Button("iCloud Library", systemImage: cloud.isSyncing ? "arrow.triangle.2.circlepath" : "icloud") {
-                showingSync.toggle()
-            }
-            .popover(isPresented: $showingSync) {
-                ReaderCloudSettingsView(showsWorkDirectory: false)
-                    .padding()
-                    .frame(width: 320)
-            }
-            Button("Library Backup", systemImage: "externaldrive") { showingBackup = true }
+        ReaderWorkspaceToolbar(
+            search: organizing ? nil : .init(
+                prompt: filter?.isBookFolder == true ? "Book filename" : "Title or author",
+                text: $query, identifier: "ReaderLibrarySearch"
+            ),
+            backup: .init(title: "Library Backup", icon: "externaldrive") { showingBackup = true },
+            select: !organizing && filter?.isBookFolder != true
+                ? .init(title: selectingBooks ? "Done Selecting" : "Select Books",
+                        icon: selectingBooks ? "checkmark" : "checkmark.circle",
+                        enabled: selectingBooks || !visibleBooks.isEmpty) {
+                    selectionRange = nil
+                    selectingBooks.toggle()
+                    if !selectingBooks { selectedBooks.removeAll() }
+                } : nil,
+            display: organizing ? nil : .display(grid: thumbnails) { thumbnails.toggle() }
+        ) {
             if importTask != nil {
                 ProgressView().controlSize(.small).accessibilityLabel("Importing books")
                 Button("Cancel Import", systemImage: "xmark.circle") {
@@ -2102,19 +2046,7 @@ struct ReaderLibraryView: View {
                 Menu("新建", systemImage: "plus") { libraryCreationItems }
                     .accessibilityIdentifier("ReaderLibraryCreateMenu")
             }
-            if !organizing && filter?.isBookFolder != true {
-                Button(selectingBooks ? "Done Selecting" : "Select Books",
-                       systemImage: selectingBooks ? "checkmark" : "checkmark.circle") {
-                    selectionRange = nil
-                    selectingBooks.toggle()
-                    if !selectingBooks { selectedBooks.removeAll() }
-                }.disabled(!selectingBooks && visibleBooks.isEmpty)
-            }
-            if !organizing {
-                Button(thumbnails ? "List View" : "Grid View", systemImage: thumbnails ? "list.bullet" : "square.grid.2x2") {
-                    thumbnails.toggle()
-                }
-            }
+        } filters: {
             if !organizing && filter?.isBookFolder != true {
                 Menu("Sort", systemImage: "arrow.up.arrow.down") {
                     Picker("Sort", selection: Binding(get: { sort }, set: { sort = $0 })) {
@@ -2135,16 +2067,9 @@ struct ReaderLibraryView: View {
                     if filter?.isBookFolder != true { Toggle("Downloaded Only", isOn: $downloadedOnly) }
                 }
             }
+        } inspector: {
+            libraryInspectorButton
         }
-        #if os(macOS)
-        // NSSearchToolbarItem can relayout the window while updating its initial width constraints.
-        if !organizing { ToolbarItem(placement: .primaryAction) { librarySearchField } }
-        ToolbarItem(placement: .primaryAction) { libraryInspectorButton }
-        #else
-        // Otherwise searchable appends its field (or collapsed button) after the inspector.
-        if !organizing { DefaultToolbarItem(kind: .search, placement: .topBarTrailing) }
-        ToolbarItem(placement: .topBarTrailing) { libraryInspectorButton }
-        #endif
     }
 
     private var libraryCreationItems: some View {
@@ -2163,33 +2088,6 @@ struct ReaderLibraryView: View {
         .labelStyle(.titleAndIcon)
         .disabled(snapshotRevision != cloud.libraryRevision)
     }
-
-    #if os(macOS)
-    private var librarySearchField: some View {
-        HStack(spacing: 6) {
-            Button("Search", systemImage: "magnifyingglass") { librarySearchFocused = true }
-                .keyboardShortcut("f", modifiers: .command)
-            TextField(filter?.isBookFolder == true ? "Book filename" : "Title or author", text: $query)
-                .textFieldStyle(.plain)
-                .focused($librarySearchFocused)
-                .accessibilityIdentifier("ReaderLibrarySearch")
-                .onExitCommand {
-                    if query.isEmpty { librarySearchFocused = false }
-                    else { query = "" }
-                }
-            Button("Clear", systemImage: "xmark.circle.fill") { query = "" }
-                .opacity(query.isEmpty ? 0 : 1)
-                .disabled(query.isEmpty)
-                .accessibilityHidden(query.isEmpty)
-        }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.plain)
-        .frame(width: 154)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(.quaternary, in: .rect(cornerRadius: 7))
-    }
-    #endif
 
     private func selectionBar(_ books: [ReaderBook]) -> some View {
         let allSelected = !books.isEmpty && books.allSatisfy { selectedBooks.contains($0.id) }
@@ -2454,6 +2352,7 @@ struct ReaderLibraryView: View {
                     Button("Import Books", action: importBooksCommand)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if thumbnails {
             ReaderShelfGrid {
                 ForEach(books) { book in
@@ -3218,7 +3117,7 @@ struct ReaderLibraryView: View {
         }
     }
 
-    private func inspect(_ book: ReaderBook, section: BookInspectorSection) {
+    private func inspect(_ book: ReaderBook, section: ReaderInspectorSection) {
         inspectedBookID = book.id
         inspectorSection = section
         showsLibraryInspector = true
@@ -3743,6 +3642,179 @@ struct ReaderLibraryView: View {
     }
 }
 
+enum ReaderInspectorSection: Hashable {
+    case details, ai
+}
+
+extension EnvironmentValues {
+    @Entry var readerWorkspaceWidth: CGFloat = 0
+}
+
+extension View {
+    func readerWorkspaceInspector<Inspector: View>(isPresented: Binding<Bool>,
+                                                   @ViewBuilder inspector: @escaping () -> Inspector) -> some View {
+        modifier(ReaderWorkspaceInspector(isPresented: isPresented, inspector: inspector))
+    }
+}
+
+private struct ReaderWorkspaceInspector<Inspector: View>: ViewModifier {
+    @Environment(\.readerWorkspaceWidth) private var workspaceWidth
+    @Binding var isPresented: Bool
+    @ViewBuilder var inspector: () -> Inspector
+    #if os(macOS)
+    private var width = ReaderChatSidebarWidth()
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        HStack(alignment: .top, spacing: 0) {
+            content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            if isPresented {
+                width.column(in: max(0, workspaceWidth - 220), content: inspector)
+            }
+        }
+        #else
+        let ideal = UIDevice.current.userInterfaceIdiom == .pad ? max(310, (workspaceWidth / 3).rounded()) : 310
+        content.inspector(isPresented: $isPresented) {
+            ReaderDeferredContent(content: inspector)
+                .inspectorColumnWidth(min: 245, ideal: ideal, max: max(450, ideal))
+        }
+        #endif
+    }
+}
+
+struct ReaderInspectorPanel<Content: View>: View {
+    let title: LocalizedStringKey
+    @Binding var selection: ReaderInspectorSection
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker(title, selection: $selection) {
+                Label("Details", systemImage: "info.circle").tag(ReaderInspectorSection.details)
+                Label("AI", systemImage: "sparkles").tag(ReaderInspectorSection.ai)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(12)
+            Divider()
+            content()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+}
+
+struct ReaderWorkspaceSearch {
+    let prompt: LocalizedStringKey
+    let text: Binding<String>
+    let identifier: String
+}
+
+struct ReaderWorkspaceToolbarButton: View {
+    let title: LocalizedStringKey
+    let icon: String
+    var enabled = true
+    let action: () -> Void
+
+    static func display(grid: Bool, action: @escaping () -> Void) -> Self {
+        .init(title: grid ? "List View" : "Grid View", icon: grid ? "list.bullet" : "square.grid.2x2",
+              action: action)
+    }
+
+    var body: some View {
+        Button(title, systemImage: icon, action: action)
+            .disabled(!enabled)
+    }
+}
+
+struct ReaderWorkspaceToolbar<Actions: View, Filters: View, Inspector: View>: ToolbarContent {
+    let search: ReaderWorkspaceSearch?
+    var knowledgeIsLocal = false
+    var backup: ReaderWorkspaceToolbarButton?
+    var select: ReaderWorkspaceToolbarButton?
+    var display: ReaderWorkspaceToolbarButton?
+    var pinsInspector = false
+    @ViewBuilder var actions: () -> Actions
+    @ViewBuilder var filters: () -> Filters
+    @ViewBuilder var inspector: () -> Inspector
+
+    var body: some ToolbarContent {
+        ToolbarItemGroup {
+            ReaderWorkspaceCloudButton(knowledgeIsLocal: knowledgeIsLocal)
+            backup
+            actions()
+            select
+            display
+            filters()
+        }
+        #if os(macOS)
+        // A custom field avoids NSSearchToolbarItem changing the initial window width.
+        if let search {
+            ToolbarItem(placement: .primaryAction) { ReaderWorkspaceSearchField(search: search) }
+        }
+        ToolbarItem(placement: .primaryAction) { inspector() }
+        #else
+        if search != nil { DefaultToolbarItem(kind: .search, placement: .topBarTrailing) }
+        ToolbarItem(placement: pinsInspector ? .topBarPinnedTrailing : .topBarTrailing) { inspector() }
+        #endif
+    }
+}
+
+private struct ReaderWorkspaceCloudButton: View {
+    let knowledgeIsLocal: Bool
+    @State private var showingSync = false
+    private let cloud = ReaderCloudController.shared
+
+    var body: some View {
+        Button("iCloud Library", systemImage: cloud.isSyncing ? "arrow.triangle.2.circlepath" : "icloud") {
+            showingSync.toggle()
+        }
+        .popover(isPresented: $showingSync) {
+            VStack(alignment: .leading, spacing: 12) {
+                if knowledgeIsLocal {
+                    Text("知识库及索引保存在本机。这里管理书籍和笔记的 iCloud 同步。")
+                        .font(.callout)
+                }
+                ReaderCloudSettingsView(showsWorkDirectory: false)
+            }
+            .padding()
+            .frame(width: 320)
+        }
+    }
+}
+
+#if os(macOS)
+private struct ReaderWorkspaceSearchField: View {
+    let search: ReaderWorkspaceSearch
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let empty = search.text.wrappedValue.isEmpty
+        HStack(spacing: 6) {
+            Button("Search", systemImage: "magnifyingglass") { focused = true }
+                .keyboardShortcut("f", modifiers: .command)
+            TextField(search.prompt, text: search.text)
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .accessibilityIdentifier(search.identifier)
+                .onExitCommand {
+                    if empty { focused = false } else { search.text.wrappedValue = "" }
+                }
+            Button("Clear", systemImage: "xmark.circle.fill") { search.text.wrappedValue = "" }
+                .opacity(empty ? 0 : 1)
+                .disabled(empty)
+                .accessibilityHidden(empty)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.plain)
+        .frame(width: 154)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(.quaternary, in: .rect(cornerRadius: 7))
+    }
+}
+#endif
+
 struct ReaderWorkspaceColumns<Items: View, Detail: View>: View {
     let showsDetail: Bool
     @ViewBuilder var items: () -> Items
@@ -3751,15 +3823,15 @@ struct ReaderWorkspaceColumns<Items: View, Detail: View>: View {
     var body: some View {
         GeometryReader { geometry in
             if geometry.size.width >= 620 {
-                HStack(spacing: 0) {
+                HStack(alignment: .top, spacing: 0) {
                     items().frame(width: min(285, geometry.size.width * 0.36))
                     Divider()
-                    detail(true).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    detail(true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             } else if showsDetail {
-                detail(false)
+                detail(false).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                items()
+                items().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
     }

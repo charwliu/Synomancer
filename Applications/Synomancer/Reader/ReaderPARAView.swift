@@ -129,6 +129,7 @@ struct ReaderPARAView: View {
                         groupPane(split: split)
                     } else {
                         ContentUnavailableView("选择分组", systemImage: "square.grid.2x2")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
             } else {

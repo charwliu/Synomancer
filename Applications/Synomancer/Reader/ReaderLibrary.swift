@@ -5236,42 +5236,49 @@ actor ReaderLibrary {
     }
 
     func trashPersonalNote(_ id: UUID) throws {
-        try setPersonalNotePhase(id, from: .active, to: .trashed)
+        try setPersonalNotePhase([id], from: .active, to: .trashed)
+    }
+
+    func trashPersonalNotes(_ ids: [UUID], scope: UUID) throws {
+        guard scope == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        try setPersonalNotePhase(ids, from: .active, to: .trashed)
     }
 
     func restoreTrashedPersonalNote(_ id: UUID) throws {
-        try setPersonalNotePhase(id, from: .trashed, to: .active)
+        try setPersonalNotePhase([id], from: .trashed, to: .active)
     }
 
     func retirePersonalNote(_ id: UUID) throws {
-        try setPersonalNotePhase(id, from: .trashed, to: .retired)
+        try setPersonalNotePhase([id], from: .trashed, to: .retired)
     }
 
-    private func setPersonalNotePhase(_ id: UUID, from expected: ReaderNoteLifecycle.Phase,
+    private func setPersonalNotePhase(_ ids: [UUID], from expected: ReaderNoteLifecycle.Phase,
                                       to phase: ReaderNoteLifecycle.Phase) throws {
         let database = try store()
         try database.transaction {
-            let previous = try database.read(.noteLifecycle, id: id.uuidString, as: ReaderNoteLifecycle.self)
-            if previous?.phase == phase { return }
-            guard (previous?.phase ?? .active) == expected else { throw ReaderNoteError.unavailable }
             let shelf = try personalNoteShelf()
             let notes = expected == .active ? shelf.notes : shelf.trashed
-            guard let note = notes.first(where: { $0.id == id }) else { throw ReaderNoteError.unavailable }
-            let seen = phase == .retired ? note.versions.flatMap { version -> [UUID] in
-                if case .merge = version.appendHistory { return version.parents }
-                return [version.id]
-            } : []
-            let state = ReaderNoteLifecycle(noteID: id, phase: phase, changedAt: .now,
-                                            frontier: Set(seen).sorted { $0.uuidString < $1.uuidString },
-                                            revision: try .advancing(after: previous?.revision))
-            guard state.isValid else { throw ReaderNoteError.tooLarge }
-            if phase == .active,
-               let placement = try database.read(.notePlacement, id: id.uuidString, as: ReaderNotePlacement.self),
-               let notebook = try database.read(.notebook, id: placement.notebookID.uuidString, as: ReaderNotebook.self),
-               notebook.redirect != nil {
-                try setNotePlacement(id, notebookID: ReaderNotebook.defaultID, in: database)
+            for id in ids {
+                let previous = try database.read(.noteLifecycle, id: id.uuidString, as: ReaderNoteLifecycle.self)
+                if previous?.phase == phase { continue }
+                guard (previous?.phase ?? .active) == expected,
+                      let note = notes.first(where: { $0.id == id }) else { throw ReaderNoteError.unavailable }
+                let seen = phase == .retired ? note.versions.flatMap { version -> [UUID] in
+                    if case .merge = version.appendHistory { return version.parents }
+                    return [version.id]
+                } : []
+                let state = ReaderNoteLifecycle(noteID: id, phase: phase, changedAt: .now,
+                                                frontier: Set(seen).sorted { $0.uuidString < $1.uuidString },
+                                                revision: try .advancing(after: previous?.revision))
+                guard state.isValid else { throw ReaderNoteError.tooLarge }
+                if phase == .active,
+                   let placement = try database.read(.notePlacement, id: id.uuidString, as: ReaderNotePlacement.self),
+                   let notebook = try database.read(.notebook, id: placement.notebookID.uuidString, as: ReaderNotebook.self),
+                   notebook.redirect != nil {
+                    try setNotePlacement(id, notebookID: ReaderNotebook.defaultID, in: database)
+                }
+                try database.save(state, kind: .noteLifecycle, id: id.uuidString)
             }
-            try database.save(state, kind: .noteLifecycle, id: id.uuidString)
             if phase == .retired { try database.reconcileRetiredNoteRevisions() }
         }
     }
