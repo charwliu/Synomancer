@@ -554,6 +554,8 @@ public final class EBookLayout {
         fileprivate var fixedLayerAddress: [Int]?
         /// @brief 标记该栏位是否源自 SVG 定位文本图层。
         fileprivate var isSVGText = false
+        /// @brief 由 `textLength` 缩放的 SVG 字形保留各自的选区单元。
+        fileprivate var preservesGlyphSelectionCells = false
         /// @brief 若栏位位于 SVG 容器内，记录该容器在图层树中的地址前缀。
         fileprivate var svgContainerAddress: [Int]?
 
@@ -3073,7 +3075,7 @@ public final class EBookLayout {
             let transform = column.transform.concatenating(drawing.transform)
             let clip = column.clipInPage.map { $0.applying(drawing.transform).intersection(drawing.rect) } ?? drawing.rect
             let pathClip = column.clipPathInPage.map { EBookSVGClips.map($0, through: drawing.transform) }
-            let svgRow = coalescesSVG && column.isSVGText && column.warp == nil
+            let svgRow = coalescesSVG && column.isSVGText && !column.preservesGlyphSelectionCells && column.warp == nil
                 ? column.lines.first?.hbCell?.row.mapping.coverage : nil
             for band in bands {
                 let rect = band.rect
@@ -5295,7 +5297,8 @@ public final class EBookLayout {
                 let column = Column(bounds: line.bounds, lines: [line],
                                     transform: warp == nil ? transform : .identity, clipInPage: crop.rect,
                                     clipPathInPage: crop.path, warp: warp, warpedCell: warpedCell,
-                                    fixedLayerAddress: item.address, isSVGText: true)
+                                    fixedLayerAddress: item.address, isSVGText: true,
+                                    preservesGlyphSelectionCells: text.scalesGlyphsToTextLength)
                 columns.append(column)
                 return
             }

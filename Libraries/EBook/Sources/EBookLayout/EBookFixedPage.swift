@@ -404,6 +404,8 @@ public struct EBookFixedPage {
         let transform: Affine2D
         /// @brief 非 `nil` 时仅绘制该行内的指定字素簇切片。
         var cluster: Cluster? = nil
+        /// @brief 字形的内联步进是否由 SVG `textLength` 缩放。
+        var scalesGlyphsToTextLength = false
         /// @brief 沿曲线拉伸变形时的路径映射器；非拉伸文本为 `nil`。
         var warp: TextWarp? = nil
         /// @brief 经 `warp` 变形后的最终字形路径及前景色列表。
@@ -7807,8 +7809,9 @@ public struct EBookFixedPage {
                         .translatedBy(x: -pivot, y: 0)
                     if activePath == nil { map = map.concatenating(axes) }
                     map = map.concatenating(transform)
-                    layers.append(.init(content: .positionedText(.init(baseline: .zero, transform: map,
-                                                                         cluster: cluster)), clip: clip, link: link))
+                    let positioned = PositionedText(baseline: .zero, transform: map, cluster: cluster,
+                                                    scalesGlyphsToTextLength: text.scale != cluster.advanceScale)
+                    layers.append(.init(content: .positionedText(positioned), clip: clip, link: link))
                 }
                 if start < layers.count { chunks.append(start..<layers.count) }
                 chunk.removeAll(keepingCapacity: true)
