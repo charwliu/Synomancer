@@ -16,6 +16,7 @@ import struct GraphicsCore.Rect2D
 import struct GraphicsCore.FontID
 import struct GraphicsCore.SRGBA
 import struct GraphicsCore.TextBlob
+import struct GraphicsCore.TextRange
 import class GraphicsCore.TextIndexMap
 import GraphicsCoreHB
 import os
@@ -3058,20 +3059,40 @@ public final class EBookLayout {
      * @param drawing 固定版式绘制上下文。
      * @return 包含每段选区几何及绘制/裁切参数的元组数组。
      */
-    private func fixedSelection(_ selection: Range<Int>, columns: [Column], drawing: FixedDrawing, rounded: Bool = false)
+    private func fixedSelection(_ selection: Range<Int>, columns: [Column], drawing: FixedDrawing,
+                                rounded: Bool = false, coalescesSVG: Bool = true)
         -> [(rect: Rect2D, radius: Double, transform: Affine2D, clip: Rect2D, pathClip: BookPath?, warp: EBookFixedPage.TextWarp?)] {
-        columns.flatMap { column in
+        var result: [(rect: Rect2D, radius: Double, transform: Affine2D, clip: Rect2D,
+                      pathClip: BookPath?, warp: EBookFixedPage.TextWarp?)] = []
+        var previousSVGRow: TextRange?
+        for column in columns {
+            let bands = rounded && column.warp == nil
+                ? highlightBands(for: selection, columns: [column])
+                : selectionRects(for: selection, in: [column]).map { HighlightBand(rect: $0, radius: 0) }
+            guard !bands.isEmpty else { continue }
             let transform = column.transform.concatenating(drawing.transform)
             let clip = column.clipInPage.map { $0.applying(drawing.transform).intersection(drawing.rect) } ?? drawing.rect
             let pathClip = column.clipPathInPage.map { EBookSVGClips.map($0, through: drawing.transform) }
-            // Keep warped text on its original contour, including per-glyph clipping.
-            if rounded, column.warp == nil {
-                return highlightBands(for: selection, columns: [column]).map {
-                    ($0.rect, $0.radius, transform, clip, pathClip, column.warp)
+            let svgRow = coalescesSVG && column.isSVGText && column.warp == nil
+                ? column.lines.first?.hbCell?.row.mapping.coverage : nil
+            for band in bands {
+                let rect = band.rect
+                // SVG cells use the shaped inline axis in local coordinates. Merge only
+                // touching cells in the same row with the same placement and clipping.
+                if let svgRow, let previousSVGRow, svgRow == previousSVGRow, let last = result.last,
+                   last.transform == transform, last.clip == clip,
+                   last.rect.minY == rect.minY, last.rect.height == rect.height,
+                   last.rect.insetBy(dx: -0.01, dy: 0).intersects(rect),
+                   last.pathClip === pathClip || last.pathClip?.elements == pathClip?.elements {
+                    result[result.count - 1].rect = last.rect.union(rect)
+                    result[result.count - 1].radius = max(last.radius, band.radius)
+                } else {
+                    result.append((rect, band.radius, transform, clip, pathClip, column.warp))
                 }
+                previousSVGRow = svgRow
             }
-            return selectionRects(for: selection, in: [column]).map { ($0, 0.0, transform, clip, pathClip, column.warp) }
         }
+        return result
     }
 
     /**
@@ -3444,7 +3465,8 @@ public final class EBookLayout {
         // Selection paths may be warped, clipped or local to a scrollable table.
         guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= chapter.text.length else { return }
         if let fixed = pages[index].fixedDrawing {
-            for selection in fixedSelection(range, columns: pages[index].columns, drawing: fixed) {
+            for selection in fixedSelection(range, columns: pages[index].columns, drawing: fixed,
+                                            coalescesSVG: !underline) {
                 context.saveGState()
                 context.clip(to: selection.clip)
                 if let path = selection.pathClip {
@@ -3513,7 +3535,8 @@ public final class EBookLayout {
             builder.commands.append(.restore)
             func overlay(_ range: Range<Int>, color: RGBColor, underline: Bool, rounded: Bool) throws {
                 guard range.lowerBound >= 0, range.upperBound <= chapter.text.length, !range.isEmpty else { return }
-                for item in fixedSelection(range, columns: page.columns, drawing: fixed, rounded: rounded && !underline) {
+                for item in fixedSelection(range, columns: page.columns, drawing: fixed,
+                                           rounded: rounded && !underline, coalescesSVG: !underline) {
                     guard !item.clip.isEmpty else { continue }
                     builder.commands.append(.save)
                     try builder.clip(BookPath(rect: item.clip, transform: nil))
