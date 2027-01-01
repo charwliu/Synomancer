@@ -7952,8 +7952,8 @@ public struct EBookFixedPage {
         /**
          * @brief 识别由外部排版工具导出、以连字塑形字形数（而非标量数）烘焙而成的 `x` 坐标列表。
          *
-         * 当确认列表中的逐字坐标与当前后端塑形结果一致且包含拉丁连字时，返回字符偏移到精确 `x` 坐标的映射，
-         * 避免按标量逐一对齐导致后续字形整体错位。
+         * 当列表中的词内字形位置与当前后端塑形结果一致且包含拉丁连字时，返回字符偏移到精确 `x` 坐标的映射。
+         * 空格坐标只校验顺序，允许作者调整词距以及不同塑形后端以不同方式分配空格前的字偶距。
          *
          * @param list 作者声明的 `x` 坐标标记子串数组。
          * @param range 节点对应的布局文本范围。
@@ -7985,17 +7985,22 @@ public struct EBookFixedPage {
                     authoredOrigin = coordinate
                     shapedOrigin = cluster.bounds.minX
                 }
-                let authored = coordinate - authoredOrigin
-                let shaped = cluster.bounds.minX - shapedOrigin
-                guard cluster.hb?.glyphRange.count == 1,
-                      abs(authored - shaped) <= tolerance else { return nil }
+                guard cluster.hb?.glyphRange.count == 1 else { return nil }
+                let isSpace = cluster.range.count == 1 && source.character(at: cluster.range.lowerBound) == 0x20
+                if isSpace {
+                    guard index == 0 || coordinate >= coordinates[index - 1] else { return nil }
+                } else {
+                    let authored = coordinate - authoredOrigin
+                    let shaped = cluster.bounds.minX - shapedOrigin
+                    guard abs(authored - shaped) <= tolerance else { return nil }
+                }
                 if cluster.range.count > 1 {
                     let letters = source.substring(with: NSRange(cluster.range)).utf8
                     guard letters.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) }) else { return nil }
                     // Require later glyph positions to corroborate the shared coordinate.
                     confirmsLigature = confirmsLigature || index + 2 < clusters.count
                 }
-                followsSpace = cluster.range.count == 1 && source.character(at: cluster.range.lowerBound) == 0x20
+                followsSpace = isSpace
                 positions[cluster.range.lowerBound] = coordinate
             }
             return confirmsLigature ? positions : nil
