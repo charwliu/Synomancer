@@ -97,7 +97,13 @@ actor ReaderPDFSessionRecognition {
 
     init(source: URL, password: String?) throws {
         try Task.checkCancellation()
-        let snapshot = try PDFReadingSnapshot(data: Data(contentsOf: source, options: .mappedIfSafe), password: password)
+        let data = try Data(contentsOf: source, options: .mappedIfSafe)
+        let snapshot: PDFReadingSnapshot
+        do {
+            snapshot = try PDFReadingSnapshot(data: data, password: password)
+        } catch PDFOpenError.incorrectPassword {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
         guard snapshot.isEncrypted, snapshot.allowsCopying, let document = snapshot.documentRef else {
             throw ReaderFailure.unsupportedPDFEdit
         }
