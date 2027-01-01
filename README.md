@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Applications/Synomancer/Assets.xcassets/AppIcon.appiconset/1024.png" alt="Synomancer App Icon" width="128" height="128">
+  <img src="Applications/Synomancer/Assets.xcassets/ChineseWordmark.imageset/synomancer-chinese.svg" alt="思诺曼中文标志" width="128" height="128">
 </p>
 
 # Synomancer · 思诺曼

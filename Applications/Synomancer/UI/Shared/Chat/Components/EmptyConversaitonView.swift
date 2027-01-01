@@ -81,16 +81,24 @@ struct EmptyConversaitonView: View, KeyboardReadable {
             Spacer()
             
             VStack(spacing: 25) {
-                Text("Synomancer")
-                    .font(Font.system(size: compact ? 34 : 46, weight: .thin))
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(
-                        LinearGradient(
-                            colors: [Color(hex: "4285f4"), Color(hex: "9b72cb"), Color(hex: "d96570"), Color(hex: "#d96570")],
-                            startPoint: .leading,
-                            endPoint: .trailing
+                if locale.language.languageCode?.identifier == "zh" {
+                    Image("ChineseWordmark")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: compact ? 66 : 104)
+                        .accessibilityLabel(Text("Synomancer"))
+                } else {
+                    Text("Synomancer")
+                        .font(Font.system(size: compact ? 34 : 46, weight: .thin))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [Color(hex: "4285f4"), Color(hex: "9b72cb"), Color(hex: "d96570"), Color(hex: "#d96570")],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
                         )
-                    )
+                }
                 
                 Text("How can I help you today?")
                     .font(.title2)
