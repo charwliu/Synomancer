@@ -4494,7 +4494,7 @@ struct ReaderPDFView: View {
             && !pansPDF && !editsBodyText && pageContentTool == nil
         #else
         let selectsReaderWords = isTabActive && !showingPages && canExtractText && drawTool == nil && !choosingOCRRegion
-            && iPadContentTool == nil
+            && iPadContentTool == nil && !offersIPadPDFInsertionMenu
         #endif
         let recognizeWord: ReaderPDFNavigationView.RecognizedWordFinder = { page, point, completion in
             findRecognizedWord(page, point, completion)
@@ -4615,6 +4615,7 @@ struct ReaderPDFView: View {
                                      inlineTextDragCursor: inlineTextDragCursor,
                                      editObject: editObject,
                                      objectMenu: objectMenu,
+                                     pagePasteAction: pagePasteAction(at:),
                                      ocrSelectionPage: ocrSelectionPage, loadOCRSelectionPages: prepareOCRSelectionPages,
                                      selectsReaderWords: selectsReaderWords && pane?.isReading != false,
                                      pane: showingPages ? nil : pane,
@@ -7456,6 +7457,7 @@ struct ReaderPDFView: View {
             ReaderPDFIPadContentEditor(tool: tool, pdfView: pdfView, document: document, pageIDs: pageIDs,
                                       canEdit: canEditBodyText && !redacting,
                                       floatingProperties: isIPadAnnotationMenuEnabled, linksOnly: iPadContentTool == nil,
+                                      offersInsertionMenu: offersIPadPDFInsertionMenu,
                                       showsProperties: $showsIPadContentProperties,
                                       edit: { performEdit($0) },
                                       moveLink: { link in
@@ -7473,6 +7475,12 @@ struct ReaderPDFView: View {
     private var showsPageLinkHighlights: Bool {
         tools == .edit && isTabActive && !showingPages
     }
+
+    #if os(iOS)
+    private var offersIPadPDFInsertionMenu: Bool {
+        showsPageLinkHighlights && isIPadAnnotationMenuEnabled && canEditBodyText && !redacting
+    }
+    #endif
 
     private var pageLinkToolActive: Bool {
         #if os(macOS)
@@ -8231,6 +8239,24 @@ struct ReaderPDFView: View {
             && (pane?.isReading ?? true) && pageImageDrag == nil && !redacting
     }
 
+    private var canPastePageText: Bool {
+        canPastePDFAnnotation && bodyTextDraft == nil && textBoxDraft == nil && stickyNoteDraft == nil
+    }
+
+    private static let pdfPasteImageTypes: [NSPasteboard.PasteboardType] = [
+        .png, .tiff, .init(UTType.jpeg.identifier), .init(UTType.heic.identifier)
+    ]
+
+    private func pagePasteAction(at point: CGPoint) -> (() -> Void)? {
+        guard canPastePDFObject, let page = pdfView.page(for: point, nearest: false),
+              page.document === document, pdfView.pasteBounds(on: page) != nil else { return nil }
+        let clipboard = NSPasteboard.general
+        let hasImage = canPastePageImage && clipboard.availableType(from: Self.pdfPasteImageTypes) != nil
+        let hasText = canPastePageText && clipboard.availableType(from: [.string]) != nil
+        guard hasImage || hasText else { return nil }
+        return { _ = pastePDFObject(on: page) }
+    }
+
     private func deleteSelectedPageImage() {
         guard canDeletePageImage, let (selection, _, image) = selectedPageImage() else { return }
         let region = ReaderPDFPageContent.Region(pageID: selection.pageID, bounds: image.bounds)
@@ -8397,20 +8423,19 @@ struct ReaderPDFView: View {
         return true
     }
 
-    private func pastePDFObject() -> Bool {
+    private func pastePDFObject(on targetPage: PDFPage? = nil) -> Bool {
         guard canPastePDFObject, let document, pdfView.document === document,
-              let page = pdfView.readingFocusPage else { return false }
+              let page = targetPage ?? pdfView.readingFocusPage, page.document === document else { return false }
         let index = document.index(for: page)
         guard pageIDs.indices.contains(index),
               let visible = pdfView.pasteBounds(on: page) else { return false }
         let pasteboard = NSPasteboard.general
-        let formats: [NSPasteboard.PasteboardType] = [.png, .tiff, .init(UTType.jpeg.identifier), .init(UTType.heic.identifier)]
-        if let item = pasteboard.pasteboardItems?.first(where: { item in formats.contains(where: item.types.contains) }),
+        let formats = Self.pdfPasteImageTypes
+        if canPastePageImage,
+           let item = pasteboard.pasteboardItems?.first(where: { item in formats.contains(where: item.types.contains) }),
            let data = formats.lazy.compactMap({ item.data(forType: $0) }).first {
-            guard canPastePageImage else { return false }
             pastePageImage(data, from: item, page: page, index: index, visible: visible)
-        } else if let text = pasteboard.string(forType: .string), canPastePDFAnnotation,
-                  bodyTextDraft == nil, textBoxDraft == nil, stickyNoteDraft == nil {
+        } else if canPastePageText, let text = pasteboard.string(forType: .string) {
             return pasteTextAnnotation(text, index: index, visible: visible)
         } else {
             return false
@@ -14315,7 +14340,7 @@ private final class ReaderPDFObjectMenu: NSObject {
         self.perform = perform
     }
 
-    func popUp(with event: NSEvent, in view: NSView) {
+    func popUp(with event: NSEvent, in view: ReaderPDFNavigationView) {
         let menu = NSMenu()
         menu.autoenablesItems = false
         for group in groups where !group.isEmpty {
@@ -14345,6 +14370,7 @@ private final class ReaderPDFObjectMenu: NSObject {
             item.submenu = submenu
             item.isEnabled = rotate
         }
+        view.appendPagePaste(to: menu, at: view.convert(event.locationInWindow, from: nil))
         withExtendedLifetime(self) {
             NSMenu.popUpContextMenu(menu, with: event, for: view)
         }
@@ -14413,6 +14439,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let inlineTextDragCursor: () -> NSCursor?
     let editObject: ((ReaderPDFObjectKey) -> Bool)?
     let objectMenu: ((CGPoint) -> ReaderPDFObjectMenu?)?
+    let pagePasteAction: (CGPoint) -> (() -> Void)?
     let ocrSelectionPage: (Int) -> ReaderPDFOCRSelection.Page?
     let loadOCRSelectionPages: ([Int]) async throws -> Void
     let selectsReaderWords: Bool
@@ -15015,8 +15042,16 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             }
             // An annotation or image has priority over the word underneath it.
             guard let menu = objectMenu(point) else {
-                guard view.presentWordActions(at: point) else { return false }
+                if view.presentWordActions(at: point) {
+                    pane?.activate()
+                    return true
+                }
+                guard view.pagePasteAction?(point) != nil, let menu = view.defaultPageMenu(for: event, at: point) else {
+                    return false
+                }
                 pane?.activate()
+                window.makeFirstResponder(view)
+                NSMenu.popUpContextMenu(menu, with: event, for: view)
                 return true
             }
             pane?.activate()
@@ -15164,6 +15199,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         context.coordinator.inlineTextDragCursor = inlineTextDragCursor
         context.coordinator.editObject = editObject
         context.coordinator.objectMenu = objectMenu
+        view.pagePasteAction = pagePasteAction
         view.ocrSelectionPage = ocrSelectionPage
         view.loadOCRSelectionPages = loadOCRSelectionPages
         view.selectsReaderWords = selectsReaderWords
@@ -15199,6 +15235,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         coordinator.inlineTextDragCursor = nil
         coordinator.editObject = nil
         coordinator.objectMenu = nil
+        view.pagePasteAction = nil
         view.ocrSelectionPage = nil
         view.loadOCRSelectionPages = nil
         view.selectsReaderWords = false

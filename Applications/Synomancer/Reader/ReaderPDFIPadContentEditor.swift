@@ -1,4 +1,5 @@
 #if os(iOS)
+import PhotosUI
 @_spi(PDFRendering) import PDFCore
 import PDFRenderer
 @_spi(PDFRendering) import PDFViewer
@@ -37,6 +38,7 @@ struct ReaderPDFIPadContentEditor: View {
     let canEdit: Bool
     let floatingProperties: Bool
     let linksOnly: Bool
+    let offersInsertionMenu: Bool
     @Binding var showsProperties: Bool
     let edit: (ReaderPDFEditing.Change) -> Void
     let moveLink: (ReaderPDFPageContent.Link) -> Void
@@ -56,6 +58,9 @@ struct ReaderPDFIPadContentEditor: View {
     @State private var objectMenuAnchor: (region: ReaderPDFPageContent.Region, frame: CGRect)?
     @State private var imageRegion: ReaderPDFPageContent.Region?
     @State private var importingImage = false
+    @State private var choosingInsertionPhoto = false
+    @State private var insertionPhoto: PhotosPickerItem?
+    @State private var photoInsertion: InsertionPoint?
     @State private var resizeImage = false
     @State private var redactionStyle = ReaderPDFPageContent.Redaction.blackout
     @State private var manualMarks: [ReaderPDFPageContent.Region] = []
@@ -67,6 +72,12 @@ struct ReaderPDFIPadContentEditor: View {
         Array(Set(manualMarks).union(marked.flatMap { $0 }))
     }
     @State private var drag: CGRect?
+
+    private struct InsertionPoint {
+        let page: PDFPage
+        let pageID: String
+        let point: CGPoint
+    }
 
     private struct TextDraft: Identifiable {
         let id = UUID()
@@ -128,6 +139,8 @@ struct ReaderPDFIPadContentEditor: View {
         }
         .sheet(item: $textDraft) { draft in
             BodyTextSheet(draft: draft, artwork: pdfView.artwork.previewOriginal(on: draft.page).map { [$0] } ?? []) { result in
+                guard canEdit, pdfView.document === document, result.page.document === document,
+                      pageIDs.contains(result.pageID) else { return }
                 edit(.bodyText(.init(pageID: result.pageID, original: result.original, text: result.text,
                                      frame: result.frame, style: result.style, alignment: result.alignment)))
             }
@@ -138,6 +151,26 @@ struct ReaderPDFIPadContentEditor: View {
             }
         }
         .fileImporter(isPresented: $importingImage, allowedContentTypes: [.image], onCompletion: importImage)
+        .photosPicker(isPresented: $choosingInsertionPhoto, selection: $insertionPhoto,
+                      matching: .images, preferredItemEncoding: .current)
+        .task(id: insertionPhoto) {
+            guard let photo = insertionPhoto, let target = photoInsertion else { return }
+            defer {
+                if insertionPhoto == photo {
+                    insertionPhoto = nil
+                    photoInsertion = nil
+                }
+            }
+            do {
+                guard let data = try await photo.loadTransferable(type: Data.self) else {
+                    throw ReaderFailure.storage(String(appLocalized: "Could not open this image."))
+                }
+                try Task.checkCancellation()
+                insertImage(data, at: target)
+            } catch is CancellationError {
+                return
+            } catch { self.error(error.localizedDescription) }
+        }
         .onReceive(NotificationCenter.default.publisher(
             for: ReaderPDFNavigationView.readingViewportDidChange, object: pdfView
         )) { _ in
@@ -162,7 +195,7 @@ struct ReaderPDFIPadContentEditor: View {
                 pdfView.showDraftLinkRegions([])
                 pdfView.selectLinkRegion(nil)
             }
-            if tool == .link { pdfView.dismissAnnotationActions() }
+            if tool == .link || objectMenuAnchor != nil { pdfView.dismissAnnotationActions() }
         }
         .onChange(of: canEdit) { if !canEdit { updateTextPointer(nil) } }
         .onChange(of: ObjectIdentifier(document)) {
@@ -170,6 +203,9 @@ struct ReaderPDFIPadContentEditor: View {
             paragraphCache = nil
             imageTarget = nil
             imageRegion = nil
+            insertionPhoto = nil
+            photoInsertion = nil
+            choosingInsertionPhoto = false
             if let draft = linkDraft, let annotation = pdfView.selectedLinkRegion,
                let page = annotation.page, page.document === document {
                 let index = document.index(for: page)
@@ -200,9 +236,10 @@ struct ReaderPDFIPadContentEditor: View {
             editingCanvas
             IPadPDFEditingInput(pdfView: pdfView, enabled: canEdit, taps: tool != .redact,
                                 drags: tool == .link || tool == .redact || (tool == .image && imageTarget != nil),
-                                hovers: tool == .text, createsLinkByHolding: tool == .link && !linksOnly,
-                                canTap: canTap, canDrag: canDrag, tapped: tapped, dragged: dragged,
-                                hovered: updateTextPointer)
+                                hovers: tool == .text,
+                                createsLinkByHolding: tool == .link && !linksOnly && textDraft == nil && !showsProperties,
+                                canTap: canTap, canDrag: canDrag, canHold: { insertionPoint(at: $0) != nil },
+                                tapped: tapped, dragged: dragged, held: showInsertionMenu, hovered: updateTextPointer)
                 .allowsHitTesting(false)
         }
     }
@@ -473,8 +510,89 @@ struct ReaderPDFIPadContentEditor: View {
                       y: max(crop.minY, min(crop.maxY - height, point.y - height)), width: width, height: height)
     }
 
+    private func insertionPoint(at location: CGPoint) -> InsertionPoint? {
+        guard offersInsertionMenu, canEdit, !showsProperties, textDraft == nil, !choosingInsertionPhoto,
+              insertionPhoto == nil, !importingImage, pdfView.document === document,
+              !(tool == .text && paragraphOutline?.contains(location) == true),
+              let page = pdfView.page(for: location, nearest: false) else { return nil }
+        let index = document.index(for: page)
+        let point = pdfView.convert(location, to: page)
+        guard pageIDs.indices.contains(index), page.bounds(for: .cropBox).contains(point) else { return nil }
+        return InsertionPoint(page: page, pageID: pageIDs[index], point: point)
+    }
+
+    private func showInsertionMenu(at location: CGPoint) {
+        guard let target = insertionPoint(at: location) else { return }
+        let anchor = CGRect(x: location.x - 1, y: location.y - 1, width: 2, height: 2)
+        let pageAnchor = ReaderPDFPageContent.Region(pageID: target.pageID, bounds: pdfView.convert(anchor, to: target.page))
+        objectMenuAnchor = (pageAnchor, screenBounds(pageAnchor) ?? anchor)
+        let clipboard = UIPasteboard.general
+        let canInsertText = target.page.rotation == 0
+        let image = UIAction(title: String(appLocalized: "Image"), image: UIImage(systemName: "photo")) { _ in
+            guard canInsert(at: target) else { return }
+            photoInsertion = target
+            choosingInsertionPhoto = true
+        }
+        let text = UIAction(title: String(appLocalized: "Text"), image: UIImage(systemName: "text.cursor"),
+                            attributes: canInsertText ? [] : .disabled) { _ in
+            insertText(at: target)
+        }
+        let paste = UIAction(title: String(appLocalized: "Paste"), image: UIImage(systemName: "document.on.clipboard"),
+                             attributes: clipboard.hasImages || (canInsertText && clipboard.hasStrings) ? [] : .disabled) { _ in
+            pasteContent(at: target)
+        }
+        pdfView.presentAnnotationActions([image, text, paste], at: anchor)
+    }
+
+    private func canInsert(at target: InsertionPoint) -> Bool {
+        canEdit && pdfView.document === document && target.page.document === document
+            && pageIDs.contains(target.pageID)
+    }
+
+    private func insertText(at target: InsertionPoint, pasted text: String? = nil) {
+        guard canInsert(at: target), target.page.rotation == 0 else { return }
+        let crop = target.page.bounds(for: .cropBox)
+        let frame = placement(at: target.point, in: crop, width: 180, height: 22)
+        let style = ReaderPDFTextStyle()
+        if let text {
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            edit(.bodyText(.init(pageID: target.pageID, original: nil, text: text,
+                                 frame: frame, style: style, alignment: .left)))
+        } else {
+            pdfView.dismissAnnotationActions()
+            textDraft = TextDraft(pageID: target.pageID, original: nil, page: target.page, sourceLayout: nil,
+                                  initialStyle: style, frame: frame, text: "", style: style)
+            refreshParagraphOutline()
+        }
+    }
+
+    private func insertImage(_ data: Data, at target: InsertionPoint) {
+        guard canInsert(at: target) else { return }
+        let crop = target.page.bounds(for: .cropBox)
+        do {
+            let image = try ReaderPDFPageContent.pasteImage(data, on: target.pageID, in: crop,
+                                                            pageRotation: target.page.rotation)
+            let transform = target.page.transform(for: .cropBox)
+            let size = image.region.bounds.applying(transform).size
+            let bounds = placement(at: target.point.applying(transform), in: crop.applying(transform),
+                                   width: size.width, height: size.height).applying(transform.inverted())
+            edit(.image(.init(region: .init(pageID: target.pageID, bounds: bounds), data: image.data, name: image.name)))
+        } catch { self.error(error.localizedDescription) }
+    }
+
+    private func pasteContent(at target: InsertionPoint) {
+        guard canInsert(at: target) else { return }
+        let clipboard = UIPasteboard.general
+        if clipboard.hasImages {
+            let imageType = clipboard.types.first { UTType($0)?.conforms(to: .image) == true }
+            let data = imageType.flatMap { clipboard.data(forPasteboardType: $0) } ?? clipboard.image?.pngData()
+            if let data { insertImage(data, at: target); return }
+        }
+        if target.page.rotation == 0, let text = clipboard.string { insertText(at: target, pasted: text) }
+    }
+
     private func canTap(_ point: CGPoint) -> Bool {
-        guard linksOnly else { return true }
+        guard linksOnly, textDraft == nil else { return true }
         if linkDraft != nil { return true }
         guard let page = pdfView.page(for: point, nearest: false) else { return false }
         let location = pdfView.convert(point, to: page)
@@ -878,8 +996,10 @@ private struct IPadPDFEditingInput: UIViewRepresentable {
     let createsLinkByHolding: Bool
     let canTap: (CGPoint) -> Bool
     let canDrag: (CGPoint) -> Bool
+    let canHold: (CGPoint) -> Bool
     let tapped: (CGPoint) -> Void
     let dragged: (CGPoint, CGPoint, Bool) -> Void
+    let held: (CGPoint) -> Void
     let hovered: (CGPoint?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(pdfView) }
@@ -890,20 +1010,22 @@ private struct IPadPDFEditingInput: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.canTap = canTap
         coordinator.canDrag = canDrag
+        coordinator.canHold = canHold
         coordinator.createsLinkByHolding = createsLinkByHolding
         coordinator.tapped = tapped
         coordinator.dragged = dragged
+        coordinator.held = held
         coordinator.hovered = hovered
         coordinator.hover.isEnabled = enabled && hovers
         coordinator.tap.isEnabled = enabled && taps
         coordinator.pan.isEnabled = enabled && drags
-        coordinator.linkPress.isEnabled = enabled && createsLinkByHolding
+        coordinator.press.isEnabled = enabled
     }
 
     static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
         coordinator.pdfView?.removeGestureRecognizer(coordinator.tap)
         coordinator.pdfView?.removeGestureRecognizer(coordinator.pan)
-        coordinator.pdfView?.removeGestureRecognizer(coordinator.linkPress)
+        coordinator.pdfView?.removeGestureRecognizer(coordinator.press)
         coordinator.pdfView?.removeGestureRecognizer(coordinator.hover)
     }
 
@@ -911,32 +1033,35 @@ private struct IPadPDFEditingInput: UIViewRepresentable {
         weak var pdfView: ReaderPDFNavigationView?
         let tap = UITapGestureRecognizer()
         let pan = UIPanGestureRecognizer()
-        let linkPress = UILongPressGestureRecognizer()
+        let press = UILongPressGestureRecognizer()
         let hover = UIHoverGestureRecognizer()
         var hovered: ((CGPoint?) -> Void)?
         var canTap: ((CGPoint) -> Bool)?
         var canDrag: ((CGPoint) -> Bool)?
+        var canHold: ((CGPoint) -> Bool)?
         var createsLinkByHolding = false
         var tapped: ((CGPoint) -> Void)?
         var dragged: ((CGPoint, CGPoint, Bool) -> Void)?
+        var held: ((CGPoint) -> Void)?
         private var start: CGPoint?
         private var linkStart: CGPoint?
+        private var drawingLink = false
 
         init(_ view: ReaderPDFNavigationView) {
             pdfView = view
             super.init()
             tap.addTarget(self, action: #selector(didTap))
             pan.addTarget(self, action: #selector(didPan))
-            linkPress.addTarget(self, action: #selector(didPressLink))
+            press.addTarget(self, action: #selector(didHold))
             hover.addTarget(self, action: #selector(didHover))
             tap.delegate = self
             pan.delegate = self
-            linkPress.delegate = self
-            linkPress.minimumPressDuration = 0.3
+            press.delegate = self
+            press.minimumPressDuration = 0.3
             pan.maximumNumberOfTouches = 1
             view.addGestureRecognizer(tap)
             view.addGestureRecognizer(pan)
-            view.addGestureRecognizer(linkPress)
+            view.addGestureRecognizer(press)
             view.addGestureRecognizer(hover)
         }
 
@@ -947,7 +1072,10 @@ private struct IPadPDFEditingInput: UIViewRepresentable {
                 if canDrag?(point) == true { return true }
                 return createsLinkByHolding && (touch.type == .pencil || touch.type == .indirectPointer)
             }
-            if gestureRecognizer === linkPress { return touch.type == .direct && canDrag?(point) != true }
+            if gestureRecognizer === press {
+                guard touch.type == .direct, canDrag?(point) != true else { return false }
+                return createsLinkByHolding || canHold?(point) == true
+            }
             if gestureRecognizer === tap { return canTap?(point) == true }
             return true
         }
@@ -956,7 +1084,7 @@ private struct IPadPDFEditingInput: UIViewRepresentable {
                                shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
             guard let pdfView, let view = other.view, view.isDescendant(of: pdfView) else { return false }
             if gestureRecognizer === tap { return other is UITapGestureRecognizer }
-            if gestureRecognizer === linkPress { return other is UIPanGestureRecognizer && other !== pan }
+            if gestureRecognizer === press { return other is UILongPressGestureRecognizer || (other is UIPanGestureRecognizer && other !== pan) }
             return gestureRecognizer === pan && other is UIPanGestureRecognizer
         }
 
@@ -973,17 +1101,28 @@ private struct IPadPDFEditingInput: UIViewRepresentable {
             if let pdfView { tapped?(tap.location(in: pdfView)) }
         }
 
-        @objc private func didPressLink() {
+        @objc private func didHold() {
             guard let pdfView else { return }
-            let point = linkPress.location(in: pdfView)
-            switch linkPress.state {
-            case .began: linkStart = point
+            let point = press.location(in: pdfView)
+            switch press.state {
+            case .began:
+                drawingLink = false
+                linkStart = createsLinkByHolding ? point : nil
+                if !createsLinkByHolding { held?(point) }
             case .changed, .ended:
-                if let start = linkStart { dragged?(start, point, linkPress.state == .ended) }
-                if linkPress.state == .ended { linkStart = nil }
+                guard let start = linkStart else { return }
+                let finished = press.state == .ended
+                if drawingLink || hypot(point.x - start.x, point.y - start.y) >= 4 {
+                    drawingLink = true
+                    dragged?(start, point, finished)
+                } else if finished, canHold?(start) == true {
+                    held?(start)
+                }
+                if finished { linkStart = nil }
             case .failed, .cancelled:
-                if let start = linkStart { dragged?(start, start, true) }
+                if drawingLink, let start = linkStart { dragged?(start, start, true) }
                 linkStart = nil
+                drawingLink = false
             default: break
             }
         }

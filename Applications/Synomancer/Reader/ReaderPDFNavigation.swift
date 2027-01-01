@@ -2081,6 +2081,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
 
     #if os(macOS)
     var highlightSelection: ((ReaderTextMark.Color) -> Void)?
+    var pagePasteAction: ((CGPoint) -> (() -> Void)?)?
     private var selectionPopover: NSPopover?
     private var dismissMenuWord: (() -> Void)?
 
@@ -2114,16 +2115,34 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)
+        if presentSelectionActions(at: point) || presentWordActions(at: point) { return nil }
+        return defaultPageMenu(for: event, at: point)
+    }
+
+    func defaultPageMenu(for event: NSEvent, at point: CGPoint) -> NSMenu? {
         let page = page(for: point, nearest: false)
         let pagePoint = page.map { convert(point, to: $0) }
-        if presentSelectionActions(at: point) || presentWordActions(at: point) { return nil }
         let menu = super.menu(for: event) ?? NSMenu()
         removePageDisplayItems(from: menu)
         if readAloud != nil, let document, !document.isLocked, document.allowsCopying, let page, let pagePoint {
             let origin = ReaderPDFSpeech.Origin.point(page: document.index(for: page), point: pagePoint)
             addReadingAction(String(appLocalized: "Read from Here"), origin: origin, to: menu)
         }
+        appendPagePaste(to: menu, at: point)
         return menu.items.isEmpty ? nil : menu
+    }
+
+    func appendPagePaste(to menu: NSMenu, at point: CGPoint) {
+        guard pagePasteAction?(point) != nil else { return }
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        let item = menu.addItem(withTitle: String(appLocalized: "Paste"), action: #selector(pastePageContent(_:)), keyEquivalent: "v")
+        item.target = self
+        item.representedObject = NSValue(point: point)
+    }
+
+    @objc private func pastePageContent(_ item: NSMenuItem) {
+        guard let point = item.representedObject as? NSValue else { return }
+        pagePasteAction?(point.pointValue)?()
     }
 
     @discardableResult
@@ -2149,7 +2168,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         panel.delegate = self
         let buttons = ReaderPDFSelectionButtons(canMark: annotateSelection != nil, canLookUp: lookupTerm != nil,
                                                 canTranslate: offersSelectionTranslation, canSave: addSelectionToNote != nil,
-                                                canRead: readAloud != nil) { [weak self, weak panel] action in
+                                                canRead: readAloud != nil, canPaste: pagePasteAction?(point) != nil) { [weak self, weak panel] action in
             guard let self, let panel, self.selectionPopover === panel else { return }
             // AppKit can deliver didClose synchronously. Let the command consume the word first.
             let dismiss = self.dismissMenuWord
@@ -2162,6 +2181,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
             case .highlight(let color): self.highlightSelection?(color)
             case .mark(let kind): self.annotateSelection?(kind)
             case .copy: self.copy(nil)
+            case .paste: self.pagePasteAction?(point)?()
             case .lookup: self.lookUpReaderWord()
             case .translate: self.translateSelectedPDFText()
             case .save: self.saveSelectionToNote()
@@ -5106,11 +5126,11 @@ extension ReaderPDFNavigationView {
 #if os(macOS)
 private struct ReaderPDFSelectionButtons: View {
     enum Action {
-        case highlight(ReaderTextMark.Color), mark(ReaderPDFMark.Kind), copy, lookup, translate, save
+        case highlight(ReaderTextMark.Color), mark(ReaderPDFMark.Kind), copy, paste, lookup, translate, save
         case read(ReaderPDFSpeech.Origin)
     }
 
-    let canMark, canLookUp, canTranslate, canSave, canRead: Bool
+    let canMark, canLookUp, canTranslate, canSave, canRead, canPaste: Bool
     let perform: (Action) -> Void
 
     var body: some View {
@@ -5120,6 +5140,10 @@ private struct ReaderPDFSelectionButtons: View {
                 else { perform(.mark(.underline)) }
             }, copy: { perform(.copy) }, lookup: canLookUp ? { perform(.lookup) } : nil,
             translate: canTranslate ? { perform(.translate) } : nil)
+            if canPaste {
+                Button("Paste", systemImage: "document.on.clipboard") { perform(.paste) }
+                    .help("Paste")
+            }
             if canSave {
                 Button("Add to Note", systemImage: "note.text") { perform(.save) }
                     .help("Add to Note")
