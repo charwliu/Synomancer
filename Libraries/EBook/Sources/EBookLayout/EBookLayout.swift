@@ -3046,7 +3046,7 @@ public final class EBookLayout {
         }
         let page = pages[index]
         if let fixed = page.fixedDrawing {
-            return fixedSelection(selection, columns: page.columns, drawing: fixed).map {
+            return fixedSelection(selection, columns: page.columns, drawing: fixed, preservesSlopedSVGCells: true).map {
                 Self.clippedFixedBounds($0.rect, transform: $0.transform, clip: $0.clip, pathClip: $0.pathClip, warp: $0.warp)
             }.filter { !$0.isEmpty }
         }
@@ -3062,7 +3062,7 @@ public final class EBookLayout {
      * @return 包含每段选区几何及绘制/裁切参数的元组数组。
      */
     private func fixedSelection(_ selection: Range<Int>, columns: [Column], drawing: FixedDrawing,
-                                rounded: Bool = false, coalescesSVG: Bool = true)
+                                rounded: Bool = false, coalescesSVG: Bool = true, preservesSlopedSVGCells: Bool = false)
         -> [(rect: Rect2D, radius: Double, transform: Affine2D, clip: Rect2D, pathClip: BookPath?, warp: EBookFixedPage.TextWarp?)] {
         var result: [(rect: Rect2D, radius: Double, transform: Affine2D, clip: Rect2D,
                       pathClip: BookPath?, warp: EBookFixedPage.TextWarp?)] = []
@@ -3075,7 +3075,12 @@ public final class EBookLayout {
             let transform = column.transform.concatenating(drawing.transform)
             let clip = column.clipInPage.map { $0.applying(drawing.transform).intersection(drawing.rect) } ?? drawing.rect
             let pathClip = column.clipPathInPage.map { EBookSVGClips.map($0, through: drawing.transform) }
+            // The enclosing box of joined sloped cells can be centered on a
+            // shared edge that neither cell hits. Painting still joins them.
+            let x = abs(transform.a), y = abs(transform.b)
+            let sloped = min(x, y) > max(x, y) * 1e-12
             let svgRow = coalescesSVG && column.isSVGText && !column.preservesGlyphSelectionCells && column.warp == nil
+                && !(preservesSlopedSVGCells && sloped)
                 ? column.lines.first?.hbCell?.row.mapping.coverage : nil
             for band in bands {
                 let rect = band.rect
