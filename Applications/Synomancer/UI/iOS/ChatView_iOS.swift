@@ -27,6 +27,7 @@ struct ChatView: View {
     var reachable: Bool
     var onSelectModel: @MainActor (_ model: LanguageModelSD?) -> ()
     var userInitials: String
+    var detailOnly: Bool
     
     private var selectedModel: LanguageModelSD?
     @State private var message = ""
@@ -52,7 +53,8 @@ struct ChatView: View {
         onStopGenerateTap: @MainActor @escaping () -> Void,
         reachable: Bool,
         modelSupportsImages: Bool = false,
-        userInitials: String
+        userInitials: String,
+        detailOnly: Bool = false
     ) {
         self.conversation = conversation
         self.messages = messages
@@ -66,6 +68,7 @@ struct ChatView: View {
         self.onSelectModel = onSelectModel
         self.selectedModel = selectedModel
         self.userInitials = userInitials
+        self.detailOnly = detailOnly
     }
     
     private func onMessageSubmit() {
@@ -90,7 +93,31 @@ struct ChatView: View {
         }
     }
     
-    var header: some View {
+    @ViewBuilder
+    private var header: some View {
+        if detailOnly {
+            HStack(spacing: 8) {
+                Text(conversation?.name ?? String(appLocalized: "New Conversation"))
+                    .font(.headline).lineLimit(1)
+                Spacer(minLength: 0)
+                AutomaticReadAloudToggle()
+                Button("New Conversation", systemImage: "plus.bubble") {
+                    message = ""
+                    editMessage = nil
+                    selectedImage = nil
+                    onNewConversationTap()
+                }
+                Button("Conversation History", systemImage: "clock.arrow.circlepath", action: onMenuTap)
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .padding(.vertical, 8)
+        } else {
+            fullHeader
+        }
+    }
+
+    private var fullHeader: some View {
         HStack(alignment: .center) {
             Button(action: onMenuTap) {
                 Image(systemName: "line.3.horizontal")
@@ -125,15 +152,23 @@ struct ChatView: View {
         }
     }
     
-    var inputFields: some View {
-        HStack(spacing: 10) {
+    private var primaryAction: ChatComposerAction {
+        if conversationState == .loading {
+            return .init(title: "Stop Generating", systemImage: "stop.fill", perform: onStopGenerateTap)
+        }
+        return .init(title: "Send Message", systemImage: "arrow.up",
+                     enabled: selectedModel != nil && !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                     perform: onMessageSubmit)
+    }
+
+    private var inputFields: some View {
+        ChatComposer(text: $message, prompt: "Message", focus: $isFocusedInput, action: primaryAction) {
+            SelectedImageView(image: $selectedImage)
+        } tools: {
             PhotosPicker(selection: $pickerSelectorActive) {
-                Image(systemName: "photo")
-                    .resizable()
-                    .scaledToFit()
-                    .foregroundStyle(.foreground)
-                    .frame(height: 19)
+                Label("Add Image", systemImage: "plus").labelStyle(.iconOnly)
             }
+            .buttonStyle(.borderless)
             .onChange(of: pickerSelectorActive) {
                 Task {
                     if let loaded = try? await pickerSelectorActive?.loadTransferable(type: Image.self) {
@@ -143,42 +178,15 @@ struct ChatView: View {
                     }
                 }
             }
-            .showIf(selectedModel?.supportsImages ?? false)
-            
-            
-            HStack {
-                SelectedImageView(image: $selectedImage)
-                
-                TextField("Message", text: $message, axis: .vertical)
-                    .focused($isFocusedInput)
-                    .frame(minHeight: 40)
-                    .font(.system(size: 14))
-                
-                RecordingView(speechRecognizer: speechRecognizer, isRecording: $isRecording.animation()) { transcription in
-                    self.message = transcription
-                }
+            .disabled(selectedModel?.supportsImages != true)
+            Spacer(minLength: 4)
+            if detailOnly && !modelsList.isEmpty {
+                ModelSelectorView(modelsList: modelsList, selectedModel: selectedModel,
+                                  onSelectModel: onSelectModel, compact: true)
+                    .accessibilityIdentifier("ReaderChatComposerModel")
             }
-            .onChange(of: isFocusedInput, { oldValue, newValue in
-                withAnimation {
-                    isFocusedInput = newValue
-                }
-            })
-            .padding(.horizontal)
-            .overlay(
-                RoundedRectangle(cornerRadius: 20)
-                    .strokeBorder(
-                        isRecording ? Color(.systemBlue) : Color(.systemGray2),
-                        style: StrokeStyle(lineWidth: isRecording ? 2 : 0.5)
-                    )
-            )
-            
-            switch conversationState {
-            case .loading:
-                SimpleFloatingButton(systemImage: "square.fill", onClick: onStopGenerateTap)
-                    .frame(width: 12)
-            default:
-                SimpleFloatingButton(systemImage: "paperplane.fill", onClick: onMessageSubmit)
-                    .frame(width: 18)
+            RecordingView(speechRecognizer: speechRecognizer, isRecording: $isRecording.animation()) { transcription in
+                message = transcription
             }
         }
         .contentShape(Rectangle())
@@ -192,32 +200,22 @@ struct ChatView: View {
         VStack {
             header
                 .padding(.horizontal)
-            
-            if conversation != nil {
-                MessageListView(
-                    messages: messages,
-                    conversationState: conversationState,
-                    userInitials: userInitials,
-                    editMessage: $editMessage
-                )
-            } else {
-                EmptyConversaitonView(sendPrompt: {selectedMessage in
-                    if let selectedModel = selectedModel {
-                        onSendMessageTap(selectedMessage, selectedModel, nil, nil)
-                    }
-                }, model: selectedModel)
+            ChatPanel {
+                if conversation != nil {
+                    MessageListView(messages: messages, conversationState: conversationState,
+                                    userInitials: userInitials, editMessage: $editMessage)
+                } else {
+                    EmptyConversaitonView(sendPrompt: { selectedMessage in
+                        if let selectedModel { onSendMessageTap(selectedMessage, selectedModel, nil, nil) }
+                    }, compact: detailOnly, model: selectedModel)
+                }
+            } composer: {
+                VStack(spacing: 8) {
+                    ConversationStatusView(state: conversationState).padding()
+                    if !reachable { UnreachableAPIView() }
+                    inputFields.padding(.horizontal)
+                }
             }
-            
-            ConversationStatusView(state: conversationState)
-                .padding()
-            
-            if !reachable {
-                UnreachableAPIView()
-            }
-            
-            inputFields
-                .padding(.horizontal)
-            
         }
         .padding(.bottom, 5)
         .onChange(of: editMessage, initial: false) { _, newMessage in

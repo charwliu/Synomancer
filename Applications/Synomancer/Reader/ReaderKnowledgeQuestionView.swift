@@ -7,12 +7,19 @@ struct ReaderKnowledgeQuestionView: View {
         let title: String
     }
 
+    private struct DisplayTurn: Identifiable {
+        let id: Int
+        let question: String
+        let answer: String
+    }
+
     let account: UUID
     let scope: UUID
     let base: ReaderKnowledgeBase
     let query: String
     let filter: ReaderKnowledgeFilter
     let results: ReaderKnowledgeResults
+    var embedded = false
     let open: (ReaderKnowledgeHit) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -34,53 +41,37 @@ struct ReaderKnowledgeQuestionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("知识库问答", systemImage: "text.bubble").font(.headline)
-                Spacer()
-                if work != nil {
-                    ProgressView().controlSize(.small)
-                    Button("取消") { work?.cancel() }
-                } else {
-                    if preview != nil {
-                        Button(answer == nil ? "修改" : "重新提问") {
-                            preview = nil
-                            expanded = nil
-                            answer = nil
-                            issue = nil
-                        }
-                    }
-                    Button("完成") { dismiss() }
-                }
-            }
-            if !historyIDs.isEmpty {
-                HStack {
-                    Menu("本机历史（\(historyIDs.count)）") {
-                        ForEach(historyIDs.indices, id: \.self) { i in
-                            Button(i == 0 ? "最近一轮" : "此前第 \(i) 轮") { restore(historyIDs[i]) }
-                        }
-                        Divider()
-                        Button("清空本库问答历史", role: .destructive) { clearing = true }
-                    }.disabled(work != nil)
-                    Text("最近 30 轮 · 打开时复核权限和原文").font(.caption)
-                }
-            }
+            questionHeader
             Text(verbatim: "\(base.name) · 检索词「\(preview?.query ?? query)」· \(preview?.coverage.count ?? results.coverage.count) 项资料")
                 .font(.callout).lineLimit(2)
             if let issue { Text(verbatim: issue).foregroundStyle(.orange).textSelection(.enabled) }
-            if let preview {
-                endpoint(preview.destination)
-                if let answer {
-                    reply(answer, request: preview)
+            if let preview { endpoint(preview.destination) }
+            ChatPanel {
+                if let preview {
+                    if let answer {
+                        reply(answer, request: preview)
+                    } else {
+                        confirmation(preview)
+                    }
                 } else {
-                    confirmation(preview)
+                    sourceSelection
                 }
-            } else {
-                editor
+            } composer: {
+                if let preview {
+                    if let answer {
+                        followUpComposer(answer, request: preview)
+                    } else {
+                        confirmSend(preview)
+                    }
+                } else {
+                    draftComposer
+                }
             }
         }
         .padding()
         #if os(macOS)
-        .frame(minWidth: 560, idealWidth: 680, minHeight: 520, idealHeight: 650)
+        .frame(minWidth: embedded ? nil : 560, idealWidth: embedded ? nil : 680,
+               minHeight: embedded ? nil : 520, idealHeight: embedded ? nil : 650)
         #endif
         .interactiveDismissDisabled(work != nil)
         .sheet(isPresented: $saving) {
@@ -103,7 +94,42 @@ struct ReaderKnowledgeQuestionView: View {
             await discover()
         }
         .onDisappear { work?.cancel() }
-        .onChange(of: cloud.libraryRevision) { work?.cancel(); dismiss() }
+        .onChange(of: results.hits.map(\.id)) { _, ids in selection.formIntersection(ids) }
+        .onChange(of: cloud.libraryRevision) {
+            work?.cancel()
+            if !embedded { dismiss() }
+        }
+    }
+
+    private var questionHeader: some View {
+        ChatPanelHeader { Text("知识库问答") } tools: {
+            if !historyIDs.isEmpty {
+                Menu("本机历史（\(historyIDs.count)）", systemImage: "clock.arrow.circlepath") {
+                    ForEach(historyIDs.indices, id: \.self) { i in
+                        Button(i == 0 ? "最近一轮" : "此前第 \(i) 轮") { restore(historyIDs[i]) }
+                    }
+                    Divider()
+                    Button("清空本库问答历史", role: .destructive) { clearing = true }
+                }
+                .labelStyle(.iconOnly)
+                .disabled(work != nil)
+            }
+            if work != nil {
+                ProgressView().controlSize(.small)
+                if preview == nil || answer != nil { Button("取消") { work?.cancel() } }
+            } else {
+                if preview != nil {
+                    Button(answer == nil ? "修改" : "重新提问") {
+                        preview = nil
+                        expanded = nil
+                        answer = nil
+                        issue = nil
+                    }
+                }
+                if !embedded { Button("完成") { dismiss() } }
+            }
+        }
+        .buttonStyle(.borderless)
     }
 
     private func restore(_ id: UUID) {
@@ -118,42 +144,17 @@ struct ReaderKnowledgeQuestionView: View {
         }
     }
 
-    private var editor: some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private var sourceSelection: some View {
+        VStack(alignment: .leading, spacing: 8) {
             if loading {
                 ProgressView("读取可用模型…")
             } else if models.isEmpty {
                 Text("没有可用模型。可返回继续全文检索，或在设置中配置模型。")
-            } else {
-                Picker("模型", selection: $destination) {
-                    ForEach(models) { model in Text(verbatim: model.title).tag(Optional(model.id)) }
-                }
-                if let destination { endpoint(destination) }
             }
+            if let destination { endpoint(destination) }
             if results.hits.isEmpty {
-                Text("本页面可恢复本库历史。请返回检索并选择片段以开始新对话。").font(.callout)
-            } else {
-                Menu("从所选资料生成建议…") {
-                    Button("段落草稿") { question = "根据材料写一段可供修订的正文，区分事实与推断，逐段注明出处。" }
-                    Button("术语与分歧") { question = "提取术语，逐一对照各来源的定义、适用条件和分歧，分别标注出处。" }
-                    Button("卡片候选") { question = "每张卡片只写一个观点，给出标题、论据、限制及原文出处，作为待确认候选。" }
-                    Button("写作大纲") { question = "按论点、证据、反例和待查问题组织写作大纲，每个要点标注出处。" }
-                }
-            }
-            TextField("根据所选片段提问", text: $question, axis: .vertical)
-                .textFieldStyle(.roundedBorder).lineLimit(2...5)
-            HStack {
-                Text("已选 \(selection.count) / \(ReaderKnowledgeQuestion.limit) 个片段")
-                Spacer()
-                Button("预览发送内容") {
-                    guard let destination else { return }
-                    do {
-                        issue = nil
-                        preview = try .init(scope: scope, base: base, query: query, filter: filter,
-                            hits: results.hits.filter { selection.contains($0.id) }, coverage: results.coverage,
-                            destination: destination, question: question)
-                    } catch { issue = error.localizedDescription }
-                }.disabled(destination == nil || selection.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Text(embedded ? "先检索知识库，再在这里勾选片段。" : "本页面可恢复本库历史。请返回检索并选择片段以开始新对话。")
+                    .font(.callout)
             }
             List {
                 coverage
@@ -169,6 +170,44 @@ struct ReaderKnowledgeQuestionView: View {
                 }
             }
         }
+    }
+
+    private var draftComposer: some View {
+        ChatComposer(text: $question, prompt: "Message", inputDisabled: work != nil,
+                     action: .init(title: "预览发送内容", systemImage: "doc.text.magnifyingglass", showsTitle: !embedded,
+                                   enabled: work == nil && destination != nil && !selection.isEmpty && !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                   perform: previewQuestion)) {
+            Text("已选 \(selection.count) / \(ReaderKnowledgeQuestion.limit) 个片段").font(.caption).foregroundStyle(.secondary)
+        } tools: {
+            if !results.hits.isEmpty {
+                Menu("从所选资料生成建议…", systemImage: "text.badge.plus") {
+                    Button("段落草稿") { question = "根据材料写一段可供修订的正文，区分事实与推断，逐段注明出处。" }
+                    Button("术语与分歧") { question = "提取术语，逐一对照各来源的定义、适用条件和分歧，分别标注出处。" }
+                    Button("卡片候选") { question = "每张卡片只写一个观点，给出标题、论据、限制及原文出处，作为待确认候选。" }
+                    Button("写作大纲") { question = "按论点、证据、反例和待查问题组织写作大纲，每个要点标注出处。" }
+                }
+                .labelStyle(.iconOnly)
+                .disabled(work != nil)
+            }
+            Spacer(minLength: 4)
+            if !models.isEmpty {
+                ChatModelMenu(models: models, title: { $0.title },
+                              summary: models.first { $0.id == destination }?.title, compact: true) { model in
+                    destination = model.id
+                }
+                .disabled(work != nil)
+            }
+        }
+    }
+
+    private func previewQuestion() {
+        guard work == nil, let destination else { return }
+        do {
+            issue = nil
+            preview = try .init(scope: scope, base: base, query: query, filter: filter,
+                                hits: results.hits.filter { selection.contains($0.id) }, coverage: results.coverage,
+                                destination: destination, question: question)
+        } catch { issue = error.localizedDescription }
     }
 
     private var coverage: some View {
@@ -209,18 +248,29 @@ struct ReaderKnowledgeQuestionView: View {
                     Text(verbatim: request.payload).textSelection(.enabled)
                 }
             }
-            Button(request.destination.endpoint == nil ? "确认并在本机生成" : "确认发送到此端点") {
-                run {
-                    let response = try await request.answer(in: .shared) { frozen in
-                        try await generate(frozen)
-                    }
-                    guard account == cloud.libraryRevision else { return }
-                    answer = response
-                    try await ReaderLibrary.shared.rememberKnowledgeAnswer(request, answer: response)
-                    historyIDs = try await ReaderLibrary.shared.knowledgeHistory(scope: scope, base: base.id)
-                }
-            }.disabled(work != nil).buttonStyle(.borderedProminent)
         }
+    }
+
+    private func confirmSend(_ request: ReaderKnowledgeQuestion) -> some View {
+        Group {
+            if let work {
+                ChatComposerAction(title: "Stop Generating", systemImage: "stop.fill", showsTitle: true, perform: work.cancel)
+            } else {
+                ChatComposerAction(title: request.destination.endpoint == nil ? "确认并在本机生成" : "确认发送到此端点",
+                                   systemImage: "arrow.up", showsTitle: true) {
+                    run {
+                        let response = try await request.answer(in: .shared) { frozen in
+                            try await generate(frozen)
+                        }
+                        guard account == cloud.libraryRevision else { return }
+                        answer = response
+                        try await ReaderLibrary.shared.rememberKnowledgeAnswer(request, answer: response)
+                        historyIDs = try await ReaderLibrary.shared.knowledgeHistory(scope: scope, base: base.id)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     private func passage(_ hit: ReaderKnowledgeHit, number: Int) -> some View {
@@ -235,69 +285,86 @@ struct ReaderKnowledgeQuestionView: View {
     }
 
     private func reply(_ response: ReaderKnowledgeQuestion.Answer, request: ReaderKnowledgeQuestion) -> some View {
-        List {
-            if !request.history.isEmpty {
-                DisclosureGroup("本次对话 · 前 \(request.history.count) 轮") {
-                    ForEach(request.history.indices, id: \.self) { index in
-                        Text(verbatim: request.history[index].question).bold()
-                        Text(verbatim: request.history[index].answer).textSelection(.enabled)
+        var turns = request.history.enumerated().map { index, turn in
+            DisplayTurn(id: index, question: turn.question, answer: turn.answer)
+        }
+        turns.append(.init(id: turns.count, question: request.question, answer: response.markdown))
+        return ChatTranscript(items: turns) { turn in
+            VStack(alignment: .leading, spacing: 8) {
+                ChatMessageRow(isUser: true) { Text(verbatim: turn.question).textSelection(.enabled) }
+                ChatMessageRow(isUser: false) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(verbatim: turn.answer).textSelection(.enabled)
+                        if turn.id == request.history.count { replySources(response, request: request) }
                     }
                 }
             }
-            Section("问题") { Text(verbatim: request.question) }
-            DisclosureGroup("本轮范围与原修订") {
-                Text(request.filter.kind?.rawValue ?? "全部来源")
-                if request.filter.ocrOnly { Text("仅 OCR") }
-                if let tag = request.filter.tag { Text(verbatim: "标签 " + tag.uuidString) }
-                if let state = request.filter.state { Text(state.rawValue) }
-                coverage
-                ForEach(request.hits.indices, id: \.self) { i in passage(request.hits[i], number: i + 1) }
-            }
-            Section("继续使用相同片段与模型") {
-                TextField("追问", text: $followUp, axis: .vertical)
-                Button("预览追问和历史消息") {
-                    do {
-                        let next = try ReaderKnowledgeQuestion(scope: scope, base: request.base, query: request.query, filter: request.filter,
-                            hits: request.hits, coverage: request.coverage, destination: request.destination,
-                            question: followUp, history: request.history + [.init(question: request.question, answer: response.markdown)])
-                        preview = next
-                        answer = nil
-                        expanded = nil
-                        followUp = ""
-                        issue = nil
-                    } catch { issue = error.localizedDescription }
-                }.disabled(work != nil || followUp.isEmpty || !models.contains(where: { $0.id == request.destination }))
-                if !loading && !models.contains(where: { $0.id == request.destination }) {
-                    Text("原模型或端点不可用。请重新提问并预览新范围。").foregroundStyle(.orange)
+        }
+        .disabled(work != nil)
+    }
+
+    @ViewBuilder
+    private func replySources(_ response: ReaderKnowledgeQuestion.Answer, request: ReaderKnowledgeQuestion) -> some View {
+        if response.review.mismatched { Text("引文与原文不符，相关出处已停用。").foregroundStyle(.orange) }
+        if response.review.unsupported { Text("部分回答缺少原文依据。").foregroundStyle(.orange) }
+        DisclosureGroup("本轮范围与原修订") {
+            Text(request.filter.kind?.rawValue ?? "全部来源")
+            if request.filter.ocrOnly { Text("仅 OCR") }
+            if let tag = request.filter.tag { Text(verbatim: "标签 " + tag.uuidString) }
+            if let state = request.filter.state { Text(state.rawValue) }
+            coverage
+            ForEach(request.hits.indices, id: \.self) { i in passage(request.hits[i], number: i + 1) }
+        }
+        if !response.review.numbers.isEmpty {
+            Text("核对出处 · 编号有效不代表结论已证实").font(.caption).foregroundStyle(.secondary)
+            ForEach(response.review.numbers, id: \.self) { number in
+                let hit = request.hits[number - 1]
+                Button("查看 [[S\(number)]] 原文") {
+                    run {
+                        try await ReaderLibrary.shared.validateKnowledgeQuestion(request)
+                        guard account == cloud.libraryRevision, !Task.isCancelled else { return }
+                        expanded = number
+                    }
                 }
-                Button("预览保存到笔记…") { saving = true }.disabled(work != nil)
-            }
-            Section("回答") {
-                Text(verbatim: response.markdown).textSelection(.enabled)
-                if response.review.mismatched { Text("引文与原文不符，相关出处已停用。").foregroundStyle(.orange) }
-                if response.review.unsupported { Text("部分回答缺少原文依据。").foregroundStyle(.orange) }
-            }
-            if !response.review.numbers.isEmpty {
-                Section("核对出处 · 编号有效不代表结论已证实") {
-                    ForEach(response.review.numbers, id: \.self) { number in
-                        let hit = request.hits[number - 1]
-                        VStack(alignment: .leading) {
-                            Button("查看 [[S\(number)]] 原文") {
-                                run {
-                                    try await ReaderLibrary.shared.validateKnowledgeQuestion(request)
-                                    guard account == cloud.libraryRevision, !Task.isCancelled else { return }
-                                    expanded = number
-                                }
-                            }
-                            if expanded == number {
-                                passage(hit, number: number)
-                                Button("打开来源") { open(hit); dismiss() }
-                            }
-                        }.buttonStyle(.borderless)
+                .buttonStyle(.borderless)
+                if expanded == number {
+                    passage(hit, number: number)
+                    Button("打开来源") {
+                        open(hit)
+                        if !embedded { dismiss() }
                     }
                 }
             }
-        }.disabled(work != nil)
+        }
+    }
+
+    private func followUpComposer(_ response: ReaderKnowledgeQuestion.Answer, request: ReaderKnowledgeQuestion) -> some View {
+        let modelAvailable = models.contains { $0.id == request.destination }
+        return ChatComposer(text: $followUp, prompt: "Message", inputDisabled: work != nil,
+                            action: .init(title: "预览追问和历史消息", systemImage: "doc.text.magnifyingglass", showsTitle: !embedded,
+                                          enabled: work == nil && modelAvailable && !followUp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+            do {
+                let next = try ReaderKnowledgeQuestion(scope: scope, base: request.base, query: request.query, filter: request.filter,
+                    hits: request.hits, coverage: request.coverage, destination: request.destination,
+                    question: followUp, history: request.history + [.init(question: request.question, answer: response.markdown)])
+                preview = next
+                answer = nil
+                expanded = nil
+                followUp = ""
+                issue = nil
+            } catch { issue = error.localizedDescription }
+        }) {
+            if !loading && !modelAvailable {
+                Text("原模型或端点不可用。请重新提问并预览新范围。").foregroundStyle(.orange)
+            } else {
+                Text("继续使用相同片段与模型").font(.caption).foregroundStyle(.secondary)
+            }
+        } tools: {
+            Button("预览保存到笔记…", systemImage: "square.and.pencil") { saving = true }
+                .labelStyle(.iconOnly)
+                .disabled(work != nil)
+            Spacer(minLength: 4)
+        }
     }
 
     private func discover() async {

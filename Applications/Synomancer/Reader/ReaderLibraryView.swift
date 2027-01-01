@@ -1950,7 +1950,7 @@ struct ReaderLibraryView: View {
                 if let book {
                     ReaderBookAIPanel(book: book, openBook: { open(book) }).id(book.generation)
                 } else {
-                    ContentUnavailableView("Select a Book", systemImage: "book.closed")
+                    ApplicationEntry(chatDetailOnly: true)
                 }
                 #endif
             } else if let book {

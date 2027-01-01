@@ -144,13 +144,21 @@ final class ReaderBookAIConversation {
         let owner: UUID
         let draftQuestion: String
         let draftSelection: ReaderAITextPassage?
+        let draftAttachmentID: UUID?
         let generation: Int?
         let parentID: UUID?
+    }
+
+    struct Attachment {
+        let id = UUID()
+        let preview: Image
+        let bytes: Data
     }
 
     struct Submission {
         fileprivate let context: RequestContext
         let question: ReaderAIQuestion
+        let image: Data?
     }
 
     struct SummarySubmission {
@@ -175,6 +183,7 @@ final class ReaderBookAIConversation {
     var isPrivate: Bool { source == nil }
     var question = ""
     var selectedPassage: ReaderAITextPassage?
+    var attachment: Attachment?
     var excerpt: String? { selectedPassage?.text }
     var modelName: String?
     var feedback: String?
@@ -228,6 +237,7 @@ final class ReaderBookAIConversation {
                 turns.removeAll()
                 question = ""
                 selectedPassage = nil
+                attachment = nil
             default:
                 break
             }
@@ -242,6 +252,7 @@ final class ReaderBookAIConversation {
         turns.removeAll()
         question = ""
         selectedPassage = nil
+        attachment = nil
         feedback = nil
     }
 
@@ -263,6 +274,7 @@ final class ReaderBookAIConversation {
                 pendingTurn = nil
                 question = ""
                 selectedPassage = nil
+                attachment = nil
             }
         }
         history = snapshot
@@ -292,7 +304,7 @@ final class ReaderBookAIConversation {
                                               history: turns.suffix(4).map(\.history),
                                               citableSelection: selectedPassage, currentText: currentText,
                                               bookPassages: bookPassages, notePassages: notePassages) else { return nil }
-        return Submission(context: requestContext(), question: prepared)
+        return Submission(context: requestContext(), question: prepared, image: attachment?.bytes)
     }
 
     func prepareSummary(_ prepared: ReaderAIBookSummary.Prepared) -> SummarySubmission? {
@@ -301,14 +313,16 @@ final class ReaderBookAIConversation {
     }
 
     private func requestContext() -> RequestContext {
-        RequestContext(owner: id, draftQuestion: question, draftSelection: selectedPassage,
+        RequestContext(owner: id, draftQuestion: question, draftSelection: selectedPassage, draftAttachmentID: attachment?.id,
                        generation: history?.generation, parentID: selectedTurnID)
     }
 
     @discardableResult
     func send(_ submission: Submission, to destination: Destination) -> Task<Void, Never>? {
         let submitted = submission.question
-        return run(submission.context, to: destination, scope: submitted.currentScope, consumesDraft: true) { generate in
+        if submission.image != nil, case .external = destination { return nil }
+        return run(submission.context, to: destination, scope: submitted.currentScope,
+                   consumesDraft: true, image: submission.image) { generate in
             let text = try await generate(submitted.messages, LocalChatOutputLimit.load())
             guard let answer = ReaderAIAnswer(completedMessage: text, question: submitted.question) else { return nil }
             let citations = ReaderAICitationReview(document: answer.document, passages: submitted.citationPassages)
@@ -331,7 +345,7 @@ final class ReaderBookAIConversation {
     }
 
     private func run(_ context: RequestContext, to destination: Destination, scope: ReaderAICurrentText.Scope?,
-                     consumesDraft: Bool,
+                     consumesDraft: Bool, image: Data? = nil,
                      operation: @escaping @MainActor (ReaderAIBookSummary.Generate) async throws -> Response?) -> Task<Void, Never>? {
         guard context.owner == id, canSend, context.generation == history?.generation,
               context.parentID == selectedTurnID else { return nil }
@@ -352,7 +366,10 @@ final class ReaderBookAIConversation {
             do {
                 let response = try await operation { input, limit in
                     try await self.validateRequest(id, generation: context.generation)
-                    let messages = input.map { LocalChatMessage(role: $0.role, content: $0.content) }
+                    var messages = input.map { LocalChatMessage(role: $0.role, content: $0.content) }
+                    if let image, let lastQuestion = messages.lastIndex(where: { $0.role == "user" }) {
+                        messages[lastQuestion].image = image
+                    }
                     let result: LocalChatResult
                     switch destination {
                     case .local(let modelID):
@@ -383,6 +400,7 @@ final class ReaderBookAIConversation {
                 guard requestID == id, !Task.isCancelled, consumesDraft else { return }
                 if question.utf8.elementsEqual(context.draftQuestion.utf8) { question = "" }
                 if selectedPassage == context.draftSelection { selectedPassage = nil }
+                if attachment?.id == context.draftAttachmentID { attachment = nil }
             } catch {
                 if case ReaderAIConversationError.changed = error { await refresh() }
                 if requestID == id, !Task.isCancelled, !(error is CancellationError) { feedback = error.localizedDescription }
@@ -473,6 +491,7 @@ final class ReaderBookAIConversation {
         closed = true
         question = ""
         selectedPassage = nil
+        attachment = nil
         turns.removeAll()
         history = nil
         pendingTurn = nil
@@ -667,6 +686,10 @@ private struct ReaderSourceAIChat: View {
         availableModels.first { $0.name == conversation.modelName }
     }
 
+    private var selectedModelAcceptsImages: Bool {
+        selectedModel?.provider == .kernstride && selectedModel?.supportsImages == true
+    }
+
     private var titleModel: ReaderAIAnswerSaveView.TitleModel? {
         if let model = selectedModel, model.isAvailable {
             if model.provider == .kernstride { return .local(model.requestModelID) }
@@ -678,75 +701,27 @@ private struct ReaderSourceAIChat: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            #if os(iOS)
-            if padReader {
-                padToolbar
-                Divider()
-            }
-            #endif
-            if conversation.turns.isEmpty {
-                #if os(iOS)
-                if padReader {
-                    ScrollView {
-                        EmptyConversaitonView(sendPrompt: { prompt in
-                            conversation.question = prompt
-                            if selectedModel != nil { sendQuestion() }
-                        }, compact: true, model: selectedModel, reading: true)
-                        .disabled(!conversation.canSend || !conversation.question.isEmpty || sourcePreparation != nil || summaryPreparation != nil || recording)
-                    }
-                    .defaultScrollAnchor(.center, for: .alignment)
-                } else {
-                    ContentUnavailableView("Ask AI", systemImage: "sparkles", description: Text(source.title))
-                }
-                #else
-                ContentUnavailableView("Ask AI", systemImage: "sparkles", description: Text(source.title))
-                #endif
-            } else {
-                ScrollViewReader { scroll in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 14) {
-                            ForEach(conversation.turns) { turn in
-                                VStack(alignment: .leading, spacing: 8) {
-                                    #if os(iOS)
-                                    if padReader {
-                                        Text(turn.question).textSelection(.enabled)
-                                            .padding(12).background(.regularMaterial, in: .rect(cornerRadius: 25))
-                                            .frame(maxWidth: .infinity, alignment: .trailing)
-                                        HStack(alignment: .top, spacing: 8) {
-                                            ChatMessageView.assistantAvatar.resizable().scaledToFit()
-                                                .frame(width: 24, height: 24)
-                                                .clipShape(.rect(cornerRadius: 5)).accessibilityHidden(true)
-                                            answerContent(turn)
-                                        }
-                                    } else {
-                                        Text(turn.question).font(.headline).textSelection(.enabled)
-                                        answerContent(turn)
-                                    }
-                                    #else
-                                    Text(turn.question).font(.headline).textSelection(.enabled)
-                                    answerContent(turn)
-                                    #endif
-                                    if let review = turn.citations { sources(review) }
-                                    saveMenu(turn)
-                                    if !conversation.isPrivate, turn.id != conversation.selectedTurnID {
-                                        Button("Continue from This Answer") { conversation.selectTurn(turn.id) }
-                                            .buttonStyle(.borderless)
-                                            .disabled(conversation.running || conversation.clearing)
-                                    }
-                                }
-                                .id(turn.id)
-                            }
+            conversationToolbar
+            ChatPanel {
+                if conversation.turns.isEmpty {
+                    if padReader {
+                        ScrollView {
+                            EmptyConversaitonView(sendPrompt: { prompt in
+                                conversation.question = prompt
+                                if selectedModel != nil { sendQuestion() }
+                            }, compact: true, model: selectedModel, reading: true)
+                            .disabled(!conversation.canSend || !conversation.question.isEmpty || sourcePreparation != nil || summaryPreparation != nil || recording)
                         }
-                        .padding(12)
+                        .defaultScrollAnchor(.center, for: .alignment)
+                    } else {
+                        ContentUnavailableView("Ask AI", systemImage: "sparkles", description: Text(source.title))
                     }
-                    .onChange(of: conversation.turns.last?.id) { _, id in
-                        if let id { scroll.scrollTo(id, anchor: .bottom) }
-                    }
+                } else {
+                    ChatTranscript(items: conversation.turns, row: turnRow)
                 }
+            } composer: {
+                composer.padding()
             }
-
-            if !padReader { Divider() }
-            composer.padding(12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(item: $saveRequest) { request in
@@ -906,6 +881,7 @@ private struct ReaderSourceAIChat: View {
 
     private func sendQuestion() {
         guard let model = selectedModel, conversation.canSend, sourcePreparation == nil, summaryPreparation == nil,
+              conversation.attachment == nil || selectedModelAcceptsImages,
               let destination = questionDestination(for: model) else { return }
         if let readNote {
             preparePassages(to: destination) { question in
@@ -939,6 +915,7 @@ private struct ReaderSourceAIChat: View {
         let question = conversation.question
         let generation = conversation.history?.generation
         let parent = conversation.selectedTurnID
+        let attachmentID = conversation.attachment?.id
         conversation.feedback = nil
         sourcePreparation = Task {
             defer { sourcePreparation = nil }
@@ -948,6 +925,7 @@ private struct ReaderSourceAIChat: View {
                 let note = source.noteMarkdown != nil
                 guard !conversation.closed, conversation.history?.generation == generation,
                       conversation.selectedTurnID == parent, conversation.selectedPassage == nil,
+                      conversation.attachment?.id == attachmentID,
                       conversation.question.utf8.elementsEqual(question.utf8),
                       let submission = conversation.prepareQuestion(source: source, bookPassages: note ? nil : passages,
                                                                     notePassages: note ? passages : nil) else { return }
@@ -1021,103 +999,58 @@ private struct ReaderSourceAIChat: View {
         .font(.caption).foregroundStyle(.secondary)
     }
 
-    private func answerContent(_ turn: ReaderBookAIConversation.Turn) -> some View {
+    private func turnRow(_ turn: ReaderBookAIConversation.Turn) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let scope = turn.currentScope { scopeLabel(scope) }
-            ReaderMarkdownAnswerView(document: turn.answer.document)
+            ChatMessageRow(isUser: true) { Text(verbatim: turn.question).textSelection(.enabled) }
+            ChatMessageRow(isUser: false) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let scope = turn.currentScope { scopeLabel(scope) }
+                    ReaderMarkdownAnswerView(document: turn.answer.document)
+                    if let review = turn.citations { sources(review) }
+                    saveMenu(turn)
+                    if !conversation.isPrivate, turn.id != conversation.selectedTurnID {
+                        Button("Continue from This Answer") { conversation.selectTurn(turn.id) }
+                            .buttonStyle(.borderless)
+                            .disabled(conversation.running || conversation.clearing)
+                    }
+                }
+            }
         }
     }
 
-    #if os(iOS)
-    private var padToolbar: some View {
-        HStack(spacing: 10) {
+    private var conversationToolbar: some View {
+        ChatPanelHeader {
             if let first = conversation.turns.first {
-                Text(first.question).lineLimit(1)
+                Text(verbatim: first.question)
+            } else if conversation.isPrivate {
+                Text(verbatim: source.title)
             } else {
-                Text("New Conversation").lineLimit(1)
+                Text("New Conversation")
             }
-            Spacer(minLength: 0)
-            Button("New Conversation", systemImage: "plus.bubble") { conversation.startConversation() }
-                .disabled(!conversation.canSend || conversation.turns.isEmpty || !conversation.question.isEmpty)
-            Menu("Conversation History", systemImage: "clock.arrow.circlepath") {
-                if let history = conversation.history {
-                    ForEach(history.heads.reversed()) { head in
-                        Button(String(head.question.prefix(72))) { conversation.selectTurn(head.id) }
+        } tools: {
+            if !conversation.isPrivate {
+                Group {
+                    Button("New Conversation", systemImage: "plus.bubble") { conversation.startConversation() }
+                        .disabled(!conversation.canSend || conversation.turns.isEmpty || !conversation.question.isEmpty)
+                    Menu("Conversation History", systemImage: "clock.arrow.circlepath") {
+                        if let history = conversation.history {
+                            ForEach(history.heads.reversed()) { head in
+                                Button(String(head.question.prefix(72))) { conversation.selectTurn(head.id) }
+                            }
+                            Divider()
+                            Button("Clear Conversation", role: .destructive) { confirmingClear = true }
+                        }
                     }
-                    Divider()
-                    Button("Clear Conversation", role: .destructive) { confirmingClear = true }
+                    .disabled(conversation.history?.heads.isEmpty != false || !conversation.canSend)
                 }
-            }
-            .disabled(conversation.history?.heads.isEmpty != false || !conversation.canSend)
-        }
-        .disabled(sourcePreparation != nil || summaryPreparation != nil || selectionRequest != nil || recording)
-        .font(.headline).labelStyle(.iconOnly).buttonStyle(.borderless)
-        .padding(.horizontal, 10).padding(.vertical, 8)
-    }
-
-    @ViewBuilder
-    private var padModelMenu: some View {
-        if availableModels.isEmpty {
-            modelPicker
-        } else {
-            Menu {
-                modelPicker.pickerStyle(.inline)
-            } label: {
-                HStack(spacing: 5) {
-                    Group {
-                        if let selectedModel { Text(verbatim: selectedModel.displayName) }
-                        else { Text("Choose a Model") }
-                    }
-                    .lineLimit(2)
-                    .multilineTextAlignment(.trailing)
-                    .minimumScaleFactor(0.85)
-                    Image(systemName: "chevron.up.chevron.down").font(.caption).fixedSize()
-                }
-                .font(.callout)
-                .frame(maxWidth: .infinity, minHeight: 32, alignment: .trailing)
-                .contentShape(Rectangle())
-            }
-            .disabled(conversation.running || sourcePreparation != nil)
-            .accessibilityIdentifier("ReaderChatComposerModel")
-        }
-    }
-
-    private var padInput: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            TextField("Ask about this page or section", text: $conversation.question, axis: .vertical)
-                .lineLimit(2...7).textFieldStyle(.plain)
-                .disabled(conversation.running || conversation.clearing || sourcePreparation != nil)
-            HStack(spacing: 8) {
-                Menu {
-                    selectionAction
-                    if readSummarySource != nil { summaryAction }
-                    if readBookPassages != nil, conversation.excerpt == nil { scopePicker }
-                } label: {
-                    Image(systemName: "plus").frame(width: 28, height: 32)
-                }
-                .accessibilityLabel("Question Scope")
-                padModelMenu
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                RecordingView(isRecording: $recording) { conversation.question = $0 }
-                    .disabled(conversation.running || sourcePreparation != nil || summaryPreparation != nil)
-                    .frame(width: 28)
-                sendAction.font(.title).fixedSize().disabled(recording)
+                .disabled(sourcePreparation != nil || summaryPreparation != nil || selectionRequest != nil || recording)
             }
         }
-        .padding(12)
-        .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 18))
-        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.12)) }
+        .labelStyle(.iconOnly).buttonStyle(.borderless)
     }
-    #endif
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !padReader {
-                ViewThatFits(in: .horizontal) {
-                    HStack { modelPicker; Spacer(minLength: 8); selectionAction; conversationMenu }
-                    VStack(alignment: .leading, spacing: 8) { modelPicker; selectionAction; conversationMenu }
-                }
-            }
             if conversation.isPrivate {
                 Text("Protected PDF. This chat runs on this device and is cleared when closed.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -1148,6 +1081,9 @@ private struct ReaderSourceAIChat: View {
                 }
             }
             if let modelConfigurationError { Text(modelConfigurationError).font(.caption).foregroundStyle(.secondary) }
+            if conversation.attachment != nil && !selectedModelAcceptsImages {
+                Text("请使用支持图片的本机模型，或移除图片。").font(.caption).foregroundStyle(.secondary)
+            }
             if let feedback = conversation.feedback { Text(feedback).font(.caption).foregroundStyle(.secondary) }
             if let progress = preparingCoverage {
                 ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total))) {
@@ -1168,13 +1104,46 @@ private struct ReaderSourceAIChat: View {
                     Button("Discard Unsaved Answer", action: conversation.discardPendingSave)
                 }
             }
-            #if os(iOS)
-            if padReader { padInput } else { standardInput }
-            #else
-            standardInput
-            #endif
+            ChatComposer(text: $conversation.question, prompt: padReader ? "Ask about this page or section" : "Message",
+                         inputDisabled: conversation.running || conversation.clearing || sourcePreparation != nil,
+                         action: primaryAction) {
+                if let attachment = conversation.attachment {
+                    RemovableImage(image: attachment.preview, onClick: { conversation.attachment = nil }, height: 70)
+                        .accessibilityLabel("Remove Image")
+                        .disabled(conversation.running || sourcePreparation != nil)
+                }
+            } tools: {
+                sourceTools
+            }
         }
-        .background(.background)
+    }
+
+    @ViewBuilder
+    private var sourceTools: some View {
+        ChatAddImageButton(enabled: selectedModelAcceptsImages && !conversation.running && sourcePreparation == nil
+                           && summaryPreparation == nil) { image in
+            if let bytes = image.render()?.compressImageData() {
+                conversation.attachment = .init(preview: image, bytes: bytes)
+            } else {
+                conversation.feedback = String(appLocalized: "无法读取图片。")
+            }
+        }
+        if padReader {
+            Menu {
+                selectionAction
+                if readSummarySource != nil { summaryAction }
+                if readBookPassages != nil, conversation.excerpt == nil { scopePicker }
+            } label: {
+                Label("Question Scope", systemImage: "text.quote").labelStyle(.iconOnly)
+            }
+        } else {
+            selectionAction
+        }
+        Spacer(minLength: 4)
+        modelPicker
+        RecordingView(isRecording: $recording) { conversation.question = $0 }
+            .disabled(conversation.running || sourcePreparation != nil || summaryPreparation != nil)
+            .frame(width: 24)
     }
 
     private var summaryAction: some View {
@@ -1190,49 +1159,20 @@ private struct ReaderSourceAIChat: View {
         .disabled(conversation.running || sourcePreparation != nil)
     }
 
-    @ViewBuilder
-    private var sendAction: some View {
+    private var primaryAction: ChatComposerAction {
         if let summaryPreparation {
-            Button("Stop", systemImage: "stop.circle", action: summaryPreparation.cancel).labelStyle(.iconOnly)
-        } else if let sourcePreparation {
-            Button("Stop", systemImage: "stop.circle", action: sourcePreparation.cancel).labelStyle(.iconOnly)
-        } else if conversation.running {
-            Button("Stop", systemImage: "stop.circle", action: conversation.stop).labelStyle(.iconOnly)
-        } else {
-            Button("Send", systemImage: "arrow.up.circle.fill") {
-                sendQuestion()
-            }
-            .labelStyle(.iconOnly)
-            .disabled(!conversation.canSend || selectedModel == nil
-                      || conversation.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            return .init(title: "Stop Generating", systemImage: "stop.fill", enabled: !recording, perform: summaryPreparation.cancel)
         }
-    }
-
-    private var standardInput: some View {
-        HStack(alignment: .bottom) {
-            TextField("Ask a question", text: $conversation.question, axis: .vertical)
-                .lineLimit(1...4)
-                .textFieldStyle(.roundedBorder)
-                .disabled(conversation.running || conversation.clearing || sourcePreparation != nil)
-            sendAction
+        if let sourcePreparation {
+            return .init(title: "Stop Generating", systemImage: "stop.fill", enabled: !recording, perform: sourcePreparation.cancel)
         }
-    }
-
-    @ViewBuilder
-    private var conversationMenu: some View {
-        if let history = conversation.history, !history.turns.isEmpty {
-            Menu("Conversation", systemImage: "ellipsis.circle") {
-                if history.heads.count > 1 || history.heads.first?.id != conversation.selectedTurnID {
-                    ForEach(history.heads) { head in
-                        Button(String(head.question.prefix(72))) { conversation.selectTurn(head.id) }
-                    }
-                    Divider()
-                }
-                Button("Clear Conversation", role: .destructive) { confirmingClear = true }
-            }
-            .labelStyle(.iconOnly)
-            .disabled(conversation.running || conversation.clearing || sourcePreparation != nil)
+        if conversation.running {
+            return .init(title: "Stop Generating", systemImage: "stop.fill", enabled: !recording, perform: conversation.stop)
         }
+        return .init(title: "Send Message", systemImage: "arrow.up", enabled: !recording && conversation.canSend
+                     && (conversation.attachment == nil || selectedModelAcceptsImages)
+                     && selectedModel != nil && !conversation.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                     perform: sendQuestion)
     }
 
     @ViewBuilder
@@ -1245,19 +1185,13 @@ private struct ReaderSourceAIChat: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         } else {
-            Picker("AI Model", selection: Binding<String?>(get: { conversation.modelName }, set: { name in
-                conversation.modelName = name
-                if remoteModelsOnly, let name, remoteModels.contains(where: { $0.name == name }) {
-                    lastRemoteModel = name
-                }
-            })) {
-                if selectedModel == nil {
-                    Text("Choose a Model").tag(nil as String?)
-                }
-                ForEach(availableModels, id: \.name) { model in Text(model.displayName).tag(Optional(model.name)) }
-            }
-            .labelsHidden()
+            ModelSelectorView(modelsList: availableModels, selectedModel: selectedModel, onSelectModel: { model in
+                guard let model else { return }
+                conversation.modelName = model.name
+                if remoteModelsOnly { lastRemoteModel = model.name }
+            }, compact: true)
             .disabled(conversation.running || sourcePreparation != nil)
+            .accessibilityIdentifier("ReaderChatComposerModel")
         }
     }
 

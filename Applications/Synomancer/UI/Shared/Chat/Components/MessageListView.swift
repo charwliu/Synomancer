@@ -44,10 +44,6 @@ struct MessageListView: View {
             userInitials: userInitials,
             editMessage: $editMessage
         )
-        // Streaming Markdown can grow while the scroll view is laying out its rows.
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity)
-        .padding(10)
         .clipped()
         .contentShape(Rectangle())
         .contextMenu {
@@ -85,28 +81,12 @@ struct MessageListView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            ScrollViewReader { scrollViewProxy in
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(messages) { message in
-                            messageRow(message)
-                                .id(message.id)
-                        }
-                    }
-                }
-                .clipped()
-                .onChange(of: messages.last?.id, initial: true) { _, id in
-                    if let id { scrollViewProxy.scrollTo(id, anchor: .bottom) }
-                }
-                .onChange(of: messages.last?.content) {
-                    if let id = messages.last?.id { scrollViewProxy.scrollTo(id, anchor: .bottom) }
-                }
+            ChatTranscript(items: messages, streamedText: messages.last?.content, row: messageRow)
 #if os(iOS) || os(visionOS)
                 .sheet(item: $messageSelected) { message in
                     SelectTextSheet(message: message)
                 }
 #endif
-            }
             
 #if os(iOS)
             ReadingAloudView(isGenerating: speechSynthesizer.isGenerating, generationStatus: speechSynthesizer.generationStatus, onStopTap: stopReadingAloud)

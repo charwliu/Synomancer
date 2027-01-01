@@ -351,7 +351,7 @@ struct ChatView: View {
     }
 
     private var conversationDetail: some View {
-        VStack(alignment: .center) {
+        ChatPanel {
             if selectedConversation != nil {
                 MessageListView(
                     messages: messages,
@@ -360,38 +360,36 @@ struct ChatView: View {
                     editMessage: $editMessage
                 )
             } else {
-                EmptyConversaitonView(sendPrompt: {selectedMessage in
+                EmptyConversaitonView(sendPrompt: { selectedMessage in
                     if let selectedModel = selectedModel {
                         _ = onSendMessageTap(selectedMessage, selectedModel, nil, nil)
                     }
                 }, compact: detailOnly, model: selectedModel, reading: attachesBookContext)
             }
-
-            #if os(macOS)
-            if let selectedConversation {
-                ChatTranslationLinks(conversation: selectedConversation.id)
-                    .id(selectedConversation.id)
+        } composer: {
+            VStack(spacing: 8) {
+                #if os(macOS)
+                if let selectedConversation {
+                    ChatTranslationLinks(conversation: selectedConversation.id)
+                        .id(selectedConversation.id)
+                }
+                #endif
+                if !reachable { UnreachableAPIView() }
+                InputFieldsView(
+                    message: $message,
+                    conversationState: conversationState,
+                    onStopGenerateTap: onStopGenerateTap,
+                    selectedModel: selectedModel,
+                    onSendMessageTap: onSendMessageTap,
+                    editMessage: $editMessage,
+                    confirmedSend: confirmedSend,
+                    attachesBookContext: attachesBookContext,
+                    modelsList: detailOnly ? modelsList : nil,
+                    onSelectModel: onSelectModel
+                )
+                .padding()
+                .frame(maxWidth: 800)
             }
-            #endif
-
-            if !reachable {
-                UnreachableAPIView()
-            }
-
-            InputFieldsView(
-                message: $message,
-                conversationState: conversationState,
-                onStopGenerateTap: onStopGenerateTap,
-                selectedModel: selectedModel,
-                onSendMessageTap: onSendMessageTap,
-                editMessage: $editMessage,
-                confirmedSend: confirmedSend,
-                attachesBookContext: attachesBookContext,
-                modelsList: detailOnly ? modelsList : nil,
-                onSelectModel: onSelectModel
-            )
-            .padding()
-            .frame(maxWidth: 800)
         }
     }
 }

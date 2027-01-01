@@ -215,6 +215,54 @@ struct Chat: View, Sendable {
         }
     }
     
+    #if os(iOS)
+    private var mobileChat: some View {
+        ChatView(
+            conversation: conversationStore.selectedConversation,
+            messages: conversationStore.messages,
+            modelsList: languageModelStore.models,
+            selectedModel: languageModelStore.selectedModel,
+            onSelectModel: { model in
+                languageModelStore.setModel(model: model)
+                if UIDevice.current.userInterfaceIdiom == .pad, let model,
+                   languageModelStore.selectedModel?.name == model.name {
+                    defaultMLXModel = model.name
+                }
+            },
+            onMenuTap: toggleMenu,
+            onNewConversationTap: newConversation,
+            onSendMessageTap: sendMessage,
+            conversationState: conversationStore.conversationState,
+            onStopGenerateTap: onStopGenerateTap,
+            reachable: appStore.isReachable,
+            modelSupportsImages: languageModelStore.supportsImages,
+            userInitials: userInitials,
+            detailOnly: detailOnly
+        )
+    }
+
+    private var mobileHistory: some View {
+        NavigationStack {
+            Group {
+                if conversationStore.conversations.isEmpty {
+                    ContentUnavailableView("No conversations", systemImage: "bubble.left.and.bubble.right")
+                } else {
+                    ScrollView {
+                        ConversationHistoryList(selectedConversation: conversationStore.selectedConversation,
+                                                conversations: conversationStore.conversations, onTap: onConversationTap,
+                                                onDelete: onConversationDelete, onDeleteDailyConversations: conversationStore.deleteDailyConversations)
+                            .padding()
+                    }
+                }
+            }
+            .navigationTitle("Conversation History")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { showMenu = false } }
+            }
+        }
+    }
+    #endif
+
     var body: some View {
         Group {
 #if os(macOS) || os(visionOS)
@@ -278,36 +326,18 @@ struct Chat: View, Sendable {
                 if let bookQuestionError { Text(bookQuestionError) }
             }
 #else
-            SideBarStack(sidebarWidth: 300,showSidebar: $showMenu, sidebar: {
-                SidebarView(
-                    selectedConversation: conversationStore.selectedConversation,
-                    conversations: conversationStore.conversations,
-                    onConversationTap: onConversationTap,
-                    onConversationDelete: onConversationDelete,
-                    onDeleteDailyConversations: conversationStore.deleteDailyConversations
-                )
-            }) {
-                ChatView(
-                    conversation: conversationStore.selectedConversation,
-                    messages: conversationStore.messages,
-                    modelsList: languageModelStore.models,
-                    selectedModel: languageModelStore.selectedModel,
-                    onSelectModel: { model in
-                        languageModelStore.setModel(model: model)
-                        if UIDevice.current.userInterfaceIdiom == .pad, let model,
-                           languageModelStore.selectedModel?.name == model.name {
-                            defaultMLXModel = model.name
-                        }
-                    },
-                    onMenuTap: toggleMenu,
-                    onNewConversationTap: newConversation,
-                    onSendMessageTap: sendMessage,
-                    conversationState: conversationStore.conversationState,
-                    onStopGenerateTap: onStopGenerateTap,
-                    reachable: appStore.isReachable,
-                    modelSupportsImages: languageModelStore.supportsImages,
-                    userInitials: userInitials
-                )
+            if detailOnly {
+                mobileChat.sheet(isPresented: $showMenu) { mobileHistory }
+            } else {
+                SideBarStack(sidebarWidth: 300, showSidebar: $showMenu, sidebar: {
+                    SidebarView(
+                        selectedConversation: conversationStore.selectedConversation,
+                        conversations: conversationStore.conversations,
+                        onConversationTap: onConversationTap,
+                        onConversationDelete: onConversationDelete,
+                        onDeleteDailyConversations: conversationStore.deleteDailyConversations
+                    )
+                }) { mobileChat }
             }
 #endif
         }

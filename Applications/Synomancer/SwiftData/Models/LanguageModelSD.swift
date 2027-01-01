@@ -78,28 +78,13 @@ extension LanguageModelSD {
     var displayName: String {
         switch provider {
         case .gemini: return "Gemini · " + requestModelID
-        case .openai: return (remoteServiceName ?? openAIServiceID.map { "OpenAI " + $0.prefix(8) } ?? "OpenAI") + " · " + requestModelID
+        case .openai:
+            let service = remoteServiceName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (service.flatMap { $0.isEmpty ? nil : $0 } ?? "OpenAI") + " · " + requestModelID
         default: return name
         }
     }
 
-    var prettyName: String {
-        if provider != .ollama { return displayName }
-        guard let modelName = name.components(separatedBy: ":").first else {
-            return name
-        }
-        
-        return modelName.capitalized
-    }
-    
-    var prettyVersion: String {
-        let components = name.components(separatedBy: ":")
-        if components.count >= 2 {
-            return components[1]
-        }
-        return ""
-    }
-    
     var supportsImages: Bool {
         if imageSupport {
             return true

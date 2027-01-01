@@ -60,25 +60,7 @@ struct ChatMessageView: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 0) {
-            HStack(alignment: .top, spacing: 8) {
-                if message.role == "user" {
-                    Spacer(minLength: 24)
-                } else {
-                    if showLoader {
-                        ProgressView().controlSize(.small)
-                            .frame(width: 24, height: 24)
-                    } else {
-                        Self.assistantAvatar
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 24, height: 24)
-                            #if os(iOS)
-                            .clipShape(.rect(cornerRadius: 5, style: .continuous))
-                            #endif
-                            .accessibilityHidden(true)
-                    }
-                }
-                
+            ChatMessageRow(isUser: message.role == "user", showsProgress: showLoader) {
                 VStack(alignment: .leading) {
                     Group {
                         if message.role == "user" {
@@ -100,10 +82,6 @@ struct ChatMessageView: View {
                         
                     }
                 }
-                .if(message.role == "user", transform: { v in
-                    v.padding()
-                        .background(RoundedRectangle(cornerRadius: 25).fill(.regularMaterial))
-                })
             }
             if message.role == "assistant" {
                 let speed = message.done ? message.tokensPerSecond : message.liveTokensPerSecond

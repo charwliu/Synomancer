@@ -26,7 +26,6 @@ struct InputFieldsView: View {
     
     @State private var selectedImage: Image?
     @State private var fileDropActive: Bool = false
-    @State private var fileSelectingActive: Bool = false
     @FocusState private var isFocusedInput: Bool
     
     @MainActor private func sendMessage() {
@@ -62,33 +61,18 @@ struct InputFieldsView: View {
 #endif
     
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        ChatComposer(text: $message, prompt: attachesBookContext ? "Ask about this page or section" : "Message",
+                     focus: $isFocusedInput, inputDisabled: fileDropActive, onReturn: submitFromKeyboard,
+                     action: primaryAction) {
             if let image = selectedImage {
                 RemovableImage(image: image, onClick: { selectedImage = nil }, height: 70)
             }
-            TextField(attachesBookContext ? "Ask about this page or section" : "Message",
-                      text: $message, axis: .vertical)
-                .focused($isFocusedInput)
-                .font(.system(size: 14))
-                .lineLimit(2...7)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textFieldStyle(.plain)
-#if os(macOS)
-                .onSubmit {
-                    if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
-                        message += "\n"
-                    } else {
-                        sendMessage()
-                    }
-                }
-                .addCustomHotkeys(hotkeys)
-#endif
-                .allowsHitTesting(!fileDropActive)
-            composerActions
+        } tools: {
+            composerTools
         }
-        .padding(12)
-        .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 18))
-        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.12)) }
+#if os(macOS)
+        .addCustomHotkeys(hotkeys)
+#endif
         .overlay {
             if fileDropActive {
                 DragAndDrop(cornerRadius: 10)
@@ -113,36 +97,36 @@ struct InputFieldsView: View {
         }
     }
 
-    private var composerActions: some View {
-        HStack(spacing: 8) {
-            Button("Add Image", systemImage: "plus") { fileSelectingActive = true }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .help("Add Image")
-                .disabled(selectedModel?.supportsImages != true)
-                .fileImporter(isPresented: $fileSelectingActive, allowedContentTypes: [.png, .jpeg, .tiff]) { result in
-                    guard let url = try? result.get(), url.startAccessingSecurityScopedResource() else { return }
-                    defer { url.stopAccessingSecurityScopedResource() }
-                    if let data = try? Data(contentsOf: url) { selectedImage = Image(data: data) }
-                }
-            Spacer(minLength: 4)
-            if let modelsList {
-                ModelSelectorView(modelsList: modelsList, selectedModel: selectedModel,
-                                  onSelectModel: onSelectModel, showChevron: false, compact: true)
-                    .menuStyle(.borderlessButton)
-                    .accessibilityIdentifier("ReaderChatComposerModel")
-            }
-            RecordingView(isRecording: $isRecording.animation()) { transcription in
-                withAnimation(.easeIn(duration: 0.3)) { message = transcription }
-            }
-            if conversationState == .loading {
-                SimpleFloatingButton(systemImage: "square.fill", onClick: onStopGenerateTap)
-                    .accessibilityLabel("Stop Generating")
-            } else {
-                SimpleFloatingButton(systemImage: "arrow.up", onClick: sendMessage)
-                    .accessibilityLabel("Send Message")
-                    .disabled(selectedModel == nil || message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
+    @MainActor private func submitFromKeyboard() {
+        #if os(macOS)
+        if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
+            message += "\n"
+            return
+        }
+        #endif
+        if conversationState != .loading { sendMessage() }
+    }
+
+    private var primaryAction: ChatComposerAction {
+        if conversationState == .loading {
+            return .init(title: "Stop Generating", systemImage: "stop.fill", perform: onStopGenerateTap)
+        }
+        return .init(title: "Send Message", systemImage: "arrow.up",
+                     enabled: selectedModel != nil && !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                     perform: sendMessage)
+    }
+
+    @ViewBuilder
+    private var composerTools: some View {
+        ChatAddImageButton(enabled: selectedModel?.supportsImages == true, add: updateSelectedImage)
+        Spacer(minLength: 4)
+        if let modelsList {
+            ModelSelectorView(modelsList: modelsList, selectedModel: selectedModel,
+                              onSelectModel: onSelectModel, showChevron: false, compact: true)
+                .accessibilityIdentifier("ReaderChatComposerModel")
+        }
+        RecordingView(isRecording: $isRecording.animation()) { transcription in
+            withAnimation(.easeIn(duration: 0.3)) { message = transcription }
         }
     }
 }
