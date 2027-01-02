@@ -121,13 +121,12 @@ extension EBookMathExpression {
             case "munderover" where contents.count == 3: return .limits(contents[0], below: contents[1], above: contents[2])
             case "mfenced":
                 let separators = Array((node.attributes["separators"] ?? ",").filter { !$0.isWhitespace })
-                var group: [EBookMathExpression] = [.token(node.attributes["open"] ?? "(", .text)]
+                var group: [EBookMathExpression] = []
                 for (index, value) in contents.enumerated() {
                     if index > 0, !separators.isEmpty { group.append(.token(String(separators[min(index - 1, separators.count - 1)]), .operation)) }
                     group.append(value)
                 }
-                group.append(.token(node.attributes["close"] ?? ")", .text))
-                return .group(group)
+                return .fenced(.group(group), open: node.attributes["open"] ?? "(", close: node.attributes["close"] ?? ")")
             default: return nil
             }
         }

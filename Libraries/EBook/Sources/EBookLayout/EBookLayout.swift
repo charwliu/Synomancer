@@ -6040,13 +6040,17 @@ private struct EBookLayoutText {
         finishImageParagraph()
         finishBoxes(before: nil)
         // Fixed-layout image elements keep their authored boxes in EBookFixedPage.
-        let fixedMathRanges = chapter.fixedMarkup ? Set(chapter.elements.lazy.filter { $0.name == "math" }.map(\.range)) : []
+        let mathElements = chapter.elements.lazy.filter { $0.name == "math" }
+        let fixedMathRanges = chapter.fixedMarkup ? Set(mathElements.map(\.range)) : []
+        let authoredMathFonts = chapter.fixedMarkup || chapter.formulas.isEmpty ? [] :
+            Set(mathElements.filter { css.declarations(for: $0)["font-family"] != nil }.map(\.range))
         for formula in chapter.formulas where !chapter.fixedMarkup || fixedMathRanges.contains(formula.range) {
             try Task.checkCancellation()
             let horizontal = horizontalBlock(at: formula.range.lowerBound)
             let localMode = typography.localTextMode(at: formula.range.lowerBound) ?? (horizontal == nil ? mode : .horizontal)
             let item = Self.formula(formula, in: attributed, mode: localMode, embedded: typography.embeddedFonts,
-                                    limit: attachmentLimit(in: horizontal), package: package)
+                                    limit: attachmentLimit(in: horizontal), package: package,
+                                    usesBundledMathFonts: !chapter.fixedMarkup && !authoredMathFonts.contains(formula.range))
             edits.append(Edit(sourceOffset: formula.range.lowerBound, value: .formula(item)))
         }
         for element in pendingPageBreaks.reversed() {
@@ -6822,10 +6826,12 @@ private struct EBookLayoutText {
      * @param mode 公式所在位置的书写方向模式。
      * @param limit 当前栏位允许的最大尺寸。
      * @param package 所属出版物对象（用于测量回退公式图像尺寸）。
+     * @param usesBundledMathFonts 是否为未指定公式字体的 MathML 使用应用内置数学字体。
      * @return 构建完成的 `EmbeddedFormula`。
      */
     private static func formula(_ formula: EBookFormula, in text: NSAttributedString, mode: EBookWritingMode, embedded: [HBFonts],
-                                limit: Size2D, package: any LayoutPublication) -> EBookLayout.EmbeddedFormula {
+                                limit: Size2D, package: any LayoutPublication,
+                                usesBundledMathFonts: Bool) -> EBookLayout.EmbeddedFormula {
         let attributes = text.attributes(at: formula.range.lowerBound, effectiveRange: nil)
         let font = EBookFont.read(attributes)!
         let color = attributes[.init(TextAttribute.foregroundColor as String)]! as! RGBColor
@@ -6838,7 +6844,8 @@ private struct EBookLayoutText {
             ascent = dimensions.height
         } else {
             let math = EBookMathLayout(formula.expression ?? .token(formula.description, .text),
-                                       resolvedFont: font, color: color, display: formula.display, embedded: embedded)
+                                       resolvedFont: font, color: color, display: formula.display, embedded: embedded,
+                                       usesBundledMathFonts: usesBundledMathFonts && formula.expression != nil)
             drawing = .math(math)
             size = Size2D(width: math.width, height: math.ascent + math.descent)
             ascent = math.ascent

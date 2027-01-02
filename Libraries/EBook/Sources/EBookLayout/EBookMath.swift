@@ -65,6 +65,15 @@ public struct EBookMathLayout {
     /// @brief 公式前景填充与描边颜色。
     let color: SRGBA
 
+    private static let bundledMathFonts: [HBFonts] = {
+        guard let bundle = Bundle.main.url(forResource: "ReaderMathFonts", withExtension: "bundle") else { return [] }
+        return ["cmunrm", "cmunti", "cmunbx", "cmunbi", "latinmodern-math"].compactMap { name in
+            let url = bundle.appendingPathComponent(name + ".otf")
+            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+            return try? HBSystemFonts.shared.embedded(data)
+        }
+    }()
+
     /// @brief 为数学记号自定义解析字体的回调类型（参数依次为文本、记号样式与字号）。
     public typealias TokenFont = (String, EBookMathExpression.TokenStyle, Double) -> String?
 
@@ -91,8 +100,16 @@ public struct EBookMathLayout {
      */
 
     init(_ expression: EBookMathExpression, resolvedFont: EBookFont, ink color: SRGBA, display: Bool,
-         tokenFont: TokenFont? = nil, embedded: [HBFonts] = []) {
-        let renderer = Composer(font: resolvedFont, color: color, tokenFont: tokenFont, embedded: embedded)
+         tokenFont: TokenFont? = nil, embedded: [HBFonts] = [], usesBundledMathFonts: Bool = false) {
+        var baseFont = resolvedFont
+        var mathFonts = embedded
+        if usesBundledMathFonts, !Self.bundledMathFonts.isEmpty, case .hb(let source) = resolvedFont {
+            let families = ["CMU Serif", "Latin Modern Math"] + source.families
+            baseFont = .hb(EBookHBFont(families: families, size: source.size, italic: source.italic,
+                                      features: source.features, weight: source.weight))
+            mathFonts = Self.bundledMathFonts + embedded
+        }
+        let renderer = Composer(font: baseFont, color: color, tokenFont: tokenFont, embedded: mathFonts)
         let box = renderer.layout(expression, em: resolvedFont.size, display: display)
         width = max(1, box.width)
         ascent = max(1, box.ascent)
@@ -312,19 +329,36 @@ public struct EBookMathLayout {
          */
         private func scripts(_ base: Box, lower: Box?, upper: Box?, em: Double, centered: Bool) -> Box {
             let scriptWidth = max(lower?.width ?? 0, upper?.width ?? 0)
-            let gap = em * 0.10
+            let gap = em * (centered ? 0.10 : 0.035)
             let width = centered ? max(base.width, scriptWidth) : base.width + gap + scriptWidth
             func start(_ child: Box) -> Double { centered ? (width - child.width) / 2 : base.width + gap }
+            var rise: Double
+            var drop: Double
+            if centered {
+                rise = base.ascent + gap + (upper?.descent ?? 0)
+                drop = base.descent + gap + (lower?.ascent ?? 0)
+            } else {
+                let reference = font.resized(em)
+                // Start near the x-height of ordinary letters. Tall compound bases
+                // still move their scripts out with the excess height or depth.
+                let extraAscent = max(0, base.ascent - max(reference.ascent, em * 0.91))
+                let extraDescent = max(0, base.descent - max(reference.descent, em * 0.24))
+                rise = max(em * 0.33, reference.xHeight * 0.76) + extraAscent
+                drop = max(em * 0.15, reference.xHeight * 0.36) + extraDescent
+                if let upper, let lower {
+                    let extra = max(0, upper.descent + lower.ascent + em * 0.06 - rise - drop)
+                    rise += extra / 2
+                    drop += extra / 2
+                }
+            }
             var ascent = base.ascent
             var descent = base.descent
             var drawing = [base.placed(x: centered ? (width - base.width) / 2 : 0, baseline: 0)]
             if let upper {
-                let rise = centered ? base.ascent + gap + upper.descent : max(em * 0.42, base.ascent * 0.65 + upper.descent)
                 drawing.append(upper.placed(x: start(upper), baseline: -rise))
                 ascent = max(ascent, rise + upper.ascent)
             }
             if let lower {
-                let drop = centered ? base.descent + gap + lower.ascent : max(em * 0.28, base.descent + lower.ascent - em * 0.30)
                 drawing.append(lower.placed(x: start(lower), baseline: drop))
                 descent = max(descent, drop + lower.descent)
             }

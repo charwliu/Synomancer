@@ -9,9 +9,9 @@ extension EBookMathLayout {
     }
 
     init(_ expression: EBookMathExpression, resolvedFont: EBookFont, color: RGBColor, display: Bool,
-         tokenFont: TokenFont? = nil, embedded: [HBFonts] = []) {
+         tokenFont: TokenFont? = nil, embedded: [HBFonts] = [], usesBundledMathFonts: Bool = false) {
         self.init(expression, resolvedFont: resolvedFont, ink: Self.mathInk(color), display: display,
-                  tokenFont: tokenFont, embedded: embedded)
+                  tokenFont: tokenFont, embedded: embedded, usesBundledMathFonts: usesBundledMathFonts)
     }
 
     /**
