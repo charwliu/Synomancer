@@ -593,6 +593,7 @@ public actor PDFMetalDocument {
             case .endSoftMask:
                 guard let (parent, id) = stack.popLast() else { throw PDFUnsupported("soft mask stack") }
                 try parent.composite(recorder.finish(), filters: [], clip: nil, mask: masks[id],
+                                     samplePaintedContent: true,
                                      mode: program.masks[id].luminosity && program.masks[id].transfer == nil ? .pdfLuminosity : .alpha, opacity: 1)
                 recorder = parent
             case .beginTransparency(let opacity, let blend):

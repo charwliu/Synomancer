@@ -195,6 +195,7 @@ struct EffectLayer: Sendable {
     var inputs: [Int: DisplayList] = [:]
     var inputClips: LayerInputClips?
     var outputIsCropped = false
+    var samplePaintedContent = false
     var blend: Blend = .normal
     let mode: MaskMode
     let opacity: Float
@@ -263,6 +264,7 @@ struct EffectRaster: Sendable {
     var origin: SIMD2<Double> = .zero
     var gaussianReferenceSize: SIMD2<Int>?
     var stableSampling = false
+    var pdfSoftMask = false
 }
 
 /// An affine map on the uncropped texel grid, with an integer change of
@@ -308,6 +310,16 @@ extension PageReplay {
         var box = region
         var pixels: Size2D?
         let axisAligned = placement.b == 0 && placement.c == 0
+        var visible = visible
+        if layer.samplePaintedContent, axisAligned, layer.filters.isEmpty, layer.mask != nil,
+           let child = plan.children[layer.content.id] {
+            // A pointwise mask can only change pixels painted by its source.
+            // Keep the original texel origin and one antialiasing pixel around
+            // the ink. Sampling adds its own border below.
+            let ink = child.spatial.paintedBounds.applying(placement).integral.insetBy(dx: -1, dy: -1)
+            visible = visible.intersection(ink)
+            guard !visible.isEmpty else { return }
+        }
         if axisAligned {
             box = try aligned.applying(placement.inverted())
             // Keep the integer device extent. Rounding again after the inverse can add a pixel.
@@ -392,7 +404,8 @@ extension PageReplay {
                                   filterInputs: inputs, width: size.width, height: size.height,
                                   scale: .init(sx, sy),
                                   origin: .init(box.minX + sample.minX / sx, box.minY + sample.minY / sy),
-                                  gaussianReferenceSize: referenceSize, stableSampling: stableSampling)
+                                  gaussianReferenceSize: referenceSize, stableSampling: stableSampling,
+                                  pdfSoftMask: layer.samplePaintedContent && mask != nil && layer.filters.isEmpty)
         let mapping = try placement.compose(toPixels.inverted()).checked()
         if !layer.outputIsCropped {
             scene.beginClip(try RecordedPath(region.mvgPath).vectorPath(placement, canvas: canvas))

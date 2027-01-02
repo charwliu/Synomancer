@@ -11598,6 +11598,36 @@ final class ProgramTests: XCTestCase {
         _ = try await PDFMetalDocument(data: redacted.data).pageImage(page: 1, width: 240)
     }
 
+    @MainActor func testCompactFormMatchesGeneralInterpreter() async throws {
+        let form = """
+        q -1.25 2 27.5 25 re W n /Ink cs .4 scn /Half gs
+        q .984375 .03125 -.0625 1.125 2.5 -0 cm
+        q 1 0 0 1 -1.25 .125 cm
+        0 0 m 1 18.25 14.4 26 23 24 c 23 0 l h 6 6 6 7 re f*
+        Q Q Q
+        """
+        let resources = """
+            /Resources << /XObject << /Layer 10 0 R >> /ExtGState << /Half 11 0 R >>
+            /ColorSpace << /Ink [/DeviceN [/Black] /DeviceCMYK 12 0 R] >> >>
+            """
+        let tint = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>"
+        func render(_ stream: String) async throws -> Data {
+            let layer = """
+            << /Type /XObject /Subtype /Form /BBox [-2 0 30 30] /Length \(stream.utf8.count) >>
+            stream
+            \(stream)
+            endstream
+            """
+            let data = fixture("/Half gs q 1 0 0 1 12 16 cm /Layer Do Q q 1 0 0 1 26 24 cm /Layer Do Q",
+                               annotation: resources, extraObjects: [layer, "<< /ca .5 /BM /Multiply >>", tint])
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 257)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let compact = try await render(form)
+        let general = try await render("% Use the general lexer for this stream\n" + form)
+        XCTAssertEqual(compact, general)
+    }
+
     @MainActor func testTransparencyBlendModesAndImageAlpha() async throws {
         func pixel(_ data: Data, x: Int = 22) async throws -> [UInt8] {
             let tile = try await PDFMetalDocument(data: data).render(page: 1, pixels: CGSize(width: 80, height: 60))

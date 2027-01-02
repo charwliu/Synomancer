@@ -76,14 +76,22 @@ struct Surface: Sendable {
     var renderTarget = false
     var halfPrecision = false
     var coverageOnly = false
+    var maskIntermediate = false
+
+    var pixelFormat: MTLPixelFormat {
+        if coverageOnly { return .r8Unorm }
+        if floating { return renderTarget || halfPrecision ? .rgba16Float : .rgba32Float }
+        return .rgba8Unorm
+    }
 
     var descriptor: MTLTextureDescriptor {
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: floating ? (renderTarget || halfPrecision ? .rgba16Float : .rgba32Float) : .rgba8Unorm,
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: pixelFormat,
                                                         width: width, height: height, mipmapped: false)
         d.usage = upload == nil ? [.shaderRead, .shaderWrite] : .shaderRead
-        if coverageOnly { d.pixelFormat = .r8Unorm; d.usage = [.shaderRead, .shaderWrite] }
+        if coverageOnly { d.usage = [.shaderRead, .shaderWrite] }
         if renderTarget { d.usage = [.shaderRead, .renderTarget] }
         d.storageMode = .shared
+        if maskIntermediate { d.hazardTrackingMode = .tracked }
         return d
     }
 }
@@ -129,6 +137,7 @@ struct RasterPlan: Sendable {
     private(set) var batches = [RasterBatch]()
     private(set) var atlases = [(page: AtlasPage, target: Int, source: Int)]()
     private(set) var textPass: DirectText?
+    private(set) var maskTextureAliases: [Int: Int] = [:]
     // Validate immutable destinations once. Budget and target eligibility
     // still belong to each submission, as do the bound atlas coordinates.
     #if os(macOS)
@@ -226,6 +235,7 @@ struct RasterPlan: Sendable {
                            target: -1, rect: .init(x: x, y: y, width: part.width, height: part.height))
             }
         }
+        try planMaskTextureReuse()
     }
 
     private mutating func append(_ scene: Scene, sources: [RasterSource], aa: CoverageSampling,
@@ -249,6 +259,11 @@ struct RasterPlan: Sendable {
             switch source {
             case .effect(let layer):
                 ids[ids.count - 1] = try appendEffect(layer, aa: aa, preserveCoverage: preserveCoverage)
+                if layer.pdfSoftMask {
+                    for index in id..<surfaces.count where surfaces[index].upload == nil && !surfaces[index].renderTarget {
+                        surfaces[index].maskIntermediate = true
+                    }
+                }
             case .pattern(let tile, let size):
                 // A periodic texture is part of the vector input. Do not round
                 // its opacity to bytes before a precision-sensitive filter reads it.
@@ -369,6 +384,65 @@ struct RasterPlan: Sendable {
             i = end
         }
         try flush(target, into: &self)
+    }
+
+    private struct MaskTextureShape: Hashable {
+        let width, height: Int
+        let format: MTLPixelFormat
+
+        init(_ surface: Surface) {
+            width = surface.width
+            height = surface.height
+            format = surface.pixelFormat
+        }
+    }
+
+    /// Match the GPU's encoding order: effects before each vector batch.
+    /// A texture can be overwritten only after the last pass that reads or
+    /// writes it. Uploaded images and cached glyph textures have other owners.
+    private mutating func planMaskTextureReuse() throws {
+        guard surfaces.contains(where: \.maskIntermediate) else { return }
+        let glyphSources = Set(atlases.map(\.source))
+        var firstWrites = [Int]()
+        var first = Array(repeating: -1, count: surfaces.count)
+        var last = first
+        var pass = 0
+        func access(_ index: Int, writing: Bool = false) {
+            guard index >= 0, surfaces[index].maskIntermediate, !glyphSources.contains(index) else { return }
+            if first[index] == -1 {
+                first[index] = pass
+                if writing { firstWrites.append(index) }
+            }
+            last[index] = pass
+        }
+        for (index, batch) in batches.enumerated() {
+            try Task.checkCancellation()
+            for effect in effects[index] ?? [] {
+                access(effect.input)
+                access(effect.other)
+                access(effect.target, writing: true)
+                pass += 1
+            }
+            for input in batch.inputs { access(input) }
+            if let previous = batch.previous { access(previous) }
+            access(batch.target, writing: true)
+            pass += 1
+        }
+
+        let byLastUse = firstWrites.sorted { last[$0] < last[$1] }
+        var available: [MaskTextureShape: [Int]] = [:]
+        var next = 0
+        for index in firstWrites {
+            try Task.checkCancellation()
+            while next < byLastUse.count, last[byLastUse[next]] < first[index] {
+                let finished = byLastUse[next]
+                let owner = maskTextureAliases[finished] ?? finished
+                available[MaskTextureShape(surfaces[owner]), default: []].append(owner)
+                next += 1
+            }
+            let shape = MaskTextureShape(surfaces[index])
+            if let owner = available[shape]?.popLast() { maskTextureAliases[index] = owner }
+        }
     }
 }
 
@@ -838,6 +912,7 @@ extension RasterPlan {
             bytes += batch.encoding.storageBytes + batch.inputs.storageBytes
         }
         bytes += textPass?.scissors.storageBytes ?? 0
+        bytes += maskTextureAliases.capacity * MemoryLayout<(Int, Int)>.stride
         for atlas in atlases { bytes += atlas.page.storageBytes }
         for passes in effects.values {
             bytes += passes.storageBytes

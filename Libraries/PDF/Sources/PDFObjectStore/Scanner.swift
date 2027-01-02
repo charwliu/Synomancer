@@ -59,27 +59,27 @@ struct PDFScanner {
         guard remaining >= 0, depth < 64, cursor < bytes.count else { throw PDFObjectError.invalid }
         let start = cursor
         let kind: PDFValue.Kind
-        if consume([60, 60]) {
+        if consume(60, 60) {
             var values: [String: PDFValue] = [:]
             while true {
                 skipWhitespace()
-                if consume([62, 62]) { break }
+                if consume(62, 62) { break }
                 let key = try name()
                 guard values[key] == nil else { throw PDFObjectError.invalid }
                 values[key] = try value(depth: depth + 1)
             }
             kind = .dictionary(values)
-        } else if consume([91]) {
+        } else if consume(91) {
             var values: [PDFValue] = []
             while true {
                 skipWhitespace()
-                if consume([93]) { break }
+                if consume(93) { break }
                 values.append(try value(depth: depth + 1))
             }
             kind = .array(values)
         } else if bytes[cursor] == 47 {
             kind = .name(try name())
-        } else if consume([40]) {
+        } else if consume(40) {
             var level = 1
             while level > 0, cursor < bytes.count {
                 let byte = bytes[cursor]
@@ -93,16 +93,15 @@ struct PDFScanner {
             }
             guard level == 0 else { throw PDFObjectError.invalid }
             kind = .scalar
-        } else if consume([60]) {
+        } else if consume(60) {
             while cursor < bytes.count && bytes[cursor] != 62 { cursor += 1 }
-            guard consume([62]) else { throw PDFObjectError.invalid }
+            guard consume(62) else { throw PDFObjectError.invalid }
             kind = .scalar
         } else {
             let first = try token()
             if let number = Int(first) {
                 let saved = cursor
-                if number > 0, let next = try? token(), let generation = Int(next),
-                    (0...65_535).contains(generation), (try? token()) == "R"
+                if number > 0, let generation = referenceGeneration()
                 {
                     kind = .reference(PDFObjectReference(number: number, generation: generation))
                 } else {
@@ -123,14 +122,36 @@ struct PDFScanner {
         return PDFValue(bytes: bytes, range: start..<cursor, kind: kind)
     }
 
+    // Peek before tokenizing a generation number or marker. Most integers
+    // inside arrays and dictionaries do not begin an indirect reference.
+    private mutating func referenceGeneration() -> Int? {
+        skipWhitespace()
+        guard cursor < bytes.count else { return nil }
+        let first = bytes[cursor]
+        guard (48...57).contains(first) || first == 43 || first == 45,
+              let token = try? token(), let generation = Int(token),
+              (0...65_535).contains(generation) else { return nil }
+        skipWhitespace()
+        guard cursor < bytes.count, bytes[cursor] == 82,
+              cursor + 1 == bytes.count || Self.delimiter(bytes[cursor + 1]) else { return nil }
+        cursor += 1
+        return generation
+    }
+
     private mutating func name() throws -> String {
-        guard consume([47]) else { throw PDFObjectError.invalid }
+        guard consume(47) else { throw PDFObjectError.invalid }
         let start = cursor
+        var escaped = false
         while cursor < bytes.count, !Self.delimiter(bytes[cursor]) {
             guard cursor - start < 1024 else { throw PDFObjectError.invalid }
+            if bytes[cursor] == 35 { escaped = true }
             cursor += 1
         }
         guard cursor > start, cursor - start <= 1024 else { throw PDFObjectError.invalid }
+        if !escaped {
+            guard let text = String(bytes: bytes[start..<cursor], encoding: .utf8) else { throw PDFObjectError.invalid }
+            return text
+        }
         var key = [UInt8]()
         var i = start
         while i < cursor {
@@ -161,10 +182,14 @@ struct PDFScanner {
         }
     }
 
-    private mutating func consume(_ token: [UInt8]) -> Bool {
-        guard cursor + token.count <= bytes.count, bytes[cursor..<(cursor + token.count)].elementsEqual(token)
-        else { return false }
-        cursor += token.count
+    private mutating func consume(_ first: UInt8, _ second: UInt8? = nil) -> Bool {
+        guard cursor < bytes.count, bytes[cursor] == first else { return false }
+        if let second {
+            guard cursor + 1 < bytes.count, bytes[cursor + 1] == second else { return false }
+            cursor += 2
+        } else {
+            cursor += 1
+        }
         return true
     }
 
@@ -173,7 +198,10 @@ struct PDFScanner {
     }
 
     private static func delimiter(_ byte: UInt8) -> Bool {
-        whitespace(byte) || [37, 40, 41, 47, 60, 62, 91, 93, 123, 125].contains(byte)
+        switch byte {
+        case 37, 40, 41, 47, 60, 62, 91, 93, 123, 125: true
+        default: whitespace(byte)
+        }
     }
 }
 

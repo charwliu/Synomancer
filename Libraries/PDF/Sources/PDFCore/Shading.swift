@@ -2,6 +2,15 @@ import Foundation
 @_spi(Rendering) @_spi(PDFRendering) import GraphicsCore
 
 extension Interpreter {
+    func isPatternSpace(_ key: String, resources: ResourceDict?) -> Bool {
+        if key == "Pattern" { return true }
+        guard let table = resources.flatMap({ dict($0, "ColorSpace") }) else { return false }
+        if name(table, key) == "Pattern" { return true }
+        guard let array = list(table, key), resourceCount(array) == 1 else { return false }
+        var family: String?
+        return resourceName(array, 0, &family) && family == "Pattern"
+    }
+
     // Match ReaderPDFAnnotations.drawPattern's 24-point weave with
     // half-point bands. The appearance's own clips trim the outer cells.
     func fillWeave(bounds: Rect2D, base: Affine2D) throws {

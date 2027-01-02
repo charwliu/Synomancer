@@ -4,9 +4,10 @@ import Foundation
 struct ScratchCapacity: Sendable {
     var tiles = 0
     var blend = 0
+    var dynamicCommands = 0
     var required = GeometryDemand()
 
-    // Per-batch high-water marks. Never copy these into the renderer-wide shape cache.
+    // Per-batch slot floors. Never copy these into the renderer-wide shape cache.
     struct GeometryDemand: Equatable, Sendable {
         var bins = 0
         var tiles = 0
@@ -44,6 +45,27 @@ struct ScratchCapacity: Sendable {
         var pdfTiles: Int {
             let layers = min(draws - clips / 2, depth + 3 + min(3, draws / 128))
             return columns * rows * layers
+        }
+
+        var hasDensePDFClips: Bool {
+            let clipPairs = clips / 2
+            return depth > 4 && clipPairs >= 256 && clipPairs >= draws / 4
+        }
+
+        var densePDFEstimate: ScratchCapacity {
+            guard hasDensePDFClips else { return .init() }
+            let clipPairs = clips / 2
+            let tileCount = columns * rows
+            // Clip-heavy transparency can cover the same tiles thousands of
+            // times. END_CLIP has no tile storage. Limit the extra coverage to
+            // ten bins per clip pair or the total draw coverage, whichever is smaller.
+            let tiles = min(tileCount * (draws - clipPairs), pdfTiles + clipPairs * (10 * 256))
+            // When clip pairs outnumber output tiles, bound the estimate to
+            // keep the shared arena packable. Spread-out draws can afford more
+            // command words per tile entry. GPU counters refine either estimate.
+            let commands = clipPairs >= tileCount ? (tiles * 3 + 1) / 2 : tiles * 8
+            return .init(tiles: tiles, dynamicCommands: commands,
+                         required: .init(lines: points * 2, segments: points * 7))
         }
 
         var estimate: ScratchCapacity {

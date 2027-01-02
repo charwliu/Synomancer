@@ -100,7 +100,8 @@ struct AllocationPlan {
 
     init(_ plan: RasterPlan, device: any MTLDevice, growth: Int, external: Bool,
          request: RenderRequest? = nil, history: ScratchHistory? = nil, writableTarget: Bool = false,
-         batchGrowth: [Int: GrowthHint.Batch]? = nil, allowGrid: Bool = false) throws {
+         batchGrowth: [Int: GrowthHint.Batch]? = nil, allowGrid: Bool = false,
+         densePDFScratch: Bool = false) throws {
         self.history = history
         func size(_ surface: Surface) throws -> Int {
             let n = device.heapTextureSizeAndAlign(descriptor: surface.descriptor).size
@@ -169,7 +170,9 @@ struct AllocationPlan {
         if let grid {
             try add(pageAlignedAllocation(device.heapBufferSizeAndAlign(length: grid.length, options: .storageModeShared).size))
         }
-        for surface in plan.surfaces { try add(size(surface)) }
+        for (index, surface) in plan.surfaces.enumerated() where plan.maskTextureAliases[index] == nil {
+            try add(size(surface))
+        }
         for atlas in plan.atlases {
             let bytes = device.heapBufferSizeAndAlign(length: atlas.page.bufferLength, options: .storageModeShared).size
             try add(pageAlignedAllocation(bytes))
@@ -186,10 +189,16 @@ struct AllocationPlan {
             var estimate = history?.capacity(for: shape) ?? .init()
             let pdf = directPDF && history != nil
             if pdf { estimate.tiles = max(estimate.tiles, shape.pdfTiles) }
+            if densePDFScratch && pdf {
+                let dense = shape.densePDFEstimate
+                estimate.tiles = max(estimate.tiles, dense.tiles)
+                estimate.dynamicCommands = dense.dynamicCommands
+                estimate.required = dense.required
+            }
             let retry = batchGrowth.map { $0[index] ?? GrowthHint.Batch() }
             if let retry {
                 estimate.blend = max(estimate.blend, retry.blend)
-                estimate.required = retry.required
+                estimate.required.merge(retry.required)
             }
             let arena = try batch.arena(growth: retry?.factor ?? growth, capacityHint: estimate, compactPDF: pdf,
                                         stages: retry?.flags ?? .max, commandWords: retry?.commands ?? 0)
@@ -321,8 +330,13 @@ final class MetalWork: @unchecked Sendable {
         residentInstances = retained
         coverage = raster
         residentSheets = owners
-        textures = try plan.surfaces.enumerated().map { index, surface in
-            try sources[index] ?? make(surface)
+        let shared = Set(plan.maskTextureAliases.values)
+        textures = try plan.surfaces.indices.map { index in
+            let owner = plan.maskTextureAliases[index] ?? index
+            if let texture = sources[owner] { return texture }
+            let texture = try make(plan.surfaces[owner])
+            if shared.contains(owner) { sources[owner] = texture }
+            return texture
         }
         if let grid = allocation.grid, let text = plan.textPass {
             guard let buffer = device.makeBuffer(length: grid.length, options: .storageModeShared) else {

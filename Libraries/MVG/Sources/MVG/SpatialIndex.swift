@@ -174,6 +174,10 @@ struct SpatialIndex: Sendable {
         return tree + textGroups.storageBytes + ends.capacity * 2 * MemoryLayout<Int>.stride
     }
 
+    var paintedBounds: Rect2D {
+        nodes.last?.bounds ?? leaves.reduce(.null) { $0.union($1.bounds) }
+    }
+
     func query(_ rect: Rect2D) throws -> ReplaySelection {
         if nodes.isEmpty && !leaves.isEmpty {
             var visible = [Bool](repeating: false, count: parents.count)

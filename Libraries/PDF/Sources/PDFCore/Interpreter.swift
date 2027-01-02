@@ -1,4 +1,5 @@
 import Foundation
+import PDFObjectStore
 @_spi(PDFRendering) @_spi(Rendering) import GraphicsCore
 
 struct FontResource: Hashable {
@@ -16,6 +17,38 @@ struct StreamPattern {
 
 enum PatternFill {
     case unset, missing, selected(StreamPattern), weave(ready: Bool)
+}
+
+// Cache overrides that do not resolve a font or interpret a soft-mask Form.
+private struct SimpleGraphicsState {
+    private static let keys: Set<String> = ["Type", "BM", "AIS", "TK", "OP", "op", "OPM", "SA", "SMask", "CA", "ca"]
+    private let blend: PDFPaintBlend?
+    private let adjustStroke: Bool?
+    private let strokeAlpha, fillAlpha: Double?
+    private let clearsMask: Bool
+
+    init?(_ fields: ResourceDict) throws {
+        guard let entries = fields.storedValue.value.dictionary,
+              entries.keys.allSatisfy(Self.keys.contains),
+              entries["SMask"] == nil || name(fields, "SMask") == "None" else { return nil }
+        var defaults = State()
+        _ = try defaults.applyGraphicsState(fields, stencil: false)
+        blend = entries["BM"] == nil ? nil : defaults.blend
+        adjustStroke = entries["SA"] == nil ? nil : defaults.adjustStroke
+        if case .solid(let color) = defaults.stroke, entries["CA"] != nil { strokeAlpha = color.components.w }
+        else { strokeAlpha = nil }
+        if case .solid(let color) = defaults.fill, entries["ca"] != nil { fillAlpha = color.components.w }
+        else { fillAlpha = nil }
+        clearsMask = entries["SMask"] != nil
+    }
+
+    func apply(to state: inout State) throws {
+        if let blend { state.blend = blend }
+        if let adjustStroke { state.adjustStroke = adjustStroke }
+        if let strokeAlpha { try state.setGraphicsAlpha(strokeAlpha, stroking: true) }
+        if let fillAlpha { try state.setGraphicsAlpha(fillAlpha, stroking: false) }
+        if clearsMask { state.softMask = nil }
+    }
 }
 
 struct State {
@@ -137,17 +170,21 @@ struct State {
         }
         for key in ["CA", "ca"] where has(d, key) {
             var alpha: Double = 0
-            guard resourceNumber(d, key, &alpha), case .solid(let color) = key == "CA" ? stroke : fill else {
-                throw PDFUnsupported("alpha")
-            }
-            let v = color.components
-            let brush = Brush.solid(try SRGBA(v.x, v.y, v.z, alpha))
-            if key == "CA" { stroke = brush } else { fill = brush }
+            guard resourceNumber(d, key, &alpha) else { throw PDFUnsupported("alpha") }
+            try setGraphicsAlpha(alpha, stroking: key == "CA")
             keys += 1
         }
         guard resourceCount(d) == keys else { throw PDFUnsupported("ExtGState") }
         return selected
     }
+
+    mutating func setGraphicsAlpha(_ alpha: Double, stroking: Bool) throws {
+        guard case .solid(let color) = stroking ? stroke : fill else { throw PDFUnsupported("alpha") }
+        let v = color.components
+        let brush = Brush.solid(try SRGBA(v.x, v.y, v.z, alpha))
+        if stroking { stroke = brush } else { fill = brush }
+    }
+
     var width = 1.0, miter = 10.0, dash = [Double](), phase = 0.0
     var cap = LineCap.butt, join = LineJoin.miter
     var font: PageFont?
@@ -214,8 +251,12 @@ final class Interpreter {
     var strikeImages = [StrikePixels: ImageID]()
     let scope = SIMD2<UInt64>(.random(in: 0 ... .max), .random(in: 0 ... .max))
     var fonts = [ResourceDict: PageFont]()
+    // One interpreter reads one immutable document revision.
+    private var simpleGraphicsStates = [PDFObjectReference: SimpleGraphicsState]()
+    private var compactFormColors = [CompactFormColorKey: Brush]()
     var profiles = [ResourceStream: PDFColorProfile]()
     var tintTransforms = [ResourceList: PDFTint]()
+    var streamTints = [ResourceStream: [Int: PDFColorRamp]]()
     var indexedPaints = [ResourceList: PaintSpace]()
     var calibratedProfiles = [ResourceList: PDFColorProfile]()
     var profileBytes = 0
@@ -262,12 +303,15 @@ final class Interpreter {
     let cache: PageFontCache
     let page: ResourcePage
     let scale: Size2D?
+    let isScreenRender: Bool
     private let greekingThreshold: Double
     enum Sampling { case none, low, standard }
     let imageQuality: Sampling
     init(cache: PageFontCache, page: ResourcePage, scale: Size2D?, printing: Bool = false, displayZoom: Double? = nil) {
-        greekingThreshold = printing || scale == nil ? 0 : PDFPageDrawing.greekingThreshold
-        switch printing || scale == nil ? .default : PDFPageDrawing.imageQuality {
+        let screen = !printing && scale != nil
+        isScreenRender = screen
+        greekingThreshold = screen ? PDFPageDrawing.greekingThreshold : 0
+        switch screen ? PDFPageDrawing.imageQuality : .default {
         case .none: imageQuality = .none
         case .low: imageQuality = .low
         default: imageQuality = .standard
@@ -291,8 +335,48 @@ final class Interpreter {
         guard contentBytes <= 64 << 20 else { throw PDFUnsupported("expanded Form budget") }
         guard depth <= 16 else { throw PDFUnsupported("Form depth") }
         try data.withUnsafeBytes { bytes in
+            if isScreenRender, formStream != nil, !generated, !reading, !previewingAppearance,
+               type3Stencil == nil, redactionCuts.isEmpty, corrections == nil, movement == nil,
+               (!windowed || visiblePage == nil), let resources,
+               let form = CompactForm(bytes, transform: state.ctm), try record(form, resources: resources) {
+                return
+            }
             try interpret(bytes, resources, depth: depth, formStream: formStream, generated: generated, windowed: windowed)
         }
+    }
+
+    private func record(_ form: CompactForm, resources: ResourceDict) throws -> Bool {
+        // The regular interpreter validates indirect graphics states on first use.
+        guard let states = dict(resources, "ExtGState"),
+              let reference = states.storedValue.value.dictionary?[form.graphicsState]?.reference,
+              let graphicsState = simpleGraphicsStates[reference] else { return false }
+        let saved = state
+        defer { state = saved }
+        let colorKey = CompactFormColorKey(form, resources: resources, state: state)
+        if let colorKey, let fill = compactFormColors[colorKey] {
+            state.fill = fill
+            state.fillPattern = nil
+        } else {
+            guard !isPatternSpace(form.colorSpace, resources: resources) else { return false }
+            let space = try paintSpace(form.colorSpace, resources: resources, forPainting: true)
+            guard space.count == 1, space.marks else { return false }
+            try state.setPaint(space, values: nil, stroking: false)
+            try state.setPaint(space, values: [form.tint], stroking: false)
+            if let colorKey, compactFormColors.count < 64 { compactFormColors[colorKey] = state.fill }
+        }
+        try graphicsState.apply(to: &state)
+        if ordinal >> 8 != (ordinal + form.operators) >> 8 { try Task.checkCancellation() }
+        ordinal += form.operators
+        pathUnits -= form.geometryUnits
+        otherOperators -= form.stateOperators
+        guard ordinal <= 600_000, otherOperators >= 0 else { throw PDFUnsupported("operation budget") }
+        guard pathUnits >= 0 else { throw PDFUnsupported("path operation budget") }
+        commands.append(.save)
+        commands.append(.clip(form.clip, .nonZero))
+        for _ in 0..<form.transformSaves { commands.append(.save) }
+        try appendPaint(.path(form.outline, Paint(fill: state.fill, rule: form.rule)))
+        for _ in 0...form.transformSaves { commands.append(.restore) }
+        return true
     }
 
     private func selectFont(_ d: ResourceDict, size: Double, resource: FontResource) throws {
@@ -1046,7 +1130,18 @@ final class Interpreter {
                         break
                     }
                     let states = try require(dict(require(resources), "ExtGState"))
+                    let reference = isScreenRender && type3Stencil != true
+                        ? states.storedValue.value.dictionary?[resource]?.reference : nil
+                    if let reference, let cached = simpleGraphicsStates[reference] {
+                        try cached.apply(to: &state)
+                        break
+                    }
                     let fields = try require(dict(states, resource))
+                    if let reference, simpleGraphicsStates.count < 128, let cached = try SimpleGraphicsState(fields) {
+                        simpleGraphicsStates[reference] = cached
+                        try cached.apply(to: &state)
+                        break
+                    }
                     if let (font, size) = try state.applyGraphicsState(fields, stencil: type3Stencil == true) {
                         try selectFont(font, size: size, resource: FontResource(kind: .graphicsState, name: resource))
                     }

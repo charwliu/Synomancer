@@ -162,6 +162,13 @@ final class MetalSubmission: @unchecked Sendable {
         // never displace a frame that would fit under the original policy.
         let usage = pool.usage
         let available = pool.budget.gpuBytes - (external ? usage.resident : usage.pinned)
+        if request?.pageAtlas == .pageLocal,
+           plan.batches.contains(where: { ScratchCapacity.Shape($0).hasDensePDFClips }),
+           let candidate = try? AllocationPlan(plan, device: device, growth: growth,
+               external: external, request: request, history: feedback, writableTarget: writableTarget,
+               batchGrowth: batchGrowth, allowGrid: true, densePDFScratch: true), candidate.bytes <= available {
+            return candidate
+        }
         if let candidate = try? AllocationPlan(plan, device: device, growth: growth,
                 external: external, request: request, history: feedback, writableTarget: writableTarget,
                 batchGrowth: batchGrowth, allowGrid: true), candidate.bytes <= available {

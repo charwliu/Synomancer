@@ -1,4 +1,5 @@
 import Foundation
+import PDFObjectStore
 @_spi(PDFRendering) import GraphicsCore
 
 func renderingIntent(_ name: String) -> RasterProfile.Intent {
@@ -60,12 +61,53 @@ struct PDFTint {
     }
 }
 
+private func singleColorant(_ array: ResourceList) -> String? {
+    var tag: String?
+    var ink: String?
+    guard resourceName(array, 0, &tag) else { return nil }
+    let count = resourceCount(array)
+    if tag == "Separation", count == 4 {
+        return resourceName(array, 1, &ink) ? ink : nil
+    }
+    var names: ResourceList?
+    guard tag == "DeviceN", count == 4 || count == 5,
+          resourceArray(array, 1, &names), let names, resourceCount(names) == 1,
+          resourceName(names, 0, &ink) else { return nil }
+    return ink
+}
+
 func isNonmarkingSeparation(_ array: ResourceList?) -> Bool {
     var tag: String?, ink: String?
     guard let array, resourceCount(array) == 4,
           resourceName(array, 0, &tag), let tag, tag == "Separation",
           resourceName(array, 1, &ink), let ink else { return false }
     return ink == "None"
+}
+
+/// Inline Separation and DeviceN arrays can describe the same named alternate
+/// and indirect tint function in many independent Form resource dictionaries.
+struct CompactFormColorKey: Hashable {
+    private let function: PDFObjectReference
+    private let alternate: String
+    private let tint, alpha: UInt64
+    private let intent: Int32
+
+    init?(_ form: CompactForm, resources: ResourceDict, state: State) {
+        guard case .solid(let fill) = state.fill,
+              let colors = dict(resources, "ColorSpace"), let space = list(colors, form.colorSpace),
+              let ink = singleColorant(space), ink != "None",
+              let entries = space.storedValue.value.array, let alternate = entries[2].name,
+              let function = entries[3].reference else { return nil }
+        switch alternate {
+        case "DeviceGray", "DeviceRGB", "DeviceCMYK": break
+        default: return nil
+        }
+        self.function = function
+        self.alternate = alternate
+        tint = form.tint.bitPattern
+        alpha = fill.components.w.bitPattern
+        intent = state.intent.rawValue
+    }
 }
 
 /// Fill and stroke have distinct color spaces in the graphics state.
@@ -164,9 +206,9 @@ extension Interpreter {
 
     func separation(_ array: ResourceList) throws -> PDFTint {
         if let cached = tintTransforms[array] { return cached }
-        var ink: String?
-        guard resourceCount(array) == 4, resourceName(array, 1, &ink), let ink,
-              ink != "None" else { throw PDFUnsupported("separation ink") }
+        // A single-colorant DeviceN has the same one-input tint transform
+        // as Separation when compositing its alternate colors on screen.
+        guard let ink = singleColorant(array), ink != "None" else { throw PDFUnsupported("single colorant") }
         var base: String?
         var nested: ResourceList?
         let alternate: PaintSpace
@@ -181,8 +223,15 @@ extension Interpreter {
         let function = try require(fields ?? source.flatMap { resourceDictionary($0) }, "tint function")
         let domain = try numbers(list(function, "Domain"), 2)
         guard domain == [0, 1] else { throw PDFUnsupported("tint domain") }
-        let ramp = try colorRamp(domain: domain, channels: alternate.count) { stop in
-            try shadingFunction(function, source: source, domain: domain, channels: alternate.count, stop: stop)
+        let channels = alternate.count
+        let ramp: PDFColorRamp
+        if let source, let shared = streamTints[source]?[channels] {
+            ramp = shared
+        } else {
+            ramp = try colorRamp(domain: domain, channels: channels) { stop in
+                try shadingFunction(function, source: source, domain: domain, channels: channels, stop: stop)
+            }
+            if let source { streamTints[source, default: [:]][channels] = ramp }
         }
         let tint = PDFTint(alternate: alternate, ramp: ramp)
         tintTransforms[array] = tint
@@ -200,8 +249,8 @@ extension Interpreter {
             var tag: String?
             if forPainting, resourceName(array, 0, &tag), let tag {
                 if tag == "Indexed" { return try indexedPaint(array) }
-                if tag == "Separation" {
-                    if isNonmarkingSeparation(array) { return .nonmarking }
+                if tag == "Separation" || tag == "DeviceN" {
+                    if singleColorant(array) == "None" { return .nonmarking }
                     return .separation(try separation(array))
                 }
             }

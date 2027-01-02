@@ -101,7 +101,8 @@ struct Arena {
         let blendSlots = max(capacityHint.blend, max(4096, clips * 256) * coarse)
         let blend = !e.wide && e.clipDepth <= 4 ? blendSlots / 4 : blendSlots
         let commandSlots = max(4096, paths * 16, w * h * 8)
-        let commands = max(commandWords, w * h * 64 + max(commandSlots, dense ? e.points.count : 0) * coarse)
+        let dynamicCommands = max(capacityHint.dynamicCommands, max(commandSlots, dense ? e.points.count : 0) * coarse)
+        let commands = max(commandWords, w * h * 64 + dynamicCommands)
         let sizes = [
             29 * 4, scene, reduced * 20, 256 * 20, reduced * 20, tags * 256 * 20, paths * 24, groups * 16,
             paths * 16,
