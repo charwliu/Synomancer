@@ -25,11 +25,13 @@ final class OperatorBudgetTests: XCTestCase {
     }
 
     func testSharedOperationLimitsAndOriginalOrdinal() throws {
-        let nested = fixture(String(repeating: "/Fm Do ", count: 600), form: String(repeating: "1 w ", count: 1000))
+        // Fixed-size state updates count toward the 1.2M total, even in compact Forms.
+        let nested = fixture(String(repeating: "/Fm Do ", count: 1_200), form: String(repeating: "1 w ", count: 1000))
         XCTAssertThrowsError(try program(nested)) { error in
             XCTAssertTrue(String(describing: error).contains("operation budget"))
         }
-        XCTAssertThrowsError(try program(fixture(String(repeating: "q Q ", count: 100_001)))) { error in
+        // Saves and restores also count toward the 400K command budget.
+        XCTAssertThrowsError(try program(fixture(String(repeating: "q Q ", count: 200_001)))) { error in
             XCTAssertEqual(String(describing: error), "operation budget")
         }
         XCTAssertThrowsError(try program(fixture("1 w 1 2 m n 3 w Q"))) { error in

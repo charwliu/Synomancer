@@ -23,7 +23,7 @@ enum PatternFill {
 private struct SimpleGraphicsState {
     private static let keys: Set<String> = ["Type", "BM", "AIS", "TK", "OP", "op", "OPM", "SA", "SMask", "CA", "ca"]
     private let blend: PDFPaintBlend?
-    private let adjustStroke: Bool?
+    private let alphaIsShape, adjustStroke: Bool?
     private let strokeAlpha, fillAlpha: Double?
     private let clearsMask: Bool
 
@@ -34,6 +34,7 @@ private struct SimpleGraphicsState {
         var defaults = State()
         _ = try defaults.applyGraphicsState(fields, stencil: false)
         blend = entries["BM"] == nil ? nil : defaults.blend
+        alphaIsShape = entries["AIS"] == nil ? nil : defaults.alphaIsShape
         adjustStroke = entries["SA"] == nil ? nil : defaults.adjustStroke
         if case .solid(let color) = defaults.stroke, entries["CA"] != nil { strokeAlpha = color.components.w }
         else { strokeAlpha = nil }
@@ -44,6 +45,10 @@ private struct SimpleGraphicsState {
 
     func apply(to state: inout State) throws {
         if let blend { state.blend = blend }
+        if let alphaIsShape {
+            if alphaIsShape && state.insideKnockout { throw PDFUnsupported("knockout alpha shape") }
+            state.alphaIsShape = alphaIsShape
+        }
         if let adjustStroke { state.adjustStroke = adjustStroke }
         if let strokeAlpha { try state.setGraphicsAlpha(strokeAlpha, stroking: true) }
         if let fillAlpha { try state.setGraphicsAlpha(fillAlpha, stroking: false) }
@@ -54,6 +59,7 @@ private struct SimpleGraphicsState {
 struct State {
     var weaveAngle: Double?
     var fillPattern: PatternFill?
+    var strokePattern: PatternFill?
     var ctm = Affine2D.identity
     var readingClip = Rect2D.infinite
     var intent = RasterProfile.Intent.relativeColorimetric
@@ -61,7 +67,9 @@ struct State {
     var fill = Brush.solid(try! SRGBA(0, 0, 0))
     var stroke = Brush.solid(try! SRGBA(0, 0, 0))
     var softMask: Int?
+    var withinCMYKGroup = false
     var insideKnockout = false
+    var alphaIsShape = false
     var clearKnockoutBackdrop = false
     var reserveKnockoutImageOpacity = false
     var knockoutMask: Interpreter.KnockoutMask?
@@ -299,17 +307,31 @@ final class Interpreter {
             box.minY > visiblePage.maxY || box.maxY < visiblePage.minY
     }
 
-    var allowImageReduction = false
+    var imageSource: PageImageSource?
     let cache: PageFontCache
     let page: ResourcePage
     let scale: Size2D?
     let isScreenRender: Bool
+    let imageBudget: (pageBytes: Int, maskedPreviewPixels: Int)
+    var remainingImageBytes: Int { imageBudget.pageBytes - imageBytes }
     private let greekingThreshold: Double
     enum Sampling { case none, low, standard }
     let imageQuality: Sampling
-    init(cache: PageFontCache, page: ResourcePage, scale: Size2D?, printing: Bool = false, displayZoom: Double? = nil) {
+    init(cache: PageFontCache, page: ResourcePage, scale: Size2D?, printing: Bool = false,
+         displayZoom: Double? = nil, screenPixels: Size2D? = nil) {
         let screen = !printing && scale != nil
         isScreenRender = screen
+        #if os(macOS)
+        imageBudget = screen ? (128 << 20, 16 << 20) : (64 << 20, 4 << 20)
+        #elseif os(iOS)
+        // Only grow the scene budget when the requested raster exceeds the
+        // preview cap and the device can accommodate the larger image layers.
+        let highResolution = screen && ProcessInfo.processInfo.physicalMemory >= 8 << 30 &&
+            screenPixels.map { $0.width * $0.height > Double(4 << 20) } == true
+        imageBudget = highResolution ? (128 << 20, 16 << 20) : (64 << 20, 4 << 20)
+        #else
+        imageBudget = (64 << 20, 4 << 20)
+        #endif
         greekingThreshold = screen ? PDFPageDrawing.greekingThreshold : 0
         switch screen ? PDFPageDrawing.imageQuality : .default {
         case .none: imageQuality = .none
@@ -326,7 +348,7 @@ final class Interpreter {
     // Share the old combined work ceiling across all nested streams. A rectangle
     // expands to five path elements, so the previous 400k rectangles remain valid.
     private var pathUnits = 2_000_000
-    private var otherOperators = 200_000
+    private var otherOperators = 400_000
     var tileCount = 0, ordinal = 0, segments = 0, imageBytes = 0, sourcePixels = 0, fontBytes = 0, contentBytes = 0
 
     func run(_ data: Data, _ resources: ResourceDict?, depth: Int, formStream: ResourceStream? = nil, generated: Bool = false,
@@ -369,7 +391,7 @@ final class Interpreter {
         ordinal += form.operators
         pathUnits -= form.geometryUnits
         otherOperators -= form.stateOperators
-        guard ordinal <= 600_000, otherOperators >= 0 else { throw PDFUnsupported("operation budget") }
+        guard ordinal <= 1_200_000, otherOperators >= 0 else { throw PDFUnsupported("operation budget") }
         guard pathUnits >= 0 else { throw PDFUnsupported("path operation budget") }
         commands.append(.save)
         commands.append(.clip(form.clip, .nonZero))
@@ -447,7 +469,9 @@ final class Interpreter {
             text = line
         }
         func show(_ items: [Operand]) throws {
-            if state.fillPattern != nil && state.fillsText { throw PDFUnsupported("pattern text") }
+            if (state.fillPattern != nil && state.fillsText) || (state.strokePattern != nil && state.strokesText) {
+                throw PDFUnsupported("pattern text")
+            }
             guard inside, let font = state.font else { throw PDFUnsupported("text state") }
             let basis = font.outlineTransform.concatenating(Affine2D(
                 a: state.size * state.horizontal, b: 0, c: 0, d: -state.size, tx: 0, ty: state.rise
@@ -746,7 +770,7 @@ final class Interpreter {
             operandStart = lexer.i
             ordinal += 1
             if ordinal % 256 == 0 { try Task.checkCancellation() }
-            guard ordinal <= 600_000 else { throw PDFUnsupported("operation budget") }
+            guard ordinal <= 1_200_000 else { throw PDFUnsupported("operation budget") }
             switch op {
             case "m", "l", "c", "v", "y", "h", "re":
                 let units = op == "re" ? 5 : 1
@@ -817,13 +841,15 @@ final class Interpreter {
                         state.fillPattern = .weave(ready: false)
                         break
                     }
-                    if op == "cs", key == "Pattern" {
-                        try state.setPaint(.gray, values: nil, stroking: false)
-                        state.fillPattern = .unset
+                    let stroking = op == "CS"
+                    if isPatternSpace(key, resources: resources) {
+                        try state.setPaint(.gray, values: nil, stroking: stroking)
+                        if stroking { state.strokePattern = .unset }
+                        else { state.fillPattern = .unset }
                         break
                     }
                     let space = try paintSpace(key, resources: resources, forPainting: true)
-                    try state.setPaint(space, values: nil, stroking: op == "CS")
+                    try state.setPaint(space, values: nil, stroking: stroking)
                 case "sc", "SC", "scn", "SCN":
                     let stroking = op == "SC" || op == "SCN"
                     if !stroking, case .weave = state.fillPattern {
@@ -833,21 +859,24 @@ final class Interpreter {
                         state.fillPattern = .weave(ready: true)
                         break
                     }
-                    if !stroking, state.fillPattern != nil {
+                    if (stroking ? state.strokePattern : state.fillPattern) != nil {
                         try arity(1)
-                        guard op == "scn" else { throw PDFUnsupported("pattern operator") }
+                        guard op == (stroking ? "SCN" : "scn") else { throw PDFUnsupported("pattern operator") }
                         let key = try args[0].key()
                         guard let table = resources.flatMap({ dict($0, "Pattern") }), has(table, key) else {
                             // Some stamp appearances omit the background resource.
                             // Preserve their border and lettering in screen previews.
                             guard previewingAppearance else { throw PDFUnsupported("pattern resource") }
-                            state.fillPattern = .missing
+                            if stroking { state.strokePattern = .missing }
+                            else { state.fillPattern = .missing }
                             break
                         }
                         let source = stream(table, key)
                         let fields = try require(dict(table, key) ?? source.flatMap { resourceDictionary($0) }, "pattern")
-                        state.fillPattern = .selected(StreamPattern(fields: fields, source: source, resources: resources,
-                            base: patternBase))
+                        let selected = PatternFill.selected(StreamPattern(fields: fields, source: source,
+                            resources: resources, base: patternBase))
+                        if stroking { state.strokePattern = selected }
+                        else { state.fillPattern = selected }
                         break
                     }
                     let space = stroking ? state.strokeSpace : state.fillSpace
@@ -857,7 +886,7 @@ final class Interpreter {
                     switch op {
                     case "g", "G": space = .gray
                     case "rg", "RG": space = .rgb
-                    default: space = .profile(PDFColorProfile(RasterProfile.deviceCMYK))
+                    default: space = .profile(.deviceCMYK)
                     }
                     try state.setPaint(space, values: nums(space.count), stroking: op == op.uppercased())
                 case "m": path.move(to: point(try nums(2), 0))
@@ -928,14 +957,25 @@ final class Interpreter {
                             }
                             solid = false
                         }
-                        let separate = state.insideKnockout && solid && stroke
+                        let strokePattern = stroke ? state.strokePattern : nil
+                        let solidStroke = stroke && strokePattern == nil
+                        let separate = state.insideKnockout && solid && solidStroke
                         if separate {
                             try appendDrawing(.path(elements, Paint(fill: state.fill, rule: rule)), space: nil)
                         }
-                        if solid || stroke {
+                        if solid || solidStroke {
                             let paint = try Paint(fill: solid && !separate ? state.fill : nil, rule: rule,
-                                                  stroke: stroke ? state.stroke : nil, style: pen?.style)
-                            try appendDrawing(.path(elements, paint), space: pen?.space)
+                                                  stroke: solidStroke ? state.stroke : nil, style: solidStroke ? pen?.style : nil)
+                            try appendDrawing(.path(elements, paint), space: solidStroke ? pen?.space : nil)
+                        }
+                        if let strokePattern, let pen {
+                            switch strokePattern {
+                            case .selected(let pattern):
+                                let outline = try strokeOutline(elements, pen.style, pen.space, budget: &pathUnits)
+                                try strokeWithPattern(pattern, outline: outline, depth: depth)
+                            case .missing: break
+                            default: throw PDFUnsupported("unset stroke pattern")
+                            }
                         }
                     }
                     if let clip {
@@ -1162,7 +1202,7 @@ final class Interpreter {
                         if resourceBoolean(info, "ImageMask", &mask), mask {
                             if state.fillPattern != nil { throw PDFUnsupported("pattern stencil") }
                             if !state.fillSpace.marks { break }
-                        } else if isNonmarkingSeparation(list(info, "ColorSpace")) { break }
+                        } else if isNonmarkingColorant(list(info, "ColorSpace")) { break }
                         if let window, !mask, case .solid = state.fill, outsideImage(window) { break }
                         recordImage()
                         if depth == 0 { corrections?.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm)) }

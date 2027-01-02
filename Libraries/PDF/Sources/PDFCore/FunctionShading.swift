@@ -72,7 +72,7 @@ extension Interpreter {
             }
         }
         if case .profile(let profile) = space {
-            try convertMesh(&pixels, coverage: coverage, profile: profile.space)
+            try convertMesh(&pixels, coverage: coverage, profile: profile)
         }
         try appendShading(pixels, grid: grid, sx: sx, sy: sy, opacity: opacity)
     }

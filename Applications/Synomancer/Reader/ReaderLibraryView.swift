@@ -1512,12 +1512,12 @@ struct ReaderLibraryView: View {
         if let directory = try ReaderLibrary.fixedIPadWorkDirectory() {
             try await ReaderLibrary.shared.prepareWorkDirectory(at: directory)
         }
-        if try await ReaderLibrary.shared.importLocations().isEmpty {
+        guard let plan = try await ReaderLibrary.shared.previewImports([source]), let item = plan.items.first else {
             if ReaderLibrary.usesFixedIPadWorkDirectory { throw ReaderBookFolder.Failure.unavailable }
             openAppSettings()
             throw ReaderFailure.storage("请在「设置 → 书库」选择工作目录，再导入对照书籍。")
         }
-        let book = try await ReaderLibrary.shared.importBook(from: source)
+        let book = try await ReaderLibrary.shared.confirmImport(plan, item: item, category: item.defaultCategory)
         guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
         var refreshed = false
         defer {
@@ -1953,7 +1953,7 @@ struct ReaderLibraryView: View {
 
     private func bookInspector(_ book: ReaderBook?, folder: ReaderBookFolderInspection?) -> some View {
         ReaderInspectorPanel(title: "Book Inspector", selection: $inspectorSection) {
-            if let folder, book == nil {
+            if let folder, book == nil, inspectorSection == .details {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         Text(folder.entry.title).font(.headline)
@@ -1990,8 +1990,11 @@ struct ReaderLibraryView: View {
                 .environment(\.translationRequest, $translatingBook)
                 .id(book?.generation)
                 #else
-                if let book {
-                    ReaderBookAIPanel(book: book, openBook: { openFromInspector(book, folder: folder) }).id(book.generation)
+                let hasUnencryptedPDF = book?.pdfEncrypted == false && book?.requiresPassword == false
+                if let book, book.format != .pdf || hasUnencryptedPDF || book.removedAt != nil {
+                    ReaderBookAIPanel(book: book, pdfAccess: hasUnencryptedPDF ? .unrestricted : nil,
+                                      openBook: { openFromInspector(book, folder: folder) })
+                        .id(book.generation)
                 } else {
                     ApplicationEntry(chatDetailOnly: true)
                 }
@@ -2017,6 +2020,7 @@ struct ReaderLibraryView: View {
                                 Button("Open Book", systemImage: "book") { openFromInspector(book, folder: folder) }
                                     .buttonStyle(.borderedProminent)
                                 deleteBookButton(book)
+                                    .labelStyle(.titleOnly)
                                     .buttonStyle(.bordered)
                             }
                         }
@@ -2503,6 +2507,10 @@ struct ReaderLibraryView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(book.title)
             .accessibilityAddTraits(isBookSelected(book) ? .isSelected : [])
+            #if os(iOS)
+            // Keep the cover's context menu away from the compact more button.
+            .contextMenu { bookMenu(book) }
+            #endif
 
             HStack(spacing: 5) {
                 if let progress = book.location?.progression, progress.isFinite {
@@ -2511,17 +2519,35 @@ struct ReaderLibraryView: View {
                 }
                 downloadIndicator(book)
                 Spacer(minLength: 0)
-                Menu("Book Actions", systemImage: "ellipsis") { bookMenu(book, compact: true) }
-                    .labelStyle(.iconOnly)
-                    .menuIndicator(.hidden)
-                    .buttonStyle(.borderless)
+                Menu {
+                    bookMenu(book, compact: true)
+                } label: {
+                    let label = Label("Book Actions", systemImage: "ellipsis")
+                    #if os(iOS)
+                    if UIDevice.current.userInterfaceIdiom == .pad {
+                        label
+                            .font(.body)
+                            .frame(width: 44, height: 44)
+                            .contentShape(.interaction, Rectangle())
+                    } else {
+                        label
+                    }
+                    #else
+                    label
+                    #endif
+                }
+                .labelStyle(.iconOnly)
+                .menuIndicator(.hidden)
+                .buttonStyle(.borderless)
             }
             .font(.caption)
             .foregroundStyle(.secondary)
         }
         .padding(5)
         .background(isBookSelected(book) ? Color.accentColor.opacity(0.13) : Color.clear, in: .rect(cornerRadius: 8))
+        #if os(macOS)
         .contextMenu { bookMenu(book) }
+        #endif
     }
 
     private func libraryRow(_ book: ReaderBook) -> some View {
@@ -2543,7 +2569,13 @@ struct ReaderLibraryView: View {
         .buttonStyle(.plain)
         .listRowBackground(isBookSelected(book) ? Color.accentColor.opacity(0.13) : Color.clear)
         .accessibilityAddTraits(isBookSelected(book) ? .isSelected : [])
-        .contextMenu { bookMenu(book) }
+        .contextMenu {
+            #if os(iOS)
+            bookMenu(book, compact: UIDevice.current.userInterfaceIdiom == .pad)
+            #else
+            bookMenu(book)
+            #endif
+        }
     }
 
     @ViewBuilder
@@ -2841,7 +2873,7 @@ struct ReaderLibraryView: View {
     }
 
     private func deleteBookButton(_ book: ReaderBook) -> some View {
-        Button("Delete", role: .destructive) {
+        Button("Delete", systemImage: "trash", role: .destructive) {
             askToTrash([book])
         }
     }

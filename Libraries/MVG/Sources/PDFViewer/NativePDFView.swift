@@ -184,6 +184,27 @@ private final class PDFScroller: UIScrollView {
     @_spi(PDFRendering) public var linkRegionDisplay: LinkRegionDisplay = .hidden {
         didSet { if linkRegionDisplay != oldValue { updateMetal() } }
     }
+    #if os(macOS)
+    private let linkHoverSurface = SelectionSurface(frame: .zero)
+    private var linkHoverTracking: NSTrackingArea?
+    @_spi(PDFRendering) public var showsLinkHover = false {
+        didSet {
+            guard showsLinkHover != oldValue else { return }
+            if showsLinkHover {
+                let tracking = NSTrackingArea(rect: .zero, options: [
+                    .inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited, .mouseMoved
+                ], owner: self, userInfo: nil)
+                addTrackingArea(tracking)
+                linkHoverTracking = tracking
+                refreshLinkHover()
+            } else if let tracking = linkHoverTracking {
+                removeTrackingArea(tracking)
+                linkHoverTracking = nil
+                showLinkHover(in: .zero)
+            }
+        }
+    }
+    #endif
     @_spi(PDFRendering) public var linkRegionTitle: ((PDFAnnotation, PDFDocument) -> String)?
     @_spi(PDFRendering) public private(set) weak var selectedLinkRegion: PDFAnnotation?
     private var linkRegionSelection: ScreenLinkRegion.Selection = .none
@@ -496,6 +517,11 @@ private final class PDFScroller: UIScrollView {
         postSurface.isUserInteractionEnabled = false
         #endif
         canvas.addSubview(selectionSurface)
+        #if os(macOS)
+        linkHoverSurface.wantsLayer = true
+        linkHoverSurface.layer?.backgroundColor = CGColor(red: 0.16, green: 0.61, blue: 0.94, alpha: 0.16)
+        canvas.addSubview(linkHoverSurface)
+        #endif
         canvas.addSubview(postSurface)
         scroll.frame = bounds
         addSubview(scroll)
@@ -533,6 +559,13 @@ private final class PDFScroller: UIScrollView {
     }
     open override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let window {
+            center.addObserver(self, selector: #selector(clearLinkHover(_:)),
+                               name: NSWindow.didResignKeyNotification, object: window)
+        }
+        refreshLinkHover()
         updateMetal()
         invalidateHighlights()
     }
@@ -853,6 +886,9 @@ private final class PDFScroller: UIScrollView {
         updateMetal(reusingScreenRevisions: reusingScreenRevisions)
         updateOverlays()
         invalidateHighlights()
+        #if os(macOS)
+        refreshLinkHover()
+        #endif
         if visiblePages != old {
             detectedLinks = detectedLinks.filter { visiblePages.contains($0.key) }
             post(.PDFViewVisiblePagesChanged)
@@ -1234,6 +1270,53 @@ private final class PDFScroller: UIScrollView {
     }
 
     #if os(macOS)
+    private func showLinkHover(in frame: CGRect) {
+        guard linkHoverSurface.frame != frame else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        linkHoverSurface.frame = frame
+        CATransaction.commit()
+    }
+
+    @objc private func clearLinkHover(_ notification: Notification? = nil) {
+        showLinkHover(in: .zero)
+    }
+
+    private func refreshLinkHover(at windowPoint: CGPoint? = nil) {
+        guard showsLinkHover else { return }
+        guard let window, window.isKeyWindow, !isHiddenOrHasHiddenAncestor, !isInMarkupMode else {
+            clearLinkHover()
+            return
+        }
+        let location = windowPoint ?? window.mouseLocationOutsideOfEventStream
+        let point = convert(location, from: nil as NSView?)
+        let clip = scroll.contentView
+        guard visibleRect.contains(point), clip.visibleRect.contains(clip.convert(location, from: nil)),
+              let page = page(for: point, nearest: false), page.displaysAnnotations,
+              let link = hitTarget(on: page, at: convert(point, to: page)),
+              link.type == "Link", link.shouldDisplay, link.action != nil, let map = matrix(page) else {
+            clearLinkHover()
+            return
+        }
+        let bounds = link.bounds.intersection(page.bounds(for: displayBox))
+        showLinkHover(in: bounds.isEmpty ? .zero : bounds.applying(map))
+    }
+
+    open override func mouseEntered(with event: NSEvent) {
+        if event.trackingArea === linkHoverTracking { refreshLinkHover(at: event.locationInWindow) }
+        super.mouseEntered(with: event)
+    }
+
+    open override func mouseMoved(with event: NSEvent) {
+        refreshLinkHover(at: event.locationInWindow)
+        super.mouseMoved(with: event)
+    }
+
+    open override func mouseExited(with event: NSEvent) {
+        if event.trackingArea === linkHoverTracking { clearLinkHover() }
+        super.mouseExited(with: event)
+    }
+
     open func areaOfInterest(forMouse event: NSEvent) -> PDFAreaOfInterest {
         areaOfInterest(for: convert(event.locationInWindow, from: nil as NSView?))
     }

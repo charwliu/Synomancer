@@ -93,8 +93,10 @@ import MetalKit
         guard canPresent else { return }
         #endif
         cancelRefresh()
-        requestDisplay()
+        displayPendingFrame()
     }
+
+    open func displayPendingFrame() { requestDisplay() }
 
     public final func acquire(_ frame: some MVGTextureFrame, using compositor: MVGMetalCompositor,
                               tints: [MVGFrameTint] = [], labels: [MVGFrameLabel] = [])
@@ -114,7 +116,6 @@ import MetalKit
         #endif
         refreshLink = link
         link.add(to: .main, forMode: .common)
-        #if os(macOS)
         // A view display link can stop ticking after a skipped drawable
         // or while the window is occluded. Re-arm display once it is visible.
         refreshWatchdog = Task { [weak self] in
@@ -125,7 +126,6 @@ import MetalKit
                 self.resumeRefreshIfVisible(allowOrderedWindow: true)
             }
         }
-        #endif
     }
 
     public final func requestDisplay() {

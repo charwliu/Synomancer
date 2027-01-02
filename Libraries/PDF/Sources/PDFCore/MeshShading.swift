@@ -186,7 +186,7 @@ extension Interpreter {
             }
         }
         if case .profile(let profile) = space {
-            try convertMesh(&pixels, coverage: coverage, profile: profile.space)
+            try convertMesh(&pixels, coverage: coverage, profile: profile)
         }
         try appendShading(pixels, grid: grid, sx: sx, sy: sy, opacity: opacity)
     }
@@ -256,7 +256,7 @@ extension Interpreter {
         let sx = scale?.width ?? 2, sy = scale?.height ?? 2
         let grid = bounds.applying(Affine2D(scaleX: sx, y: sy)).integral
         guard sx > 0, sy > 0, grid.width > 0, grid.height > 0,
-              grid.width * grid.height <= Double(((64 << 20) - imageBytes) / 4) else {
+              grid.width * grid.height <= Double(remainingImageBytes / 4) else {
             throw PDFUnsupported("shading image budget")
         }
         return (grid, sx, sy)
@@ -311,8 +311,8 @@ extension Interpreter {
 
     /// Convert interpolated source components in bounded batches. The fourth
     /// slot holds K for CMYK, so those pixels have separate coverage.
-    func convertMesh(_ pixels: inout [UInt8], coverage: [UInt8], profile: RasterProfile) throws {
-        let channels = profile.numberOfComponents
+    func convertMesh(_ pixels: inout [UInt8], coverage: [UInt8], profile: PDFColorProfile) throws {
+        let channels = profile.space.numberOfComponents
         for start in stride(from: 0, to: pixels.count / 4, by: 8192) {
             try Task.checkCancellation()
             let count = min(8192, pixels.count / 4 - start)

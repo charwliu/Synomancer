@@ -1,5 +1,6 @@
 @_spi(PDFRendering) import PDFCore
 @_spi(PDFRendering) @_spi(Rendering) import GraphicsCore
+@_spi(PDFText) import GraphicsCoreHB
 @_spi(PDFRendering) import PDFRenderer
 import MVG
 #if os(macOS)
@@ -335,17 +336,6 @@ struct ReaderPDFToolArtwork {
         let path = oval ? ReaderPDFToolGeometry.ellipse(Rect2D(rect)) : ReaderPDFToolGeometry.rectangle(Rect2D(rect))
         result.stroke(path, color, width: width)
         return result
-    }
-
-    static func signature(_ name: String, in rect: CGRect, color: Color) -> Self {
-        guard let line = (try? PDFShapedText(name, font: "SnellRoundhand", size: 72))?.lines.first,
-              let glyphs = try? line.elements(), let ink = ReaderPDFToolGeometry.bounds(glyphs), !ink.isEmpty,
-              !rect.isEmpty else { return Self() }
-        let scale = min(rect.width / ink.width, rect.height / ink.height)
-        let placement = Affine2D(a: scale, b: 0, c: 0, d: -scale,
-                                 tx: rect.midX - ink.midX * scale, ty: rect.midY + ink.midY * scale)
-        guard let path = try? Geometry64.apply(placement, to: glyphs) else { return Self() }
-        return Self().filling(path, with: color)
     }
 
     static func hatch(_ pattern: PDFAnnotationHatch, bounds: CGRect, color: Color) -> Self {
@@ -786,6 +776,12 @@ enum ReaderPDFAnnotations {
     }
 
     static func drawingBounds(for mark: ReaderPDFMark) -> CGRect {
+        if mark.kind == .stamp, mark.nativeOriginID == nil, let image = mark.stamp?.orientedImageSize {
+            let scale = min(mark.bounds.width / image.width, mark.bounds.height / image.height)
+            let size = CGSize(width: image.width * scale, height: image.height * scale)
+            return CGRect(x: mark.bounds.midX - size.width / 2, y: mark.bounds.midY - size.height / 2,
+                          width: size.width, height: size.height)
+        }
         if mark.kind == .arrow, let endpoints = mark.paths?.first,
            let arrow = ReaderPDFShapeDrawing.straightArrow(endpoints.map(Point2D.init),
                style: ReaderPDFShapeDrawing.style(for: mark, stroke: nil)) {
@@ -802,6 +798,28 @@ enum ReaderPDFAnnotations {
         let frame = Rect2D(mark.bounds)
         let bounds = ReaderPDFToolGeometry.bounds(lines).map { frame.union($0) } ?? frame
         return bounds.insetBy(dx: -callout.width / 2 - 1, dy: -callout.width / 2 - 1).platform
+    }
+
+    static func resizedImageStampBounds(_ frame: CGRect, proposed: CGRect, on page: CGRect,
+                                        horizontal: Int, vertical: Int) -> CGRect {
+        guard !frame.isEmpty, !frame.isInfinite else { return frame }
+        let x = horizontal == 0 ? frame.midX : horizontal < 0 ? frame.maxX : frame.minX
+        let y = vertical == 0 ? frame.midY : vertical < 0 ? frame.maxY : frame.minY
+        func available(_ anchor: CGFloat, start: CGFloat, end: CGFloat, direction: Int) -> CGFloat {
+            if direction < 0 { return anchor - start }
+            if direction > 0 { return end - anchor }
+            return 2 * min(anchor - start, end - anchor)
+        }
+        let limit = min(available(x, start: page.minX, end: page.maxX, direction: horizontal) / frame.width,
+                        available(y, start: page.minY, end: page.maxY, direction: vertical) / frame.height)
+        guard limit > 0 else { return frame }
+        let dx = horizontal == 0 ? 0 : proposed.width / frame.width - 1
+        let dy = vertical == 0 ? 0 : proposed.height / frame.height - 1
+        let delta = abs(dx) >= abs(dy) ? dx : dy
+        let scale = min(limit, max(min(1, 4 / min(frame.width, frame.height)), 1 + delta))
+        let width = frame.width * scale, height = frame.height * scale
+        return CGRect(x: x - CGFloat(1 - horizontal) * width / 2,
+                      y: y - CGFloat(1 - vertical) * height / 2, width: width, height: height)
     }
 
     static func resizedTextBounds(_ bounds: CGRect, on page: CGRect, outwardBy delta: CGFloat,
@@ -866,6 +884,9 @@ enum ReaderPDFAnnotations {
 
     static func annotationFont(_ name: String?, size: CGFloat) -> AnnotationFont? {
         guard let name else { return nil }
+        if let weight = HBSystemFontWeight(fontName: name) {
+            return .systemFont(ofSize: size, weight: .init(rawValue: weight.coreTextWeight))
+        }
         #if os(iOS)
         if let installed = hannotateFont(name, size: size) {
             return UIFont(name: CTFontCopyPostScriptName(installed) as String, size: size)
@@ -1445,17 +1466,16 @@ enum ReaderPDFAnnotations {
         }
         if case .typed(let label) = mark.signatureAppearance {
             let ink = mark.signatureColor ?? mark.penStyle?.color ?? .init(red: 0.07, green: 0.07, blue: 0.07, alpha: 1)
-            let signature = try PDFVectorStamp(name: "Signature", label: label, rotation: mark.signatureRotation ?? 0,
-                                               color: .init(red: ink.red, green: ink.green, blue: ink.blue))
-            return .init(page: page, name: mark.id, bounds: mark.bounds, contents: mark.contents,
-                         author: mark.author ?? "Synomancer", modified: mark.displayDate, opacity: ink.alpha,
-                         action: .vectorStamp(in: mark.bounds, stamp: signature))
+            return try typedSignatureSnapshot(label, font: mark.signatureFontName, color: ink, bounds: mark.bounds,
+                                              rotation: mark.signatureRotation ?? 0, page: page, name: mark.id,
+                                              contents: mark.contents, author: mark.author ?? "Synomancer", modified: mark.displayDate)
         }
         let usesStampImage = mark.kind == .stamp && mark.signatureAppearance == nil
             && mark.signatureColor == nil && mark.signatureRotation == nil
         if let stamp = mark.stamp, stamp.image == nil || usesStampImage {
-            guard let artwork = try stampArtwork(stamp, in: Rect2D(mark.bounds)) else { return nil }
-            return .init(page: page, name: mark.id, bounds: mark.bounds, contents: mark.contents,
+            let bounds = drawingBounds(for: mark)
+            guard let artwork = try stampArtwork(stamp, in: Rect2D(bounds)) else { return nil }
+            return .init(page: page, name: mark.id, bounds: bounds, contents: mark.contents,
                          author: mark.author ?? "Synomancer", modified: mark.displayDate, opacity: artwork.opacity,
                          action: artwork.action)
         }
@@ -1594,6 +1614,27 @@ enum ReaderPDFAnnotations {
         }
     }
 
+    static let typedSignatureSize = CGSize(width: 145, height: 58)
+
+    private static func typedSignatureSnapshot(_ label: String, font: String?, color: ReaderPDFAnnotationStyle.Color,
+                                               bounds: CGRect, rotation: Int = 0, page: Int = 1, name: String = "SignaturePreview",
+                                               contents: String = "", author: String = "", modified: Date? = nil) throws -> PDFSnapshotAnnotation {
+        let stamp = try PDFVectorStamp(name: "Signature", label: label, rotation: rotation,
+                                       color: .init(red: color.red, green: color.green, blue: color.blue))
+        var annotation = PDFSnapshotAnnotation(page: page, name: name, bounds: bounds, contents: contents,
+                                               author: author, modified: modified, opacity: color.alpha,
+                                               action: .vectorStamp(in: bounds, stamp: stamp))
+        try annotation.setTypedSignatureFont(font)
+        return annotation
+    }
+
+    static func typedSignaturePreview(_ label: String, font: String?, color: ReaderPDFAnnotationStyle.Color,
+                                      width: Int, height: Int) async throws -> RasterPixels {
+        let bounds = CGRect(origin: .zero, size: typedSignatureSize)
+        let snapshot = try typedSignatureSnapshot(label, font: font, color: color, bounds: bounds)
+        return try await PDFMetalDocument.annotationRaster(snapshot, width: width, height: height)
+    }
+
     private static func stampArtwork(_ stamp: ReaderPDFStamp, in bounds: Rect2D, preview: Bool = false)
         throws -> (action: PDFPageEdit, opacity: Double)? {
         let rotation = stamp.rotation ?? 0
@@ -1601,23 +1642,30 @@ enum ReaderPDFAnnotations {
             guard let pixels = appearance.pixels() else { return nil }
             return (.imageStamp(in: bounds, image: try PDFStampImage(pixels), signature: false, rotation: rotation), 1)
         }
-        let name = stamp.timestamp == nil ? stamp.standard?.rawValue ?? "Custom" : "Revised"
+        let timestampOnly = stamp.hidesLabel == true
+        let name = stamp.timestamp == nil || timestampOnly ? stamp.standard?.rawValue ?? "Custom" : "Revised"
+        let label = timestampOnly ? stamp.applied().revisionLine ?? "" : stamp.text
+        let detail = timestampOnly ? nil : stamp.revisionLine
         let ink = stamp.color
         let color = PDFInkColor(red: ink.red, green: ink.green, blue: ink.blue)
         let design = try preview
-            ? PDFVectorStamp.preview(name: name, label: stamp.text, detail: stamp.revisionLine, rotation: rotation, color: color)
-            : PDFVectorStamp(name: name, label: stamp.text, detail: stamp.revisionLine, rotation: rotation, color: color)
+            ? PDFVectorStamp.preview(name: name, label: label, detail: detail, rotation: rotation, color: color)
+            : PDFVectorStamp(name: name, label: label, detail: detail, rotation: rotation, color: color)
         return (.vectorStamp(in: bounds, stamp: design), ink.alpha)
     }
 
-    static func stampPreviewPixels(_ stamp: ReaderPDFStamp, width: Int, height: Int) throws -> RasterPixels? {
+    static func stampPreviewPixels(_ stamp: ReaderPDFStamp, width: Int, height: Int) async throws -> RasterPixels? {
         guard (1...4096).contains(width), (1...4096).contains(height) else { return nil }
-        let bounds = Rect2D(x: 0, y: 0, width: Double(width), height: Double(height))
+        let size = stamp.nominalSize
+        let bounds = Rect2D(x: 0, y: 0, width: size.width, height: size.height)
         guard let artwork = try stampArtwork(stamp, in: bounds, preview: true) else { return nil }
         let mark = PDFSnapshotAnnotation(page: 1, name: "StampPreview", bounds: bounds.platform,
             contents: "", author: "", modified: nil, opacity: artwork.opacity, action: artwork.action)
-        PDFMetalDocument.installPageDrawing()
-        return try mark.rasterAppearance(width: width, height: height)
+        let pixels = try await PDFMetalDocument.annotationRaster(mark, width: width, height: height)
+        let visible = pixels.bytes.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            stride(from: 3, to: bytes.count, by: 4).contains { bytes[$0] != 0 }
+        }
+        return visible ? pixels : nil
     }
 
     static func croppingImageStamp(_ mark: ReaderPDFMark, to crop: Rect2D, pageRotation: Int) throws -> ReaderPDFMark {
@@ -1652,7 +1700,7 @@ enum ReaderPDFAnnotations {
         guard let appearance = try ReaderPDFSignatureAppearance.importingPixels(pixels) else {
             throw ReaderFailure.unsupportedPDFEdit
         }
-        let box = Rect2D(mark.bounds)
+        let box = Rect2D(drawingBounds(for: mark))
         let w = rotation.isMultiple(of: 180) ? box.width : box.height
         let h = rotation.isMultiple(of: 180) ? box.height : box.width
         let retained = Rect2D(x: (retainedPixels.minX / width - 0.5) * w,

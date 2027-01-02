@@ -2042,8 +2042,22 @@ actor ReaderLibrary {
         return ReaderImportSource(Self.fileURL(book, in: try root().appending(path: "Books")))
     }
 
-    private func savedPDFBase(_ book: ReaderBook) throws -> URL? {
+    // A restored original may coexist with an older save receipt. Recognize it
+    // by its full identity, and retain the receipt for save conflict protection.
+    private func activePDFWriteback(_ book: ReaderBook) throws -> PDFWriteback? {
         guard let saved = try pdfWriteback(book) else { return nil }
+        guard saved.output != saved.original, let source = try? pdfSaveSource(book),
+              !ReaderBookFolder.placeholder(source.url) else { return saved }
+        defer { withExtendedLifetime(source) {} }
+        do {
+            try verifyForReading(source.url, saved.original)
+            return nil
+        } catch is CancellationError { throw CancellationError() }
+        catch { return saved }
+    }
+
+    private func savedPDFBase(_ book: ReaderBook) throws -> URL? {
+        guard let saved = try activePDFWriteback(book) else { return nil }
         let source = try pdfSaveSource(book)
         defer { withExtendedLifetime(source) {} }
         try verifyForReading(source.url, saved.output)
@@ -2063,7 +2077,7 @@ actor ReaderLibrary {
         guard current.format == .pdf, current.pdfRevisionID == book.pdfRevisionID else {
             throw ReaderFailure.pdfRevisionChanged
         }
-        let saved = try pdfWriteback(current)
+        let saved = try activePDFWriteback(current)
         let source: ReaderImportSource?
         let url: URL
         let expected: ReaderFileIdentity
@@ -2147,7 +2161,7 @@ actor ReaderLibrary {
         let database = try store()
         let scope = book.generation
         let selected = try book.pdfRevisionID.flatMap { try pdfRevision($0, for: book.id) }
-        let saved = try pdfWriteback(book)
+        let saved = try activePDFWriteback(book)
         let prior = saved?.revisionID == book.pdfRevisionID ? saved?.annotations : nil
         let fallback = prior ?? selected?.embeddedAnnotations ?? []
         let versions = try annotationVersions(scope, in: database)
@@ -2730,45 +2744,23 @@ actor ReaderLibrary {
         try database.save(revision, kind: .pdfRevision, id: revision.id)
     }
 
-    func importPDFFontRepair(from source: URL, in scope: ReaderBookGeneration,
-                             expectedParent: String) throws -> ReaderPDFRevision {
-        let current = try offlineBook(scope, partition: partitionRevision)
-        guard current.pdfRevisionID == expectedParent,
-              let parent = try pdfRevision(expectedParent, for: scope.bookID), parent.retired != true,
-              try pdfWriteback(current)?.revisionID != expectedParent else { throw ReaderFailure.pdfRevisionChanged }
-        let access = ReaderImportSource(source)
-        defer { withExtendedLifetime(access) {} }
-        return try savePDFRevision(from: access.url, bookID: scope.bookID, expectedParent: expectedParent,
-                                   pages: parent.pages, expectedGeneration: scope.number, repair: parent)
-    }
-
     func savePDFRevision(from source: URL, bookID: String, expectedParent: String?, pages: [String],
                          expectedGeneration: Int = 0, expectedFile: ReaderFileIdentity? = nil)
         throws -> ReaderPDFRevision {
-        try savePDFRevision(from: source, bookID: bookID, expectedParent: expectedParent,
-                            pages: pages, expectedGeneration: expectedGeneration, repair: nil, expectedFile: expectedFile)
+        try savePDFRevision(from: source, bookID: bookID, expectedParent: expectedParent, pages: pages,
+                            expectedGeneration: expectedGeneration, expectedFile: expectedFile, repairAnnotations: nil)
     }
 
     private func savePDFRevision(from source: URL, bookID: String, expectedParent: String?, pages: [String],
-                                 expectedGeneration: Int, repair: ReaderPDFRevision?,
-                                 expectedFile: ReaderFileIdentity? = nil) throws -> ReaderPDFRevision {
+                                 expectedGeneration: Int, expectedFile: ReaderFileIdentity?,
+                                 repairAnnotations: [ReaderPDFEmbeddedAnnotation]?) throws -> ReaderPDFRevision {
         let directory = try revisionDirectory()
         let stage = directory.appending(path: ".\(UUID().uuidString).revision")
         defer { try? FileManager.default.removeItem(at: stage) }
         let (fingerprint, size) = try Self.copyAndHash(source: source, destination: stage)
         let file = ReaderFileIdentity(fingerprint: fingerprint, bytes: size)
         if let expectedFile, file != expectedFile { throw ReaderBookFolder.Failure.fileChanged }
-        if let repair {
-            guard size > repair.file.bytes, size - repair.file.bytes <= 64 << 20 else {
-                throw ReaderFailure.unsupportedPDFEdit
-            }
-            let original = try Data(contentsOf: self.file(for: repair))
-            guard Self.pdfIdentity(original) == repair.file else { throw ReaderBookFolder.Failure.fileChanged }
-            do { try PDFEditingDocument.validateFontLengthRepair(Data(contentsOf: stage), of: original) }
-            catch is CancellationError { throw CancellationError() }
-            catch { throw ReaderFailure.unsupportedPDFEdit }
-        }
-        try Self.checkEditableSnapshot(stage, pages: pages, manifest: repair?.embeddedAnnotations ?? [])
+        try Self.checkEditableSnapshot(stage, pages: pages, manifest: repairAnnotations ?? [])
         try Task.checkCancellation()
         let target = try revisionFile(for: file)
         let database = try store()
@@ -2785,6 +2777,9 @@ actor ReaderLibrary {
                       book.format == .pdf, book.removedAt == nil, book.generation.number == expectedGeneration
                 else { throw ReaderFailure.missingBook }
                 guard book.pdfRevisionID == expectedParent else { throw ReaderFailure.pdfRevisionChanged }
+                if repairAnnotations != nil, try database.pendingPDFEdits(for: bookID).contains(where: { $0.scope == scope }) {
+                    throw ReaderFailure.pdfRevisionChanged
+                }
                 if ref == nil {
                     if !FileManager.default.fileExists(atPath: target.path) {
                         try FileManager.default.moveItem(at: stage, to: target)
@@ -2795,7 +2790,7 @@ actor ReaderLibrary {
                 var revision = ReaderPDFRevision(id: operation.uuidString, bookID: bookID, parentID: expectedParent,
                                                   file: file, pages: pages, createdAt: Date(),
                                                   libraryGeneration: book.libraryGeneration)
-                revision.embeddedAnnotations = repair?.embeddedAnnotations
+                if let repairAnnotations, !repairAnnotations.isEmpty { revision.embeddedAnnotations = repairAnnotations }
                 try registerPDFFile(&revision, scope: scope, destination: destination, reference: ref, database: database)
                 book.pdfRevisionID = revision.id
                 try database.save(book, kind: .book, id: bookID)
@@ -3726,25 +3721,89 @@ actor ReaderLibrary {
         let book: ReaderBook
         let revision: ReaderPDFRevision?
         let file: URL
+        var repairIssue: String? = nil
     }
 
     func preparePDFReadingRevision(_ id: String?, for scope: ReaderBookGeneration,
+                                   originalForRepair: URL? = nil,
                                    obtain: @Sendable (ReaderPDFRevision) async throws -> Void) async throws
         -> PreparedPDFReadingRevision? {
         let partition = partitionRevision
         let selected = try offlineBook(scope, partition: partition)
         guard selected.format == .pdf, selected.pdfRevisionID == id else { return nil }
-        guard let id else { return .init(book: selected, revision: nil, file: try file(for: selected)) }
-        guard let revision = try pdfRevision(id, for: scope.bookID) else { throw ReaderFailure.cloudFileNotReady }
+        var source: PreparedPDFReadingRevision
+        if let id {
+            guard let revision = try pdfRevision(id, for: scope.bookID) else { throw ReaderFailure.cloudFileNotReady }
+            do {
+                try await obtain(revision)
+            } catch {
+                guard try offlineBook(scope, partition: partition).pdfRevisionID == id else { return nil }
+                throw error
+            }
+            let current = try offlineBook(scope, partition: partition)
+            guard current.pdfRevisionID == id else { return nil }
+            source = .init(book: current, revision: revision, file: try file(for: revision))
+        } else {
+            source = .init(book: selected, revision: nil, file: try originalForRepair ?? file(for: selected))
+        }
+        guard originalForRepair != nil else { return source }
         do {
-            try await obtain(revision)
+            return try await repairPDFFontLengths(source, partition: partition) ?? source
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             guard try offlineBook(scope, partition: partition).pdfRevisionID == id else { return nil }
-            throw error
+            source.repairIssue = error.localizedDescription
+            return source
         }
+    }
+
+    private func repairPDFFontLengths(_ source: PreparedPDFReadingRevision, partition: UUID) async throws
+        -> PreparedPDFReadingRevision? {
+        let scope = source.book.generation
+        let parent = source.revision?.id
+        guard !source.book.requiresPassword, source.book.pdfEncrypted != true, source.revision?.retired != true,
+              try pdfWriteback(source.book) == nil,
+              try !store().pendingPDFEdits(for: scope.bookID).contains(where: { $0.scope == scope }) else { return nil }
+        let identity = source.revision?.file ?? ReaderFileIdentity(source.book)
+        guard let repair = try await Self.readPDFFontRepair(from: source.file, expected: identity) else { return nil }
         let current = try offlineBook(scope, partition: partition)
-        guard current.pdfRevisionID == id else { return nil }
-        return .init(book: current, revision: revision, file: try file(for: revision))
+        guard current.pdfRevisionID == parent else { throw ReaderFailure.pdfRevisionChanged }
+        guard try pdfWriteback(current) == nil,
+              try !store().pendingPDFEdits(for: scope.bookID).contains(where: { $0.scope == scope }) else { return nil }
+
+        let repairedFile = Self.pdfIdentity(repair.data)
+        let pages = source.revision?.pages ?? ReaderPDFAnchor.originalPages(count: repair.pageCount)
+        let revision: ReaderPDFRevision
+        if let existing = try pdfRevisions(for: scope.bookID).first(where: {
+            $0.parentID == parent && $0.file == repairedFile && $0.pages == pages
+        }), (try? file(for: existing)) != nil {
+            try choosePDFRevision(existing.id, for: scope.bookID, expected: parent, expectedGeneration: scope.number)
+            revision = existing
+        } else {
+            let stage = try revisionDirectory().appending(path: ".\(UUID().uuidString).font-repair")
+            defer { try? FileManager.default.removeItem(at: stage) }
+            try repair.data.write(to: stage, options: .atomic)
+            revision = try savePDFRevision(from: stage, bookID: scope.bookID, expectedParent: parent, pages: pages,
+                                           expectedGeneration: scope.number, expectedFile: repairedFile,
+                                           repairAnnotations: source.revision?.embeddedAnnotations ?? [])
+        }
+        return .init(book: try offlineBook(scope, partition: partition), revision: revision, file: try file(for: revision))
+    }
+
+    @concurrent
+    private static func readPDFFontRepair(from url: URL, expected: ReaderFileIdentity) async throws
+        -> (data: Data, pageCount: Int)? {
+        guard expected.bytes < 1 << 30,
+              let bytes = try? Data(contentsOf: url, options: .mappedIfSafe), bytes.count == expected.bytes else { return nil }
+        let repair: (data: Data, pageCount: Int)?
+        do { repair = try PDFEditingDocument.repairingFontLengths(bytes) }
+        catch is CancellationError { throw CancellationError() }
+        catch { return nil }
+        guard let repair else { return nil }
+        try Task.checkCancellation()
+        guard pdfIdentity(bytes) == expected else { throw ReaderBookFolder.Failure.fileChanged }
+        return repair
     }
 
     private func offlineBook(_ scope: ReaderBookGeneration, partition: UUID) throws -> ReaderBook {
@@ -6993,7 +7052,7 @@ actor ReaderLibrary {
             let useArchive = archived && (FileManager.default.isReadableFile(atPath: managed.path) ||
                                           uploaded?.books.contains(book.id) == true)
             let ref = try useArchive ? nil : database.bookFolderPath(for: scope).map { try ReaderBookFolder.Reference(key: $0) }
-            let identity = try archived ? ReaderFileIdentity(book) : pdfWriteback(book)?.output ?? .init(book)
+            let identity = try archived ? ReaderFileIdentity(book) : activePDFWriteback(book)?.output ?? .init(book)
             return .init(revision: nil, identity: identity, format: book.format, managed: managed,
                          reference: ref, cloud: book.originalFileUploaded != false && uploaded?.books.contains(book.id) == true)
         }
@@ -7097,7 +7156,8 @@ actor ReaderLibrary {
                 state = try await verifyCandidate(url, expected: file, access: access)
                 try checkTarget(book, partition: partition)
                 guard let current = try expectedFile(book, revision: file.revision != nil, includeCloud: false),
-                      current.reference?.key == file.reference?.key, try sourceURL(current).0 == url,
+                      current.identity == file.identity, current.reference?.key == file.reference?.key,
+                      try sourceURL(current).0 == url,
                       try VerifiedFile(url, file.identity) == stamp else { throw ReaderBookFolder.Failure.fileChanged }
                 if state == .verified { rememberVerification(url, stamp) }
                 mismatchedFiles[url] = state == .changed ? stamp : nil
@@ -8591,6 +8651,7 @@ actor ReaderLibrary {
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         // Exclusive publication prevents a concurrent local write from being replaced.
         guard renamex_np(source.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+            if errno == EEXIST { return false }
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         return true
@@ -8919,8 +8980,8 @@ actor ReaderLibrary {
         }
 
         let identity = try ReaderBookFolder.FileIdentity(file)
-        let written = try pdfWriteback(registered)?.output
-        let target = written ?? ReaderFileIdentity(fingerprint: registered.id, bytes: identity.bytes)
+        let target = try activePDFWriteback(registered)?.output ?? ReaderFileIdentity(registered)
+        guard identity.bytes == target.bytes else { return result }
         let stamp = try VerifiedFile(file, target)
         if mismatchedFiles[file] == stamp { return result }
         if !isVerified(file, stamp) {
@@ -9022,7 +9083,8 @@ actor ReaderLibrary {
                 if !entry.requiresDownload, let id,
                    let file = try? ReaderBookFolder.file(entry.relativePath, in: url, siblingInbox: folder.siblingInbox) {
                     if let identity = try? ReaderBookFolder.FileIdentity(file),
-                       (try? Self.hashBookFile(file, checkCancellation: checkCancellation).0) == (written[id] ?? id),
+                       let actual = try? Self.hashBookFile(file, checkCancellation: checkCancellation).0,
+                       actual == id || actual == written[id],
                        (try? ReaderBookFolder.FileIdentity(file)) == identity {
                         result.entries[index].identity = identity
                         result.entries[index].registered = true

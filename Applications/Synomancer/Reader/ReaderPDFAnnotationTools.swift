@@ -1,6 +1,7 @@
 @_spi(PDFRendering) import PDFCore
 @_spi(PDFRendering) @_spi(Rendering) import GraphicsCore
 import Security
+import CryptoKit
 import SwiftUI
 
 struct ReaderPDFAnnotationToolButton<Icon: View>: View {
@@ -39,6 +40,8 @@ struct ReaderPDFAnnotationToolButton<Icon: View>: View {
 
 struct ReaderPDFStampPreview: View {
     let stamp: ReaderPDFStamp
+    let height: CGFloat
+    var selected = false
 
     @Environment(\.displayScale) private var displayScale
     @State private var image: CGImage?
@@ -47,39 +50,152 @@ struct ReaderPDFStampPreview: View {
         let stamp: ReaderPDFStamp
         let width, height: Int
 
-        init(stamp: ReaderPDFStamp, size: CGSize, displayScale: Double) {
+        init(stamp: ReaderPDFStamp, height: CGFloat, displayScale: Double) {
             let nominal = stamp.nominalSize
-            let fit = min(size.width / nominal.width, size.height / nominal.height) * displayScale
+            let fit = height / nominal.height * displayScale
             let scale = min(fit, 4096 / max(nominal.width, nominal.height))
             self.stamp = stamp
             width = scale.isFinite && scale > 0 ? Int(ceil(nominal.width * scale)) : 0
-            height = scale.isFinite && scale > 0 ? Int(ceil(nominal.height * scale)) : 0
+            self.height = scale.isFinite && scale > 0 ? Int(ceil(nominal.height * scale)) : 0
         }
 
-        @concurrent
-        func render() async throws -> RasterPixels? {
-            try ReaderPDFAnnotations.stampPreviewPixels(stamp, width: width, height: height)
+        func render() async -> CGImage? {
+            if let appearance = stamp.image {
+                guard let source = appearance.pixels(),
+                      let pixels = try? source.rotated(quarterTurns: -(stamp.rotation ?? 0) / 90) else { return nil }
+                return try? PDFPlatformImage.make(pixels)
+            }
+            guard let pixels = try? await ReaderPDFAnnotations.stampPreviewPixels(stamp, width: width, height: height) else { return nil }
+            return try? PDFPlatformImage.make(pixels)
+        }
+    }
+
+    @MainActor
+    private enum StandardArtwork {
+        private static var jobs: [(RenderKey, Task<CGImage?, Never>)] = []
+        private static var tail: Task<CGImage?, Never>?
+
+        static func image(for key: RenderKey) async -> CGImage? {
+            if let existing = jobs.first(where: { $0.0 == key }) { return await existing.1.value }
+            let previous = tail
+            let job = Task<CGImage?, Never> {
+                // A popup layout can cancel its view tasks. Finish each shared
+                // rendering job so the next visible cell can use its result.
+                _ = await previous?.value
+                if let image = await key.render() { return image }
+                let image = await key.render()
+                if image == nil { jobs.removeAll { $0.0 == key } }
+                return image
+            }
+            tail = job
+            jobs.append((key, job))
+            if jobs.count > 60 { jobs.removeFirst() }
+            return await job.value
+        }
+    }
+
+    private var boxedLabel: Bool {
+        guard let standard = stamp.standard else { return stamp.image == nil }
+        switch standard {
+        case .check, .cross, .blackCheck, .blackCross, .witness, .initialHere, .signHere: return false
+        default: return true
         }
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            let key = RenderKey(stamp: stamp.applied(), size: geometry.size, displayScale: displayScale)
-            Color.clear.overlay {
+        let key = RenderKey(stamp: stamp.applied(), height: height, displayScale: displayScale)
+        Color.clear
+            .frame(height: height)
+            .overlay {
                 if let image {
                     Image(decorative: image, scale: displayScale)
                         .resizable()
                         .scaledToFit()
+                        .overlay {
+                            if stamp.image != nil, selected {
+                                Rectangle().strokeBorder(Color.accentColor, lineWidth: 1)
+                            }
+                        }
+                } else {
+                    Text(verbatim: key.stamp.annotationContents)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 3)
+                        .foregroundStyle(Color(cgColor: stamp.color.cgColor))
+                        .overlay {
+                            if boxedLabel {
+                                RoundedRectangle(cornerRadius: 4)
+                                    .strokeBorder(Color(cgColor: stamp.color.cgColor), lineWidth: 1)
+                            }
+                        }
                 }
             }
             .task(id: key) {
-                let pixels = try? await key.render()
+                let rendered = if let standard = stamp.standard, standard != .revised {
+                    await StandardArtwork.image(for: key)
+                } else { await key.render() }
                 guard !Task.isCancelled else { return }
-                image = pixels.flatMap { try? PDFPlatformImage.make($0) }
+                image = rendered
             }
-        }
-        .accessibilityHidden(true)
-        .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+    }
+}
+
+struct ReaderPDFArtworkTextField: View {
+    let label: LocalizedStringKey
+    @Binding var text: String
+    let font: Font
+    var showsPrompt = true
+
+    var body: some View {
+        TextField("", text: $text, prompt: showsPrompt ? Text(label).foregroundStyle(.secondary) : nil)
+            .textFieldStyle(.plain)
+            .font(font)
+            .foregroundStyle(.clear)
+            .tint(.accentColor)
+            .multilineTextAlignment(.center)
+            .accessibilityLabel(label)
+    }
+}
+
+struct ReaderPDFTypedSignaturePreview: View {
+    let name: String
+    let font: String?
+    let color: ReaderPDFAnnotationStyle.Color
+    let height: CGFloat
+
+    @Environment(\.displayScale) private var displayScale
+    @State private var rendered: (key: RenderKey, image: CGImage)?
+
+    private struct RenderKey: Equatable {
+        let name: String
+        let font: String?
+        let color: ReaderPDFAnnotationStyle.Color
+        let height: Int
+    }
+
+    var body: some View {
+        let key = RenderKey(name: name, font: font, color: color, height: max(1, Int(min(960, height * displayScale).rounded(.up))))
+        Color.clear.frame(height: height)
+            .overlay {
+                if let rendered, rendered.key == key {
+                    Image(decorative: rendered.image, scale: displayScale).resizable().scaledToFit()
+                }
+            }
+            .task(id: key) {
+                let size = ReaderPDFAnnotations.typedSignatureSize
+                let width = Int((Double(key.height) * size.width / size.height).rounded(.up))
+                guard !key.name.isEmpty,
+                      let pixels = try? await ReaderPDFAnnotations.typedSignaturePreview(key.name, font: key.font,
+                          color: key.color, width: width, height: key.height),
+                      !Task.isCancelled, let image = try? PDFPlatformImage.make(pixels) else { return }
+                rendered = (key, image)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
@@ -182,12 +298,154 @@ struct ReaderPDFStampToolIcon: View {
     }
 }
 
-struct ReaderPDFSignaturePreset: Codable, Identifiable {
+@MainActor
+enum ReaderPDFPresetSync {
+    static let preference = "readerPDFSyncPresets"
+    static let stampStorage = "readerPDFCustomStamps"
+    static var enabled: Bool { UserDefaults.standard.bool(forKey: preference) }
+
+    enum Collection: String {
+        case signatures = "Synomancer.PDFSignatures.Sync"
+        case stamps = "Synomancer.PDFStamps.Sync"
+    }
+
+    private struct Record<Value: Codable>: Codable {
+        let createdAt: Date
+        let value: Value?
+    }
+
+    private struct StoreError: LocalizedError {
+        let status: OSStatus
+        var errorDescription: String? { String(appLocalized: "Unable to sync PDF signatures and stamps (\(status)).") }
+    }
+
+    static func merge<Value: Codable>(_ local: [Value], collection: Collection,
+                                      id: (Value) -> String) throws -> [Value] {
+        var received: [String: Record<Value>] = try records(in: collection)
+        let now = Date.now
+        for (index, value) in local.enumerated() {
+            let key = account(for: id(value))
+            guard received[key] == nil else { continue }
+            let record = Record(createdAt: now.addingTimeInterval(Double(index) / 1000), value: value)
+            if try insert(record, as: key, in: collection) { received[key] = record }
+            else { received = try records(in: collection) }
+        }
+        return received.sorted {
+            if $0.value.createdAt == $1.value.createdAt { return $0.key < $1.key }
+            return $0.value.createdAt < $1.value.createdAt
+        }.compactMap(\.value.value)
+    }
+
+    static func save<Value: Codable & Equatable>(_ values: [Value], replacing previous: [Value],
+                                                  collection: Collection, id: (Value) -> String) throws {
+        let received: [String: Record<Value>] = try records(in: collection)
+        let previousByID = Dictionary(previous.map { (id($0), $0) }, uniquingKeysWith: { first, _ in first })
+        let currentIDs = Set(values.map(id))
+        for value in values where previousByID[id(value)] != value {
+            let key = account(for: id(value))
+            try upsert(Record(createdAt: received[key]?.createdAt ?? .now, value: value), as: key, in: collection)
+        }
+        // Keep deletion markers so a device that enables sync later cannot
+        // upload a deleted copy from its original local collection.
+        for key in previousByID.keys where !currentIDs.contains(key) {
+            let key = account(for: key)
+            let removed = Record<Value>(createdAt: received[key]?.createdAt ?? .now, value: nil)
+            try upsert(removed, as: key, in: collection)
+        }
+    }
+
+    static func refreshStamps() throws {
+        guard enabled else { return }
+        let local = localStamps()
+        let merged = try merge(local, collection: .stamps, id: \.id)
+        if merged != local { try writeStamps(merged) }
+    }
+
+    static func storeStamps(_ stamps: [ReaderPDFStamp]) throws {
+        if enabled { try save(stamps, replacing: localStamps(), collection: .stamps, id: \.id) }
+        try writeStamps(stamps)
+    }
+
+    private static func localStamps() -> [ReaderPDFStamp] {
+        guard let data = UserDefaults.standard.data(forKey: stampStorage) else { return [] }
+        return (try? JSONDecoder().decode([ReaderPDFStamp].self, from: data)) ?? []
+    }
+
+    private static func writeStamps(_ stamps: [ReaderPDFStamp]) throws {
+        UserDefaults.standard.set(try JSONEncoder().encode(stamps), forKey: stampStorage)
+    }
+
+    private static func account(for id: String) -> String {
+        SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func query(in collection: Collection, account: String? = nil) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: collection.rawValue,
+            kSecUseDataProtectionKeychain as String: true,
+            kSecAttrSynchronizable as String: true
+        ]
+        if let account { query[kSecAttrAccount as String] = account }
+        return query
+    }
+
+    private static func records<Value: Codable>(in collection: Collection) throws -> [String: Record<Value>] {
+        var query = query(in: collection)
+        query[kSecMatchLimit as String] = kSecMatchLimitAll
+        query[kSecReturnAttributes as String] = true
+        query[kSecReturnData as String] = true
+        var value: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &value)
+        if status == errSecItemNotFound { return [:] }
+        guard status == errSecSuccess, let items = value as? [[String: Any]] else { throw StoreError(status: status) }
+        var records: [String: Record<Value>] = [:]
+        let decoder = PropertyListDecoder()
+        for item in items {
+            guard let account = item[kSecAttrAccount as String] as? String,
+                  let data = item[kSecValueData as String] as? Data else { throw StoreError(status: errSecDecode) }
+            records[account] = try decoder.decode(Record<Value>.self, from: data)
+        }
+        return records
+    }
+
+    private static func encode<Value: Codable>(_ record: Record<Value>) throws -> Data {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        return try encoder.encode(record)
+    }
+
+    private static func insert<Value: Codable>(_ record: Record<Value>, as key: String,
+                                                in collection: Collection) throws -> Bool {
+        var item = query(in: collection, account: key)
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        item[kSecValueData as String] = try encode(record)
+        let status = SecItemAdd(item as CFDictionary, nil)
+        if status == errSecDuplicateItem { return false }
+        guard status == errSecSuccess else { throw StoreError(status: status) }
+        return true
+    }
+
+    private static func upsert<Value: Codable>(_ record: Record<Value>, as key: String,
+                                                in collection: Collection) throws {
+        let query = query(in: collection, account: key)
+        let attributes = [kSecValueData as String: try encode(record)]
+        var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            if try insert(record, as: key, in: collection) { return }
+            status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        }
+        guard status == errSecSuccess else { throw StoreError(status: status) }
+    }
+}
+
+struct ReaderPDFSignaturePreset: Codable, Equatable, Identifiable {
     var id = UUID()
     let paths: [[CGPoint]]
     var color = ReaderPDFAnnotationStyle.Color(red: 0.07, green: 0.07, blue: 0.08, alpha: 1)
     var appearance: ReaderPDFSignatureAppearance?
     var strokeWidth: CGFloat?
+    var fontName: String? = nil
     var inkWidth: CGFloat { strokeWidth ?? 1.8 }
     var supportsInkColor: Bool {
         if case .image? = appearance { return false }
@@ -207,6 +465,14 @@ struct ReaderPDFSignaturePreset: Codable, Identifiable {
     }
 
     @MainActor static func load() throws -> [Self] {
+        let local = try loadLocal()
+        guard ReaderPDFPresetSync.enabled else { return local }
+        let merged = try ReaderPDFPresetSync.merge(local, collection: .signatures) { $0.id.uuidString }
+        if merged != local { try storeLocal(merged) }
+        return merged
+    }
+
+    @MainActor private static func loadLocal() throws -> [Self] {
         var item = query as [String: Any]
         item[kSecReturnData as String] = true
         var result: CFTypeRef?
@@ -217,6 +483,13 @@ struct ReaderPDFSignaturePreset: Codable, Identifiable {
     }
 
     @MainActor static func store(_ presets: [Self]) throws {
+        if ReaderPDFPresetSync.enabled {
+            try ReaderPDFPresetSync.save(presets, replacing: loadLocal(), collection: .signatures) { $0.id.uuidString }
+        }
+        try storeLocal(presets)
+    }
+
+    @MainActor private static func storeLocal(_ presets: [Self]) throws {
         if presets.isEmpty {
             let status = SecItemDelete(query as CFDictionary)
             guard status == errSecSuccess || status == errSecItemNotFound else { throw StoreError(status: status) }
@@ -241,13 +514,21 @@ struct ReaderPDFSignaturePreview: View {
     var lineWidth: CGFloat = 2
 
     var body: some View {
-        Canvas { context, size in
-            let bounds = CGRect(origin: .zero, size: size).insetBy(dx: lineWidth, dy: lineWidth)
-            if let appearance = preset.appearance {
-                context.drawPDFSignature(appearance, color: preset.color, in: bounds, size: size)
-            } else if let fitted = ReaderPDFStrokeGeometry.fit(preset.paths, inside: bounds) {
-                let style = ReaderPDFPenStyle(width: lineWidth, color: preset.color)
-                context.drawPDFTool(ReaderPDFPenDrawing.artwork(fitted, style: style, smooth: false), size: size)
+        Group {
+            if case .typed(let name)? = preset.appearance {
+                GeometryReader { proxy in
+                    ReaderPDFTypedSignaturePreview(name: name, font: preset.fontName, color: preset.color, height: proxy.size.height)
+                }
+            } else {
+                Canvas { context, size in
+                    let bounds = CGRect(origin: .zero, size: size).insetBy(dx: lineWidth, dy: lineWidth)
+                    if let appearance = preset.appearance {
+                        context.drawPDFSignatureImage(appearance, in: bounds)
+                    } else if let fitted = ReaderPDFStrokeGeometry.fit(preset.paths, inside: bounds) {
+                        let style = ReaderPDFPenStyle(width: lineWidth, color: preset.color)
+                        context.drawPDFTool(ReaderPDFPenDrawing.artwork(fitted, style: style, smooth: false), size: size)
+                    }
+                }
             }
         }
         .accessibilityHidden(true)

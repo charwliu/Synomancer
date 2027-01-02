@@ -1,12 +1,42 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
+import os
+import PDFObjectStore
 import zlib
 
-/// An immutable revision's page resources. Resolve compressed images lazily,
-/// without retaining decompressed samples between page recordings.
+/// An immutable revision's page resources. Resolve compressed images lazily.
 @_spi(PDFRendering) public final class PageImageSource {
     private let document: PDFDocumentRef
     private let matches: Bool
+    private lazy var digest = Data(SHA256.hash(data: document.catalog.store.source))
+
+    struct LayerKey: Hashable, Sendable {
+        fileprivate let revision: Data
+        fileprivate let object: PDFObjectReference
+        fileprivate let intent: Int32
+        fileprivate let interpolate: Bool
+    }
+
+    struct NativeLayer: Sendable {
+        let width, height, sourcePixels: Int
+        let rgba: [UInt8]
+    }
+
+    private struct LayerCache {
+        var entries: [LayerKey: NativeLayer] = [:]
+        var recent: [LayerKey] = []
+        var bytes = 0
+
+        mutating func touch(_ key: LayerKey) {
+            if let index = recent.firstIndex(of: key) { recent.remove(at: index) }
+            recent.append(key)
+        }
+    }
+
+    // Keep the byte limit across reopened documents and all renderer actors.
+    private static let layerCache = OSAllocatedUnfairLock(initialState: LayerCache())
+    private static let layerCacheBytes = 128 << 20
 
     public init(document: PDFDocumentRef, data: Data) {
         self.document = document
@@ -16,6 +46,41 @@ import zlib
     func nativePage(_ page: PDFPageRef) throws -> PDFPageRef? {
         try Task.checkCancellation()
         return matches && page.document === document ? page : nil
+    }
+
+    func layerKey(_ stream: ResourceStream, intent: Int32, interpolate: Bool) -> LayerKey? {
+        #if os(macOS)
+        guard matches, !document.isEncrypted, stream.storedValue.store === document.catalog.store,
+              let object = stream.storedValue.reference else { return nil }
+        return LayerKey(revision: digest, object: object, intent: intent, interpolate: interpolate)
+        #else
+        return nil
+        #endif
+    }
+
+    static func cachedLayer(_ key: LayerKey) -> NativeLayer? {
+        layerCache.withLock { cache in
+            guard let layer = cache.entries[key] else { return nil }
+            cache.touch(key)
+            return layer
+        }
+    }
+
+    static func cache(_ layer: NativeLayer, for key: LayerKey) {
+        let bytes = layer.rgba.count
+        guard bytes <= layerCacheBytes else { return }
+        layerCache.withLock { cache in
+            if cache.entries[key] == nil {
+                while cache.bytes + bytes > layerCacheBytes, let oldest = cache.recent.first,
+                      let evicted = cache.entries.removeValue(forKey: oldest) {
+                    cache.bytes -= evicted.rgba.count
+                    cache.recent.removeFirst()
+                }
+                cache.entries[key] = layer
+                cache.bytes += bytes
+            }
+            cache.touch(key)
+        }
     }
 
     // Decode whole rows. Even when downsizing, consume the complete stream

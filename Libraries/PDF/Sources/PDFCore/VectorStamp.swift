@@ -55,7 +55,7 @@ public struct PDFVectorStamp: Sendable, Equatable {
                                   : ["Helvetica-Bold", "Helvetica"]
             let line = try TextAppearance(text: string, box: Rect2D(x: 0, y: 0, width: 500_000, height: 2000),
                 pageToUser: Affine2D(scaleX: 1, y: -1), requested: size, shrink: false,
-                measure: true, families: fonts + ["PingFang SC", "SF Arabic"])
+                measure: true, preferredInstalledFont: signatureFont, families: fonts + ["PingFang SC", "SF Arabic"])
             let ink = line.inkBounds
             guard !ink.isEmpty, !frame.isEmpty else { throw PDFUnsupported("empty stamp text") }
             let scale = min(signature ? Double.infinity : 1, frame.width / ink.width, frame.height / ink.height)

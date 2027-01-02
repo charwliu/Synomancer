@@ -38,11 +38,17 @@ import os
     /// Rasterize an upright page or a selected crop with the installed renderer.
     public static func snapshot(_ page: PDFPageRef, geometry: PageGeometry, annotations: AnnotationMode,
                                 width: Int, height: Int, opaque: Bool = true) throws -> RasterPixels {
+        try snapshotGrid(geometry: geometry, annotations: annotations, width: width, height: height, opaque: opaque)
+            .render(page)
+    }
+
+    public static func snapshotGrid(geometry: PageGeometry, annotations: AnnotationMode,
+                                    width: Int, height: Int, opaque: Bool) throws -> Self {
         guard (1...8192).contains(width), (1...8192).contains(height), width * height <= 16 << 20 else {
             throw PDFUnsupported("snapshot dimensions")
         }
         return try Self(geometry, annotations: annotations, columns: width, rows: height,
-                        x: 0, y: 0, width: width, height: height, opaque: opaque).render(page)
+                        x: 0, y: 0, width: width, height: height, opaque: opaque)
     }
 
     private init(geometry: PageGeometry, annotations: AnnotationMode, fullSize: Size2D,

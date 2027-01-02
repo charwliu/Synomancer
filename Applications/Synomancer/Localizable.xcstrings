@@ -3721,6 +3721,16 @@
         }
       }
     },
+    "Checkmark" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "勾号"
+          }
+        }
+      }
+    },
     "Chinese" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5524,6 +5534,16 @@
         }
       }
     },
+    "Cross" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "叉号"
+          }
+        }
+      }
+    },
     "Crop…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5694,6 +5714,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "日期和时间"
+          }
+        }
+      }
+    },
+    "Date Tool" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "日期工具"
           }
         }
       }
@@ -7911,6 +7941,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "表单和签名工具"
+          }
+        }
+      }
+    },
+    "Font Weight" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "字重"
           }
         }
       }
@@ -13666,6 +13706,36 @@
         }
       }
     },
+    "Place Checkmark" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放置勾号"
+          }
+        }
+      }
+    },
+    "Place Cross" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放置叉号"
+          }
+        }
+      }
+    },
+    "Place Date" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放置日期"
+          }
+        }
+      }
+    },
     "Place Signature" : {
       "localizations" : {
         "zh-Hans" : {
@@ -17093,6 +17163,16 @@
         }
       }
     },
+    "Signature Font" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "签名字体"
+          }
+        }
+      }
+    },
     "Signature Preview" : {
       "localizations" : {
         "zh-Hans" : {
@@ -17767,6 +17847,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "立即同步"
+          }
+        }
+      }
+    },
+    "Sync Signatures and Stamps with iCloud Keychain" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过 iCloud 钥匙串同步签名和印章"
           }
         }
       }
@@ -20134,6 +20224,16 @@
         }
       }
     },
+    "Unable to sync PDF signatures and stamps (%d)." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法同步 PDF 签名和印章（%d）。"
+          }
+        }
+      }
+    },
     "Unavailable" : {
       "localizations" : {
         "zh-Hans" : {
@@ -20640,6 +20740,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "使用共享 HF_HOME 缓存中的 CustomVoice 模型和语音分词器权重。无自动模型下载。"
+          }
+        }
+      }
+    },
+    "Uses iCloud Keychain to sync saved signatures and custom stamps between devices signed in to the same Apple Account." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在登录同一 Apple 账户的设备间，通过 iCloud 钥匙串同步已保存的签名和自定义印章。"
           }
         }
       }

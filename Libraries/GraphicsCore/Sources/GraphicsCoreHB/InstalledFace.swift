@@ -5,6 +5,49 @@ import CoreText
 import Foundation
 import GraphicsCore
 
+#if AppleFontAccess
+/// Stable names for explicit PDF authoring with the platform's SF Pro face.
+@_spi(PDFText) public enum HBSystemFontWeight: String, CaseIterable, Sendable {
+    case regular = "Regular"
+    case ultraLight = "Ultra Light"
+    case thin = "Thin"
+    case light = "Light"
+    case medium = "Medium"
+    case semibold = "Semibold"
+    case bold = "Bold"
+    case heavy = "Heavy"
+    case black = "Black"
+
+    public var fontName: String { "SF Pro " + rawValue }
+
+    public init?(fontName: String) {
+        guard fontName.hasPrefix("SF Pro ") else { return nil }
+        self.init(rawValue: String(fontName.dropFirst("SF Pro ".count)))
+    }
+
+    public var coreTextWeight: CGFloat {
+        switch self {
+        case .regular: 0
+        case .ultraLight: -0.8
+        case .thin: -0.6
+        case .light: -0.4
+        case .medium: 0.23
+        case .semibold: 0.3
+        case .bold: 0.4
+        case .heavy: 0.56
+        case .black: 0.62
+        }
+    }
+
+    public func coreTextFont(size: CGFloat) -> CTFont? {
+        guard let base = CTFontCreateUIFontForLanguage(.system, size, nil) else { return nil }
+        let attributes = [kCTFontTraitsAttribute as String: [kCTFontWeightTrait as String: coreTextWeight]]
+        let descriptor = CTFontDescriptorCreateWithAttributes(attributes as CFDictionary)
+        return CTFontCreateCopyWithAttributes(base, size, nil, descriptor)
+    }
+}
+#endif
+
 /// One exact system instance. Core Text provides font access only, including
 /// outlines for fonts without public glyf/CFF tables. HarfBuzz owns shaping.
 final class InstalledFace {
@@ -67,6 +110,16 @@ final class InstalledFace {
             return
         }
         return nil
+    }
+
+    convenience init?(system weight: HBSystemFontWeight) {
+        guard let ct = weight.coreTextFont(size: 32),
+              let native = graphicscore_installed_font(Unmanaged.passUnretained(ct).toOpaque()) else { return nil }
+        guard hb_font_is_immutable(native) == 0 else {
+            hb_font_destroy(native)
+            return nil
+        }
+        self.init(ct, native: native, name: CTFontCopyPostScriptName(ct) as String)
     }
 
     private init(_ ct: CTFont, native: OpaquePointer, name: String) {

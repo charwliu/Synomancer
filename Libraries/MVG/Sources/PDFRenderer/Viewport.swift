@@ -78,7 +78,8 @@ extension PDFMetalDocument {
                                          displayZoom: nil, coverage: area)
         return {
             try Task.checkCancellation()
-            let tile = try await self.submit(work)
+            let tile = try await self.submitPage(work, page: page, box: box, rotation: rotation,
+                                                 pixels: pixels, annotations: .screen)
             MVGFrameTrace.current?.viewportReady()
             return Viewport(owner: self, page: page, box: box, rotation: rotation,
                             pixels: pixels, coverage: area,
@@ -150,7 +151,8 @@ extension PDFMetalDocument {
                                                  pixels: pixels, region: strip, annotations: mode,
                                                  displayZoom: nil, coverage: strip)
                 prepared?()
-                let tile = try await submit(work)
+                let tile = try await submitPage(work, page: page, box: box, rotation: rotation,
+                                                pixels: pixels, annotations: mode)
                 MVGFrameTrace.current?.viewportReady()
                 return Viewport(owner: self, page: page, box: box, rotation: rotation, pixels: pixels,
                                 mode: mode, coverage: previous.coverage.union(strip), tiles: previous.tiles + [tile])
@@ -187,7 +189,10 @@ extension PDFMetalDocument {
                                                  pixels: pixels, region: region,
                                                  annotations: mode, displayZoom: nil, coverage: tileLimit == nil ? area : region)
                 if pending.count == 1 { prepared?() }
-                group.addTask { try await self.submit(work) }
+                group.addTask {
+                    try await self.submitPage(work, page: page, box: box, rotation: rotation,
+                                              pixels: pixels, annotations: mode)
+                }
                 inFlight += 1
             }
             for try await tile in group { tiles.append(tile) }

@@ -83,6 +83,7 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     var noteStyle: ReaderPDFNoteStyle?
     var stamp: ReaderPDFStamp?
     var signatureAppearance: ReaderPDFSignatureAppearance?
+    var signatureFontName: String? = nil
     var nativeStampName: String?
     var nativeStampSignature: Bool?
     var stackOrder: Int64? = nil
@@ -113,6 +114,23 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
         return kind.name
     }
     var isHandwrittenSignature: Bool { kind == .signature || nativeStampSignature == true }
+
+    func togglingIndicator(_ standard: ReaderPDFStamp.Standard) -> ReaderPDFMarkEdit? {
+        guard kind == .stamp, !isHandwrittenSignature, let stamp,
+              standard == .blackCheck || standard == .blackCross,
+              stamp.standard == .blackCheck || stamp.standard == .blackCross else { return nil }
+        if stamp.standard == standard { return .init(before: self, after: nil) }
+        var replacement = self
+        var indicator = standard.template
+        indicator.rotation = stamp.rotation
+        replacement.stamp = indicator
+        replacement.contents = indicator.annotationContents
+        replacement.nativeStyle = nil
+        replacement.nativeStampName = nil
+        replacement.nativeStampSignature = nil
+        return .init(before: self, after: replacement)
+    }
+
     var isInlineNote: Bool { kind == .note && nativeOriginID == nil && textStyle != nil && noteStyle == nil }
     var isStickyNote: Bool { kind == .note && !isInlineNote }
     var isInlineTextAnnotation: Bool { kind == .textBox || isInlineNote }
@@ -352,6 +370,8 @@ struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
             default: .init(red: 0.21, green: 0.30, blue: 0.58, alpha: 1)
             }
         }
+
+        var template: ReaderPDFStamp { ReaderPDFStamp(text: label, standard: self, color: color) }
     }
 
     let text: String
@@ -361,8 +381,9 @@ struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
     var image: ReaderPDFSignatureAppearance? = nil
     var rotation: Int? = nil
     var timestamp: Timestamp? = nil
+    var hidesLabel: Bool? = nil
 
-    static let standardStamps = Standard.allCases.map { Self(text: $0.label, standard: $0, color: $0.color) }
+    static let standardStamps = Standard.allCases.map(\.template)
     var id: String { standard?.rawValue ?? text }
     var accessibleName: String {
         switch standard {
@@ -374,14 +395,33 @@ struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
         }
     }
     var annotationContents: String {
-        revisionLine.map { "\(text)\n\($0)" } ?? text
+        if hidesLabel == true { return revisionLine ?? "" }
+        return revisionLine.map { "\(text)\n\($0)" } ?? text
     }
+
+    var orientedImageSize: CGSize? {
+        guard let image = image?.imageSize else { return nil }
+        return (rotation ?? 0).isMultiple(of: 180)
+            ? CGSize(width: image.width, height: image.height)
+            : CGSize(width: image.height, height: image.width)
+    }
+
     var nominalSize: CGSize {
-        if let image = image?.imageSize {
+        if let image = orientedImageSize {
             let scale = min(144 / image.width, 84 / image.height)
             return CGSize(width: image.width * scale, height: image.height * scale)
         }
-        if timestamp != nil { return CGSize(width: min(228, max(128, CGFloat(text.count) * 9)), height: 52) }
+        if let timestamp {
+            if hidesLabel == true {
+                let width: CGFloat = switch timestamp {
+                case .time: 86
+                case .date: 142
+                case .dateAndTime: 216
+                }
+                return CGSize(width: width, height: 36)
+            }
+            return CGSize(width: min(228, max(128, CGFloat(text.count) * 9)), height: 52)
+        }
         return switch standard {
         case .check, .cross, .blackCheck, .blackCross: CGSize(width: 42, height: 42)
         case .witness, .initialHere, .signHere: CGSize(width: 127, height: 34)
@@ -393,6 +433,7 @@ struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
     var isValid: Bool {
         Self.isValidLabel(text) && color.isValid
             && (timestamp == nil || (standard == nil && image == nil))
+            && (hidesLabel != true || timestamp != nil)
             && (revisionLine.map { (standard == .revised || timestamp != nil) && Self.isValidLabel($0) } ?? true)
             && hasValidImage
             && (rotation.map { [0, 90, 180, 270].contains($0) } ?? true)

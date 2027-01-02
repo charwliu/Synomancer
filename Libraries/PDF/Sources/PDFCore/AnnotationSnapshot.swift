@@ -32,6 +32,13 @@ public struct PDFSnapshotAnnotation: Sendable {
     var defaultStyle: StyledText.DefaultStyle = .automatic
     var legacyKeys = [String: String]()
     var signatureFont: String?
+    @_spi(PDFRendering) public mutating func setTypedSignatureFont(_ font: String?) throws {
+        if let font, font.utf8.count > 128 || font.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
+            throw PDFUnsupported("signature font name")
+        }
+        signatureFont = font
+        authoredStamp = true
+    }
     /// Handwritten appearance only. Unrelated to a cryptographic signature field.
     public var isHandwrittenSignature = false
     var annotationFlags = 4
@@ -189,10 +196,14 @@ extension PDFSnapshotAnnotation {
 
     /// Render the same appearance used for save, on transparent paper.
     @_spi(PDFRendering) public func rasterAppearance(width: Int, height: Int) throws -> RasterPixels {
-        let document = try PDFDocumentRef(data: standaloneData())
-        let page = try require(document.page(at: 1))
+        let page = try standalonePage()
         return try PDFPageRaster.snapshot(page, geometry: PageGeometry(page), annotations: .single(0),
                                           width: width, height: height, opaque: false)
+    }
+
+    @_spi(PDFRendering) public func standalonePage() throws -> PDFPageRef {
+        let document = try PDFDocumentRef(data: standaloneData())
+        return try require(document.page(at: 1))
     }
 
     private func standaloneData() throws -> Data {

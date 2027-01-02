@@ -6,6 +6,24 @@ import CoreText
 import XCTest
 
 final class SystemFontsTests: XCTestCase {
+    func testExplicitSFProUsesTheSelectedSystemWeight() throws {
+        let text = "A"
+        let range = try TextIndexMap(text).range(0..<text.utf8.count, in: .utf8)
+        let outlines = try [HBSystemFontWeight.regular, .bold].map { weight in
+            let families = [weight.fontName, "Helvetica"]
+            let fonts = try HBSystemFonts.pdfAuthoringFonts(for: text, families: families, preferred: weight.fontName)
+            let request = try FontRequest(descriptor: .init(families: families), size: 32, style: .normal,
+                                          language: nil, script: nil, features: FontFeatures([:]), orientation: .horizontal)
+            let blob = try fonts.shape(range, request: request)
+            let run = try XCTUnwrap(blob.runs.first)
+            let glyph = try XCTUnwrap(run.glyphs.first)
+            let expected = CTFontCopyPostScriptName(try XCTUnwrap(weight.coreTextFont(size: 32))) as String
+            XCTAssertEqual(fonts.installedPostScriptName(run.font), expected)
+            return try XCTUnwrap(fonts.outline(glyph.id, in: run.font))
+        }
+        XCTAssertNotEqual(outlines[0], outlines[1])
+    }
+
     #if os(macOS)
     func testPDFBaseFontLookupKeepsExactStylesAndReusesFaces() throws {
         let regular = try HBSystemFonts.pdfFonts(postScriptNames: ["Helvetica"])

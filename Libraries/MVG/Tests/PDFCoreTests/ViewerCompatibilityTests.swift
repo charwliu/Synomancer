@@ -316,6 +316,21 @@ final class ViewerCompatibilityTests: XCTestCase {
         }
     }
 
+    func testRepeatedPageDrawingInstallationKeepsCoverRenderingWorking() throws {
+        let document = try PDFDocumentRef(data: fixture("1 0 0 rg 0 0 96 80 re f"))
+        let page = try XCTUnwrap(document.page(at: 1))
+        let geometry = try PageGeometry(page)
+
+        DispatchQueue.concurrentPerform(iterations: 16_384) { _ in
+            PDFMetalDocument.installPageDrawing()
+        }
+        let pixels = try PDFPageRaster.snapshot(page, geometry: geometry, annotations: .omitted,
+                                                width: 144, height: 108)
+        XCTAssertEqual(pixels.width, 144)
+        XCTAssertEqual(pixels.height, 108)
+        XCTAssertEqual(Array(pixels.bytes.prefix(4)), [255, 0, 0, 255])
+    }
+
     func testMetalCoverAndOCRRespectClipAndRotation() async throws {
         for angle in [0, 90, 180, 270] {
             // At 150% on a 2x display each of these image columns spans one pixel.

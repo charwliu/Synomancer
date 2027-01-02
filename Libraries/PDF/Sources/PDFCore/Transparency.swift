@@ -78,7 +78,13 @@ extension State {
             let enabled = try flag(fields, key)
             // OP and op control separation plates. Composite RGB preview
             // validates both flags but has no independent plates to preserve.
-            if key == "AIS" && enabled || key == "TK" && !enabled {
+            if key == "AIS" {
+                // Source-over compositing uses the product of shape and opacity.
+                // A knockout group also needs the two factors separately.
+                if enabled && insideKnockout { throw PDFUnsupported("knockout alpha shape") }
+                alphaIsShape = enabled
+            }
+            if key == "TK" && !enabled {
                 throw PDFUnsupported("/\(key) \(enabled)")
             }
             count += 1
@@ -139,6 +145,8 @@ extension Interpreter {
         let layerIndex: Int?
         let masked: Bool
         let knockoutStart: Int?
+        let resolvesBackdrop: Bool
+        let cmykScreenComposite: Bool
     }
 
     /// Non-isolated source-over groups can be flattened at unit opacity.
@@ -148,13 +156,18 @@ extension Interpreter {
         let group = try require(dict(container, "Group"), "group dictionary")
         guard name(group, "S") == "Transparency" else { throw PDFUnsupported("unsupported group") }
         let knockout = try flag(group, "K")
+        guard !knockout || !state.alphaIsShape else { throw PDFUnsupported("knockout alpha shape") }
+        var cmyk = state.withinCMYKGroup
         if has(group, "CS") {
             let space = try groupSpace(group, resources)
             switch space {
             case .gray where maskDepth > 0: break
             case .profile(let profile) where maskDepth > 0 && profile.space.numberOfComponents == 1: break
             case .rgb: break
+            // The screen compositor uses sRGB. Profiled CMYK paints and
+            // images already convert to it before entering the group.
             case .profile(let profile) where profile.space.numberOfComponents == 3: break
+            case .profile(let profile) where profile.space.numberOfComponents == 4: cmyk = true
             default: throw PDFUnsupported("group blending color space")
             }
         }
@@ -172,7 +185,9 @@ extension Interpreter {
         let layer = isolated || knockout || state.insideKnockout || state.softMask != nil || opacity != 1 || blend != .normal
         let layerIndex = layer ? commands.count : nil
         if layer {
-            guard !needsBackdrop || blend == .normal else { throw PDFUnsupported("group backdrop blend") }
+            guard !needsBackdrop || blend == .normal || !state.insideKnockout else {
+                throw PDFUnsupported("knockout backdrop blend")
+            }
             commands.append(.beginTransparency(opacity, blend))
             parentMask?.reserve(&commands, opening: true)
             if let mask = state.softMask { commands.append(.beginSoftMask(mask)) }
@@ -181,8 +196,11 @@ extension Interpreter {
         // The invocation's opacity and mask apply outside the group.
         let result = TransparencyGroup(parentMask: parentMask, knockoutMask: state.knockoutMask,
                                        layerIndex: layerIndex, masked: state.softMask != nil,
-                                       knockoutStart: knockout && !reading ? commands.count : nil)
+                                       knockoutStart: knockout && !reading ? commands.count : nil,
+                                       resolvesBackdrop: layer && !isolated && !external && !knockout && !state.insideKnockout,
+                                       cmykScreenComposite: cmyk && isScreenRender)
         try state.resetGroupPaint()
+        state.withinCMYKGroup = cmyk
         // An enclosing knockout group still needs separate outlines and
         // glyph removal before its children contribute to the group shape.
         state.insideKnockout = state.insideKnockout || knockout
@@ -193,9 +211,22 @@ extension Interpreter {
 
     func endTransparency(_ group: TransparencyGroup?) throws {
         guard let group, let layer = group.layerIndex else { return }
+        if group.resolvesBackdrop { try resolveBackdropBlend(layer: layer, cmykScreenComposite: group.cmykScreenComposite) }
         var end = PageCommand.endTransparency
         if let start = group.knockoutStart {
-            end = try resolveKnockout(start: start, layer: layer, mask: group.knockoutMask)
+            if group.cmykScreenComposite {
+                // Keep a bounded screen replay when expanding knockout
+                // geometry would exceed the vector subtraction budget.
+                let original = Array(commands[layer...])
+                do {
+                    end = try resolveKnockout(start: start, layer: layer, mask: group.knockoutMask,
+                                              deferDifferences: true)
+                } catch let error as PDFUnsupported where error.description == Self.knockoutPathComplexity {
+                    commands.replaceSubrange(layer..., with: original)
+                }
+            } else {
+                end = try resolveKnockout(start: start, layer: layer, mask: group.knockoutMask)
+            }
         }
         if group.masked {
             if case .restore = end { commands.append(.restore) }
@@ -205,10 +236,48 @@ extension Interpreter {
         commands.append(end)
     }
 
+    // A non-isolated group containing one blended child can apply its own
+    // opacity and mask to that child, whose blend still sees the real backdrop.
+    // Keep command indices stable for text clips and annotation ranges.
+    private func resolveBackdropBlend(layer: Int, cmykScreenComposite: Bool) throws {
+        var depth = 0
+        var paints = 0
+        var child: (start: Int, end: Int?, opacity: Double, blend: PDFPaintBlend)?
+        for index in (layer + 1)..<commands.count {
+            switch commands[index].drawing.command {
+            case .beginTransparency(let opacity, let blend):
+                if depth == 0 {
+                    paints += 1
+                    if blend != .normal { child = (index, nil, opacity, blend) }
+                }
+                depth += 1
+            case .endTransparency:
+                depth -= 1
+                if depth == 0, child?.end == nil { child?.end = index }
+            case .path, .text, .image:
+                if depth == 0 { paints += 1 }
+            default: break
+            }
+        }
+        guard let child else { return }
+        guard paints == 1, let end = child.end,
+              case .beginTransparency(let opacity, .normal) = commands[layer] else {
+            // For an sRGB preview of a CMYK group, keep the existing
+            // composited layer when its internal backdrop cannot be folded
+            // into a single paint. The layer retains its opacity and mask.
+            if cmykScreenComposite { return }
+            throw PDFUnsupported("non-isolated backdrop blend")
+        }
+        commands[layer] = .beginTransparency(opacity * child.opacity, child.blend)
+        commands[child.start] = .save
+        commands[end] = .restore
+    }
+
     // Normal knockout replaces previous color in proportion to shape,
     // independently of opacity. If all objects share one alpha, draw them
     // opaque and apply that factor once, preserving antialiased edges.
-    private func resolveKnockout(start: Int, layer: Int, mask: KnockoutMask?) throws -> PageCommand {
+    private func resolveKnockout(start: Int, layer: Int, mask: KnockoutMask?,
+                                 deferDifferences: Bool = false) throws -> PageCommand {
         let unsupported = PDFUnsupported("unsupported knockout paint")
         var alpha: Double?
         var mixed = false
@@ -279,7 +348,7 @@ extension Interpreter {
                 commands[layer + 1] = .save
                 mask.distribute(&commands)
             }
-            try resolveKnockoutFills(start: start, externalOpacity: opacity)
+            try resolveKnockoutFills(start: start, externalOpacity: opacity, deferDifferences: deferDifferences)
             // Preserve command positions used by text clips and redaction.
             commands[layer] = .save
             return .restore
@@ -287,7 +356,7 @@ extension Interpreter {
         // Equal child opacities cannot be hoisted across a source-over
         // subgroup: the overlap there must retain both contributions.
         if mixed || (grouped && (alpha ?? 1) < 1) {
-            try resolveKnockoutFills(start: start)
+            try resolveKnockoutFills(start: start, deferDifferences: deferDifferences)
             return .endTransparency
         }
         guard let alpha, alpha != 1 else { return .endTransparency }
@@ -317,10 +386,10 @@ extension Interpreter {
 
     // Expand dashes and the pen in the same coordinate system as MVG. A
     // nonuniform CTM must not stretch the centerline a second time.
-    private func knockoutStroke(_ path: [PathElement2D], _ style: StrokeStyle,
-                                _ space: PDFStrokeSpace?, budget: inout Int) throws -> [PathElement2D] {
+    func strokeOutline(_ path: [PathElement2D], _ style: StrokeStyle,
+                       _ space: PDFStrokeSpace?, budget: inout Int) throws -> [PathElement2D] {
         budget -= path.count
-        guard budget >= 0 else { throw PDFUnsupported("knockout stroke complexity") }
+        guard budget >= 0 else { throw PDFUnsupported("stroke outline complexity") }
         func transformed(_ points: [PathElement2D], by matrix: Affine2D) throws -> [PathElement2D] {
             return try Geometry64.apply(Geometry64.checked(matrix), to: points)
         }
@@ -329,7 +398,7 @@ extension Interpreter {
         if let space, space.hairline || space.adjust {
             // Native output has no target pixel grid. Never bake an
             // arbitrary screen resolution into a redacted vector page.
-            guard let scale else { throw PDFUnsupported("device-dependent knockout stroke") }
+            guard let scale else { throw PDFUnsupported("device-dependent stroke outline") }
             if !style.dash.isEmpty {
                 let dashed = try style.dashedPath(transformed(path, by: forward.inverted()))
                 center = try transformed(dashed, by: forward)
@@ -344,7 +413,7 @@ extension Interpreter {
         }
         let outline = try style.strokeOutline(center)
         budget -= outline.count
-        guard budget >= 0 else { throw PDFUnsupported("knockout stroke complexity") }
+        guard budget >= 0 else { throw PDFUnsupported("stroke outline complexity") }
         if space == nil { return outline }
         return try transformed(outline, by: forward)
     }
@@ -418,20 +487,29 @@ extension Interpreter {
     // A translucent fill removes earlier paint even at alpha zero. Collect
     // its clipped shape before walking backwards. Keep command indices stable
     // for editing, mask replay and native redaction.
-    private func resolveKnockoutFills(start: Int, externalOpacity: Double = 1) throws {
+    private static let knockoutPathBudget = 500_000
+    private static let knockoutPathComplexity = "knockout path complexity"
+
+    private struct KnockoutDifference {
+        let index: Int
+        let original, covered: PDFContour
+        let paint: Paint?
+    }
+
+    private func resolveKnockoutFills(start: Int, externalOpacity: Double = 1, deferDifferences: Bool) throws {
         var clip = RedactionClip(pageRect)
         var stack = [RedactionClip]()
         var shapes = [Int: PDFContour]()
         var masked = false
         var groups = [Int]()
-        var budget = 500_000
+        var budget = Self.knockoutPathBudget
         func charge(_ path: PDFContour) throws {
             budget -= path.elements.count
-            guard budget >= 0 else { throw PDFUnsupported("knockout path complexity") }
+            guard budget >= 0 else { throw PDFUnsupported(Self.knockoutPathComplexity) }
         }
         func shape(_ path: [PathElement2D], _ rule: FillRule) throws -> PDFContour {
             budget -= path.count
-            guard budget >= 0 else { throw PDFUnsupported("knockout path complexity") }
+            guard budget >= 0 else { throw PDFUnsupported(Self.knockoutPathComplexity) }
             return try PDFContour(path).normalized(using: rule)
         }
         for i in start..<commands.count {
@@ -447,7 +525,7 @@ extension Interpreter {
             }
             if case .path(let path, let paint) = operation, let style = paint.style {
                 guard paint.fill == nil else { throw PDFUnsupported("combined knockout path") }
-                let outline = try knockoutStroke(path, style, space, budget: &budget)
+                let outline = try strokeOutline(path, style, space, budget: &budget)
                 commands[i] = .path(outline, try Paint(fill: paint.stroke))
             }
             switch commands[i] {
@@ -509,15 +587,45 @@ extension Interpreter {
             return union
         }
         var covered: PDFContour?
+        var pending = [KnockoutDifference]()
+        var pendingElements = 0
+        func apply(_ cut: KnockoutDifference) throws {
+            try Task.checkCancellation()
+            let remaining = try cut.original.subtracting(cut.covered)
+            try charge(remaining)
+            if let paint = cut.paint {
+                commands[cut.index] = .path(remaining.elements, try Paint(fill: paint.fill))
+            } else {
+                commands[cut.index] = .clip(remaining.elements, .nonZero)
+            }
+        }
+        func flushDifferences() throws {
+            for cut in pending { try apply(cut) }
+            pending.removeAll(keepingCapacity: true)
+            pendingElements = 0
+        }
+        func subtract(_ original: PDFContour, _ covered: PDFContour, at index: Int, paint: Paint? = nil) throws {
+            let cut = KnockoutDifference(index: index, original: original, covered: covered, paint: paint)
+            // CMYK screen previews already fall back when the budget is
+            // exhausted. Pay known coverage costs before producing differences.
+            // Each queued cut writes to its own paint or private image clip.
+            let count = original.elements.count + covered.elements.count
+            if deferDifferences && count <= Self.knockoutPathBudget {
+                if count > Self.knockoutPathBudget - pendingElements { try flushDifferences() }
+                pending.append(cut)
+                pendingElements += count
+            } else {
+                if deferDifferences { try flushDifferences() }
+                try apply(cut)
+            }
+        }
         for i in (start..<commands.count).reversed() {
             try Task.checkCancellation()
             if let covered, case .path(let path, let paint) = commands[i] {
                 let original = try shape(path, paint.rule)
                 if original.boundingBox.intersects(covered.boundingBox) {
                     try charge(covered)
-                    let remaining = try original.subtracting(covered)
-                    try charge(remaining)
-                    commands[i] = .path(remaining.elements, try Paint(fill: paint.fill))
+                    try subtract(original, covered, at: i, paint: paint)
                 }
             }
             if let covered, case .image(_, let placement, _) = commands[i] {
@@ -527,15 +635,14 @@ extension Interpreter {
                         throw PDFUnsupported("missing knockout image clip")
                     }
                     try charge(covered)
-                    let remaining = try shape(path, rule).subtracting(covered)
-                    try charge(remaining)
-                    commands[i - 1] = .clip(remaining.elements, .nonZero)
+                    try subtract(shape(path, rule), covered, at: i - 1)
                 }
             }
             if let ink = shapes[i], !ink.isEmpty {
                 covered = try adding(ink, to: covered)
             }
         }
+        try flushDifferences()
     }
 
     func appendPaint(_ command: PageCommand, opacity: Double = 1) throws {
@@ -543,7 +650,9 @@ extension Interpreter {
         var layer = blend != .normal || opacity != 1
         // Unlike paths, images have no color alpha to scale at group close.
         if state.reserveKnockoutImageOpacity, case .image = command { layer = true }
-        guard !needsBackdrop || blend == .normal else { throw PDFUnsupported("non-isolated backdrop blend") }
+        guard !needsBackdrop || blend == .normal || !state.insideKnockout else {
+            throw PDFUnsupported("knockout backdrop blend")
+        }
         if layer { commands.append(.beginTransparency(opacity, blend)) }
         state.knockoutMask?.reserve(&commands, opening: true)
         if let mask = state.softMask { commands.append(.beginSoftMask(mask)) }
@@ -614,6 +723,7 @@ extension Interpreter {
             spans.removeSubrange(span...)
         }
         state = State(ctm: saved.ctm)
+        state.withinCMYKGroup = saved.withinCMYKGroup
         needsBackdrop = false
         type3Stencil = nil
         // BC covers the entire mask, including space outside the form BBox.

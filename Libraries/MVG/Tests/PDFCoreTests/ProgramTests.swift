@@ -11556,7 +11556,7 @@ final class ProgramTests: XCTestCase {
         }
         let body = "q /Half gs 1 0 0 rg 20 20 30 24 re B 0 0 1 rg 30 22 20 15 re f Q BT /F 12 Tf 20 50 Td (AB) Tj ET"
         let expected = try await pixels(body, "")
-        for flags in ["/OP true /OPM 1", "/op true /OP false",
+        for flags in ["/OP true /OPM 1", "/op true /OP false", "/AIS true",
                       "/OP true /op true /OPM 0 /AIS false /BM /Normal /SMask /None"] {
             let output = try await pixels(body, flags)
             XCTAssertEqual(output, expected, flags)
@@ -11570,7 +11570,8 @@ final class ProgramTests: XCTestCase {
         for angle in [0, 90, 180, 270] {
             let control = fixture("q /A gs 1 0 0 rg 18 25 30 20 re f Q 0 0 1 rg 58 25 10 20 re f", rotation: angle)
             let expected = try await PDFMetalDocument(data: control).pageImage(page: 1, width: 240)
-            for group in ["/I true /CS /DeviceRGB", "/I false /K false", "/I true /K true", "/I false /K true"] {
+            for group in ["/I true /CS /DeviceRGB", "/I true /CS /DeviceCMYK",
+                          "/I false /K false", "/I true /K true", "/I false /K true"] {
                 let data = transparencyPage(content, rotation: angle, group: group)
                 let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
                 XCTAssertEqual(try XCTUnwrap(image.dataProvider?.data) as Data,
@@ -11626,6 +11627,60 @@ final class ProgramTests: XCTestCase {
         let compact = try await render(form)
         let general = try await render("% Use the general lexer for this stream\n" + form)
         XCTAssertEqual(compact, general)
+    }
+
+    @MainActor func testNonIsolatedCMYKGroupBlendsWithPageBackdrop() async throws {
+        let paint = "1 0 0 rg 20 20 20 20 re f"
+        let body = "/Inner gs " + paint
+        let page = "0 1 1 rg 10 10 40 40 re f "
+        let resources = """
+            /Resources << /XObject << /Layer 10 0 R >> /ExtGState <<
+              /Outer << /ca .5 >> /Inner << /ca .4 /BM /Multiply >> /Direct << /ca .2 /BM /Multiply >>
+            >> >>
+            """
+        let form = """
+            << /Type /XObject /Subtype /Form /BBox [0 0 80 60] /Length \(body.utf8.count)
+               /Group << /S /Transparency /CS /DeviceCMYK /I false >> >>
+            stream
+            \(body)
+            endstream
+            """
+        func pixels(_ commands: String) async throws -> Data {
+            let data = fixture(page + commands, annotation: resources, extraObjects: [form])
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let direct = try await pixels("/Direct gs " + paint)
+        let grouped = try await pixels("/Outer gs /Layer Do")
+        XCTAssertEqual(grouped, direct)
+    }
+
+    @MainActor func testSingleInkDeviceNImageInCMYKTransparencyGroup() async throws {
+        let function = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>"
+        func pixels(_ space: String) async throws -> Data {
+            let data = fixture("q 60 0 0 30 18 24 cm /Ink Do Q", annotation: """
+                /Group << /S /Transparency /CS /DeviceCMYK >>
+                /Resources << /XObject << /Ink 10 0 R >> >>
+                """, extraObjects: ["""
+                << /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8
+                   /ColorSpace \(space) /SMask 11 0 R /Filter /ASCIIHexDecode /Length 5 >>
+                stream
+                FFFF>
+                endstream
+                """, """
+                << /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8
+                   /ColorSpace /DeviceGray /Filter /ASCIIHexDecode /Length 5 >>
+                stream
+                FF80>
+                endstream
+                """])
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let separation = try await pixels("[/Separation /Black /DeviceCMYK \(function)]")
+        let deviceN = try await pixels("[/DeviceN [/Black] /DeviceCMYK \(function) << /Subtype /NChannel >>]")
+        XCTAssertEqual(deviceN, separation)
+        XCTAssertTrue(deviceN.contains { $0 < 128 })
     }
 
     @MainActor func testTransparencyBlendModesAndImageAlpha() async throws {
@@ -12646,7 +12701,7 @@ final class ProgramTests: XCTestCase {
     }
 
     func testUnsupportedGroupFeaturesAreExplicit() throws {
-        for group in ["/K 1", "/I 123", "/CS /DeviceCMYK", "/CS /Unknown"] {
+        for group in ["/K 1", "/I 123", "/CS /Unknown"] {
             XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: group)), group)
         }
         for state in ["/ca .5 /LW 0", "/CA .5 /LW 0"] {
@@ -12660,9 +12715,11 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(masked)) { error in
             XCTAssertTrue(String(describing: error).contains("knockout"), "\(error)")
         }
-        for state in ["/BM /Unknown", "/SMask << /S /Alpha >>", "/AIS true", "/TK false", "/AIS 1", "/TK /False", "/OP 1", "/op 0", "/OPM 2"] {
+        for state in ["/BM /Unknown", "/SMask << /S /Alpha >>", "/TK false", "/AIS 1", "/TK /False", "/OP 1", "/op 0", "/OPM 2"] {
             XCTAssertThrowsError(try program(transparencyPage("/Half gs", state: state)), state)
         }
+        XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: "/K true",
+            state: "/AIS true /ca .5", form: "/Half gs 0 0 10 10 re f")))
         XCTAssertThrowsError(try program(transparencyPage("/Half gs /Layer Do", group: "/I false",
             state: "/ca .5 /BM /Multiply", form: "/Half gs 0 0 10 10 re f")))
     }

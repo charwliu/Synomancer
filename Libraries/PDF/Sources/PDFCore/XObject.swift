@@ -87,6 +87,7 @@ extension Interpreter {
             guard case .solid(let color) = state.fill else {
                 throw PDFUnsupported("image opacity")
             }
+            let intent = name(d, "Intent").map(renderingIntent) ?? state.intent
             var profile: PDFColorProfile?
             let channels: Int
             var indexed: Operand?
@@ -103,11 +104,11 @@ extension Interpreter {
                     throw PDFUnsupported("image color space")
                 }
                 switch tag {
-                case "Separation":
-                    tint = try separation(space)
+                case "Separation", "DeviceN":
+                    tint = try singleInkTint(space)
                     channels = 1
                 case "Indexed":
-                    indexed = try indexedImageSpace(space, intent: name(d, "Intent").map(renderingIntent) ?? state.intent)
+                    indexed = try indexedImageSpace(space, intent: intent)
                     channels = 1
                 case "ICCBased", "CalGray", "CalRGB":
                     let resolved = try colorProfile(space)
@@ -129,16 +130,25 @@ extension Interpreter {
             var interpolate = false
             resourceBoolean(d, "Interpolate", &interpolate)
             if imageQuality == .none { interpolate = false }
-            // Keep native samples for semantic programs and zoomed views.
-            // A high-DPI tiled page can far exceed the scene budget at its source resolution.
+            let soft = has(d, "SMask")
+            let budgetMaskedPreview = (soft || maskDepth > 0) && state.withinCMYKGroup && isScreenRender
+            // Fit large masked images to the screen before reserving scene
+            // bytes. Resample color and coverage together after conversion.
             var width = w, height = h
-            if let scale, interpolate, w * h >= 512 * 512 {
+            if let scale, interpolate || budgetMaskedPreview, w * h >= 512 * 512 {
                 let t = state.ctm
                 let dx = hypot(t.a * scale.width, t.b * scale.height)
                 let dy = hypot(t.c * scale.width, t.d * scale.height)
                 if dx > 0, dy > 0, dx * 1.5 < Double(w), dy * 1.5 < Double(h) {
                     width = Int(ceil(dx * 1.5))
                     height = Int(ceil(dy * 1.5))
+                }
+                // Several full-page masked rasters can be used in a single
+                // CMYK group. Cap their screen textures independently of zoom.
+                if budgetMaskedPreview, width * height > imageBudget.maskedPreviewPixels {
+                    let factor = sqrt(Double(imageBudget.maskedPreviewPixels) / Double(width * height))
+                    width = max(1, Int(Double(width) * factor))
+                    height = max(1, Int(Double(height) * factor))
                 }
             }
             // Large lossless illustrations can exceed the entire RGBA scene
@@ -150,7 +160,7 @@ extension Interpreter {
             // soft masks, source-space keys, interpolated or rotated images.
             let filter = name(d, "Filter")
             var exact = false
-            if let scale, allowImageReduction, depth == 0, key != nil, bits == 8,
+            if let scale, imageSource != nil, depth == 0, key != nil, bits == 8,
                sourceCount >= 512 * 512, max(w, h) <= 16384, !interpolate,
                filter == "FlateDecode" || filter == "DCTDecode",
                !has(d, "Mask"), !has(d, "SMask"), profile == nil, indexed == nil, tint == nil,
@@ -177,17 +187,34 @@ extension Interpreter {
                 let dx = hypot(t.a * scale.width, t.b * scale.height)
                 let dy = hypot(t.c * scale.width, t.d * scale.height)
                 guard dx.isFinite, dy.isFinite else { throw PDFUnsupported("image scale") }
-                let factor = min(1, sqrt(Double((64 << 20) - imageBytes) / Double(sourceCount * 4)))
+                let factor = min(1, sqrt(Double(remainingImageBytes) / Double(sourceCount * 4)))
                 width = Int(min(floor(Double(w) * factor), max(1, ceil(3 * dx))))
                 height = Int(min(floor(Double(h) * factor), max(1, ceil(3 * dy))))
                 guard width > 0, height > 0 else { throw PDFUnsupported("oversized image budget") }
             }
+            let cacheKey: PageImageSource.LayerKey?
+            if isScreenRender, soft, channels == 4, !compact, sourceCount >= 512 * 512 {
+                cacheKey = imageSource?.layerKey(s, intent: intent.rawValue, interpolate: interpolate)
+            } else {
+                cacheKey = nil
+            }
+            if let cacheKey, let layer = PageImageSource.cachedLayer(cacheKey) {
+                // The cached grid includes the mask's original extent. Apply
+                // the current viewport sizing and the usual page budgets.
+                if width == w && height == h { width = layer.width; height = layer.height }
+                guard layer.sourcePixels <= (256 << 20) - sourcePixels,
+                      width * height * 4 <= remainingImageBytes else { throw PDFUnsupported("image budget") }
+                sourcePixels += layer.sourcePixels
+                imageBytes += width * height * 4
+                try appendRaster(layer.rgba, grid: (layer.width, layer.height), size: (width, height),
+                                 fields: d, interpolate: interpolate, opacity: color.components.w)
+                return nil
+            }
             // SMask takes precedence over both explicit and color-key masks.
-            let soft = has(d, "SMask")
             let maskStream = try soft ? require(stream(d, "SMask"), "image soft mask") : stream(d, "Mask")
             if soft, channels == 4, profile == nil, let maskStream,
                let info = resourceDictionary(maskStream), has(info, "Matte") {
-                profile = PDFColorProfile(RasterProfile.deviceCMYK)
+                profile = .deviceCMYK
             }
             let coverage = try maskStream.map {
                 try PDFImageCoverage($0, soft: soft, parentSpace: name(d, "ColorSpace"), profile: profile,
@@ -198,7 +225,7 @@ extension Interpreter {
             guard gridWidth <= (16 << 20) / gridHeight else { throw PDFUnsupported("combined mask dimensions") }
             if width == w && height == h { width = gridWidth; height = gridHeight }
             if let coverage { sourcePixels += coverage.width * coverage.height }
-            guard width * height * 4 <= (64 << 20) - imageBytes else { throw PDFUnsupported("image budget") }
+            guard width * height * 4 <= remainingImageBytes else { throw PDFUnsupported("image budget") }
             sourcePixels += w * h
             var format = ImagePayloadFormat.raw
             var direct: Data?
@@ -268,18 +295,23 @@ extension Interpreter {
             imageBytes += width * height * 4
             let expand = profile == nil && (bits != 8 || channels == 4 || indexed != nil || tint != nil || colorKey != nil)
             var rgba = expand || profile != nil ? [] : [UInt8](repeating: 255, count: w * h * 4)
+            var needsCoverage = coverage != nil
             if expand {
                 let samples = try require(decodedSamples)
                 let space: Operand = try tint != nil ? .name("DeviceGray") : indexed ?? .name(require(name(d, "ColorSpace")))
                 let raster = try PDFDeviceRaster(width: w, bits: bits, space: space, decode: decode, resources: nil)
                 guard format == .raw else { throw PDFUnsupported("device image encoding") }
                 let ink = samples as Data
-                let intent = name(d, "Intent").map(renderingIntent) ?? state.intent
-                rgba = try raster.expand(ink, width: w, height: h, intent: intent, colorKey: colorKey, tint: tint)
+                if raster.isPackedCMYK, colorKey == nil, let coverage,
+                   let composed = try coverage.composePackedCMYK(ink, width: w, height: h, intent: intent) {
+                    rgba = composed
+                    needsCoverage = false
+                } else {
+                    rgba = try raster.expand(ink, width: w, height: h, intent: intent, colorKey: colorKey, tint: tint)
+                }
             } else if let profile {
                 guard format == .raw else { throw PDFUnsupported("ICC image encoding") }
                 var bytes = try require(decodedSamples) as Data
-                let intent = name(d, "Intent").map(renderingIntent) ?? state.intent
                 let remap = profile.limits != nil || decode != nil || bits != 8 || coverage?.sourceMatte != nil
                 var keyed: (PDFDeviceRaster, Data, [ClosedRange<Int>])?
                 let space = profile.deviceName
@@ -289,7 +321,7 @@ extension Interpreter {
                 if remap {
                     bytes = try raster.profileSamples(bytes, width: w, height: h, profile: profile, coverage: coverage)
                 }
-                rgba = try profile.space.rgba(bytes, intent: intent)
+                rgba = try profile.rgba(bytes, intent: intent)
                 if let (raster, raw, key) = keyed {
                     try raster.applyKey(key, data: raw, width: w, height: h, to: &rgba)
                 }
@@ -327,38 +359,51 @@ extension Interpreter {
                     }
                 }
             }
-            if let coverage {
+            if needsCoverage, let coverage {
                 try coverage.apply(to: &rgba, width: w, height: h, smooth: interpolate)
             }
-            if width != gridWidth || height != gridHeight {
-                var reduced = [UInt8](repeating: 0, count: width * height * 4)
-                try rgba.withUnsafeMutableBytes { src in
-                    try reduced.withUnsafeMutableBytes { dst in
-                        var input = vImage_Buffer(data: src.baseAddress, height: vImagePixelCount(gridHeight),
-                                                  width: vImagePixelCount(gridWidth), rowBytes: gridWidth * 4)
-                        var output = vImage_Buffer(data: dst.baseAddress, height: vImagePixelCount(height),
-                                                   width: vImagePixelCount(width), rowBytes: width * 4)
-                        let flags = imageQuality == .low ? kvImageNoFlags : kvImageHighQualityResampling
-                        guard vImageScale_ARGB8888(&input, &output, nil, vImage_Flags(flags)) == kvImageNoError
-                        else { throw PDFUnsupported("image resampling") }
-                    }
-                }
-                rgba = reduced
+            try appendRaster(rgba, grid: (gridWidth, gridHeight), size: (width, height),
+                             fields: d, interpolate: interpolate, opacity: color.components.w)
+            if let cacheKey, let coverage {
+                try Task.checkCancellation()
+                PageImageSource.cache(.init(width: gridWidth, height: gridHeight,
+                    sourcePixels: sourceCount + coverage.width * coverage.height, rgba: rgba), for: cacheKey)
             }
-            let id = try ImageID(scope: scope, key: String(images.count), revision: 0)
-            images.append(
-                try ImageResource(
-                    id: id, width: width, height: height, rowBytes: width * 4, format: .premultipliedRGBA8, space: .sRGB, orientation: .up,
-                    bytes: rgba))
-            let t = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(state.ctm)
-            if state.insideKnockout {
-                if soft { softKnockoutImages.insert(id) }
-                else if has(d, "Mask") { hardKnockoutImages.insert(id) }
-            }
-            try appendPaint(.image(id, try Geometry64.checked(t), !interpolate), opacity: color.components.w)
         default: throw PDFUnsupported("XObject subtype")
         }
         return nil
+    }
+
+    private func appendRaster(_ rgba: [UInt8], grid: (width: Int, height: Int), size: (width: Int, height: Int),
+                              fields: ResourceDict, interpolate: Bool, opacity: Double) throws {
+        let pixels: [UInt8]
+        if grid == size {
+            pixels = rgba
+        } else {
+            var reduced = [UInt8](repeating: 0, count: size.width * size.height * 4)
+            try rgba.withUnsafeBytes { src in
+                try reduced.withUnsafeMutableBytes { dst in
+                    var input = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: src.baseAddress),
+                                              height: vImagePixelCount(grid.height), width: vImagePixelCount(grid.width),
+                                              rowBytes: grid.width * 4)
+                    var output = vImage_Buffer(data: dst.baseAddress, height: vImagePixelCount(size.height),
+                                               width: vImagePixelCount(size.width), rowBytes: size.width * 4)
+                    let flags = imageQuality == .low ? kvImageNoFlags : kvImageHighQualityResampling
+                    guard vImageScale_ARGB8888(&input, &output, nil, vImage_Flags(flags)) == kvImageNoError
+                    else { throw PDFUnsupported("image resampling") }
+                }
+            }
+            pixels = reduced
+        }
+        let id = try ImageID(scope: scope, key: String(images.count), revision: 0)
+        images.append(try ImageResource(id: id, width: size.width, height: size.height, rowBytes: size.width * 4,
+            format: .premultipliedRGBA8, space: .sRGB, orientation: .up, bytes: pixels))
+        let t = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(state.ctm)
+        if state.insideKnockout {
+            if has(fields, "SMask") { softKnockoutImages.insert(id) }
+            else if has(fields, "Mask") { hardKnockoutImages.insert(id) }
+        }
+        try appendPaint(.image(id, try Geometry64.checked(t), !interpolate), opacity: opacity)
     }
 }
 

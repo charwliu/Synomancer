@@ -23,7 +23,7 @@ public struct PDFInkColor: Sendable, Equatable {
         guard values.allSatisfy({ (0...1).contains($0) }) else { throw PDFUnsupported("shape color range") }
         if count == 1 { values = Array(repeating: values[0], count: 3) }
         if count == 4 {
-            values = try RasterProfile.deviceCMYK.rgb(values, intent: .relativeColorimetric)
+            values = try PDFColorProfile.deviceCMYK.rgb(values, intent: .relativeColorimetric)
         }
         return Self(red: values[0], green: values[1], blue: values[2])
     }
@@ -970,10 +970,12 @@ public enum PDFPageBatchOperation: Sendable {
 /// Each apply is an all-or-nothing revision. Saving preserves the original
 /// objects and appends a revision, so this must never be used for redaction.
 public actor PDFEditingDocument {
-    /// Verify a single incremental font length repair before retaining page and annotation identities.
-    public static func validateFontLengthRepair(_ data: Data, of original: Data) throws {
-        let base = try PDFObjectStore(original)
-        try PDFObjectStore(data).verifyFontRepair(of: base)
+    public static func repairingFontLengths(_ data: Data) throws -> (data: Data, pageCount: Int)? {
+        guard data.range(of: Data("/Length1".utf8)) != nil
+                || data.range(of: Data("/CIDFontType0C".utf8)) != nil else { return nil }
+        let store = try PDFObjectStore(data)
+        guard let repaired = try store.repairingFontLengths() else { return nil }
+        return (repaired, store.pages.count)
     }
 
     nonisolated let calculation: PDFFormCalculation?

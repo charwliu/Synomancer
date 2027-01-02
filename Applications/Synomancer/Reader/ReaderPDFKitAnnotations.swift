@@ -433,7 +433,7 @@ extension ReaderPDFAnnotations {
             // The appearance is positioned by the authored /Rect. An editable
             // callout's text box can be smaller, and an /InkList can need repair.
             authoredStamp.annotation.bounds
-        } else if mark.callout != nil || mark.vertexShape != nil || (mark.kind == .arrow && shapeStyle != nil) {
+        } else if mark.kind == .stamp || mark.callout != nil || mark.vertexShape != nil || (mark.kind == .arrow && shapeStyle != nil) {
             drawingBounds(for: mark)
         } else if let textStyle, let page {
             inlineTextBounds(for: mark.contents, style: textStyle, anchor: mark.bounds,
@@ -635,6 +635,7 @@ extension ReaderPDFAnnotations {
                 annotation.appearance = appearance
             } else {
                 var artwork = mark
+                if mark.kind == .stamp { artwork.bounds = bounds }
                 if subtype == .freeText, mark.callout == nil {
                     artwork.bounds = bounds
                     if artwork.textStyle == nil {

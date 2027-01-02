@@ -44,7 +44,23 @@ public actor PDFMetalDocument {
         Task.detached(priority: .userInitiated) {
             let metal = try renderingDevice()
             try Task.checkCancellation()
-            let driver = try MVGRenderer(device: metal)
+            #if os(macOS)
+            let supportsLargePages = true
+            #elseif os(iOS)
+            // A full transparency pass can cost less than reinterpreting
+            // several smaller regions after a budget failure.
+            let supportsLargePages = ProcessInfo.processInfo.physicalMemory >= (8 << 30)
+                && metal.recommendedMaxWorkingSetSize >= (1 << 30)
+            #else
+            let supportsLargePages = false
+            #endif
+            let driver: MVGRenderer
+            if supportsLargePages {
+                let budget = try MVGBudget(cpuBytes: 256 << 20, gpuBytes: 1 << 30, inFlight: 3)
+                driver = try MVGRenderer(device: metal, budget: budget)
+            } else {
+                driver = try MVGRenderer(device: metal)
+            }
             driver.startPDFQueue()
             return driver
         }
@@ -287,14 +303,14 @@ public actor PDFMetalDocument {
     func render(page number: Int, box: PDFDisplayBox = .cropBox, rotation: Int32? = nil,
                 pixels: CGSize, region: CGRect? = nil, annotations: AnnotationMode,
                 displayZoom: Double? = nil) async throws -> RenderedTile {
-        let work = try await preparePage(page: number, box: box, rotation: rotation, pixels: pixels,
-                                         region: region, annotations: annotations, displayZoom: displayZoom)
-        return try await submit(work)
+        try await renderPageRegion(page: number, box: box, rotation: rotation, pixels: pixels,
+            region: region ?? CGRect(origin: .zero, size: pixels), annotations: annotations, displayZoom: displayZoom)
     }
 
     func preparePage(page number: Int, box: PDFDisplayBox = .cropBox, rotation: Int32? = nil,
                              pixels: CGSize, region: CGRect? = nil, annotations: AnnotationMode,
-                             displayZoom: Double?, excluding: Int? = nil, coverage: CGRect? = nil) async throws -> PreparedScene {
+                             displayZoom: Double?, excluding: Int? = nil, coverage: CGRect? = nil,
+                             exactCoverage: Bool = false) async throws -> PreparedScene {
         try Task.checkCancellation()
         guard annotations != .print || document.allowsPrinting else { throw PDFUnsupported("printing denied") }
         guard number > 0, number <= document.numberOfPages, let page = document.page(at: number) else {
@@ -342,7 +358,9 @@ public actor PDFMetalDocument {
 
         let scene: CompiledScene
         let sceneBytes: Int?
-        if let hit = windows.last(where: { $0.key == key && $0.scene != nil && $0.coverage.contains(window) }),
+        if let hit = windows.last(where: {
+            $0.key == key && $0.scene != nil && (exactCoverage ? $0.coverage == window : $0.coverage.contains(window))
+        }),
            let cached = hit.scene {
             scene = cached
             sceneBytes = hit.sceneBytes
@@ -409,6 +427,49 @@ public actor PDFMetalDocument {
         try Task.checkCancellation()
         MVGFrameTrace.current?.ticketReturned()
         return output
+    }
+
+    func submitPage(_ work: PreparedScene, page: Int, box: PDFDisplayBox, rotation: Int32?,
+                    pixels: CGSize, annotations: AnnotationMode, displayZoom: Double? = nil) async throws -> PDFReplayTile {
+        let bounds = work.request.region
+        return try await renderPageRegion(page: page, box: box, rotation: rotation, pixels: pixels,
+            region: CGRect(x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height),
+            annotations: annotations, displayZoom: displayZoom, prepared: work)
+    }
+
+    // A dense transparent page can require hundreds of intermediate Metal
+    // textures. Replay two smaller regions on the same page grid, then join
+    // their pixels without resampling or changing transparency.
+    private func renderPageRegion(page: Int, box: PDFDisplayBox, rotation: Int32?, pixels: CGSize,
+                                  region: CGRect, annotations: AnnotationMode, displayZoom: Double?,
+                                  prepared: PreparedScene? = nil, exactCoverage: Bool = false) async throws -> PDFReplayTile {
+        do {
+            if let prepared { return try await submit(prepared) }
+            let work = try await preparePage(page: page, box: box, rotation: rotation, pixels: pixels,
+                region: region, annotations: annotations, displayZoom: displayZoom, exactCoverage: exactCoverage)
+            return try await submit(work)
+        }
+        catch MVGError.capacityExceeded {
+            guard annotations != .print, region.width * region.height > 4_096 else {
+                throw MVGError.capacityExceeded
+            }
+            let bounds = try PixelRegion(x: Int(region.minX), y: Int(region.minY),
+                width: Int(region.width), height: Int(region.height))
+            let axis: CGRectEdge = bounds.height >= bounds.width ? .minYEdge : .minXEdge
+            let dimension = axis == .minYEdge ? bounds.height : bounds.width
+            let (first, rest) = region.divided(atDistance: CGFloat(dimension / 2), from: axis)
+            var parts = [(tile: PDFReplayTile, source: PixelRegion, x: Int, y: Int)]()
+            for region in [first, rest] {
+                let tile = try await renderPageRegion(page: page, box: box, rotation: rotation, pixels: pixels,
+                    region: region, annotations: annotations, displayZoom: displayZoom, exactCoverage: true)
+                let source = try PixelRegion(x: 0, y: 0, width: tile.region.width, height: tile.region.height)
+                parts.append((tile, source, Int(region.minX) - bounds.x, Int(region.minY) - bounds.y))
+            }
+            guard let result = try await driverTask.value.stitch(region: bounds, parts: parts) else {
+                throw MVGError.capacityExceeded
+            }
+            return result
+        }
     }
 
     // Adjacent antialiased image edges leave a line of paper visible. Only snap
@@ -697,13 +758,19 @@ extension PDFMetalDocument {
             ty: rect.midY + geometry.size.height * scale / 2))
     }
 
-    /// Bind synchronous PDFPage drawing and thumbnails to Metal. Device and
-    /// pipeline creation stay lazy, including when the app opens an EPUB.
-    public static func installPageDrawing() {
+    // Register the drivers once, even when cover jobs start concurrently.
+    private static let pageDrawingInstallation: Void = {
+        PDFColorConversion.installCMYK(PDFCMYKColorConverter.make)
         PDFPageRaster.install(renderRaster)
         PDFPageDrawing.installCompatibilityDrawing { page, box, annotations, context in
             try drawBitmap(page, box: box, annotations: annotations, in: context, opaque: false)
         }
+    }()
+
+    /// Bind synchronous PDFPage drawing and thumbnails to Metal. Device and
+    /// pipeline creation stay lazy, including when the app opens an EPUB.
+    public static func installPageDrawing() {
+        _ = pageDrawingInstallation
     }
 
     // AppKit's CTM can omit the backing scale and flip. Size the Metal raster
@@ -762,12 +829,34 @@ extension PDFMetalDocument {
     }
 
     fileprivate static func renderRaster(_ page: PDFPageRef, _ grid: PDFPageRaster) throws -> RasterPixels {
-        let w = grid.width, h = grid.height
+        try rasterArtwork(rasterList(page, grid), pageToPixels: grid.pageToPixels, width: grid.width, height: grid.height)
+    }
+
+    private static func rasterList(_ page: PDFPageRef, _ grid: PDFPageRaster) throws -> DisplayList {
         let size = CGSize(width: grid.fullSize.width, height: grid.fullSize.height)
         let program = try PageProgram(page: page, geometry: grid.geometry, cache: PageFontCache(), pixels: size,
                                       annotations: grid.annotations, displayZoom: grid.annotations == .screen ? 1 : nil)
-        let list = try record(program, pixels: size, opaque: grid.opaque)
-        return try rasterArtwork(list, pageToPixels: grid.pageToPixels, width: w, height: h)
+        return try record(program, pixels: size, opaque: grid.opaque)
+    }
+
+    /// A transparent annotation preview can share the PDF bitmap renderer without blocking a thread.
+    @concurrent @_spi(PDFRendering) public static func annotationRaster(_ annotation: PDFSnapshotAnnotation,
+                                                            width: Int, height: Int, rotation: Int = 0) async throws -> RasterPixels {
+        try Task.checkCancellation()
+        let list: DisplayList
+        let transform: Affine2D
+        do {
+            let page = try annotation.standalonePage()
+            let geometry = try PageGeometry(page, box: .mediaBox, rotation: Int32(rotation % 360))
+            let grid = try PDFPageRaster.snapshotGrid(geometry: geometry, annotations: .single(0),
+                                                      width: width, height: height, opaque: false)
+            list = try rasterList(page, grid)
+            transform = grid.pageToPixels
+        }
+        let request = try RenderRequest.pdfPage(pageToPixels: transform,
+            region: PixelRegion(x: 0, y: 0, width: width, height: height))
+        let tile = try await bitmapDriver.get().renderBitmapTile(list, request: request, scratchBytes: 128 << 20)
+        return try rasterPixels(tile, width: width, height: height)
     }
 
     /// Rasterize a bounded display list through the same Metal path as PDF pages.

@@ -11,6 +11,18 @@ extension Interpreter {
         return resourceName(array, 0, &family) && family == "Pattern"
     }
 
+    func strokeWithPattern(_ pattern: StreamPattern, outline: [PathElement2D], depth: Int) throws {
+        guard !outline.isEmpty else { return }
+        let bounds = try PDFContour(outline).boundingBoxOfPath
+        let saved = state
+        defer { state = saved }
+        state.fill = state.stroke
+        commands.append(.save)
+        commands.append(.clip(outline, .nonZero))
+        try fillPattern(pattern, bounds: bounds, depth: depth)
+        commands.append(.restore)
+    }
+
     // Match ReaderPDFAnnotations.drawPattern's 24-point weave with
     // half-point bands. The appearance's own clips trim the outer cells.
     func fillWeave(bounds: Rect2D, base: Affine2D) throws {
@@ -116,8 +128,9 @@ extension Interpreter {
         if let key = name(fields, "ColorSpace") {
             space = try paintSpace(key, resources: resources)
         } else {
-            space = .profile(try colorProfile(require(list(fields, "ColorSpace"), "shading color space")))
+            space = try paintSpace(require(list(fields, "ColorSpace"), "shading color space"))
         }
+        guard space.marks else { return }
         if type == 1 {
             try functionShading(fields, space: space, opacity: fill.components.w)
             return
@@ -208,11 +221,20 @@ extension Interpreter {
             if let last = stops.last, last.offset == offset, last.color == value { return }
             stops.append(try ColorStop(offset: offset, color: value))
         }
-        if case .profile(let profile) = space, profile.calibrated || profile.limits != nil {
+        var resample = false
+        var limits: [Double]?
+        switch space {
+        case .profile(let profile):
+            resample = profile.calibrated
+            limits = profile.limits
+        case .separation: resample = true
+        default: break
+        }
+        if resample || limits != nil {
             var previous: (Double, [Double])?
             try shadingComponents(fields, domain: domain, channels: space.count) { t, color in
                 if let (lo, a) = previous, t > lo {
-                    if profile.calibrated {
+                    if resample {
                         // A linear ramp in the PDF components need not be
                         // linear after the calibrated conversion to sRGB.
                         let span = zip(a, color).reduce(0.0) { max($0, abs($1.0 - $1.1)) }
@@ -222,7 +244,7 @@ extension Interpreter {
                             let u = Double(i) / Double(steps)
                             try stop(lo + u * (t - lo), a.indices.map { a[$0] + u * (color[$0] - a[$0]) })
                         }
-                    } else if let limits = profile.limits {
+                    } else if let limits {
                         for u in Self.crossings(a, color, limits) {
                             try stop(lo + u * (t - lo), a.indices.map { a[$0] + u * (color[$0] - a[$0]) })
                         }

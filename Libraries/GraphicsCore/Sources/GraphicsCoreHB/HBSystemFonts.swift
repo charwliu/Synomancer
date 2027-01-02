@@ -26,11 +26,33 @@ public final class HBSystemFonts: Sendable {
         return HBFonts(scope: scope, ordered: faces)
     }()
 
+    #if AppleFontAccess
+    // System UI faces are available only when explicitly selected for authoring.
+    private static let pdfSystemFonts: [HBSystemFontWeight: HBFonts] = {
+        let scope = pdf.scope
+        var fonts: [HBSystemFontWeight: HBFonts] = [:]
+        for (index, weight) in HBSystemFontWeight.allCases.enumerated() {
+            let id = FontID(scope: scope, instance: SIMD2(UInt64.max - 1, UInt64(index)))
+            guard let native = InstalledFace(system: weight),
+                  let face = try? OpenTypeFace(face: hb_font_get_face(native.font), id: id,
+                                               localized: false, installed: native) else { continue }
+            fonts[weight] = HBFonts(scope: scope, ordered: [face]).assigning(family: weight.fontName, unicodeRange: nil)
+        }
+        return fonts
+    }()
+    #endif
+
     /// Respect a font explicitly requested for authored text while keeping
     /// document substitution and the implicit fallback catalog unchanged.
     @_spi(PDFText) public static func pdfAuthoringFonts(
         for text: String, families: [String], preferred: String?
     ) throws -> HBFonts {
+        #if AppleFontAccess
+        if let preferred, let weight = HBSystemFontWeight(fontName: preferred),
+           let system = pdfSystemFonts[weight] {
+            return try pdf.fonts(for: text, families: families, embedded: [system])
+        }
+        #endif
         if let preferred, !preferred.isEmpty, pdf.matches(preferred).isEmpty,
            !shared.matches(preferred).isEmpty {
             return try shared.fonts(for: text, families: families)

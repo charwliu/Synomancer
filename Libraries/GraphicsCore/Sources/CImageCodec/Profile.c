@@ -223,8 +223,11 @@ int gc_profile_rgb(GCColorProfile *p, int intent, const uint8_t *input, size_t c
     if (!p->transforms[intent]) {
         cmsHPROFILE rgb = cmsCreate_sRGBProfileTHR(p->context);
         if (!rgb) return 0;
+        // Reuse the exact ICC result for adjacent identical CMYK samples.
+        cmsUInt32Number flags = cmsFLAGS_NOOPTIMIZE;
+        if (p->format != TYPE_CMYK_8) flags |= cmsFLAGS_NOCACHE;
         p->transforms[intent] = cmsCreateTransformTHR(p->context, p->source, p->format,
-            rgb, TYPE_RGBA_8, (cmsUInt32Number)intent, cmsFLAGS_NOCACHE | cmsFLAGS_NOOPTIMIZE);
+            rgb, TYPE_RGBA_8, (cmsUInt32Number)intent, flags);
         cmsCloseProfile(rgb);
         if (!p->transforms[intent]) return 0;
     }

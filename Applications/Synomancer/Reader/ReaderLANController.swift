@@ -2,6 +2,7 @@ import SwiftUI
 import Network
 import CryptoKit
 import Security
+import dnssd
 
 private enum ReaderPairing {
     static var query: [String: Any] {
@@ -37,6 +38,7 @@ final class ReaderLANController {
     private var key: Data?
     private var listener: NWListener?
     private var browser: NWBrowser?
+    private var discoveryNeedsRestart = false
     private var peers = Set<NWEndpoint>()
     private var sessions = [UUID: Task<Void, Never>]()
     private var pulling = Set<NWEndpoint>()
@@ -292,6 +294,7 @@ final class ReaderLANController {
         let token = epoch
         browser?.cancel()
         listener?.cancel()
+        discoveryNeedsRestart = false
         for task in sessions.values { task.cancel() }
         sessions.removeAll()
         pulling.removeAll()
@@ -310,8 +313,12 @@ final class ReaderLANController {
                 }
             }
             server.stateUpdateHandler = { state in
-                if case .failed(let failure) = state {
-                    Task { @MainActor in if self.epoch == token { self.status = failure.localizedDescription } }
+                switch state {
+                case .waiting(let error):
+                    Task { @MainActor in self.discoveryFailed(error, token: token, terminal: false) }
+                case .failed(let error):
+                    Task { @MainActor in self.discoveryFailed(error, token: token, terminal: true) }
+                default: break
                 }
             }
             listener = server
@@ -323,26 +330,45 @@ final class ReaderLANController {
                     return result.endpoint
                 }
                 Task { @MainActor in
-                    guard self.epoch == token else { return }
+                    guard self.epoch == token, !self.discoveryNeedsRestart else { return }
                     self.peers = Set(endpoints)
                     self.sync()
                 }
             }
             discovery.stateUpdateHandler = { state in
                 switch state {
-                case .waiting(let error), .failed(let error):
-                    Task { @MainActor in if self.epoch == token { self.status = error.localizedDescription } }
+                case .waiting(let error):
+                    Task { @MainActor in self.discoveryFailed(error, token: token, terminal: false) }
+                case .failed(let error):
+                    Task { @MainActor in self.discoveryFailed(error, token: token, terminal: true) }
                 default: break
                 }
             }
             browser = discovery
             discovery.start(queue: .main)
             status = "正在查找附近设备"
-        } catch { status = error.localizedDescription }
+        } catch {
+            discoveryNeedsRestart = true
+            status = error.localizedDescription
+        }
+    }
+
+    private func discoveryFailed(_ error: NWError, token: UUID, terminal: Bool) {
+        guard epoch == token else { return }
+        status = error.localizedDescription
+        // A defunct Bonjour session needs new Network.framework objects even in the waiting state.
+        if terminal || error == .dns(Int32(kDNSServiceErr_DefunctConnection)) {
+            discoveryNeedsRestart = true
+            peers.removeAll()
+        }
     }
 
     func sync(target: String? = nil) {
         guard let key else { return }
+        if discoveryNeedsRestart {
+            restart()
+            return
+        }
         if peers.isEmpty { status = "正在查找附近设备" }
         for peer in peers where target != nil || !pulling.contains(peer) {
             run(NWConnection(to: peer, using: ReaderLANWire.parameters(key)), pulling: peer, target: target)
@@ -366,7 +392,7 @@ final class ReaderLANController {
             }
             defer { timeout.cancel() }
             do {
-                try await withTaskCancellationHandler {
+                let conflicts: Set<String> = try await withTaskCancellationHandler {
                     let wire = ReaderLANWire(connection: connection)
                     try await wire.start()
                     guard let access = try await ReaderLibrary.shared.localBookWorkspace() else {
@@ -376,12 +402,16 @@ final class ReaderLANController {
                     try Task.checkCancellation()
                     if peer == nil {
                         try await ReaderHomeIndex.shared.serve(wire, root: access.url)
+                        return []
                     } else {
-                        try await ReaderHomeIndex.shared.pull(wire, root: access.url, target: target)
+                        return try await ReaderHomeIndex.shared.pull(wire, root: access.url, target: target)
                     }
                 } onCancel: { connection.cancel() }
                 guard token == epoch else { return }
-                if peer != nil { status = "已完成接收检查"; scheduleScan() }
+                if peer != nil {
+                    status = conflicts.isEmpty ? "已完成接收检查" : "有 \(conflicts.count) 项同名文件冲突，已保留两端的文件"
+                    scheduleScan()
+                }
             } catch {
                 if token == epoch && peer != nil { status = "连接或同步失败，请检查设备配对、网络和主目录" }
             }

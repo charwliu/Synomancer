@@ -65,7 +65,7 @@ import PDFCatalogCore
         let draft = ReaderPDFStamp(text: "", standard: nil, color: blue, timestamp: .dateAndTime)
             .applied(at: Date(timeIntervalSince1970: 0), timeZone: TimeZone(secondsFromGMT: 0)!)
         for stamp in ReaderPDFStamp.standardStamps.map({ $0.applied() }) + [colored, draft] {
-            guard let pixels = try ReaderPDFAnnotations.stampPreviewPixels(stamp, width: 180, height: 76),
+            guard let pixels = try await ReaderPDFAnnotations.stampPreviewPixels(stamp, width: 180, height: 76),
                   pixels.bytes[3] == 0,
                   stride(from: 3, to: pixels.bytes.count, by: 4).contains(where: { pixels.bytes[$0] > 240 }) else {
                 throw PDFUnsupported("Metal stamp preview for \(stamp.accessibleName)")
@@ -89,7 +89,7 @@ import PDFCatalogCore
         let bounds = CGRect(x: 0, y: 0, width: 40, height: 80)
         let mark = ReaderPDFMark(bookID: "stamp-test", pageIndex: 0, pageID: "page", bounds: bounds, kind: .stamp,
                                  contents: stamp.text, stamp: stamp)
-        guard let preview = try ReaderPDFAnnotations.stampPreviewPixels(stamp, width: 40, height: 80),
+        guard let preview = try await ReaderPDFAnnotations.stampPreviewPixels(stamp, width: 40, height: 80),
               let saved = try ReaderPDFAnnotations.independentSnapshot(mark, page: 1),
               try saved.rasterAppearance(width: 40, height: 80).bytes == preview.bytes,
               preview.bytes[(59 * 40 + 9) * 4 + 3] == 128,

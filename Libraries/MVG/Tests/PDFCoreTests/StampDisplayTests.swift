@@ -2,11 +2,50 @@ import CoreGraphics
 import Foundation
 @_spi(PDFRendering) import struct GraphicsCore.RasterCanvas
 import struct GraphicsCore.Rect2D
-import PDFRenderer
+@_spi(PDFRendering) import PDFRenderer
 import XCTest
 @_spi(PDFRendering) import PDFCore
 
 final class StampDisplayTests: XCTestCase {
+    @MainActor func testTypedSignaturePreviewUsesAndPersistsSelectedFont() async throws {
+        let bounds = CGRect(x: 0, y: 0, width: 145, height: 58)
+        let design = try PDFVectorStamp(name: "Signature", label: "Ada Example", color: .init(red: 0, green: 0, blue: 0))
+        func snapshot(font: String) throws -> PDFSnapshotAnnotation {
+            var mark = PDFSnapshotAnnotation(page: 1, name: "SignatureQA", bounds: bounds, contents: "", author: "",
+                                              modified: nil, opacity: 1, action: .vectorStamp(in: bounds, stamp: design))
+            try mark.setTypedSignatureFont(font)
+            return mark
+        }
+
+        let script = try snapshot(font: "SnellRoundhand-Bold")
+        let plain = try snapshot(font: "Helvetica")
+        let preview = try await PDFMetalDocument.annotationRaster(script, width: 290, height: 116)
+        let alternative = try await PDFMetalDocument.annotationRaster(plain, width: 290, height: 116)
+        XCTAssertNotEqual(preview.bytes, alternative.bytes)
+        let saved = try script.standalonePage()
+        XCTAssertEqual(saved.dictionary["Annots"]?[0]?["SynomancerSignatureFont"]?.text, "SnellRoundhand-Bold")
+        PDFMetalDocument.installPageDrawing()
+        XCTAssertEqual(preview.bytes, try script.rasterAppearance(width: 290, height: 116).bytes)
+    }
+
+    @MainActor func testAsyncStampPreviewKeepsLabelAndTransparentMargins() async throws {
+        let bounds = Rect2D(x: 0, y: 0, width: 180, height: 76)
+        func snapshot(label: String) throws -> PDFSnapshotAnnotation {
+            let stamp = try PDFVectorStamp.preview(name: "Approved", label: label, detail: nil, rotation: 0,
+                                                   color: .init(red: 0.24, green: 0.42, blue: 0.16))
+            return PDFSnapshotAnnotation(page: 1, name: "StampPreview", bounds: try PDFGeometry.rect(bounds), contents: "",
+                                         author: "", modified: nil, opacity: 1, action: .vectorStamp(in: bounds, stamp: stamp))
+        }
+
+        let stamp = try snapshot(label: "APPROVED")
+        let preview = try await PDFMetalDocument.annotationRaster(stamp, width: 180, height: 76)
+        let border = try await PDFMetalDocument.annotationRaster(snapshot(label: ""), width: 180, height: 76)
+        XCTAssertEqual(preview.bytes[3], 0)
+        XCTAssertNotEqual(preview.bytes, border.bytes)
+        PDFMetalDocument.installPageDrawing()
+        XCTAssertEqual(preview.bytes, try stamp.rasterAppearance(width: 180, height: 76).bytes)
+    }
+
     @MainActor func testRestoringStampPatternKeepsTheFormAndItsOtherStates() throws {
         PDFMetalDocument.installPageDrawing()
         let ink = "/Pattern cs /P1 scn 0 0 40 23 re f /BorderInk gs 1 0 0 rg 9 6 12 8 re f"

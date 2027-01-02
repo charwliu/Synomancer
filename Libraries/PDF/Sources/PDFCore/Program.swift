@@ -230,7 +230,7 @@ public struct PageProgram: Sendable {
         }
         glyphs = engine.glyphs
         resources = try ResourceTable(
-            scope: engine.scope, images: engine.images, fonts: engine.outlines, maxImageBytes: 64 << 20)
+            scope: engine.scope, images: engine.images, fonts: engine.outlines, maxImageBytes: engine.imageBudget.pageBytes)
     }
 
     static func interpret(_ page: ResourcePage, _ geometry: PageGeometry, _ cache: PageFontCache,
@@ -248,8 +248,8 @@ public struct PageProgram: Sendable {
             cache: cache, page: page,
             scale: pixels.map {
                 Size2D(width: $0.width / geometry.pageSize.width, height: $0.height / geometry.pageSize.height)
-            }, printing: printing, displayZoom: displayZoom)
-        engine.allowImageReduction = imageSource != nil
+            }, printing: printing, displayZoom: displayZoom, screenPixels: pixels)
+        engine.imageSource = imageSource
         if let visiblePixels, let scale = engine.scale, !printing, scale.width > 0, scale.height > 0 {
             // Keep an antialiasing and snapping guard in device pixels.
             engine.visiblePage = visiblePixels.insetBy(dx: -2, dy: -2)

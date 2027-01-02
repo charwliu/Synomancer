@@ -162,16 +162,34 @@ actor ReaderHomeIndex {
         try await wire.write(PDFOffer?.none)
     }
 
-    func pull(_ wire: ReaderLANWire, root: URL, target: String?) async throws {
+    @discardableResult
+    func pull(_ wire: ReaderLANWire, root: URL, target: String?) async throws -> Set<String> {
         let catalog = try await wire.receive([Item].self)
         var known = Set(try scan(root).map(\.digest))
+        let prefix = ReaderBookFolder.homeBooks + "/"
+        let offeredPaths = Set(catalog.map { $0.path.hasPrefix(prefix) ? $0.path : prefix + $0.path })
+        let manager = FileManager.default
+        var conflicts = Set<String>()
         for item in catalog where target == nil || target == item.digest {
             guard !known.contains(item.digest), try await library.allowsAutomaticHomeBook(item.digest) else { continue }
             _ = try item.file(in: root)
-            let prefix = ReaderBookFolder.homeBooks + "/"
             let path = item.path.hasPrefix(prefix) ? item.path : prefix + item.path
             let destination = try ReaderBookFolder.file(path, in: root)
-            let manager = FileManager.default
+            let stem = (path as NSString).deletingPathExtension
+            let legacySuffix = "-" + item.digest.prefix(12)
+            if stem.hasSuffix(legacySuffix) {
+                let original = String(stem.dropLast(legacySuffix.count)) + "." + destination.pathExtension
+                let originalURL = try ReaderBookFolder.file(original, in: root)
+                // Older clients propagated conflicts using this fingerprint suffix.
+                if offeredPaths.contains(original) || manager.fileExists(atPath: originalURL.path) {
+                    conflicts.insert(original)
+                    continue
+                }
+            }
+            if manager.fileExists(atPath: destination.path) {
+                conflicts.insert(path)
+                continue
+            }
             let temp = root.appending(path: ".synoread-" + UUID().uuidString)
             defer { try? manager.removeItem(at: temp) }
             try await wire.write(item.digest)
@@ -180,21 +198,14 @@ actor ReaderHomeIndex {
             guard try ReaderLibrary.detectFormat(temp, size: item.bytes).rawValue == destination.pathExtension.lowercased()
             else { throw ReaderLANWire.Failure.invalid }
             guard !cache.values.contains(where: { $0.1.digest == item.digest }) else { continue }
-            var final = destination
-            if manager.fileExists(atPath: final.path) {
-                if (try? ReaderLibrary.hashBookFile(final).0) == item.digest { continue }
-                let stem = (path as NSString).deletingPathExtension
-                let alternate = Item(path: stem + "-" + item.digest.prefix(12) + "." + final.pathExtension,
-                                     digest: item.digest, bytes: item.bytes)
-                final = try alternate.file(in: root)
+            guard try await library.publishHomePeerOriginal(temp, to: destination, fingerprint: item.digest) else {
+                if manager.fileExists(atPath: destination.path) { conflicts.insert(path) }
+                continue
             }
-            guard try await library.publishHomePeerOriginal(temp, to: final, fingerprint: item.digest) else { continue }
             known.insert(item.digest)
-            let relative = final.standardizedFileURL.pathComponents.dropFirst(root.standardizedFileURL.pathComponents.count)
-                .joined(separator: "/")
-            _ = try? await library.registerHomeBook(path: relative, root: root, digest: item.digest, automatic: true)
-            if let stamp = try? ReaderLibrary.FileStamp(final) {
-                cache[final] = (stamp, Item(path: relative, digest: item.digest, bytes: item.bytes))
+            _ = try? await library.registerHomeBook(path: path, root: root, digest: item.digest, automatic: true)
+            if let stamp = try? ReaderLibrary.FileStamp(destination) {
+                cache[destination] = (stamp, Item(path: path, digest: item.digest, bytes: item.bytes))
             }
             await MainActor.run {
                 NotificationCenter.default.post(name: ReaderBookFolder.changed, object: nil)
@@ -204,13 +215,14 @@ actor ReaderHomeIndex {
         var changed = false
         defer { if changed { NotificationCenter.default.post(name: Self.changed, object: nil) } }
         let books = Set(catalog.lazy.filter { target == nil || $0.digest == target }.map(\.digest))
-        if !books.isEmpty, catalog.first?.pdfHistory == true {
+        let matched = books.intersection(known)
+        if !matched.isEmpty, catalog.first?.pdfHistory == true {
             try await wire.write("pdf:" + (target ?? ""))
             while let offer = try await wire.receive(PDFOffer?.self) {
                 try Task.checkCancellation()
                 let revision = offer.revision
                 guard books.contains(revision.bookID) else { throw ReaderLANWire.Failure.invalid }
-                let needed = try await library.needsHomeRevision(revision, root: root)
+                let needed = matched.contains(revision.bookID) ? try await library.needsHomeRevision(revision, root: root) : false
                 try await wire.write(needed)
                 guard needed, try await wire.receive(Bool.self) else { continue }
                 let temp = root.appending(path: ".synoread-" + UUID().uuidString)
@@ -223,11 +235,12 @@ actor ReaderHomeIndex {
             try await wire.write("")
         }
         try await wire.write(target == nil)
-        guard target == nil else { return }
+        guard target == nil else { return conflicts }
         while true {
             let rows = try await wire.receive([ReaderBackupRecord].self)
             if rows.isEmpty { break }
-            if try await library.mergeHomeReading(rows, fingerprints: books.intersection(known)) { changed = true }
+            if try await library.mergeHomeReading(rows, fingerprints: matched) { changed = true }
         }
+        return conflicts
     }
 }

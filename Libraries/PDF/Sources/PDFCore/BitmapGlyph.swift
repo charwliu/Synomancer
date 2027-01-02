@@ -77,7 +77,7 @@ extension Interpreter {
             if let shared = strikeImages[pixels] {
                 id = shared
             } else {
-                guard bitmap.bytes.count <= (64 << 20) - imageBytes else {
+                guard bitmap.bytes.count <= remainingImageBytes else {
                     throw PDFUnsupported("bitmap glyph resource")
                 }
                 imageBytes += bitmap.bytes.count

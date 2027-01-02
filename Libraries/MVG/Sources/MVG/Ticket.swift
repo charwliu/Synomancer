@@ -213,8 +213,13 @@ extension MVGRenderer {
     /// viewport. The source textures may be tiled or use different row strides.
     @_spi(EBook) public func stitch(width: Int, height: Int,
         parts: [(tile: RenderedTile, source: PixelRegion, x: Int, y: Int)]) async throws -> RenderedTile? {
+        try await stitch(region: PixelRegion(x: 0, y: 0, width: width, height: height), parts: parts)
+    }
+
+    package func stitch(region: PixelRegion,
+        parts: [(tile: RenderedTile, source: PixelRegion, x: Int, y: Int)]) async throws -> RenderedTile? {
         try Task.checkCancellation()
-        let region = try PixelRegion(x: 0, y: 0, width: width, height: height)
+        let width = region.width, height = region.height
         guard width <= 16384, height <= 16384, (1...2).contains(parts.count) else { return nil }
         var area = 0
         for part in parts {

@@ -1,5 +1,6 @@
 import EBookLayout
 @_spi(PDFRendering) import class GraphicsCore.RasterPixels
+@_spi(PDFText) import GraphicsCoreHB
 import CoreTransferable
 #if os(iOS)
 import CoreText
@@ -293,18 +294,31 @@ private enum ReaderPDFPropertyChange {
     }
 }
 
-private struct ReaderPDFTextProperties: View {
+enum ReaderPDFSigningDateFormat: CaseIterable, Hashable {
+    case long, numeric, iso8601
+
+    func string(for date: Date) -> String {
+        switch self {
+        case .long: date.formatted(date: .long, time: .omitted)
+        case .numeric: date.formatted(date: .numeric, time: .omitted)
+        case .iso8601: date.formatted(Date.ISO8601FormatStyle(dateSeparator: .dash, timeZone: .current).year().month().day())
+        }
+    }
+}
+
+struct ReaderPDFTextProperties: View {
     @Binding var style: ReaderPDFTextStyle
     var textRole: ReaderPDFColorChoices.Role = .text
     var bodyAlignment: Binding<ReaderPDFBodyText.Alignment>?
     var allowsRotation = true
     var showsPreview = true
     var showsBackground = true
+    var dateFormat: Binding<ReaderPDFSigningDateFormat>?
 
     #if os(macOS)
     private var fonts: NSFontManager { .shared }
     private var font: NSFont {
-        style.fontName.flatMap { NSFont(name: $0, size: style.size) } ?? .systemFont(ofSize: style.size)
+        ReaderPDFAnnotations.annotationFont(style.fontName, size: style.size) ?? .systemFont(ofSize: style.size)
     }
 
     private var family: String { font.familyName ?? "" }
@@ -326,12 +340,38 @@ private struct ReaderPDFTextProperties: View {
     }
 
     private var family: String {
-        ReaderPDFAnnotations.isHannotate(style.fontName) ? "Hannotate" : font.familyName
+        if font.familyName == UIFont.systemFont(ofSize: style.size).familyName {
+            return "SF Pro"
+        }
+        if let face = ReaderPDFAnnotations.hannotateFont(style.fontName, size: style.size) {
+            let name = CTFontCopyPostScriptName(face) as String
+            return name.hasPrefix("HannotateTC") ? "Hannotate TC" : "Hannotate SC"
+        }
+        return font.familyName
     }
 
     private var faces: [FontFace] {
-        if family == "Hannotate" {
-            return ReaderPDFAnnotations.hannotateFaces.map { .init(id: $0.name, title: $0.title) }
+        faces(in: family)
+    }
+
+    private var fontFamilies: [String] {
+        var families = UIFont.familyNames.filter { !ReaderPDFAnnotations.isHannotate($0) }
+        if !families.contains("SF Pro") { families.append("SF Pro") }
+        families += ["Hannotate SC", "Hannotate TC"].filter { !faces(in: $0).isEmpty }
+        return families.sorted()
+    }
+
+    private func faces(in family: String) -> [FontFace] {
+        if family == "SF Pro" {
+            return HBSystemFontWeight.allCases.map {
+                FontFace(id: $0.fontName, title: $0.rawValue)
+            }
+        }
+        if family == "Hannotate SC" || family == "Hannotate TC" {
+            let prefix = family.replacingOccurrences(of: " ", with: "") + "-"
+            return ReaderPDFAnnotations.hannotateFaces.filter { $0.name.hasPrefix(prefix) }.map {
+                FontFace(id: $0.name, title: $0.name.hasSuffix("W7") ? String(appLocalized: "Bold") : String(appLocalized: "Regular"))
+            }
         }
         return UIFont.fontNames(forFamilyName: family).map { name in
             let typeface = UIFont(name: name, size: style.size)?.fontDescriptor.object(forKey: .face) as? String
@@ -339,51 +379,54 @@ private struct ReaderPDFTextProperties: View {
         }
     }
 
-    private var fontFamilies: [String] {
-        var families = UIFont.familyNames.filter { !ReaderPDFAnnotations.isHannotate($0) }
-        if family == "Hannotate" || !ReaderPDFAnnotations.hannotateFaces.isEmpty { families.append("Hannotate") }
-        return families.sorted()
-    }
-
     private func defaultFace(_ family: String) -> String? {
-        if family == "Hannotate" { return ReaderPDFAnnotations.hannotateFaces.first?.name }
-        return UIFont(name: family, size: style.size)?.fontName ?? UIFont.fontNames(forFamilyName: family).first
+        let options = faces(in: family)
+        return options.first { $0.title == "Regular" || $0.title == String(appLocalized: "Regular") }?.id
+            ?? UIFont(name: family, size: style.size)?.fontName ?? options.first?.id
     }
     #endif
 
     var body: some View {
         if showsPreview {
-            Text("Sample")
-                .font(annotationPreviewFont)
-                .foregroundStyle(style.foreground?.swiftUI ?? .black)
-                .padding(5)
-                .background { Color.white.overlay(style.background?.swiftUI ?? .clear) }
-                .rotationEffect(.degrees(-Double(style.rotation)))
-                .frame(maxWidth: .infinity, minHeight: 90)
-                .background(.quaternary, in: .rect(cornerRadius: 8))
-                .clipped()
-        }
-        Picker("Font", selection: Binding(
-            get: { style.fontName == nil ? "" : family },
-            set: { family in
-                style.fontName = family.isEmpty ? nil : defaultFace(family)
+            if let dateFormat {
+                TimelineView(.everyMinute) { context in
+                    textPreview(Text(verbatim: dateFormat.wrappedValue.string(for: context.date)))
+                }
+            } else {
+                textPreview(Text("Sample"))
             }
-        )) {
-            Text("System").tag("")
-            ForEach(fontFamilies, id: \.self) { Text($0).tag($0) }
         }
-        if let name = style.fontName {
-            let selected = selectedFace(name)
-            if !faces.isEmpty || selected != nil {
-                Picker("Typeface", selection: Binding(get: { selected ?? font.fontName }, set: { style.fontName = $0 })) {
-                    ForEach(faces) { face in Text(face.title).tag(face.id) }
-                    if let selected, !faces.contains(where: { $0.id == selected }) {
+        let families = fontFamilies
+        let currentFamily = family.hasPrefix(".") && families.contains("SF Pro") ? "SF Pro" : family
+        Picker("Font", selection: Binding(get: { currentFamily }, set: { selected in
+            if let face = defaultFace(selected) { style.fontName = face }
+        })) {
+            if !families.contains(currentFamily) {
+                Text(verbatim: currentFamily.hasPrefix(".") ? "SF Pro" : currentFamily).tag(currentFamily).disabled(true)
+            }
+            ForEach(families, id: \.self) { Text($0).tag($0) }
+        }
+        HStack(spacing: 10) {
+            let selected = selectedFace() ?? font.fontName
+            let available = faces
+            if !available.isEmpty {
+                Picker("Font Weight", selection: Binding(get: { selected }, set: { style.fontName = $0 })) {
+                    ForEach(available) { face in Text(face.title).tag(face.id) }
+                    if !available.contains(where: { $0.id == selected }) {
                         Text("Unavailable").tag(selected)
                     }
                 }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .accessibilityLabel("Font Weight")
+                Spacer(minLength: 0)
             }
+            Stepper(value: $style.size, in: 4...144) {
+                Text("\(Int(style.size)) pt")
+            }
+            .accessibilityLabel("Size  \(Int(style.size)) pt")
+            .fixedSize(horizontal: true, vertical: false)
         }
-        Stepper("Size  \(Int(style.size)) pt", value: $style.size, in: 4...144)
         HStack {
             #if os(macOS)
             traitButton("Bold", symbol: "bold", modifier: .boldFontMask)
@@ -405,6 +448,15 @@ private struct ReaderPDFTextProperties: View {
         if bodyAlignment == nil && showsBackground {
             ReaderPDFColorChoices(role: .textBackground, title: "Background Color", selection: $style.background,
                                   defaultColor: .clear, presets: [.white, .gray, .yellow, .green], allowsClear: true)
+            if let dateFormat {
+                TimelineView(.everyMinute) { context in
+                    Picker("Format", selection: dateFormat) {
+                        ForEach(ReaderPDFSigningDateFormat.allCases, id: \.self) { format in
+                            Text(verbatim: format.string(for: context.date)).tag(format)
+                        }
+                    }
+                }
+            }
             if allowsRotation {
                 HStack {
                     Button("Left", systemImage: "rotate.left") { style.rotation = (style.rotation + 90) % 360 }
@@ -412,6 +464,18 @@ private struct ReaderPDFTextProperties: View {
                 }
             }
         }
+    }
+
+    private func textPreview(_ text: Text) -> some View {
+        text
+            .font(annotationPreviewFont)
+            .foregroundStyle(style.foreground?.swiftUI ?? .black)
+            .padding(5)
+            .background { Color.white.overlay(style.background?.swiftUI ?? .clear) }
+            .rotationEffect(.degrees(-Double(style.rotation)))
+            .frame(maxWidth: .infinity, minHeight: 90)
+            .background(.quaternary, in: .rect(cornerRadius: 8))
+            .clipped()
     }
 
     private func alignmentButton(_ value: ReaderPDFBodyText.Alignment, title: LocalizedStringKey, symbol: String,
@@ -428,9 +492,16 @@ private struct ReaderPDFTextProperties: View {
         return Font(font)
     }
 
-    private func selectedFace(_ name: String) -> String? {
+    private func selectedFace() -> String? {
         #if os(iOS)
-        if ReaderPDFAnnotations.isHannotate(name) {
+        if family == "SF Pro" {
+            if let name = style.fontName, HBSystemFontWeight(fontName: name) != nil { return name }
+            let nativeName = font.fontName
+            return HBSystemFontWeight.allCases.first {
+                UIFont.systemFont(ofSize: style.size, weight: .init(rawValue: $0.coreTextWeight)).fontName == nativeName
+            }?.fontName ?? HBSystemFontWeight.regular.fontName
+        }
+        if let name = style.fontName, ReaderPDFAnnotations.isHannotate(name) {
             return ReaderPDFAnnotations.hannotateFont(name, size: style.size)
                 .map { CTFontCopyPostScriptName($0) as String } ?? name
         }
@@ -458,6 +529,10 @@ private struct ReaderPDFTextProperties: View {
         let traits = font.fontDescriptor.symbolicTraits
         let active = traits.contains(modifier)
         return Button(title, systemImage: symbol) {
+            if family == "SF Pro", modifier == .traitBold, !traits.contains(.traitItalic) {
+                style.fontName = (active ? HBSystemFontWeight.regular : .bold).fontName
+                return
+            }
             let requested = active ? traits.subtracting(modifier) : traits.union(modifier)
             if let descriptor = font.fontDescriptor.withSymbolicTraits(requested) {
                 style.fontName = UIFont(descriptor: descriptor, size: style.size).fontName
@@ -966,7 +1041,6 @@ struct ReaderPDFView: View {
     @State private var pageContentTool: PageContentTool?
     @State private var pageContentRegions: [ReaderPDFPageContent.Region] = []
     @State private var pageContentDrag: CGRect?
-    @State private var importingPageImage = false
     @State private var pageImageSelection: PageImageSelection?
     @State private var pageImageHoverTarget: HoverTarget?
     @State private var pageImageFrame: CGRect?
@@ -1019,9 +1093,12 @@ struct ReaderPDFView: View {
     @State private var positionedNote: ReaderPDFMark?
     @State private var placementPanel: PlacementPanel?
     @State private var replacingPlacement: ReaderPDFMark?
+    @State private var signingDateFormat: ReaderPDFSigningDateFormat = .long
+    @State private var signingDateStyle = ReaderPDFTextStyle(fontName: "HelveticaNeue")
+    @State private var preparingSigningImage = false
     @State private var selectedStamp = ReaderPDFStamp.standardStamps[0]
     @State private var showingCustomStamps = false
-    @AppStorage("readerPDFCustomStamps") private var customStampData = Data()
+    @AppStorage(ReaderPDFPresetSync.stampStorage) private var customStampData = Data()
     @State private var showingNewStamp = false
     @State private var savedSignatures: [ReaderPDFSignaturePreset] = []
     @AppStorage("readerPDFSelectedSignatureID") private var selectedSignatureID = ""
@@ -1049,7 +1126,6 @@ struct ReaderPDFView: View {
     #endif
     @State private var drawingSamples: [CGPoint] = []
     @State private var drawingPage: String?
-    @State private var signatureForPlacement: ReaderPDFSignaturePreset?
     @State private var showingSignature = false
     @State private var writingMarks = false
     @State private var queuedMarkAdds: [[ReaderPDFMarkEdit]] = []
@@ -1094,8 +1170,8 @@ struct ReaderPDFView: View {
     @State private var editHistory = ReaderPDFEditHistory()
     @State private var pendingEdit: ReaderPendingPDFEdit?
     @State private var confirmingDiscardEdit = false
-    @State private var importingPDF = false
-    @State private var insertionPageID: String?
+    @State private var showingFileImporter = false
+    @State private var fileImportRequest: FileImportRequest?
     @State private var showingPages = false
     @State private var splitExports: [ReaderPDFExport] = []
     @State private var exportingSplit = false
@@ -1169,7 +1245,50 @@ struct ReaderPDFView: View {
         }
     }
 
-    private enum PlacementPanel { case stamp, signature }
+    private enum PlacementPanel {
+        case stamp, signature, date, checkmark, cross
+
+        var indicator: ReaderPDFStamp.Standard? {
+            switch self {
+            case .checkmark: .blackCheck
+            case .cross: .blackCross
+            default: nil
+            }
+        }
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .stamp: "Stamps"
+            case .signature: "Signatures"
+            case .date: "Date Tool"
+            case .checkmark: "Checkmark"
+            case .cross: "Cross"
+            }
+        }
+
+        var placementLabel: LocalizedStringKey {
+            switch self {
+            case .stamp: "Place Stamp"
+            case .signature: "Place Signature"
+            case .date: "Place Date"
+            case .checkmark: "Place Checkmark"
+            case .cross: "Place Cross"
+            }
+        }
+    }
+
+    private enum FileImportRequest {
+        case pdf(after: String)
+        case signingImage(PDFPage)
+        #if os(macOS)
+        case pageImage
+        #endif
+
+        var contentType: UTType {
+            if case .pdf = self { return .pdf }
+            return .image
+        }
+    }
 
     #if os(macOS)
     private enum PageContentTool: String, CaseIterable {
@@ -1915,7 +2034,7 @@ struct ReaderPDFView: View {
             && document != nil && !locked && sidebarSection == nil && tools == .read && drawTool == nil
             && !showingPageJump && !showingPages && !showingNote && textBoxDraft == nil && !showingSignature && !showingTranslation
             && !choosingOCRRegion && !selectedText && !confirmingDiscardEdit && operationError == nil
-            && !exporting && !exportingNotes && !importingPDF && !presentingPrint))
+            && !exporting && !exportingNotes && !showingFileImporter && !presentingPrint))
         #endif
         .onChange(of: documentFingerprint) { outlineDestination = nil }
         .onChange(of: isTabActive) { if !isTabActive { outlineDestination = nil } }
@@ -2001,17 +2120,12 @@ struct ReaderPDFView: View {
             }
         }
         .sheet(isPresented: $showingSignature) {
-            ReaderPDFSignatureView { preset in
-                if placementPanel == .signature {
-                    addSignature(preset)
-                } else {
-                    beginDrawing(.signature)
-                    signatureForPlacement = preset
-                }
-            }
+            ReaderPDFSignatureView(save: addSignature)
+                .presentationSizing(.form.fitted(horizontal: false, vertical: true))
         }
         .sheet(isPresented: $showingNewStamp) {
             ReaderPDFNewStamp(existingNames: Set(customStamps.map(\.id)), save: addCustomStamp)
+                .presentationSizing(.form.fitted(horizontal: false, vertical: true))
         }
         .alert("Correct Recognized Text", isPresented: $showingRecognitionCorrection) {
             TextField("Recognized Text", text: $correctedRecognitionText)
@@ -2063,31 +2177,42 @@ struct ReaderPDFView: View {
                 exportDocument = nil
             }
             .fileImporter(isPresented: Binding(
-                get: { inPages == isPagesPresented && importingPDF },
-                set: { if inPages == isPagesPresented { importingPDF = $0 } }
-            ), allowedContentTypes: [.pdf], onCompletion: insertImportedPDF)
-            #if os(macOS)
-            .fileImporter(isPresented: Binding(
-                get: { !inPages && importingPageImage },
-                set: { if !inPages { importingPageImage = $0 } }
-            ), allowedContentTypes: [.image], onCompletion: insertPageImage)
-            #endif
+                get: { inPages == isPagesPresented && showingFileImporter },
+                set: { if inPages == isPagesPresented { showingFileImporter = $0 } }
+            ), allowedContentTypes: [fileImportRequest?.contentType ?? .pdf],
+              allowsMultipleSelection: false, onCompletion: finishFileImport) {
+                fileImportRequest = nil
+            }
     }
 
     private func importPDF(after page: String?) {
         guard let page else { return }
-        insertionPageID = page
-        importingPDF = true
+        startFileImport(.pdf(after: page))
     }
 
-    private func insertImportedPDF(_ result: Result<URL, any Error>) {
-        guard let insertionPageID else { return }
-        self.insertionPageID = nil
+    private func startFileImport(_ request: FileImportRequest) {
+        guard fileImportRequest == nil else { return }
+        fileImportRequest = request
+        showingFileImporter = true
+    }
+
+    private func finishFileImport(_ result: Result<[URL], any Error>) {
+        guard let request = fileImportRequest else { return }
+        fileImportRequest = nil
         do {
-            let url = try result.get()
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            try insertPDF(Data(contentsOf: url), after: insertionPageID)
+            guard let url = try result.get().first else { return }
+            switch request {
+            case .pdf(let page):
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                try insertPDF(Data(contentsOf: url), after: page)
+            case .signingImage(let page):
+                insertSigningImage(url, on: page)
+            #if os(macOS)
+            case .pageImage:
+                try insertPageImage(url)
+            #endif
+            }
         } catch {
             operationError = error.localizedDescription
         }
@@ -2128,11 +2253,9 @@ struct ReaderPDFView: View {
                         operationError = error.localizedDescription
                     }
                 }
-                if let revisionID = book.pdfRevisionID {
-                    preferredPageLocation = initialLocation ?? book.location
-                    await reloadRevision(revisionID, keeping: preferredPageLocation)
-                    guard !Task.isCancelled else { return }
-                }
+                preferredPageLocation = initialLocation ?? book.location
+                await reloadRevision(book.pdfRevisionID, keeping: preferredPageLocation, repairingFontLengths: true)
+                guard !Task.isCancelled else { return }
                 if document == nil { load(selectedBook: upgraded) }
             }
             await refreshPendingPDFEdit()
@@ -2304,7 +2427,7 @@ struct ReaderPDFView: View {
             }
         }
         .onChange(of: tools) { oldMode, mode in
-            if mode == .annotate, let presets = try? ReaderPDFSignaturePreset.load() {
+            if mode == .annotate || mode == .fillAndSign, let presets = try? ReaderPDFSignaturePreset.load() {
                 savedSignatures = presets
                 if selectedSignature == nil { selectedSignatureID = presets.first?.id.uuidString ?? "" }
             }
@@ -2316,7 +2439,7 @@ struct ReaderPDFView: View {
                 finishInlineTextEdit(save: true)
                 clearIPadAnnotationSelection()
             }
-            guard oldMode == .annotate, mode != .annotate else { return }
+            guard mode != oldMode, oldMode == .annotate || oldMode == .fillAndSign else { return }
             closePlacementPanel()
             placingNote = false
             markupTool = nil
@@ -2489,6 +2612,7 @@ struct ReaderPDFView: View {
             .onChange(of: showsPageLinkHighlights, initial: true) { updatePageLinkRendering() }
             .onChange(of: pageLinkToolActive) { updatePageLinkRendering() }
             #if os(macOS)
+            .onChange(of: showsPageLinkHover, initial: true) { pdfView.showsLinkHover = showsPageLinkHover }
             .onChange(of: selectedPageLink) { updatePageLinkSelectionRendering() }
             .onChange(of: pendingPageLinkBounds) { refreshPageLinkFrame() }
             .onChange(of: document.map(ObjectIdentifier.init)) { updatePageLinkSelectionRendering() }
@@ -2544,7 +2668,7 @@ struct ReaderPDFView: View {
     private var showsPDFProperties: Bool {
         guard isTabActive, !showingPages else { return false }
         if editsBodyText || pageContentTool != nil || directlySelectedPageTool != nil { return true }
-        return canAnnotate && (placementPanel != nil || selectedSignatureMark != nil || selectedStampMark != nil
+        return canAnnotate && (placementPanel.map { $0.indicator == nil } == true || selectedSignatureMark != nil || selectedStampMark != nil
             || showsTextProperties || markupTool != nil || shapeTool != nil || showsPenProperties
             || erasingInk || showsNoteProperties)
     }
@@ -2645,7 +2769,7 @@ struct ReaderPDFView: View {
 
     @ViewBuilder
     private var annotationPlacementToolPanel: some View {
-        if let placementPanel {
+        if let placementPanel, placementPanel.indicator == nil {
             annotationPanel {
                 placementProperties(placementPanel)
             }
@@ -2826,15 +2950,26 @@ struct ReaderPDFView: View {
     }
 
     private func placementProperties(_ panel: PlacementPanel) -> some View {
-        propertyScroll {
-            placementHeader(panel == .stamp ? "Stamps" : "Signatures", dismiss: closePlacementPanel)
-            if panel == .stamp {
-                stampChoices
-            } else {
-                signatureChoices
+        let identifier = switch panel {
+        case .stamp: "ReaderPDFStamps"
+        case .signature: "ReaderPDFSignatures"
+        case .date: "ReaderPDFDateTool"
+        case .checkmark, .cross: "ReaderPDFIndicatorTool"
+        }
+        return propertyScroll {
+            placementHeader(panel.title, dismiss: closePlacementPanel)
+            switch panel {
+            case .stamp: stampChoices
+            case .signature: signatureChoices
+            case .date: signingDateProperties
+            case .checkmark, .cross: EmptyView()
             }
         }
-        .accessibilityIdentifier(panel == .stamp ? "ReaderPDFStamps" : "ReaderPDFSignatures")
+        .accessibilityIdentifier(identifier)
+    }
+
+    private var signingDateProperties: some View {
+        ReaderPDFTextProperties(style: $signingDateStyle, dateFormat: $signingDateFormat)
     }
 
     private var stampChoices: some View {
@@ -2853,15 +2988,18 @@ struct ReaderPDFView: View {
                     Button {
                         selectStamp(stamp)
                     } label: {
-                        ReaderPDFStampPreview(stamp: stamp).frame(height: 40)
+                        ReaderPDFStampPreview(stamp: stamp, height: 40, selected: selectedStamp == stamp)
                             .padding(6)
                             .frame(maxWidth: .infinity, minHeight: 52)
-                            .background(.quaternary, in: .rect(cornerRadius: 6))
+                            .background {
+                                if stamp.image == nil { RoundedRectangle(cornerRadius: 6).fill(.quaternary) }
+                            }
                             .overlay {
-                                if selectedStamp == stamp {
+                                if stamp.image == nil, selectedStamp == stamp {
                                     RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor)
                                 }
                             }
+                            .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(stamp.accessibleName)
@@ -2914,16 +3052,18 @@ struct ReaderPDFView: View {
     }
 
     private func addCustomStamp(_ stamp: ReaderPDFStamp) {
-        guard stamp.isValid, customStamps.count < 32, !customStamps.contains(where: { $0.id == stamp.id }),
-              let data = try? JSONEncoder().encode(customStamps + [stamp]) else { return }
-        customStampData = data
-        selectStamp(stamp)
+        guard stamp.isValid, customStamps.count < 32, !customStamps.contains(where: { $0.id == stamp.id }) else { return }
+        do {
+            try ReaderPDFPresetSync.storeStamps(customStamps + [stamp])
+            selectStamp(stamp)
+        } catch { operationError = error.localizedDescription }
     }
 
     private func removeCustomStamp(_ stamp: ReaderPDFStamp) {
-        guard let data = try? JSONEncoder().encode(customStamps.filter { $0.id != stamp.id }) else { return }
-        customStampData = data
-        if selectedStamp == stamp { selectedStamp = ReaderPDFStamp.standardStamps[0] }
+        do {
+            try ReaderPDFPresetSync.storeStamps(customStamps.filter { $0.id != stamp.id })
+            if selectedStamp == stamp { selectedStamp = ReaderPDFStamp.standardStamps[0] }
+        } catch { operationError = error.localizedDescription }
     }
 
     private var selectedSignature: ReaderPDFSignaturePreset? {
@@ -2957,12 +3097,19 @@ struct ReaderPDFView: View {
                 savedSignatures = try ReaderPDFSignaturePreset.load()
                 if selectedSignature == nil { selectedSignatureID = savedSignatures.first?.id.uuidString ?? "" }
             } catch {
-                savedSignatures = []
                 operationError = error.localizedDescription
             }
-        } else if let stamp = mark?.stamp {
-            selectedStamp = ReaderPDFStamp.standardStamps.first { $0.standard == stamp.standard } ?? stamp
-            showingCustomStamps = stamp.standard == nil
+        } else if panel == .stamp {
+            do { try ReaderPDFPresetSync.refreshStamps() }
+            catch { operationError = error.localizedDescription }
+            if let stamp = mark?.stamp {
+                selectedStamp = ReaderPDFStamp.standardStamps.first { $0.standard == stamp.standard } ?? stamp
+                showingCustomStamps = stamp.standard == nil
+            } else if selectedStamp.standard == nil, let current = customStamps.first(where: { $0.id == selectedStamp.id }) {
+                selectedStamp = current
+            } else if selectedStamp.standard == nil {
+                selectedStamp = ReaderPDFStamp.standardStamps[0]
+            }
         }
     }
 
@@ -3054,6 +3201,7 @@ struct ReaderPDFView: View {
 
     private func applySignature(_ preset: ReaderPDFSignaturePreset, to mark: inout ReaderPDFMark) -> Bool {
         mark.signatureAppearance = preset.appearance
+        mark.signatureFontName = preset.fontName
         if preset.appearance == nil { mark.signatureRotation = nil }
         mark.paths = preset.appearance == nil ? fittedSignature(preset, in: mark.bounds) : nil
         mark.penStyle = ReaderPDFPenStyle(width: preset.inkWidth, color: preset.color)
@@ -3067,13 +3215,23 @@ struct ReaderPDFView: View {
         guard pageIDs.indices.contains(index) else { return }
         let pageBox = page.bounds(for: .cropBox)
         let anchor = pdfView.convert(viewPoint(point), to: page)
-        let size = panel == .stamp ? selectedStamp.nominalSize : CGSize(width: 145, height: 58)
-        let width = min(pageBox.width, size.width)
-        let height = min(pageBox.height, size.height)
-        let bounds = CGRect(x: min(max(pageBox.minX, anchor.x - width / 2), pageBox.maxX - width),
-                            y: min(max(pageBox.minY, anchor.y - height / 2), pageBox.maxY - height),
-                            width: width, height: height)
-        if panel == .stamp {
+        switch panel {
+        case .checkmark, .cross:
+            guard let indicator = panel.indicator else { return }
+            let edit = marks.reversed().lazy.compactMap { mark -> ReaderPDFMarkEdit? in
+                guard let annotation = self.renderedMarks[mark.id], annotation.page === page,
+                      annotation.shouldDisplay, annotation.bounds.contains(anchor) else { return nil }
+                return mark.togglingIndicator(indicator)
+            }.first
+            if let edit {
+                commitMarkEdits([edit])
+            } else {
+                let stamp = indicator.template
+                let bounds = placementBounds(for: stamp.nominalSize, at: anchor, in: pageBox)
+                persist([ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageIDs[index], bounds: bounds,
+                                       kind: .stamp, contents: stamp.annotationContents, stamp: stamp)])
+            }
+        case .stamp:
             #if os(macOS)
             if let mark = annotation(at: viewPoint(point)), mark.kind == .stamp, !mark.isHandwrittenSignature {
                 selectStampInPlacementMode(mark)
@@ -3082,6 +3240,10 @@ struct ReaderPDFView: View {
             deselectStampInPlacementMode()
             #endif
             let stamp = selectedStamp.applied()
+            let nominal = stamp.nominalSize
+            let fit = stamp.image == nil ? 1 : min(1, pageBox.width / nominal.width, pageBox.height / nominal.height)
+            let bounds = placementBounds(for: CGSize(width: nominal.width * fit, height: nominal.height * fit),
+                                         at: anchor, in: pageBox)
             let mark = ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageIDs[index], bounds: bounds,
                                      kind: .stamp, contents: stamp.annotationContents, stamp: stamp)
             #if os(macOS)
@@ -3093,10 +3255,95 @@ struct ReaderPDFView: View {
             #else
             persist([mark])
             #endif
-        } else if let selectedSignature {
+        case .signature:
+            guard let selectedSignature else { return }
+            let bounds = placementBounds(for: ReaderPDFAnnotations.typedSignatureSize, at: anchor, in: pageBox)
             var mark = ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageIDs[index], bounds: bounds,
                                      kind: .signature, contents: "", color: .black)
             if applySignature(selectedSignature, to: &mark) { persist([mark]) }
+        case .date:
+            let date = signingDateFormat.string(for: .now)
+            let style = signingDateStyle
+            let font = ReaderPDFAnnotations.annotationFont(style.fontName, size: style.size)
+                ?? AnnotationFont.systemFont(ofSize: style.size)
+            let measured = (date as NSString).size(withAttributes: [.font: font])
+            let size = CGSize(width: ceil(measured.width) + 12, height: ceil(measured.height) + 10)
+            let sideways = !style.rotation.isMultiple(of: 180)
+            let displayed = placementBounds(for: sideways ? CGSize(width: size.height, height: size.width) : size,
+                                            at: anchor, in: pageBox)
+            let bounds = ReaderPDFAnnotations.textResizeAnchor(displayed, sideways: sideways)
+            let mark = ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageIDs[index], bounds: bounds,
+                                     kind: .textBox, contents: date, textStyle: style)
+            persist([mark])
+        }
+    }
+
+    private func placementBounds(for size: CGSize, at anchor: CGPoint, in pageBox: CGRect) -> CGRect {
+        let width = min(pageBox.width, size.width)
+        let height = min(pageBox.height, size.height)
+        return CGRect(x: min(max(pageBox.minX, anchor.x - width / 2), pageBox.maxX - width),
+                      y: min(max(pageBox.minY, anchor.y - height / 2), pageBox.maxY - height),
+                      width: width, height: height)
+    }
+
+    private var canInsertSigningImage: Bool {
+        canAnnotate && !writingMarks && !preparingSigningImage && pdfView.readingFocusPage != nil
+    }
+
+    private func chooseSigningImage() {
+        guard canInsertSigningImage, let page = pdfView.readingFocusPage, page.document === document else { return }
+        startFileImport(.signingImage(page))
+    }
+
+    private func insertSigningImage(_ url: URL, on page: PDFPage) {
+        guard let document, page.document === document, canAnnotate else { return }
+        let index = document.index(for: page)
+        guard pageIDs.indices.contains(index) else { return }
+        let pageID = pageIDs[index]
+        let visible = pdfView.pasteBounds(on: page) ?? page.bounds(for: .cropBox)
+        let rotation = page.rotation
+        let bookID = book.id
+        preparingSigningImage = true
+        Task {
+            defer { preparingSigningImage = false }
+            do {
+                let mark = try await Task.detached(priority: .userInitiated) {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    let limit = ReaderPDFPageContent.Image.maximumBytes
+                    let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                    guard (1...limit).contains(size) else {
+                        throw ReaderFailure.storage(String(appLocalized: "Choose an image smaller than 24 MB."))
+                    }
+                    let data = try Data(contentsOf: url, options: .mappedIfSafe)
+                    guard data.count <= limit else {
+                        throw ReaderFailure.storage(String(appLocalized: "Choose an image smaller than 24 MB."))
+                    }
+                    let image = try ReaderPDFPageContent.pasteImage(data, on: pageID, in: visible,
+                                                                   pageRotation: rotation)
+                    return try ReaderPDFPageContent.imageStamp(from: image, bookID: bookID, pageIndex: index,
+                                                               pageRotation: rotation)
+                }.value
+                guard canAnnotate, pdfView.document === document,
+                      pageIDs.indices.contains(index), pageIDs[index] == pageID else { return }
+                endDrawing()
+                #if os(macOS)
+                closeAnnotationProperties()
+                commitMarkEdits([.init(before: nil, after: mark)], onSaved: {
+                    if isTabActive, tools == .fillAndSign, pdfView.document === document,
+                       let saved = marks.first(where: { $0.id == mark.id }) {
+                        editAnnotationProperties(saved)
+                    }
+                })
+                #else
+                closePlacementPanel()
+                placingNote = false
+                markupTool = nil
+                persist([mark])
+                #endif
+            } catch {
+                if pdfView.document === document { operationError = error.localizedDescription }
+            }
         }
     }
 
@@ -4104,9 +4351,11 @@ struct ReaderPDFView: View {
         }
         if offersBodyTextSelection, bodyTextHoverTarget != nil { return ReaderPDFToolCursor.editText.cursor }
         if placingNote { return ReaderPDFToolCursor.note.cursor }
-        if placementPanel != nil, replacingPlacement == nil {
+        if let placementPanel, replacingPlacement == nil {
             if isPlacingStamps { return ReaderPDFToolCursor.stamp.cursor }
-            if selectedSignature != nil { return ReaderPDFToolCursor.signature.cursor }
+            if placementPanel == .signature, selectedSignature != nil { return ReaderPDFToolCursor.signature.cursor }
+            if placementPanel == .date { return ReaderPDFToolCursor.text.cursor }
+            if placementPanel.indicator != nil { return .crosshair }
         }
         if let markupTool, styledMarkID == nil {
             switch markupTool {
@@ -4126,7 +4375,6 @@ struct ReaderPDFView: View {
         case .line: .line
         case .arrow: .arrow
         case .doubleArrow: .doubleArrow
-        case .signature: .signature
         }
         return cursor.cursor
     }
@@ -4691,7 +4939,7 @@ struct ReaderPDFView: View {
             { right, viewport in turnAdjacentPage(right, viewport: viewport) }
         } else { nil }
         let navigateFromGesture: (() -> Void)? = if canUsePageArrows { { readerDidNavigate() } } else { nil }
-        let allowsAnnotationSelection = tools == .annotate || (tools == .read && isIPadAnnotationMenuEnabled)
+        let allowsAnnotationSelection = tools == .annotate || tools == .fillAndSign || (tools == .read && isIPadAnnotationMenuEnabled)
         let selectAnnotation: ((CGPoint) -> Bool)? = if allowsAnnotationSelection && isTabActive && !showingPages
             && drawTool == nil && !erasingInk && !placingNote && placementPanel == nil && !choosingOCRRegion {
             selectIPadAnnotation(at:)
@@ -5368,7 +5616,13 @@ struct ReaderPDFView: View {
                 #endif
             case .fillAndSign:
                 textToolButton
-                signActions
+                signatureToolButton
+                dateToolButton
+                indicatorToolButton(.checkmark)
+                indicatorToolButton(.cross)
+                stampToolButton
+                annotationToolButton("Image", icon: "photo", selected: false, action: chooseSigningImage)
+                    .disabled(!canInsertSigningImage)
             case .export: exportActions
             #if os(macOS)
             case .scan: ocrMenu.disabled(!canRecognize)
@@ -6065,7 +6319,7 @@ struct ReaderPDFView: View {
     }
 
     private enum ToolInspector: Equatable {
-        case markup(ReaderPDFMark.Kind), pen, eraser, text, callout, cloud, shape, note, stamp, signature
+        case markup(ReaderPDFMark.Kind), pen, eraser, text, callout, cloud, shape, note, stamp, signature, date
     }
 
     @ViewBuilder
@@ -6187,12 +6441,20 @@ struct ReaderPDFView: View {
                 .frame(width: 20, height: 20)
         }
         .disabled(writingMarks)
+        stampToolButton
+        signatureToolButton
+    }
+
+    private var stampToolButton: some View {
         inspectorToolButton("Stamp", selected: placementPanel == .stamp, inspector: .stamp, action: {
             openPlacementPanel(.stamp)
         }) { showsStyle in
             ReaderPDFStampToolIcon(color: showsStyle ? Color(cgColor: selectedStamp.color.cgColor) : nil)
         }
-        .disabled(writingMarks)
+        .disabled(!canAnnotate || writingMarks)
+    }
+
+    private var signatureToolButton: some View {
         inspectorToolButton("Signature", selected: placementPanel == .signature, inspector: .signature, action: {
             openPlacementPanel(.signature)
         }) { showsStyle in
@@ -6202,7 +6464,22 @@ struct ReaderPDFView: View {
                 Image(systemName: "signature")
             }
         }
-        .disabled(writingMarks)
+        .disabled(!canAnnotate || writingMarks)
+    }
+
+    private var dateToolButton: some View {
+        inspectorToolButton("Date", selected: placementPanel == .date, inspector: .date, action: {
+            openPlacementPanel(.date)
+        }) { _ in
+            Image(systemName: "calendar")
+        }
+        .disabled(!canAnnotate || writingMarks)
+    }
+
+    private func indicatorToolButton(_ panel: PlacementPanel) -> some View {
+        annotationToolButton(panel.title, icon: panel == .checkmark ? "checkmark.square" : "xmark.square",
+                             selected: placementPanel == panel) { openPlacementPanel(panel) }
+            .disabled(!canAnnotate)
     }
 
     #if os(iOS)
@@ -6356,6 +6633,7 @@ struct ReaderPDFView: View {
         case .note: "Note Tool"
         case .stamp: "Stamps"
         case .signature: "Signatures"
+        case .date: "Date Tool"
         }
         return ipadPropertiesPopover(title) { ipadToolInspector = nil } content: {
             ipadToolbarPropertyControls(inspector)
@@ -6412,6 +6690,8 @@ struct ReaderPDFView: View {
             stampChoices
         case .signature:
             signatureChoices
+        case .date:
+            signingDateProperties
         }
     }
 
@@ -6511,8 +6791,8 @@ struct ReaderPDFView: View {
             annotationButton(.squiggly, icon: "waveform.path")
             annotationButton(.strikeOut, icon: "strikethrough")
             annotationButton(.note, icon: "note.text")
-            Button("Stamp", systemImage: "seal") { openPlacementPanel(.stamp) }
-            Button("Signature", systemImage: "signature") { openPlacementPanel(.signature) }
+            placementMenuAction(.stamp)
+            placementMenuAction(.signature)
             Menu("Drawing Tools", systemImage: "pencil.tip") {
                 Button(ReaderPDFDrawingTool.pencil.name) { beginDrawing(.pencil) }
                 ForEach([ReaderPDFDrawingTool.freehand, .rectangle, .ellipse, .arrow, .textBox, .polyline, .polygon, .cloud, .freeformCloud, .callout]) { tool in
@@ -6632,19 +6912,28 @@ struct ReaderPDFView: View {
     private var signMenu: some View {
         Menu("Form and Signature Tools", systemImage: "signature") {
             if let protection { Text(String(appLocalized: protection.message)) }
-            signActions
+            placementMenuAction(.signature)
+            placementMenuAction(.date)
+            placementMenuAction(.checkmark)
+            placementMenuAction(.cross)
+            placementMenuAction(.stamp)
+            Button("Choose Image…", systemImage: "photo", action: chooseSigningImage)
+                .disabled(!canInsertSigningImage)
         }
     }
 
-    @ViewBuilder
-    private var signActions: some View {
-        Button("New Signature", systemImage: "signature") { showingSignature = true }
-            .disabled(!canAnnotate)
-        Button("Save Form Changes", systemImage: "checkmark.square") { performEdit(nil) }
-            .disabled(!canSaveForm)
-            #if os(iOS)
-            .keyboardShortcut("s")
-            #endif
+    private func placementMenuAction(_ panel: PlacementPanel) -> some View {
+        let (title, icon): (LocalizedStringKey, String) = switch panel {
+        case .signature: ("Signature", "signature")
+        case .stamp: ("Stamp", "seal")
+        case .date: ("Date", "calendar")
+        case .checkmark: ("Checkmark", "checkmark.square")
+        case .cross: ("Cross", "xmark.square")
+        }
+        return Button(title, systemImage: icon) {
+            openPlacementPanel(panel)
+        }
+        .disabled(!canAnnotate || writingMarks)
     }
 
     private var exportMenu: some View {
@@ -7571,6 +7860,12 @@ struct ReaderPDFView: View {
         tools == .edit && isTabActive && !showingPages
     }
 
+    #if os(macOS)
+    private var showsPageLinkHover: Bool {
+        tools == .read && isTabActive && !showingPages && !pansPDF
+    }
+    #endif
+
     #if os(iOS)
     private var offersIPadPDFInsertionMenu: Bool {
         showsPageLinkHighlights && isIPadAnnotationMenuEnabled && canEditBodyText && !redacting
@@ -7629,7 +7924,7 @@ struct ReaderPDFView: View {
     private var annotationEditingOverlay: some View {
         if tools != .edit {
             if isTabActive, let placementPanel, replacingPlacement == nil,
-               placementPanel == .stamp || selectedSignature != nil {
+               placementPanel != .signature || selectedSignature != nil {
                 placementTapOverlay(placementPanel)
             } else {
                 noteAndDrawingOverlay
@@ -7640,7 +7935,7 @@ struct ReaderPDFView: View {
     private func placementTapOverlay(_ panel: PlacementPanel) -> some View {
         Color.clear.contentShape(.rect)
             .onTapGesture { point in placeAnnotation(at: point, in: panel) }
-            .accessibilityLabel(panel == .stamp ? "Place Stamp" : "Place Signature")
+            .accessibilityLabel(panel.placementLabel)
     }
 
     @ViewBuilder
@@ -7723,7 +8018,7 @@ struct ReaderPDFView: View {
             case .red: .red
             case .green: .green
             }
-            ReaderPDFDrawingView(tool: drawTool, color: drawTool == .signature ? .black : color,
+            ReaderPDFDrawingView(tool: drawTool, color: color,
                                  samples: drawingSamples,
                                  shapeStyle: activeShapeStyle(for: drawTool),
                                  penStyle: drawTool == .freehand ? activePenStyle : nil,
@@ -7826,7 +8121,10 @@ struct ReaderPDFView: View {
         pageContentTool = nil
         pageContentRegions = []
         pageContentDrag = nil
-        importingPageImage = false
+        if importingPageImage {
+            showingFileImporter = false
+            fileImportRequest = nil
+        }
         clearPageImageDrag()
         pageImageCache = [:]
         croppingPageImage = false
@@ -8264,7 +8562,7 @@ struct ReaderPDFView: View {
         let x = max(crop.minX, min(crop.maxX - width, point.x - width / 2))
         let y = max(crop.minY, min(crop.maxY - height, point.y - height / 2))
         pageContentRegions = [.init(pageID: pageIDs[index], bounds: CGRect(x: x, y: y, width: width, height: height))]
-        importingPageImage = true
+        startFileImport(.pageImage)
     }
 
     private func selectPageContentRegion(from start: CGPoint, to end: CGPoint) {
@@ -8283,7 +8581,7 @@ struct ReaderPDFView: View {
             }
             pageContentRegions = [region]
             if tool == .link, !pageLinkDestinationFocused { commitPageLinkDestination() }
-            if tool == .image { importingPageImage = true }
+            if tool == .image { startFileImport(.pageImage) }
         }
     }
 
@@ -8316,7 +8614,7 @@ struct ReaderPDFView: View {
             Text("Click an image to select it. Click or drag in an empty area to insert an image.")
                 .foregroundStyle(.secondary)
             if !pageContentRegions.isEmpty {
-                Button("Choose Image…", systemImage: "photo") { importingPageImage = true }
+                Button("Choose Image…", systemImage: "photo") { startFileImport(.pageImage) }
             }
         }
         if pageImageSelection != nil {
@@ -8368,7 +8666,7 @@ struct ReaderPDFView: View {
 
     private func replaceSelectedPageImage() {
         guard canDeletePageImage else { return }
-        importingPageImage = true
+        startFileImport(.pageImage)
     }
 
     private func imageContextMenu(at point: CGPoint) -> ReaderPDFObjectMenu? {
@@ -8930,25 +9228,25 @@ struct ReaderPDFView: View {
         showRedactionMatch(0)
     }
 
-    private func insertPageImage(_ result: Result<URL, any Error>) {
+    private var importingPageImage: Bool {
+        if case .pageImage = fileImportRequest { return showingFileImporter }
+        return false
+    }
+
+    private func insertPageImage(_ url: URL) throws {
         guard canEditBodyText, hasPageImageTool else { return }
         let selected = selectedPageImage()
         let replacement = selected.map { ReaderPDFPageContent.Region(pageID: $0.0.pageID, bounds: $0.2.bounds) }
         guard let region = replacement ?? pageContentRegions.first else { return }
-        do {
-            let url = try result.get()
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            guard size > 0, size <= ReaderPDFPageContent.Image.maximumBytes else {
-                throw ReaderFailure.storage(String(appLocalized: "Choose an image smaller than 24 MB."))
-            }
-            let data = try Data(contentsOf: url, options: .mappedIfSafe)
-            performEdit(.image(.init(region: region, data: data, target: selected?.0.imageID,
-                                     name: ReaderPDFPageContent.ImageID.makeName(), preserveAspectRatio: true)))
-        } catch {
-            operationError = error.localizedDescription
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard size > 0, size <= ReaderPDFPageContent.Image.maximumBytes else {
+            throw ReaderFailure.storage(String(appLocalized: "Choose an image smaller than 24 MB."))
         }
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        performEdit(.image(.init(region: region, data: data, target: selected?.0.imageID,
+                                 name: ReaderPDFPageContent.ImageID.makeName(), preserveAspectRatio: true)))
     }
 
     private func exportRedactedCopy() {
@@ -9796,7 +10094,7 @@ struct ReaderPDFView: View {
         let crop = page.bounds(for: .cropBox)
         let start = pdfView.convert(point, to: page)
         let startView = viewPoint(point)
-        let frame = annotationFrame(mark.bounds, on: page)
+        let frame = annotationFrame(mark.stamp?.image == nil ? mark.bounds : original.bounds, on: page)
 
         func transformed(at location: CGPoint) -> ReaderPDFMark? {
             let destination = pdfView.convert(location, to: page)
@@ -9814,8 +10112,11 @@ struct ReaderPDFView: View {
                 let maxX = horizontal > 0 ? max(frame.minX + 4, min(limit.maxX, frame.maxX + movement.x - startView.x)) : frame.maxX
                 let minY = vertical < 0 ? min(frame.maxY - 4, max(limit.minY, frame.minY + movement.y - startView.y)) : frame.minY
                 let maxY = vertical > 0 ? max(frame.minY + 4, min(limit.maxY, frame.maxY + movement.y - startView.y)) : frame.maxY
-                let first = pdfView.convert(viewPoint(CGPoint(x: minX, y: minY)), to: page)
-                let last = pdfView.convert(viewPoint(CGPoint(x: maxX, y: maxY)), to: page)
+                let proposed = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+                let resized = initial.stamp?.image == nil ? proposed : ReaderPDFAnnotations.resizedImageStampBounds(
+                    frame, proposed: proposed, on: limit, horizontal: horizontal, vertical: vertical)
+                let first = pdfView.convert(viewPoint(CGPoint(x: resized.minX, y: resized.minY)), to: page)
+                let last = pdfView.convert(viewPoint(CGPoint(x: resized.maxX, y: resized.maxY)), to: page)
                 let bounds = CGRect(x: first.x, y: first.y, width: last.x - first.x, height: last.y - first.y)
                 return ReaderPDFAnnotations.transformingDrawing(initial, to: bounds.standardized)
             case nil:
@@ -11934,7 +12235,6 @@ struct ReaderPDFView: View {
             if tool == .polyline && shapeStyle.stroke == nil { shapeStyle.stroke = ReaderPDFShapeStyle().stroke }
         }
         #endif
-        signatureForPlacement = nil
         pdfView.clearSelection()
     }
 
@@ -11943,7 +12243,6 @@ struct ReaderPDFView: View {
         finishInlineTextEdit(save: true)
         #endif
         drawTool = nil
-        signatureForPlacement = nil
         #if os(iOS)
         erasingInk = false
         eraserPoints.removeAll()
@@ -12134,6 +12433,9 @@ struct ReaderPDFView: View {
         if hit.id != selectedIPadAnnotationID { clearIPadAnnotationSelection() }
         pdfView.clearSelection()
         selectedIPadAnnotationID = hit.id
+        if let annotation = renderedMarks[hit.id], annotation.type == "Stamp" {
+            pdfView.artwork.prepareStamp(annotation, on: page)
+        }
         refreshIPadAnnotationFrame()
         if isIPadAnnotationMenuEnabled { presentIPadAnnotationMenu(hit, on: page) }
         return true
@@ -12526,7 +12828,13 @@ struct ReaderPDFView: View {
     private func showIPadAnnotationDragPreview(_ preview: ReaderPDFMark?, id: String, on page: PDFPage) {
         if preview != nil { pdfView.dismissAnnotationActions() }
         guard let original = renderedMarks[id], original.page === page else { return }
-        pdfView.artwork.previewDrawing(original, as: preview.flatMap { authoredAnnotation(for: $0, on: page) })
+        let moving = preview.flatMap { draft -> PDFAnnotation? in
+            guard original.type == "Stamp" else { return authoredAnnotation(for: draft, on: page) }
+            let stamp = pdfView.artwork.preview(for: original) ?? original.copy() as? PDFAnnotation
+            stamp?.bounds = ReaderPDFAnnotations.drawingBounds(for: draft)
+            return stamp
+        }
+        pdfView.artwork.previewDrawing(original, as: moving)
     }
 
     private func commitIPadAnnotationDrag(_ drag: IPadAnnotationDrag) {
@@ -12551,7 +12859,7 @@ struct ReaderPDFView: View {
                                      displayed: CGRect) -> ReaderPDFMark? {
         let (start, end) = (drag.start, drag.end)
         let crop = drag.page.bounds(for: .cropBox)
-        let bounds = mark.bounds
+        let bounds = mark.stamp?.image == nil ? mark.bounds : displayed
         switch drag.handle {
         case .move:
             return ReaderPDFAnnotations.movingDrawing(mark, from: start, to: end, in: crop)
@@ -12586,8 +12894,10 @@ struct ReaderPDFView: View {
             let maxX = horizontal > 0 ? min(crop.maxX, max(bounds.minX + 4, bounds.maxX + dx)) : bounds.maxX
             let minY = vertical < 0 ? max(crop.minY, min(bounds.maxY - 4, bounds.minY + dy)) : bounds.minY
             let maxY = vertical > 0 ? min(crop.maxY, max(bounds.minY + 4, bounds.maxY + dy)) : bounds.maxY
-            return ReaderPDFAnnotations.transformingDrawing(mark,
-                to: CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY))
+            let proposed = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+            let resized = mark.stamp?.image == nil ? proposed : ReaderPDFAnnotations.resizedImageStampBounds(
+                bounds, proposed: proposed, on: crop, horizontal: horizontal, vertical: vertical)
+            return ReaderPDFAnnotations.transformingDrawing(mark, to: resized)
         }
     }
 
@@ -12623,31 +12933,17 @@ struct ReaderPDFView: View {
         }
         #endif
         let pageBounds = pdfView.convert(rectangle(from: viewPoint(start), to: viewPoint(end)), to: page)
-        if drawTool == .signature, let preset = signatureForPlacement, preset.appearance != nil {
-            let bounds = pageBounds.intersection(crop)
-            guard bounds.width >= 12, bounds.height >= 8 else { return }
-            var mark = ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: drawingPage, bounds: bounds,
-                                     kind: .signature, contents: "", color: .black)
-            guard applySignature(preset, to: &mark) else { return }
-            endDrawing()
-            persist([mark])
-            return
-        }
         let paths: [[CGPoint]]?
         let bounds: CGRect
         switch drawTool {
         case .pencil:
             return
-        case .freehand, .line, .arrow, .doubleArrow, .signature:
+        case .freehand, .line, .arrow, .doubleArrow:
             let rawPaths: [[CGPoint]]
             switch drawTool {
             case .freehand: rawPaths = [drawingSamples.map { pdfView.convert(viewPoint($0), to: page) }]
             case .line, .arrow, .doubleArrow:
                 rawPaths = [[pdfView.convert(viewPoint(start), to: page), pdfView.convert(viewPoint(end), to: page)]]
-            case .signature:
-                guard let preset = signatureForPlacement, viewBounds.width >= 12, viewBounds.height >= 8,
-                      let fitted = ReaderPDFStrokeGeometry.fit(preset.paths, inside: viewBounds) else { return }
-                rawPaths = fitted.map { $0.map { pdfView.convert(viewPoint($0), to: page) } }
             default: return
             }
             let padding: CGFloat = switch drawTool {
@@ -12678,12 +12974,11 @@ struct ReaderPDFView: View {
             }
             paths = nil
         }
-        let signatureStyle = signatureForPlacement.map { ReaderPDFPenStyle(width: $0.inkWidth, color: $0.color) }
         var mark = ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: drawingPage, bounds: bounds,
-                                 kind: drawTool.kind, contents: "", color: drawTool == .signature ? .black : drawColor,
+                                 kind: drawTool.kind, contents: "", color: drawColor,
                                  paths: paths,
                                  shapeStyle: activeShapeStyle(for: drawTool),
-                                 penStyle: drawTool == .signature ? signatureStyle : drawTool == .freehand ? activePenStyle : nil)
+                                 penStyle: drawTool == .freehand ? activePenStyle : nil)
         #if os(iOS)
         if isIPadAnnotationMenuEnabled, drawTool == .textBox { mark.textStyle = textStyle }
         #endif
@@ -12711,9 +13006,7 @@ struct ReaderPDFView: View {
             startInlineTextEdit(mark, replacing: false)
             #endif
         } else {
-            #if os(macOS)
-            if drawTool == .signature { endDrawing() }
-            #else
+            #if os(iOS)
             if drawTool != .freehand && (!isIPadAnnotationMenuEnabled || !drawTool.kind.isShape) { endDrawing() }
             #endif
             persist([mark])
@@ -12969,7 +13262,15 @@ struct ReaderPDFView: View {
         let mark = previewingAnnotationStyle(stored)
         guard let replacement = authoredAnnotation(for: mark, on: page) else { return }
         let holdsLanding = keepingLanding && replacement.shouldDisplay && pdfView.visiblePages.contains { $0 === page }
-        if holdsLanding { pdfView.holdAnnotationLanding(replacement, on: page) }
+        if holdsLanding {
+            #if os(iOS)
+            if replacement.type == "Stamp", let current = renderedMarks[id], stored.stamp == mark.stamp,
+               stored.signatureAppearance == mark.signatureAppearance, stored.signatureColor == mark.signatureColor {
+                pdfView.artwork.retainStampPixels(from: current, for: replacement)
+            }
+            #endif
+            pdfView.holdAnnotationLanding(replacement, on: page)
+        }
         if let current = renderedMarks[id] {
             #if os(macOS)
             pdfView.forgetScreenAnnotation(current)
@@ -13148,6 +13449,8 @@ struct ReaderPDFView: View {
                     } else if visible {
                         #if os(macOS)
                         pdfView.forgetScreenAnnotation(annotation)
+                        #else
+                        pdfView.artwork.remove(annotation)
                         #endif
                         page.removeAnnotation(annotation)
                     }
@@ -13491,7 +13794,8 @@ struct ReaderPDFView: View {
     }
 
     private func reloadRevision(_ id: String?, keeping location: ReaderLocation? = nil,
-                                keepingViewport: Bool = false, bodyTextPreviewPageID: String? = nil) async {
+                                keepingViewport: Bool = false, bodyTextPreviewPageID: String? = nil,
+                                repairingFontLengths: Bool = false) async {
         let request = UUID()
         revisionLoad = request
         defer { if revisionLoad == request { revisionLoad = nil } }
@@ -13499,11 +13803,14 @@ struct ReaderPDFView: View {
         let account = cloud.libraryRevision
         let library = library
         do {
-            guard let source = try await library.preparePDFReadingRevision(id, for: book.generation, obtain: { revision in
+            guard let source = try await library.preparePDFReadingRevision(
+                id, for: book.generation, originalForRepair: repairingFontLengths ? file : nil, obtain: { revision in
                 if library.opensExternalFile { _ = try await library.file(for: revision) }
                 else { _ = try await cloud.file(for: revision, library: library, account: account) }
             }), revisionLoad == request, cloud.libraryRevision == account else { return }
             try Task.checkCancellation()
+            if let issue = source.repairIssue { operationError = issue }
+            if repairingFontLengths, id == nil, source.revision == nil { return }
             guard let document = PDFDocument(url: source.file), !document.isLocked else {
                 throw ReaderFailure.unsupportedPDFEdit
             }
@@ -13515,6 +13822,7 @@ struct ReaderPDFView: View {
             let preferred = preferredPageLocation ?? location ?? displayedLocation()
             showDocument(document, source: source.file, revision: source.revision, preferred: preferred,
                          selectedBook: source.book, keepingViewport: keepingViewport, bodyTextPreviewPageID: bodyTextPreviewPageID)
+            if source.revision?.id != id { announceRevision() }
             await loadMarks()
             await loadRecognition()
         } catch is CancellationError {
@@ -13821,41 +14129,84 @@ private struct ReaderPDFNewStamp: View {
     @Environment(\.dismiss) private var dismiss
     @State private var usesImage = false
     @State private var name = ""
-    @State private var timestamp: ReaderPDFStamp.Timestamp?
+    @State private var includesDate = false
+    @State private var includesTime = false
+    @State private var ink = ReaderPDFStamp.Standard.draft.color
     @State private var appearance: ReaderPDFSignatureAppearance?
     @State private var importing = false
     @State private var preparingImage = false
     @State private var error: String?
 
+    private let inks: [(LocalizedStringKey, ReaderPDFAnnotationStyle.Color)] = [
+        ("Black", .init(red: 0.07, green: 0.07, blue: 0.08, alpha: 1)),
+        ("Green", ReaderPDFStamp.Standard.approved.color),
+        ("Red", ReaderPDFStamp.Standard.rejected.color),
+        ("Blue", ReaderPDFStamp.Standard.draft.color)
+    ]
+
+    private var timestamp: ReaderPDFStamp.Timestamp? {
+        switch (includesDate, includesTime) {
+        case (true, true): .dateAndTime
+        case (true, false): .date
+        case (false, true): .time
+        case (false, false): nil
+        }
+    }
+
     private var draft: ReaderPDFStamp {
-        .init(text: name.trimmingCharacters(in: .whitespacesAndNewlines), standard: nil,
-              color: ReaderPDFStamp.Standard.draft.color, image: usesImage ? appearance : nil,
-              timestamp: usesImage ? nil : timestamp)
+        let text = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let timestamp = usesImage ? nil : timestamp
+        let timestampOnly = text.isEmpty && timestamp != nil
+        let label = if timestampOnly, let timestamp { String(appLocalized: timestamp.title) } else { text }
+        return .init(text: label, standard: nil, color: ink, image: usesImage ? appearance : nil,
+                     timestamp: timestamp, hidesLabel: timestampOnly ? true : nil)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             Text("New Custom Stamp").font(.headline)
             Picker("Stamp Source", selection: $usesImage) {
                 Text("Text").tag(false)
                 Text("Image").tag(true)
             }
             .pickerStyle(.segmented)
-            TextField(usesImage ? "Stamp Name" : "Stamp Text", text: $name).textFieldStyle(.roundedBorder)
             if usesImage {
-                Button("Choose Image…", systemImage: "photo") { importing = true }.disabled(preparingImage)
-                if preparingImage { ProgressView() }
-                if let error { Text(error).foregroundStyle(.secondary) }
+                TextField("Stamp Name", text: $name).textFieldStyle(.roundedBorder)
+                VStack(spacing: 8) {
+                    if appearance != nil { ReaderPDFStampPreview(stamp: draft, height: 112) }
+                    if preparingImage { ProgressView() }
+                    Button("Choose Image…", systemImage: "photo") { importing = true }.disabled(preparingImage)
+                    if let error { Text(error).foregroundStyle(.secondary) }
+                }
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 80)
+                .padding(.vertical, 8)
+                .background(.quaternary, in: .rect(cornerRadius: 9))
             } else {
-                Picker("Include Timestamp", selection: $timestamp) {
-                    Text("None").tag(nil as ReaderPDFStamp.Timestamp?)
-                    ForEach(ReaderPDFStamp.Timestamp.allCases) { option in
-                        Text(option.title).tag(Optional(option))
+                VStack(spacing: 8) {
+                    ZStack {
+                        if draft.isValid { ReaderPDFStampPreview(stamp: draft, height: 74) }
+                        ReaderPDFArtworkTextField(label: "Stamp Text", text: $name, font: .system(size: 25, weight: .bold),
+                                                   showsPrompt: timestamp == nil)
+                            .offset(y: timestamp != nil && draft.hidesLabel != true ? -16 : 0)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 96)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 14) {
+                            timestampControls.fixedSize()
+                            Spacer(minLength: 2)
+                            inkControls.fixedSize()
+                        }
+                        VStack(spacing: 10) {
+                            timestampControls
+                            inkControls
+                        }
                     }
                 }
-            }
-            if draft.isValid, !usesImage || appearance != nil {
-                ReaderPDFStampPreview(stamp: draft.applied()).frame(height: 72)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.quaternary, in: .rect(cornerRadius: 9))
             }
             if existingNames.contains(draft.id) {
                 Text("A custom stamp already uses this name.").foregroundStyle(.secondary)
@@ -13871,9 +14222,36 @@ private struct ReaderPDFNewStamp: View {
                     .disabled(preparingImage || !draft.isValid || (usesImage && appearance == nil) || existingNames.contains(draft.id))
             }
         }
-        .padding(20)
-        .frame(idealWidth: 380)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .frame(idealWidth: 480)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.image], onCompletion: importImage)
+    }
+
+    private var timestampControls: some View {
+        HStack(spacing: 12) {
+            Toggle("Date", isOn: $includesDate)
+            Toggle("Time", isOn: $includesTime)
+        }
+        #if os(macOS)
+        .toggleStyle(.checkbox)
+        #endif
+    }
+
+    private var inkControls: some View {
+        HStack(spacing: 9) {
+            ForEach(inks.indices, id: \.self) { index in
+                let (title, color) = inks[index]
+                Button { ink = color } label: {
+                    Circle().fill(Color(cgColor: color.cgColor)).frame(width: 20, height: 20)
+                        .padding(3)
+                        .background { if ink == color { Circle().strokeBorder(Color.accentColor) } }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(title)
+                .accessibilityAddTraits(ink == color ? .isSelected : [])
+            }
+        }
     }
 
     private func importImage(_ result: Result<URL, any Error>) {

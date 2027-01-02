@@ -7188,6 +7188,14 @@ struct ReaderLibraryTests {
         precondition(!mark.shouldDisplay)
         touchPreview.previewDrawing(mark, as: nil)
         precondition(touchPreview.preview(for: mark) == nil && mark.shouldDisplay && layer.superview == nil)
+        touchPreview.landing = (page, mark)
+        precondition(touchPreview.displayedPreview(on: page) === mark)
+        touchPreview.remove(mark)
+        precondition(!touchPreview.hasVisiblePreview && touchPreview.displayedPreview(on: page) == nil)
+        view.holdAnnotationLanding(mark, on: page)
+        precondition(layer.pages.contains { $0.annotations.contains { $0 === mark } })
+        view.forgetScreenAnnotation(mark)
+        precondition(layer.superview == nil, "Removing a PDF annotation must discard its landing preview")
         print("Page annotations followed drag offsets at four rotations and restored on cancellation")
     }
 
@@ -9950,24 +9958,37 @@ struct ReaderLibraryTests {
         let rightBooks = right.appending(path: "Books", directoryHint: .isDirectory)
         let pdf = leftBooks.appending(path: "Same.pdf")
         try makePDF(pdf, pages: 3)
-        try makePDF(rightBooks.appending(path: "Same.pdf"), pages: 4)
+        let macConflictURL = leftBooks.appending(path: "Conflict.pdf")
+        let padConflictURL = rightBooks.appending(path: "Conflict.pdf")
+        try makePDF(macConflictURL, pages: 1)
+        try makePDF(padConflictURL, pages: 4)
+        let macConflictBytes = try Data(contentsOf: macConflictURL)
+        let padConflictBytes = try Data(contentsOf: padConflictURL)
         let epub = try makeEPUB(in: leftBooks, name: "Sample")
         let digest = try ReaderLibrary.hashBookFile(epub).0
         let account = UUID()
         _ = try await a.openHomeBook(.init(relativePath: "Books/Same.pdf", format: .pdf), root: left)
         _ = try await a.openHomeBook(.init(relativePath: "Books/" + epub.lastPathComponent, format: .epub), root: left)
-        _ = try await b.openHomeBook(.init(relativePath: "Books/Same.pdf", format: .pdf), root: right)
+        let conflictEntry = ReaderBookFolder.Entry(relativePath: "Books/Conflict.pdf", format: .pdf)
+        let macConflict = try expect(await a.openHomeBook(conflictEntry, root: left))
+        let padConflict = try expect(await b.openHomeBook(conflictEntry, root: right))
+        let macNote = ReaderPDFMark(bookID: macConflict.id, pageIndex: 0, bounds: CGRect(x: 10, y: 10, width: 20, height: 20),
+                                    kind: .note, contents: "Mac conflict annotation")
+        let padNote = ReaderPDFMark(bookID: padConflict.id, pageIndex: 0, bounds: CGRect(x: 30, y: 10, width: 20, height: 20),
+                                    kind: .note, contents: "iPad conflict annotation")
+        try await a.addPDFMarks([macNote])
+        try await b.addPDFMarks([padNote])
         try await mac.register(ReaderImportSource(left), account: account)
         try await pad.register(ReaderImportSource(right), account: account)
         let initial = try await a.snapshot()
-        precondition(initial.books.count == 2)
+        precondition(initial.books.count == 3)
         let hidden = leftBooks.appending(path: ".hidden.pdf")
         try makePDF(hidden, pages: 1)
         let linked = leftBooks.appending(path: "shortcut.pdf")
-        try manager.createSymbolicLink(at: linked, withDestinationURL: rightBooks.appending(path: "Same.pdf"))
+        try manager.createSymbolicLink(at: linked, withDestinationURL: padConflictURL)
         try makePDF(left.appending(path: "Outside main books.pdf"), pages: 1)
         let visible = try await mac.scan(left)
-        precondition(visible.count == 2)
+        precondition(visible.count == 3)
         for path in ["../escape.pdf", "/outside.pdf", ".private/a.epub", "test.txt"] {
             let item = ReaderHomeIndex.Item(path: path, digest: digest, bytes: 100)
             precondition((try? item.file(in: left)) == nil)
@@ -9979,14 +10000,38 @@ struct ReaderLibraryTests {
             let first = try await pad.scan(right)
             precondition(first.count == 2 && first.contains { $0.digest == digest })
             async let forward: Void = mac.serve(sender, root: left)
-            try await pad.pull(client, root: right, target: nil)
+            let padConflicts = try await pad.pull(client, root: right, target: nil)
             try await forward
             async let reverse: Void = pad.serve(client, root: right)
-            try await mac.pull(sender, root: left, target: nil)
+            let macConflicts = try await mac.pull(sender, root: left, target: nil)
             try await reverse
+            precondition(padConflicts == [conflictEntry.relativePath] && macConflicts == padConflicts)
             let onMac = try await mac.scan(left)
             let onPad = try await pad.scan(right)
-            precondition(onMac.count == 3 && onPad.count == 3 && Set(onMac.map(\.digest)) == Set(onPad.map(\.digest)))
+            let macCatalog = try await a.snapshot()
+            let padCatalog = try await b.snapshot()
+            precondition(onMac.count == 3 && onPad.count == 3 && macCatalog.books.count == 3 && padCatalog.books.count == 3)
+            precondition(!onMac.contains { $0.digest == padConflict.id } && !onPad.contains { $0.digest == macConflict.id })
+            let macNotes = try await a.pdfMarks(for: macConflict.id)
+            let padNotes = try await b.pdfMarks(for: padConflict.id)
+            precondition(macNotes.map(\.id) == [macNote.id] && padNotes.map(\.id) == [padNote.id])
+            let currentMacBytes = try Data(contentsOf: macConflictURL)
+            let currentPadBytes = try Data(contentsOf: padConflictURL)
+            precondition(currentMacBytes == macConflictBytes && currentPadBytes == padConflictBytes)
+
+            let legacyConflict = ReaderHomeIndex.Item(path: "Conflict-\(macConflict.id.prefix(12)).pdf",
+                                                      digest: macConflict.id, bytes: Int64(macConflictBytes.count))
+            async let legacyConflictSender: Void = {
+                try await sender.write([legacyConflict])
+                let end = try await sender.receive(String.self)
+                let readsMetadata = try await sender.receive(Bool.self)
+                precondition(end.isEmpty && readsMetadata)
+                try await sender.write([ReaderBackupRecord]())
+            }()
+            let legacyConflicts = try await pad.pull(client, root: right, target: nil)
+            try await legacyConflictSender
+            precondition(legacyConflicts == [conflictEntry.relativePath])
+            precondition(!FileManager.default.fileExists(atPath: rightBooks.appending(path: legacyConflict.path).path))
 
             // The original already exists on both peers. Only the hidden history is new.
             let original = try ReaderLibrary.hashBookFile(pdf).0
@@ -10070,7 +10115,7 @@ struct ReaderLibraryTests {
             try await trashedCatalog
             let trashIssue = try await a.permanentlyDeleteBooks([returned.generation])
             precondition(trashIssue == nil && !FileManager.default.fileExists(atPath: pdf.path))
-            let peerOriginal = rightBooks.appending(path: "Same-" + original.prefix(12) + ".pdf")
+            let peerOriginal = rightBooks.appending(path: "Same.pdf")
             precondition(FileManager.default.fileExists(atPath: peerOriginal.path))
             async let stalePeer: Void = pad.serve(client, root: right)
             try await mac.pull(sender, root: left, target: original)
@@ -10592,6 +10637,21 @@ struct ReaderLibraryTests {
             } catch ReaderBookFolder.Failure.fileChanged {}
             let preserved = try Data(contentsOf: target)
             precondition(preserved == original)
+            if target == linkedURL {
+                let availability = try await linked.fileAvailability(item.generation)
+                let monitored = try await linked.monitoredFileState(item, relocate: false)
+                let originalURL = try await linked.originalForReading(item)
+                let originalBytes = try Data(contentsOf: originalURL)
+                precondition(availability.original.state == .verified && monitored == .verified && originalBytes == original)
+                let registration = try expect(await linked.bookFolderListing()?.entries.first { $0.filename == "Linked.pdf" })
+                precondition(registration.registered && registration.fingerprint == item.id)
+
+                try edited.write(to: target, options: .atomic)
+                let different = try await linked.fileAvailability(item.generation)
+                precondition(different.original.state == .changed)
+                try original.write(to: target, options: .atomic)
+                print("Exact restored linked PDF verifies despite an older in-place save receipt")
+            }
         }
         try await checkLibraryPageIsolation(in: root)
         print("PDF Save and Save As verified for direct, linked and managed files, including conflict protection")
@@ -10770,6 +10830,12 @@ struct ReaderLibraryTests {
             precondition(resolved.page == 1 && resolved.text == excerpt.quote && resolved.highlights[1] != nil)
             print("Verified excerpt after moving page and reopening", source.lastPathComponent)
         }
+        try bytes.write(to: target, options: .atomic)
+        let restoredOriginal = try await library.fileAvailability(selected.generation)
+        let selectedBytes = try await library.independentPDFData(book: selected, original: target)
+        let retainedMarks = try await library.pdfMarks(for: selected.id)
+        precondition(restoredOriginal.ready && restoredOriginal.book.pdfRevisionID == revision.id && selectedBytes == rotated)
+        precondition(retainedMarks.contains { $0.id == mark.id && $0.contents == "书库更新" })
         print("Verified projected library marks, file edits, deletion and concurrent updates", source.lastPathComponent)
         print("Independent revision save, reopen, branch protection and immutable input verified", count, source.lastPathComponent)
     }
@@ -11377,57 +11443,65 @@ struct ReaderLibraryTests {
     }
 
     private static func checkFontRepairRevision(in directory: URL) async throws {
-        let root = directory.appending(path: "Repaired revision")
-        let library = ReaderLibrary(root: root)
-        let file = directory.appending(path: "Font source.pdf")
-        let stage = directory.appending(path: "Font repair.pdf")
-        let objects = [
+        let library = ReaderLibrary(root: directory.appending(path: "Repaired revision"))
+        let originalURL = directory.appending(path: "Font source.pdf")
+        let brokenURL = directory.appending(path: "Missing font lengths.pdf")
+        let pages = [
             "<< /Type /Catalog /Pages 2 0 R >>",
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << >> >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 220 240] >>",
-            "<< /Type /FontDescriptor /FontFile2 5 0 R >>",
-            "<< /Length1 8 >>\nstream\ntrueABCD\n\nendstream"
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 220 240] /Resources << >> >>"
         ]
-        let original = makeClassicPDF(Array(objects.prefix(3)))
-        let baseline = makeClassicPDF(objects)
-        let previous = try expect(baseline.range(of: Data("xref\n0 ".utf8))?.lowerBound)
-        func repair(_ font: String) -> Data {
-            var data = baseline
-            data.append(Data("5 0 obj\n<< /Length1 8 /Length 8 >>\nstream\n\(font)\nendstream\nendobj\n".utf8))
-            let xref = data.count
-            data.append(Data("xref\n5 1\n".utf8))
-            data.append(Data(String(format: "%010d 00000 n \n", baseline.count).utf8))
-            data.append(Data("trailer\n<< /Size 6 /Root 1 0 R /Prev \(previous) >>\nstartxref\n\(xref)\n%%EOF\n".utf8))
-            return data
-        }
-        try original.write(to: file)
-        let book = try await library.importBook(from: file)
-        try baseline.write(to: stage)
-        let parent = try await library.savePDFRevision(from: stage, bookID: book.id, expectedParent: nil,
-                                                       pages: ReaderPDFAnchor.originalPages(count: 1))
-        let fixed = repair("trueABCD")
-        var wrong = fixed
-        wrong[6] = 54
-        for invalid in [baseline, wrong, repair("trueWXYZ")] {
-            try invalid.write(to: stage)
-            do {
-                _ = try await library.importPDFFontRepair(from: stage, in: book.generation, expectedParent: parent.id)
-                preconditionFailure("Accepted an unrelated PDF revision")
-            } catch ReaderFailure.unsupportedPDFEdit {}
-        }
-        try fixed.write(to: stage)
-        let child = try await library.importPDFFontRepair(from: stage, in: book.generation, expectedParent: parent.id)
-        precondition(child.parentID == parent.id && child.pages == parent.pages && child.file != parent.file)
-        do {
-            _ = try await library.importPDFFontRepair(from: stage, in: book.generation, expectedParent: parent.id)
-            preconditionFailure("Accepted stale PDF repair")
-        } catch ReaderFailure.pdfRevisionChanged {}
-        let fresh = ReaderLibrary(root: root)
-        let history = try await fresh.pdfRevisions(for: book.id)
-        let bytes = try await Data(contentsOf: fresh.file(for: child))
-        let before = try await Data(contentsOf: fresh.file(for: parent))
-        precondition(history.count == 2 && bytes == fixed && before == baseline)
-        try await fresh.choosePDFRevision(parent.id, for: book.id, expected: child.id)
+        let trueType = "trueABCD"
+        let cff = "\u{1}\u{0}\u{4}\u{1}abc"
+        let broken = makeClassicPDF(pages + [
+            "<< /Type /FontDescriptor /FontFile2 5 0 R /FontFile3 6 0 R >>",
+            "<< /Length1 8 >>\nstream\n\(trueType)\nendstream",
+            "<< /Subtype /CIDFontType0C >>\nstream\n\(cff)\nendstream"
+        ])
+        let healthy = makeClassicPDF(pages)
+        let invalid = makeClassicPDF(pages + ["<< /Length1 8 >>\nstream\nnotafont\nendstream"])
+        let repaired = try expect(PDFEditingDocument.repairingFontLengths(broken))
+        let repairedText = String(decoding: repaired.data.dropFirst(broken.count), as: UTF8.self)
+        precondition(repaired.pageCount == 1 && repaired.data.starts(with: broken))
+        precondition(repairedText.contains("/Length 8") && repairedText.contains(trueType))
+        precondition(repairedText.contains("/Length 7") && repairedText.contains(cff))
+        let redundant = try PDFEditingDocument.repairingFontLengths(repaired.data)
+        let noRepair = try PDFEditingDocument.repairingFontLengths(healthy)
+        let wrongHeader = try PDFEditingDocument.repairingFontLengths(invalid)
+        precondition(redundant == nil && noRepair == nil && wrongHeader == nil)
+
+        try broken.write(to: brokenURL)
+        let original = try await library.importBook(from: brokenURL)
+        let originalFile = try await library.file(for: original)
+        let opening = try expect(await library.preparePDFReadingRevision(nil, for: original.generation,
+                                                                        originalForRepair: originalFile) { _ in })
+        let first = try expect(opening.revision)
+        let originalBytes = try Data(contentsOf: originalFile)
+        let repairBytes = try Data(contentsOf: opening.file)
+        precondition(first.parentID == nil && opening.book.pdfRevisionID == first.id)
+        precondition(originalBytes == broken && repairBytes == repaired.data)
+        try await library.choosePDFRevision(nil, for: original.id, expected: first.id)
+        let reopened = try expect(await library.preparePDFReadingRevision(nil, for: original.generation,
+                                                                         originalForRepair: originalFile) { _ in })
+        let originalHistory = try await library.pdfRevisions(for: original.id)
+        precondition(reopened.revision?.id == first.id && originalHistory.count == 1)
+
+        try healthy.write(to: originalURL)
+        let book = try await library.importBook(from: originalURL)
+        let pageIDs = [UUID().uuidString]
+        let parent = try await library.savePDFRevision(from: brokenURL, bookID: book.id, expectedParent: nil, pages: pageIDs)
+        let edited = try expect(await library.preparePDFReadingRevision(parent.id, for: book.generation,
+                                                                       originalForRepair: originalURL) { _ in })
+        let child = try expect(edited.revision)
+        let parentFile = try await library.file(for: parent)
+        let parentBytes = try Data(contentsOf: parentFile)
+        precondition(child.parentID == parent.id && child.pages == pageIDs && child.id == edited.book.pdfRevisionID)
+        precondition(parentBytes == broken)
+        let ready = try expect(await library.preparePDFReadingRevision(child.id, for: book.generation,
+                                                                      originalForRepair: originalURL) { _ in })
+        let revisionHistory = try await library.pdfRevisions(for: book.id)
+        precondition(ready.revision?.id == child.id && revisionHistory.count == 2)
+        print("PASS automatic PDF font repairs preserve originals, parent revisions, and page IDs without creating duplicate revisions")
     }
 
     private static func checkUnindexedPDFRevision(in directory: URL) async throws {

@@ -1176,24 +1176,8 @@ struct ReaderPDFIPadContentEditor: View {
         @Binding var draft: TextDraft
 
         var body: some View {
-            Picker("Font", selection: $draft.style.fontName) {
-                Text("System").tag(nil as String?)
-                if let name = draft.style.fontName, !Self.fonts.contains(name) { Text(name).tag(Optional(name)) }
-                ForEach(Self.fonts, id: \.self) { Text($0).tag(Optional($0)) }
-            }
-            Stepper("Size \(Int(draft.style.size)) pt", value: $draft.style.size, in: 4...144)
-            Picker("Alignment", selection: $draft.alignment) {
-                Text("Left").tag(ReaderPDFBodyText.Alignment.left)
-                Text("Center").tag(ReaderPDFBodyText.Alignment.center)
-                Text("Right").tag(ReaderPDFBodyText.Alignment.right)
-                Text("Justify").tag(ReaderPDFBodyText.Alignment.justified)
-            }
-            ReaderPDFColorChoices(role: .bodyText, title: "Text Color", selection: $draft.style.foreground,
-                                  defaultColor: .black, presets: [.red, .black, .blue, .green, .orange])
-        }
-
-        private static var fonts: [String] {
-            UIFont.familyNames.flatMap(UIFont.fontNames(forFamilyName:)).sorted()
+            ReaderPDFTextProperties(style: $draft.style, textRole: .bodyText, bodyAlignment: $draft.alignment,
+                                    showsPreview: false, showsBackground: false)
         }
     }
 

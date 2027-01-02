@@ -1,9 +1,11 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import GraphicsCoreHB
 
 struct ReaderPDFSignatureView: View {
     let save: (ReaderPDFSignaturePreset) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     @State private var source = Source.keyboard
     @State private var name = ""
     @State private var strokes: [[CGPoint]] = []
@@ -16,6 +18,7 @@ struct ReaderPDFSignatureView: View {
     @State private var importFailed = false
     @State private var width: CGFloat = 1.5
     @State private var ink = Ink.black
+    @State private var selectedFont: SignatureFont?
 
     private enum Source: CaseIterable {
         case keyboard, drawing, image
@@ -60,6 +63,32 @@ struct ReaderPDFSignatureView: View {
         }
     }
 
+    private enum SignatureFont: String, CaseIterable {
+        case snell = "SnellRoundhand"
+        case lingWaiSC = "MLingWaiMedium-SC"
+        case lingWaiTC = "MLingWaiMedium-TC"
+
+        var title: String {
+            switch self {
+            case .snell: "Snell Roundhand"
+            case .lingWaiSC: "LingWai SC"
+            case .lingWaiTC: "LingWai TC"
+            }
+        }
+
+        static let available: [Self] = allCases.filter { font in
+            font == .snell || !HBSystemFonts.shared.matches(font.rawValue).isEmpty
+        }
+    }
+
+    private var signatureFont: SignatureFont {
+        if let selectedFont { return selectedFont }
+        guard name.unicodeScalars.contains(where: { (0x3400...0x9FFF).contains($0.value) }) else { return .snell }
+        let preferred: SignatureFont = locale.language.script?.identifier == "Hant" ? .lingWaiTC : .lingWaiSC
+        if SignatureFont.available.contains(preferred) { return preferred }
+        return SignatureFont.available.first { $0 != .snell } ?? .snell
+    }
+
     private var appearance: ReaderPDFSignatureAppearance? {
         switch source {
         case .keyboard:
@@ -74,7 +103,7 @@ struct ReaderPDFSignatureView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 10) {
             Text("New Signature").font(.title2.weight(.semibold))
             Picker("Signature Source", selection: $source) {
                 ForEach(Source.allCases, id: \.self) { Text($0.name).tag($0) }
@@ -85,20 +114,32 @@ struct ReaderPDFSignatureView: View {
 
             input
                 .frame(maxWidth: .infinity)
-                .frame(height: 230)
+                .frame(height: source == .drawing ? 208 : 174)
                 .background(.background, in: .rect(cornerRadius: 10))
                 .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.secondary.opacity(0.28)).allowsHitTesting(false) }
 
             if source == .keyboard || source == .drawing {
                 HStack(spacing: 12) {
-                    if source == .drawing {
+                    if source == .keyboard {
+                        Picker("Signature Font", selection: Binding(get: { signatureFont }, set: { selectedFont = $0 })) {
+                            ForEach(SignatureFont.available, id: \.self) { font in
+                                Text(verbatim: font.title).lineLimit(1).tag(font)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        #if os(iOS)
+                        .labelsHidden()
+                        #endif
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    } else {
                         Picker("Line Width", selection: $width) {
                             ForEach([1, 1.5, 2, 3, 4] as [CGFloat], id: \.self) { size in
                                 Text("\(size, format: .number) pt").tag(size)
                             }
                         }.labelsHidden()
                     }
-                    Spacer()
+                    Spacer(minLength: 6)
                     ForEach(Ink.allCases, id: \.self) { choice in
                         Button {
                             ink = choice
@@ -123,7 +164,8 @@ struct ReaderPDFSignatureView: View {
                     .disabled(drawing || imageWork != nil || (appearance == nil && (source != .drawing || strokes.isEmpty)))
             }
         }
-        .padding(20)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
         #if os(macOS)
         .frame(minWidth: 490, idealWidth: 520)
         #endif
@@ -143,20 +185,24 @@ struct ReaderPDFSignatureView: View {
     private var input: some View {
         switch source {
         case .keyboard:
-            VStack(spacing: 14) {
-                TextField("Type your name", text: $name)
-                    .textFieldStyle(.roundedBorder)
+            ZStack {
+                if case .typed(let label)? = appearance {
+                    ReaderPDFTypedSignaturePreview(name: label, font: signatureFont.rawValue,
+                                                   color: ink.color, height: 130)
+                }
+                ReaderPDFArtworkTextField(label: "Type your name", text: $name,
+                                           font: .custom(signatureFont.rawValue, size: 40))
+                    .frame(height: 74)
                     .onChange(of: name) { _, value in
                         if value.count > ReaderPDFSignatureAppearance.maximumNameLength {
                             name = String(value.prefix(ReaderPDFSignatureAppearance.maximumNameLength))
                         }
                     }
-                if let appearance {
-                    appearancePreview(appearance)
-                } else {
-                    Spacer(minLength: 0)
-                }
-            }.padding(18)
+            }
+            .padding(.horizontal, 18)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.white, in: .rect(cornerRadius: 9))
+            .environment(\.colorScheme, .light)
         case .drawing:
             drawingPad
         case .image:
@@ -191,8 +237,7 @@ struct ReaderPDFSignatureView: View {
 
     private func appearancePreview(_ appearance: ReaderPDFSignatureAppearance) -> some View {
         Canvas { context, size in
-            context.drawPDFSignature(appearance, color: ink.color,
-                                     in: CGRect(origin: .zero, size: size).insetBy(dx: 12, dy: 16), size: size)
+            context.drawPDFSignatureImage(appearance, in: CGRect(origin: .zero, size: size).insetBy(dx: 12, dy: 16))
         }
         .background(.white, in: .rect(cornerRadius: 6))
         .accessibilityLabel("Signature Preview")
@@ -286,7 +331,8 @@ struct ReaderPDFSignatureView: View {
 
     private func create() {
         if let appearance {
-            save(ReaderPDFSignaturePreset(paths: [], color: ink.color, appearance: appearance))
+            let fontName = source == .keyboard ? signatureFont.rawValue : nil
+            save(ReaderPDFSignaturePreset(paths: [], color: ink.color, appearance: appearance, fontName: fontName))
         } else {
             guard source == .drawing,
                   let normalized = ReaderPDFStrokeGeometry.fit(strokes, inside: CGRect(x: 0, y: 0, width: 160, height: 60))

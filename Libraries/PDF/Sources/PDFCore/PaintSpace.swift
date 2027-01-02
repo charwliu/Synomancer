@@ -13,15 +13,33 @@ func renderingIntent(_ name: String) -> RasterProfile.Intent {
 
 /// ICCBased component limits are also the default Decode array for images.
 /// Keep the PDF limits with their stream, independent of any shared ICC bytes.
-struct PDFColorProfile {
+struct PDFColorProfile: Sendable {
     let space: RasterProfile
     let limits: [Double]?
     let calibrated: Bool
+    private let cmykConverter: PDFColorConversion.CMYKConverter?
 
-    init(_ space: RasterProfile, limits: [Double]? = nil, calibrated: Bool = false) {
+    init(_ space: RasterProfile, limits: [Double]? = nil, calibrated: Bool = false,
+         cmykConverter: PDFColorConversion.CMYKConverter? = nil) {
         self.space = space
         self.limits = limits
         self.calibrated = calibrated
+        self.cmykConverter = cmykConverter
+    }
+
+    static var deviceCMYK: Self { Self(.deviceCMYK, cmykConverter: PDFColorConversion.deviceCMYK) }
+
+    func rgba(_ data: Data, intent: RasterProfile.Intent) throws -> [UInt8] {
+        if let pixels = try cmykConverter?(data, intent) { return pixels }
+        return try space.rgba(data, intent: intent)
+    }
+
+    func rgb(_ values: [Double], intent: RasterProfile.Intent) throws -> [Double] {
+        if cmykConverter != nil, values.count == 4, values.allSatisfy({ (0...1).contains($0) }) {
+            return try rgba(Data(values.map { UInt8(($0 * 255).rounded()) }), intent: intent)
+                .prefix(3).map { Double($0) / 255 }
+        }
+        return try space.rgb(values, intent: intent)
     }
 
     func clipped(_ x: Double, channel: Int) -> Double {
@@ -76,12 +94,8 @@ private func singleColorant(_ array: ResourceList) -> String? {
     return ink
 }
 
-func isNonmarkingSeparation(_ array: ResourceList?) -> Bool {
-    var tag: String?, ink: String?
-    guard let array, resourceCount(array) == 4,
-          resourceName(array, 0, &tag), let tag, tag == "Separation",
-          resourceName(array, 1, &ink), let ink else { return false }
-    return ink == "None"
+func isNonmarkingColorant(_ array: ResourceList?) -> Bool {
+    array.flatMap(singleColorant) == "None"
 }
 
 /// Inline Separation and DeviceN arrays can describe the same named alternate
@@ -160,7 +174,7 @@ enum PaintSpace {
         case .profile(let profile):
             guard v.allSatisfy({ (0...1).contains($0) }) else { throw PDFUnsupported("color components") }
             let values = v.indices.map { profile.clipped(v[$0], channel: $0) }
-            let components = try profile.space.rgb(values, intent: intent)
+            let components = try profile.rgb(values, intent: intent)
             return .solid(try SRGBA(components[0], components[1], components[2], alpha))
         }
     }
@@ -204,7 +218,7 @@ extension Interpreter {
         return paint
     }
 
-    func separation(_ array: ResourceList) throws -> PDFTint {
+    func singleInkTint(_ array: ResourceList) throws -> PDFTint {
         if let cached = tintTransforms[array] { return cached }
         // A single-colorant DeviceN has the same one-input tint transform
         // as Separation when compositing its alternate colors on screen.
@@ -238,23 +252,27 @@ extension Interpreter {
         return tint
     }
 
+    func paintSpace(_ array: ResourceList, allowsIndexed: Bool = false) throws -> PaintSpace {
+        var tag: String?
+        if resourceName(array, 0, &tag) {
+            if allowsIndexed, tag == "Indexed" { return try indexedPaint(array) }
+            if tag == "Separation" || tag == "DeviceN" {
+                if isNonmarkingColorant(array) { return .nonmarking }
+                return .separation(try singleInkTint(array))
+            }
+        }
+        return .profile(try colorProfile(array))
+    }
+
     func paintSpace(_ key: String, resources: ResourceDict?, forPainting: Bool = false) throws -> PaintSpace {
         let table = resources.flatMap { dict($0, "ColorSpace") }
         switch table.flatMap({ name($0, key) }) ?? key {
         case "DeviceGray": return .gray
         case "DeviceRGB": return .rgb
-        case "DeviceCMYK": return .profile(PDFColorProfile(RasterProfile.deviceCMYK))
+        case "DeviceCMYK": return .profile(.deviceCMYK)
         default:
             let array = try require(table.flatMap { list($0, key) }, "paint color space")
-            var tag: String?
-            if forPainting, resourceName(array, 0, &tag), let tag {
-                if tag == "Indexed" { return try indexedPaint(array) }
-                if tag == "Separation" || tag == "DeviceN" {
-                    if singleColorant(array) == "None" { return .nonmarking }
-                    return .separation(try separation(array))
-                }
-            }
-            return .profile(try colorProfile(array))
+            return try paintSpace(array, allowsIndexed: forPainting)
         }
     }
 
@@ -320,7 +338,8 @@ extension Interpreter {
             }
         }
         let standard = (0..<count).flatMap { _ in [0.0, 1.0] }
-        let profile = PDFColorProfile(space, limits: ranges == standard ? nil : ranges)
+        let converter = count == 4 ? PDFColorConversion.cmyk(iccData: bytes) : nil
+        let profile = PDFColorProfile(space, limits: ranges == standard ? nil : ranges, cmykConverter: converter)
         profiles[stream] = profile
         return profile
     }
@@ -334,6 +353,7 @@ extension State {
         else { initial = space.count == 4 ? [0.0, 0, 0, 1] : [Double](repeating: 0, count: space.count) }
         let value = try space.brush(values ?? initial, alpha: old.components.w, intent: intent)
         if stroking {
+            strokePattern = nil
             strokeSpace = space
             stroke = value
         } else {

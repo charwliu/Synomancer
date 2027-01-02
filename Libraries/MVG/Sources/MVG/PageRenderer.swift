@@ -301,14 +301,19 @@ extension RenderOptions {
 }
 
 extension MVGRenderer {
+    package func renderBitmapTile(_ list: DisplayList, request: RenderRequest, scratchBytes: Int) async throws -> RenderedTile {
+        let output = try await renderOutput(list, options: request.options(), scratchBytes: scratchBytes)
+        return RenderedTile(region: request.region, output: output)
+    }
+
     package nonisolated func bitmapTile(_ list: DisplayList, request: RenderRequest, scratchBytes: Int) throws -> RenderedTile {
         let done = DispatchSemaphore(value: 0)
         let result = OSAllocatedUnfairLock<Result<RenderedTile, Error>?>(initialState: nil)
         Task { @BitmapQueue in
             defer { done.signal() }
             do {
-                let output = try await self.renderOutput(list, options: request.options(), scratchBytes: scratchBytes)
-                result.withLock { $0 = .success(RenderedTile(region: request.region, output: output)) }
+                let tile = try await self.renderBitmapTile(list, request: request, scratchBytes: scratchBytes)
+                result.withLock { $0 = .success(tile) }
             } catch {
                 result.withLock { $0 = .failure(error) }
             }

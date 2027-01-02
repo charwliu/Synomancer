@@ -1,7 +1,7 @@
 import EBookSystemRenderer
 import Foundation
 @_spi(Rendering) import GraphicsCore
-import PDFRenderer
+@_spi(PDFRendering) import PDFRenderer
 @_spi(PDFRendering) import PDFViewer
 @_spi(PDFRendering) import PDFCore
 @_spi(PDFRendering) import struct PDFCore.PDFReadingPage
@@ -588,11 +588,56 @@ class ReaderPDFArtworkPage: ReaderPDFRasterOverlay {
     weak var page: PDFPage?
     weak var owner: ReaderPDFArtwork?
     weak var reader: PDFView?
+    private weak var stampSource: PDFAnnotation?
+    private var stampRotation = 0
+    private var stampPixels: RasterPixels?
+    private var stampTask: Task<Void, Never>?
+
+    func prepareStamp(_ annotation: PDFAnnotation) {
+        guard let page, annotation.type == "Stamp", annotation.page === page else { return }
+        let rotation = page.rotation
+        guard stampSource !== annotation || stampRotation != rotation else { return }
+        stampTask?.cancel()
+        stampSource = annotation
+        stampRotation = rotation
+        stampPixels = nil
+        guard let snapshot = try? annotation.snapshot(forPage: 1) else { return }
+        let dimensions = annotation.bounds.size
+        let sideways = !rotation.isMultiple(of: 180)
+        let width = sideways ? dimensions.height : dimensions.width
+        let height = sideways ? dimensions.width : dimensions.height
+        guard width.isFinite, height.isFinite, width > 0, height > 0 else { return }
+        let scale = 512 / max(width, height)
+        stampTask = Task { [weak self, weak annotation] in
+            let raster = try? await PDFMetalDocument.annotationRaster(snapshot, width: Int(ceil(width * scale)),
+                                                                       height: Int(ceil(height * scale)), rotation: rotation)
+            guard !Task.isCancelled, let self, let annotation, self.stampSource === annotation else { return }
+            self.stampPixels = raster
+            self.invalidateRaster()
+        }
+    }
+
+    func retainStampPixels(from original: PDFAnnotation, for landing: PDFAnnotation) {
+        guard stampSource === original, stampPixels != nil else { return }
+        stampSource = landing
+    }
 
     override func renderOverlay() {
         guard let page, let reader, page.displaysAnnotations,
-              let preview = owner?.displayedPreview(on: page) else {
+              let owner, let preview = owner.displayedPreview(on: page) else {
             present([])
+            return
+        }
+        if preview.type == "Stamp" {
+            let source = owner.previewOriginal(on: page) ?? preview
+            prepareStamp(source)
+            let target = convert(reader.convert(preview.bounds, from: page), from: reader).standardized
+            if let stampPixels, !target.isEmpty, bounds.intersects(target) {
+                present([(stampPixels, target)])
+                owner.didDisplayStampPreview(for: source)
+            } else {
+                present([])
+            }
             return
         }
         let box = reader.displayBox
@@ -615,6 +660,7 @@ final class ReaderPDFArtwork {
     }
 
     var hasPreview: Bool { replacement != nil }
+    var hasVisiblePreview: Bool { replacement != nil || landing != nil }
 
     func previewOriginal(on page: PDFPage) -> PDFAnnotation? {
         guard let original = replacement?.original, original.page === page else { return nil }
@@ -630,13 +676,15 @@ final class ReaderPDFArtwork {
         let previous = replacement?.original
         guard preview != nil || previous === original else { return }
         if let previous, previous !== original || preview == nil {
-            previous.shouldDisplay = true
-            refreshNativePage(previous.page)
+            if !previous.shouldDisplay {
+                previous.shouldDisplay = true
+                refreshNativePage(previous.page)
+            }
             replacement = nil
         }
         if let preview, original.shouldDisplay || previous === original {
             replacement = (original, preview)
-            if original.shouldDisplay {
+            if original.shouldDisplay, preview.type != "Stamp" {
                 original.shouldDisplay = false
                 refreshNativePage(original.page)
             }
@@ -644,6 +692,23 @@ final class ReaderPDFArtwork {
         for overlay in views.allObjects where overlay.page === original.page || overlay.page === previous?.page {
             overlay.invalidateRaster()
         }
+    }
+
+    func prepareStamp(_ annotation: PDFAnnotation, on page: PDFPage) {
+        for overlay in views.allObjects where overlay.page === page { overlay.prepareStamp(annotation) }
+    }
+
+    func retainStampPixels(from original: PDFAnnotation, for landing: PDFAnnotation) {
+        for overlay in views.allObjects where overlay.page === original.page {
+            overlay.retainStampPixels(from: original, for: landing)
+        }
+    }
+
+    func didDisplayStampPreview(for original: PDFAnnotation) {
+        guard replacement?.original === original, original.shouldDisplay else { return }
+        // Keep the native stamp visible until its moving image is ready.
+        original.shouldDisplay = false
+        refreshNativePage(original.page)
     }
 
     private func refreshNativePage(_ page: PDFPage?) {
@@ -673,6 +738,7 @@ final class ReaderPDFArtwork {
     }
 
     func remove(_ annotation: PDFAnnotation) {
+        if landing?.annotation === annotation { landing = nil }
         if replacement?.original === annotation { previewDrawing(annotation, as: nil) }
     }
 
@@ -1054,6 +1120,10 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     }
 
     func forgetScreenAnnotation(_ annotation: PDFAnnotation) {
+        if annotationLanding?.annotation === annotation {
+            annotationLanding = nil
+            updateAnnotationSurface()
+        }
         guard let page = annotation.page, let annotations = surfaceAnnotations[page] else { return }
         if annotations.contains(where: { $0 === annotation }) { annotation.shouldDisplay = true }
         let remaining = annotations.filter { $0 !== annotation && $0.page === page }
@@ -2731,13 +2801,11 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         return readingRegion(around: point, on: page)
     }
 
-    #if os(macOS)
     func pasteBounds(on page: PDFPage) -> CGRect? {
         guard let viewport = visibleReadingRect(on: page) else { return nil }
         let bounds = convert(viewport, to: page).intersection(page.bounds(for: .cropBox))
         return bounds.isEmpty ? nil : bounds
     }
-    #endif
 
     private func visibleReadingRect(on page: PDFPage) -> CGRect? {
         guard window != nil, let document, page.document === document else { return nil }
@@ -3783,6 +3851,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     private func publishScrollFrame(redraw: Bool, capture: Bool) {
         #if os(iOS)
         guard !isDraggingPageTurn else { return }
+        if redraw, artwork.hasVisiblePreview { artwork.refresh() }
         #else
         if redraw { updateAnnotationSurface(redraw: false) }
         #endif

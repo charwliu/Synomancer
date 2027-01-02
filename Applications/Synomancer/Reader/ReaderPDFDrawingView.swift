@@ -1,5 +1,4 @@
 import SwiftUI
-import enum GraphicsCore.ImageDecoder
 @_spi(PDFRendering) import PDFCore
 
 extension GraphicsContext {
@@ -10,20 +9,13 @@ extension GraphicsContext {
         draw(Image(decorative: image, scale: 1), in: bounds)
     }
 
-    func drawPDFSignature(_ appearance: ReaderPDFSignatureAppearance, color: ReaderPDFToolArtwork.Color,
-                          in bounds: CGRect, size: CGSize) {
-        guard !bounds.isEmpty else { return }
-        switch appearance {
-        case .typed(let name):
-            drawPDFTool(.signature(name, in: bounds, color: color), size: size)
-        case .image(let data):
-            guard let pixels = ImageDecoder.decode(data, maxSize: 2048)?.pixels,
-                  let image = try? PDFPlatformImage.make(pixels) else { return }
-            let scale = min(bounds.width / Double(pixels.width), bounds.height / Double(pixels.height))
-            let width = Double(pixels.width) * scale, height = Double(pixels.height) * scale
-            let frame = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
-            draw(Image(decorative: image, scale: 1), in: frame)
-        }
+    func drawPDFSignatureImage(_ appearance: ReaderPDFSignatureAppearance, in bounds: CGRect) {
+        guard !bounds.isEmpty, let pixels = appearance.pixels(),
+              let image = try? PDFPlatformImage.make(pixels) else { return }
+        let scale = min(bounds.width / Double(pixels.width), bounds.height / Double(pixels.height))
+        let width = Double(pixels.width) * scale, height = Double(pixels.height) * scale
+        let frame = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
+        draw(Image(decorative: image, scale: 1), in: frame)
     }
 
     func pdfToolColor(_ color: Color) -> ReaderPDFToolArtwork.Color {
@@ -35,7 +27,7 @@ extension GraphicsContext {
 }
 
 enum ReaderPDFDrawingTool: String, Identifiable {
-    case pencil, freehand, rectangle, ellipse, line, arrow, doubleArrow, textBox, signature, callout, cloud, freeformCloud, polyline, polygon
+    case pencil, freehand, rectangle, ellipse, line, arrow, doubleArrow, textBox, callout, cloud, freeformCloud, polyline, polygon
 
     var id: Self { self }
 
@@ -46,7 +38,6 @@ enum ReaderPDFDrawingTool: String, Identifiable {
         case .ellipse: .ellipse
         case .line, .arrow, .doubleArrow: .arrow
         case .textBox, .callout: .textBox
-        case .signature: .signature
         }
     }
 
@@ -78,7 +69,6 @@ enum ReaderPDFDrawingTool: String, Identifiable {
         case .cloud, .freeformCloud: "Cloud"
         case .polyline: "Polyline"
         case .polygon: "Polygon"
-        case .signature: "Handwritten Signature"
         }
     }
 
@@ -119,7 +109,7 @@ struct ReaderPDFDrawingView: View {
                 } else {
                     artwork = switch tool {
                     case .pencil, .freehand: .polyline(samples, color: ink, width: 2)
-                    case .rectangle, .textBox, .callout, .cloud, .signature: .rectangle(bounds, color: ink, width: 2)
+                    case .rectangle, .textBox, .callout, .cloud: .rectangle(bounds, color: ink, width: 2)
                     case .ellipse: .rectangle(bounds, color: ink, width: 2, oval: true)
                     case .line, .arrow, .doubleArrow: .polyline([start, end], color: ink, width: 2)
                     case .polyline, .polygon, .freeformCloud:
@@ -129,18 +119,10 @@ struct ReaderPDFDrawingView: View {
                 context.drawPDFTool(artwork, size: size)
             }.allowsHitTesting(false)
 
-            HStack {
-                Button(tool == .signature ? "Cancel Signature Placement" : "Done Drawing",
-                       systemImage: tool == .signature ? "xmark" : "checkmark", action: cancel)
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.cancelAction)
-                if tool == .signature {
-                    Text("Drag to place the signature")
-                        .padding(8)
-                        .background(.regularMaterial, in: .rect(cornerRadius: 6))
-                        .allowsHitTesting(false)
-                }
-            }.padding()
+            Button("Done Drawing", systemImage: "checkmark", action: cancel)
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.cancelAction)
+                .padding()
         }
     }
 }

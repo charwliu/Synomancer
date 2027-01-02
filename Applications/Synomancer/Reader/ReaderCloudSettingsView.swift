@@ -23,6 +23,8 @@ struct ReaderCloudSettingsView: View {
     @State private var readOnlyShelf = false
     @State private var renewingShelf = false
     @State private var folderIssue: String?
+    @AppStorage(ReaderPDFPresetSync.preference) private var syncPDFPresets = false
+    @State private var pdfPresetSyncError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -69,6 +71,23 @@ struct ReaderCloudSettingsView: View {
                 Button("Sync Now", action: cloud.syncNow).disabled(cloud.isSyncing)
             }
             Button("查看同步记录…") { showsSyncRecords = true }
+            if showsWorkDirectory {
+                Divider()
+                Toggle("Sync Signatures and Stamps with iCloud Keychain", isOn: $syncPDFPresets)
+                    .onChange(of: syncPDFPresets) { _, enabled in
+                        pdfPresetSyncError = nil
+                        guard enabled else { return }
+                        do {
+                            _ = try ReaderPDFSignaturePreset.load()
+                            try ReaderPDFPresetSync.refreshStamps()
+                        } catch { pdfPresetSyncError = error.localizedDescription }
+                    }
+                Text("Uses iCloud Keychain to sync saved signatures and custom stamps between devices signed in to the same Apple Account.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let pdfPresetSyncError {
+                    Text(verbatim: pdfPresetSyncError).font(.caption).foregroundStyle(.orange)
+                }
+            }
         }
         #if os(iOS)
         // The settings Form hosts this entire stack in a single row.
@@ -865,7 +884,7 @@ struct ReaderFileAvailabilityView: View {
                 if selection.wrappedValue == .revisions, let report, report.book.format == .pdf {
                     ReaderPDFVersionsView(report: report, account: account, refreshID: versionRefresh,
                                           opened: openOriginal, selectRevision: { selectPDFRevision($0, report: report) },
-                                          refreshRevision: { try await refresh(reuseVerified: true) }, replaced: pdfReplaced)
+                                          replaced: pdfReplaced)
                         .disabled(work != nil)
                 }
             }

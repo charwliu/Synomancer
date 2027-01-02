@@ -34,7 +34,7 @@ private func integer(_ token: String) throws -> Int {
 /// All borrowed slices and object caches belong to one immutable source.
 /// A store is confined to the editing transaction that created it.
 package final class PDFObjectStore {
-    enum Location: Equatable {
+    enum Location {
         case free
         case direct(Int, Int)
         case packed(Int, Int)
@@ -572,62 +572,75 @@ package final class PDFObjectStore {
         return Data(source[start..<(start + count)])
     }
 
-    /// A repair may only add direct lengths to existing raw font streams.
-    /// Compare the effective xref maps as well as the immutable file prefix.
-    package func verifyFontRepair(of base: PDFObjectStore) throws {
-        guard source.count > base.source.count, source.count - base.source.count <= 64 << 20,
-              source.starts(with: base.source), previous >= base.source.count,
-              trailer["Prev"]?.integer == base.previous, locations.count == base.locations.count,
-              pages == base.pages, trailer["Root"]?.reference == base.trailer["Root"]?.reference,
-              trailer["Size"]?.integer == base.trailer["Size"]?.integer,
-              Set(trailer.keys).subtracting(["Prev"]) == Set(base.trailer.keys).subtracting(["Prev"])
-        else { throw PDFObjectError.invalid }
-        if let id = trailer["ID"] {
-            guard let ids = id.array, ids.count == 2, let old = base.trailer["ID"]?.array,
-                  try ids.map({ try $0.stringBytes() }) == old.map({ try $0.stringBytes() }) else {
+    package func repairingFontLengths() throws -> Data? {
+        guard trailer["AuthCode"] == nil else { throw PDFObjectError.protectedDocument }
+        let fontMarkers = [Data("/Length1".utf8), Data("/CIDFontType0C".utf8)]
+        let direct = locations.compactMap { number, location -> (offset: Int, ref: PDFObjectReference)? in
+            guard case .direct(let offset, let generation) = location, offset > 0, offset < source.count else { return nil }
+            return (offset, PDFObjectReference(number: number, generation: generation))
+        }.sorted { $0.offset < $1.offset }
+        var lengths = [PDFObjectReference: Int]()
+        for (index, item) in direct.enumerated() {
+            try Task.checkCancellation()
+            let next = index + 1 < direct.count ? direct[index + 1].offset : source.count
+            let limit = previous > item.offset ? min(next, previous) : next
+            guard fontMarkers.contains(where: { source.range(of: $0, in: item.offset..<limit) != nil }),
+                  let program = try? object(item.ref), let fields = program.dictionary, fields.count == 1 else { continue }
+            let bytes: Data?
+            if fields["Length1"] != nil {
+                let font = try? encodedStream(item.ref, value: program, trueType: true)
+                bytes = font.flatMap { $0.starts(with: [0, 1, 0, 0]) || $0.starts(with: "true".utf8) ? $0 : nil }
+            } else if fields["Subtype"]?.name == "CIDFontType0C" {
+                bytes = try? uncompressedCFF(program, before: limit)
+            } else {
+                continue
+            }
+            guard let bytes else { continue }
+            try replaceFontStream(item.ref, fields: fields, bytes: bytes)
+            lengths[item.ref] = bytes.count
+        }
+        guard !lengths.isEmpty else { return nil }
+
+        let repaired = try export()
+        let reopened = try PDFObjectStore(repaired)
+        guard reopened.pages == pages else { throw PDFObjectError.invalid }
+        for (ref, length) in lengths {
+            guard try reopened.encodedStream(ref, value: reopened.object(ref))?.count == length else {
                 throw PDFObjectError.invalid
             }
         }
-        for (key, value) in trailer where !["Prev", "ID"].contains(key) {
-            guard value.raw == base.trailer[key]?.raw else { throw PDFObjectError.invalid }
-        }
-        var repaired = 0
-        var remaining = 64 << 20
-        for (number, location) in locations where location != base.locations[number] {
-            try Task.checkCancellation()
-            guard case .direct(let offset, let generation) = location, (base.source.count..<previous).contains(offset),
-                  case .direct(_, generation) = base.locations[number], repaired < 4096 else { throw PDFObjectError.invalid }
-            let ref = PDFObjectReference(number: number, generation: generation)
-            let old = try base.object(ref)
-            let updated = try object(ref)
-            guard let fields = old.dictionary, var replacement = updated.dictionary,
-                  let length = replacement.removeValue(forKey: "Length")?.integer,
-                  length >= 4, length <= remaining,
-                  fields.mapValues(\.raw) == replacement.mapValues(\.raw),
-                  let bytes = try encodedStream(ref, value: updated), bytes.count == length
-            else { throw PDFObjectError.invalid }
-            remaining -= length
-            if fields.count == 1, fields["Length1"]?.integer == length {
-                guard bytes.starts(with: [0, 1, 0, 0]) || bytes.starts(with: "true".utf8) else { throw PDFObjectError.invalid }
-            } else {
-                guard fields.count == 1, fields["Subtype"]?.name == "CIDFontType0C",
-                      bytes.starts(with: [1, 0, 4]), let last = bytes.last, last != 10, last != 13 else { throw PDFObjectError.invalid }
-            }
-            var reader = PDFScanner(bytes: base.source, cursor: old.range.upperBound)
-            guard try reader.token() == "stream", reader.cursor < base.source.count else { throw PDFObjectError.invalid }
-            if base.source[reader.cursor] == 13 { reader.cursor += 1 }
-            guard reader.cursor < base.source.count, base.source[reader.cursor] == 10 else { throw PDFObjectError.invalid }
-            reader.cursor += 1
-            guard base.source[reader.cursor...].starts(with: bytes) else { throw PDFObjectError.invalid }
-            reader.cursor += length
-            let start = reader.cursor
-            while reader.cursor < base.source.count, reader.cursor - start < 16,
-                  [10, 13].contains(base.source[reader.cursor]) { reader.cursor += 1 }
-            guard reader.cursor > start, base.source[reader.cursor...].starts(with: "endstream".utf8),
-                  try reader.token() == "endstream", try reader.token() == "endobj" else { throw PDFObjectError.invalid }
-            repaired += 1
-        }
-        guard repaired > 0 else { throw PDFObjectError.invalid }
+        return repaired
+    }
+
+    private func uncompressedCFF(_ program: PDFValue, before limit: Int) throws -> Data? {
+        var scanner = PDFScanner(bytes: source, cursor: program.range.upperBound)
+        guard try scanner.token() == "stream", scanner.cursor < limit else { return nil }
+        let eol = source[scanner.cursor]
+        guard eol == 10 || eol == 13 else { return nil }
+        let start = scanner.cursor + (eol == 13 && scanner.cursor + 1 < limit && source[scanner.cursor + 1] == 10 ? 2 : 1)
+        let bound = min(limit, start + (64 << 20))
+        guard bound - start >= 4, source[start..<bound].starts(with: [1, 0, 4]) else { return nil }
+
+        let keyword = Data("endstream".utf8)
+        guard let marker = source.range(of: keyword, in: start..<bound), marker.lowerBound > start,
+              source.range(of: keyword, in: marker.upperBound..<bound) == nil else { return nil }
+        var end = marker.lowerBound - 1
+        guard source[end] == 10 || source[end] == 13 else { return nil }
+        if source[end] == 10, end > start, source[end - 1] == 13 { end -= 1 }
+        // An additional trailing line ending could be part of the font bytes.
+        guard end - start >= 4, source[end - 1] != 10, source[end - 1] != 13 else { return nil }
+        scanner.cursor = end
+        guard try scanner.token() == "endstream", try scanner.token() == "endobj",
+              scanner.cursor <= limit else { return nil }
+        return Data(source[start..<end])
+    }
+
+    private func replaceFontStream(_ ref: PDFObjectReference, fields: PDFDictionary, bytes: Data) throws {
+        var body = try Self.encode(fields, replacing: ["Length": Data(String(bytes.count).utf8)])
+        body.append(Data("\nstream\n".utf8))
+        body.append(bytes)
+        body.append(Data("\nendstream".utf8))
+        try replace(ref, with: body)
     }
 
     /// Legacy stamp appearances can point to a raw TrueType program with
@@ -645,11 +658,7 @@ package final class PDFObjectStore {
             let program = try object(ref)
             guard let fields = program.dictionary, fields["Length"] == nil, fields["Length1"] != nil,
                   let bytes = try encodedStream(ref, value: program, trueType: true) else { continue }
-            var body = try Self.encode(fields, replacing: ["Length": Data(String(bytes.count).utf8)])
-            body.append(Data("\nstream\n".utf8))
-            body.append(bytes)
-            body.append(Data("\nendstream".utf8))
-            try replace(ref, with: body)
+            try replaceFontStream(ref, fields: fields, bytes: bytes)
         }
     }
 

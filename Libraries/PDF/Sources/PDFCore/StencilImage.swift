@@ -34,7 +34,7 @@ extension Interpreter {
             id = cached
         } else {
             let count = width * height
-            guard count * 4 <= (64 << 20) - imageBytes else {
+            guard count * 4 <= remainingImageBytes else {
                 throw PDFUnsupported("image stencil budget")
             }
             imageBytes += count * 4
@@ -136,9 +136,9 @@ extension Interpreter {
                 guard resourceName(array, 0, &tag), let tag else { throw PDFUnsupported("inline color space") }
                 if tag == "Indexed" {
                     resolved = try indexedImageSpace(array, intent: intent)
-                } else if tag == "Separation" {
-                    nonmarking = isNonmarkingSeparation(array)
-                    if !nonmarking { tint = try separation(array) }
+                } else if tag == "Separation" || tag == "DeviceN" {
+                    nonmarking = isNonmarkingColorant(array)
+                    if !nonmarking { tint = try singleInkTint(array) }
                     resolved = .name("DeviceGray")
                 } else {
                     let base = try colorProfile(array)
@@ -160,7 +160,7 @@ extension Interpreter {
             }
         }
         let skipped = paint && !mask && !nonmarking && !reading && skipImage()
-        guard mask || reading || skipped || width * height * 4 <= (64 << 20) - imageBytes else {
+        guard mask || reading || skipped || width * height * 4 <= remainingImageBytes else {
             throw PDFUnsupported("inline image budget")
         }
         let separator = try lexer.take()
@@ -226,6 +226,9 @@ struct PDFDeviceRaster {
     let palette: [UInt8]?
     let decode: [Double]
     var jpegComponents: Int? { bits == 8 && palette == nil ? channels : nil }
+    var isPackedCMYK: Bool {
+        channels == 4 && bits == 8 && palette == nil && decode == [0, 1, 0, 1, 0, 1, 0, 1]
+    }
 
     init(width: Int, bits: Int, space: Operand, decode: [Double]?, resources: ResourceDict?) throws {
         guard [1, 2, 4, 8, 16].contains(bits) else { throw PDFUnsupported("inline image depth") }
@@ -266,7 +269,7 @@ struct PDFDeviceRaster {
     func convert(_ data: Data, width: Int, height: Int, profile: PDFColorProfile,
                  intent: RasterProfile.Intent) throws -> [UInt8] {
         let samples = try profileSamples(data, width: width, height: height, profile: profile, coverage: nil)
-        return try profile.space.rgba(samples, intent: intent)
+        return try profile.rgba(samples, intent: intent)
     }
 
     /// Rows are byte-aligned. Color keys compare the original integers,
@@ -317,6 +320,10 @@ struct PDFDeviceRaster {
             if let colorKey { try applyKey(colorKey, data: data, width: width, height: height, to: &rgba) }
             return rgba
         }
+        // An identity Decode leaves packed 8-bit CMYK ready for the profile.
+        if isPackedCMYK, colorKey == nil {
+            return try PDFColorProfile.deviceCMYK.rgba(data, intent: intent)
+        }
         let maximum = (1 << bits) - 1
         var rgba = [UInt8](repeating: 255, count: width * height * 4)
         for y in 0..<height {
@@ -346,7 +353,7 @@ struct PDFDeviceRaster {
         if channels == 4 {
             // The fourth channel is black ink. Convert after Decode and indexed
             // lookup, before applying page opacity or image soft masks.
-            rgba = try RasterProfile.deviceCMYK.rgba(Data(rgba), intent: intent)
+            rgba = try PDFColorProfile.deviceCMYK.rgba(Data(rgba), intent: intent)
         }
         if let colorKey { try applyKey(colorKey, data: data, width: width, height: height, to: &rgba) }
         return rgba
@@ -480,7 +487,78 @@ struct PDFImageCoverage {
         return min(1, max(0, plane.decode[0] * (1 - t) + plane.decode[1] * t))
     }
 
+    /// Only visible pixels need the CMYK profile transform when a byte mask
+    /// shares the pixel grid. Process bounded batches and leave the source
+    /// pixel positions and the mask's precision intact.
+    func composePackedCMYK(_ ink: Data, width w: Int, height h: Int, intent: RasterProfile.Intent) throws -> [UInt8]? {
+        guard w == width, h == height, plane.bits == 8, plane.decode == [0, 1], matte == nil, sourceMatte == nil else { return nil }
+        let count = w * h
+        guard ink.count == count * 4 else { throw PDFUnsupported("image sample length") }
+        let profile = PDFColorProfile.deviceCMYK
+        if bytes.allSatisfy({ $0 == 255 }) { return try profile.rgba(ink, intent: intent) }
+        let capacity = min(32_768, count)
+        let packed = UnsafeMutableRawPointer.allocate(byteCount: capacity * 4, alignment: 16)
+        defer { packed.deallocate() }
+        var output = [UInt8](repeating: 0, count: ink.count)
+        try bytes.withUnsafeBytes { (mask: UnsafeRawBufferPointer) in
+            try ink.withUnsafeBytes { (samples: UnsafeRawBufferPointer) in
+                try output.withUnsafeMutableBufferPointer { pixels in
+                    for start in stride(from: 0, to: count, by: capacity) {
+                        try Task.checkCancellation()
+                        let end = min(start + capacity, count)
+                        var visible = 0
+                        for i in start..<end where mask[i] != 0 {
+                            let value = samples.loadUnaligned(fromByteOffset: i * 4, as: UInt32.self)
+                            packed.storeBytes(of: value, toByteOffset: visible * 4, as: UInt32.self)
+                            visible += 1
+                        }
+                        guard visible > 0 else { continue }
+                        let input = Data(bytesNoCopy: packed, count: visible * 4, deallocator: .none)
+                        let colors = try profile.rgba(input, intent: intent)
+                        var offset = 0
+                        for i in start..<end where mask[i] != 0 {
+                            let a = Int(mask[i]), target = i * 4
+                            for c in 0..<3 { pixels[target + c] = Self.premultiply(colors[offset + c], alpha: a) }
+                            pixels[target + 3] = UInt8(a)
+                            offset += 4
+                        }
+                    }
+                }
+            }
+        }
+        return output
+    }
+
+    private static func premultiply(_ value: UInt8, alpha: Int) -> UInt8 {
+        UInt8((Int(value) * alpha + 127) / 255)
+    }
+
     func apply(to rgba: inout [UInt8], width w: Int, height h: Int, smooth imageSmooth: Bool) throws {
+        if w == width, h == height, plane.bits == 8, matte == nil {
+            // The grids already coincide. Round the same premultiplication
+            // directly in bytes, with no resampling of the image or the mask.
+            let alpha = (0...255).map { sample in
+                let t = Double(sample) / 255
+                let value = min(1, max(0, plane.decode[0] * (1 - t) + plane.decode[1] * t))
+                return UInt8((255 * value).rounded())
+            }
+            try bytes.withUnsafeBytes { (mask: UnsafeRawBufferPointer) in
+                try rgba.withUnsafeMutableBufferPointer { pixels in
+                    for i in 0..<(w * h) {
+                        if i.isMultiple(of: 16384) { try Task.checkCancellation() }
+                        let a = Int(alpha[Int(mask[i])])
+                        let offset = 4 * i
+                        if a < 255 {
+                            for c in 0..<3 {
+                                pixels[offset + c] = Self.premultiply(pixels[offset + c], alpha: a)
+                            }
+                        }
+                        pixels[offset + 3] = UInt8(a)
+                    }
+                }
+            }
+            return
+        }
         let cols = max(w, width), rows = max(h, height)
         let expanded = cols != w || rows != h
         let original = expanded ? rgba : []

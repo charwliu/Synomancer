@@ -74,6 +74,9 @@ final class PDFMetalSurface: MVGMetalHost {
     private var generation = 0
     private var retries = 0
     private var submissions = ScreenSubmissions()
+    #if os(iOS)
+    private var displayScheduled = false
+    #endif
     private var requested = [ScreenPage]()
     private(set) var active = Set<Int>()
     var changed: (() -> Void)?
@@ -82,6 +85,26 @@ final class PDFMetalSurface: MVGMetalHost {
     private var finalGeneration: Int?
     private var afterFinalPresentation: (page: Int, completion: () -> Void)?
     var submitted: Int { submissions.submitted }
+
+    override func displayPendingFrame() {
+        #if os(iOS)
+        guard !displayScheduled else { return }
+        displayScheduled = true
+        // UIKit can defer a Metal invalidation while the scroll view or the
+        // on-screen keyboard is changing layout. Submit the newest ready frame
+        // after layout, using the same path for initial frames and viewport changes.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.displayScheduled = false
+            guard self.pending != nil, !self.awaitingRefresh else { return }
+            guard self.canPresent else { self.retryWhenVisible(); return }
+            self.isHidden = false
+            self.draw()
+        }
+        #else
+        super.displayPendingFrame()
+        #endif
+    }
 
     func finishAfterPresentation(of page: Int, _ completion: @escaping () -> Void) {
         afterFinalPresentation = (page, completion)
@@ -102,7 +125,7 @@ final class PDFMetalSurface: MVGMetalHost {
     override func windowChanged(attached: Bool) {
         submissions.detach()
         if attached {
-            if pending != nil { requestDisplay() }
+            if pending != nil { displayPendingFrame() }
             else if work == nil, !requested.isEmpty {
                 requested = []
                 changed?()
@@ -118,7 +141,7 @@ final class PDFMetalSurface: MVGMetalHost {
         linkOverlays = overlays
         guard redraw else { return }
         if pending == nil { pending = compositedFrame }
-        if pending != nil { requestDisplay() }
+        if pending != nil { displayPendingFrame() }
     }
 
     func reset(for document: PDFDocumentRef? = nil, keepingDrawable: Bool = false) {
@@ -211,7 +234,7 @@ final class PDFMetalSurface: MVGMetalHost {
             pageWindow.cached = frame
             pending = prepared(frame, for: viewport)
             if observe != nil { readyAt = CACurrentMediaTime() }
-            requestDisplay()
+            displayPendingFrame()
             return
         }
         // Keep the last frame attached until every visible page has tiles.
@@ -236,7 +259,7 @@ final class PDFMetalSurface: MVGMetalHost {
                 requestDisplay()
             }
             #else
-            requestDisplay()
+            displayPendingFrame()
             #endif
         } else {
             pending = nil
@@ -291,13 +314,16 @@ final class PDFMetalSurface: MVGMetalHost {
                     self.pending = nil
                     // Retain only a preview of the same revision and pages.
                     self.isHidden = old?.preview(pages, size: size).pages.isEmpty ?? true
-                } else if replace || spread || zoom, self.submissions.allows(generation: token, preview: false),
-                          !self.awaitingRefresh, self.window != nil {
-                    // Called after asynchronous preparation, outside layout and
-                    // draw callbacks. MTKView.draw() manages drawable lifetime.
-                    self.draw()
                 } else {
-                    self.requestDisplay()
+                    #if os(macOS)
+                    if replace || spread || zoom, self.submissions.allows(generation: token, preview: false),
+                          !self.awaitingRefresh, self.window != nil {
+                        // Asynchronous preparation has already left layout.
+                        self.draw()
+                        return
+                    }
+                    #endif
+                    self.displayPendingFrame()
                 }
             } catch {
                 if self?.generation == token { self?.pageWindow.invalidateRenderer(); self?.fallback() }
@@ -475,7 +501,7 @@ final class PDFMetalSurface: MVGMetalHost {
                 return
             }
             #endif
-            if self.pending != nil { self.requestDisplay() }
+            if self.pending != nil { self.displayPendingFrame() }
         }
     }
 }
