@@ -22,7 +22,7 @@ import Darwin
 import Foundation
 import ImageIO
 @_spi(PDFRendering) import PDFCore
-import class PDFRenderer.PDFMetalDocument
+@_spi(PDFRendering) import class PDFRenderer.PDFMetalDocument
 import PDFViewer
 import SQLite3
 import SwiftUI
@@ -8310,32 +8310,56 @@ struct ReaderLibraryTests {
         let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = view
-        window.orderFront(nil)
+        window.orderFrontRegardless()
         defer { window.close() }
         for iteration in 0..<20 {
-            let document = try expect(PDFDocument(data: data))
-            view.document = document
-            for index in 0..<document.pageCount {
-                let page = try expect(document.page(at: index))
-                var mark = ReaderPDFMark(bookID: String(repeating: "a", count: 64), pageIndex: index,
-                                         bounds: CGRect(x: 60, y: 300, width: 200, height: 42), kind: .textBox,
-                                         contents: "批注 \(iteration)", textStyle: .init(fontName: "Helvetica", size: 14))
-                mark.textStyle?.rotation = (index % 4) * 90
-                mark.textStyle?.background = .init(red: 1, green: 1, blue: 0, alpha: 0.5)
-                let annotation = try expect(ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true))
-                page.addAnnotation(annotation)
-                precondition(annotation.page?.document === document)
-                let initialBounds = annotation.bounds
-                let initialColor = annotation.color
-                _ = page.thumbnail(of: CGSize(width: 120, height: 160), for: .cropBox)
-                precondition(annotation.bounds == initialBounds && annotation.color == initialColor)
+            weak var releasedDocument: PDFDocument?
+            do {
+                let document = try expect(PDFDocument(data: data))
+                for index in 0..<document.pageCount {
+                    let page = try expect(document.page(at: index))
+                    var mark = ReaderPDFMark(bookID: String(repeating: "a", count: 64), pageIndex: index,
+                                             bounds: CGRect(x: 60, y: 300, width: 200, height: 42), kind: .textBox,
+                                             contents: "批注 \(iteration)", textStyle: .init(fontName: "Helvetica", size: 14))
+                    mark.textStyle?.rotation = (index % 4) * 90
+                    mark.textStyle?.background = .init(red: 1, green: 1, blue: 0, alpha: 0.5)
+                    let annotation = try expect(ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true))
+                    page.addAnnotation(annotation)
+                    precondition(annotation.page?.document === document)
+                    let initialBounds = annotation.bounds
+                    let initialColor = annotation.color
+                    _ = page.thumbnail(of: CGSize(width: 120, height: 160), for: .cropBox)
+                    precondition(annotation.bounds == initialBounds && annotation.color == initialColor)
+                }
+                let saved = try document.serialized()
+                let reopened = try expect(PDFDocument(data: saved))
+                releasedDocument = reopened
+                let page = try expect(reopened.page(at: 2))
+                precondition(page.annotations.map(\.contents) == ["批注 \(iteration)"])
+                view.document = reopened
+                view.go(toReaderPage: page)
+                try await waitForReaderState("the reopened FreeText page for opening \(iteration + 1)") {
+                    view.isReadingPageVisible(page)
+                }
+
+                let renderer = try PDFMetalDocument(data: saved)
+                let pixels = try await renderer.pageRaster(page: 3, width: 240)
+                let hasYellow = pixels.bytes.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+                    (0..<pixels.height).contains { row in
+                        (0..<pixels.width).contains { column in
+                            let offset = row * pixels.bytesPerRow + column * 4
+                            return bytes[offset] > bytes[offset + 2] && bytes[offset + 1] > bytes[offset + 2]
+                        }
+                    }
+                }
+                precondition(hasYellow, "The reopened FreeText background must appear in the Metal raster")
+                view.document = nil
             }
-            view.go(toReaderPage: try expect(document.page(at: 2)))
-            try await Task.sleep(for: .milliseconds(60))
-            view.document = nil
+            try await waitForReaderState("the annotated document to release after opening \(iteration + 1)") {
+                releasedDocument == nil
+            }
         }
-        try await Task.sleep(for: .seconds(1))
-        print("Repeatedly opened and released 20 five-page documents with free-text annotations")
+        print("Saved, reopened, rendered and released 20 five-page documents with FreeText annotations")
     }
 
     @MainActor
