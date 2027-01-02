@@ -7,6 +7,7 @@
  * 然后为每个瓦片生成一个渲染命令列表（ptcl）。
  */
 
+#include "blend.h"
 #include "ptcl.h"
 #include "render_bindings.h"
 
@@ -16,6 +17,7 @@ using namespace metal;
 constant uint WG_SIZE = 256u;
 /// @brief 共享内存中位图切片的数量。
 constant uint N_SLICE = WG_SIZE / 32u;
+constant uint BLEND_CLIP = (MIX_CLIP << 8u) | COMPOSE_SRC_OVER;
 
 /**
  * @brief 为渲染命令列表（ptcl）分配空间。
@@ -325,6 +327,7 @@ kernel void coarse(uint3 local_id [[thread_position_in_threadgroup]],
     uint wr_ix = 0u;
     uint part_start_ix = 0u;
     uint ready_ix = 0u;
+    uint pending_clips = 0u;
     uint render_blend_depth = 0u;
     uint max_blend_depth = 0u;
 
@@ -458,7 +461,6 @@ kernel void coarse(uint3 local_id [[thread_position_in_threadgroup]],
             bool is_clip = (tag & 1u) != 0u;
             bool is_blend = false;
             if (is_clip) {
-                auto BLEND_CLIP = (128u << 8u) | 3u;
                 uint scene_offset = draw_monoids[drawobj_ix].scene_offset;
                 uint dd = config.drawdata_base + scene_offset;
                 uint blend = scene[dd];
@@ -505,6 +507,25 @@ kernel void coarse(uint3 local_id [[thread_position_in_threadgroup]],
 
             // 如果不在一个完全透明的裁剪区域内，则生成渲染命令。
             if (clip_zero_depth == 0u) {
+                // An untouched isolated clip has a transparent source. A
+                // normal source-over close leaves the backdrop unchanged.
+                if (pending_clips != 0u && drawtag != DRAWTAG_BEGIN_CLIP) {
+                    if (drawtag == DRAWTAG_END_CLIP) {
+                        uint blend = scene[dd];
+                        if (blend == COMPOSE_SRC_OVER || blend == BLEND_CLIP) {
+                            pending_clips -= 1u;
+                            clip_depth -= 1u;
+                            continue;
+                        }
+                    }
+                    // The first paint or backdrop-affecting close needs all
+                    // enclosing clips in their original order.
+                    render_blend_depth += pending_clips;
+                    max_blend_depth = max(max_blend_depth, render_blend_depth);
+                    do {
+                        write_begin_clip(config, bump, ptcl, cmd_offset, cmd_limit);
+                    } while (--pending_clips != 0u);
+                }
                 uint tile_ix = (sh_tile_base[el_ix] + (sh_tile_stride[el_ix] * tile_y)) + tile_x;
                 Tile tile = tiles[tile_ix];
                 switch (drawtag) {
@@ -562,9 +583,7 @@ kernel void coarse(uint3 local_id [[thread_position_in_threadgroup]],
                     if ((tile.segment_count_or_ix == 0u) && backdrop_clear) {
                         clip_zero_depth = clip_depth + 1u;
                     } else {
-                        write_begin_clip(config, bump, ptcl, cmd_offset, cmd_limit);
-                        render_blend_depth += 1u;
-                        max_blend_depth = max(max_blend_depth, render_blend_depth);
+                        pending_clips += 1u;
                     }
                     clip_depth += 1u;
                     break;
