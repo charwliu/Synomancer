@@ -21,9 +21,10 @@ import CoreText
 import Darwin
 import Foundation
 import ImageIO
+import Metal
 @_spi(PDFRendering) import PDFCore
 @_spi(PDFRendering) import class PDFRenderer.PDFMetalDocument
-import PDFViewer
+@_spi(PDFRendering) @testable import PDFViewer
 import SQLite3
 import SwiftUI
 import Synchronization
@@ -101,7 +102,28 @@ struct ReaderLibraryTests {
 
     private static let catalogCrashAccount = "crash-test:catalog"
 
-    static func main() async throws {
+    #if READER_LIBRARY_WINDOW_HOST
+    @MainActor
+    static func main() {
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        Task { @MainActor in
+            do {
+                try await run()
+                exit(EXIT_SUCCESS)
+            } catch {
+                print(error)
+                exit(EXIT_FAILURE)
+            }
+        }
+        application.run()
+    }
+    #else
+    static func main() async throws { try await run() }
+    #endif
+
+    @MainActor
+    private static func run() async throws {
         PDFMetalDocument.installPageDrawing()
         if CommandLine.arguments.dropFirst().first == "--virtual-cover" {
             guard CommandLine.arguments.count == 4, ["virtual", "original"].contains(CommandLine.arguments[2]) else {
@@ -8301,17 +8323,146 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func waitForAnnotationInWindow(_ page: PDFPage, in view: ReaderPDFNavigationView,
+                                                   milestone: String) async throws {
+        try await waitForReaderState(milestone) { view.isReadingPageVisible(page) && view.metalSurface != nil }
+        var displayed = false
+        view.finishAfterAnnotationPresentation(on: page) { displayed = true }
+        try await waitForReaderState(milestone) {
+            if !displayed {
+                view.window?.displayIfNeeded()
+                CATransaction.flush()
+            }
+            return displayed
+        }
+    }
+
+    @MainActor
+    private static func checkPDFAnnotationLandingInWindow(_ view: ReaderPDFNavigationView, window: NSWindow) async throws {
+        let source = PDFDocument()
+        source.insert(PDFPage(), at: 0)
+        let document = try expect(PDFDocument(data: source.serialized()))
+        let page = try expect(document.page(at: 0))
+        var mark = ReaderPDFMark(bookID: String(repeating: "a", count: 64), pageIndex: 0,
+                                 bounds: CGRect(x: 60, y: 500, width: 150, height: 42), kind: .textBox,
+                                 contents: "FreeText before drag", textStyle: .init(fontName: "Helvetica", size: 14))
+        mark.textStyle?.background = .init(red: 1, green: 1, blue: 0, alpha: 0.5)
+        var annotation = try expect(ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true))
+        page.addAnnotation(annotation)
+        view.document = document
+        view.fit(.page)
+        try await waitForAnnotationInWindow(page, in: view, milestone: "the original FreeText window frame")
+        let surface = try expect(view.metalSurface)
+        let preview = view.dragPreviewSurface
+
+        for dragging in [true, false] {
+            if dragging {
+                let delta = CGSize(width: 52, height: -60)
+                view.previewAnnotationMove(annotation, offset: CGSize(width: delta.width * view.scaleFactor,
+                                                                       height: delta.height * view.scaleFactor))
+                mark.bounds = mark.bounds.offsetBy(dx: delta.width, dy: delta.height)
+            } else {
+                mark.contents = "FreeText after edit"
+                mark.bounds.size.width += 20
+            }
+            let replacement = try expect(ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true))
+            if !dragging { view.previewDrawing(annotation, as: replacement) }
+            precondition(preview.superview != nil && !annotation.shouldDisplay)
+            let previous = surface.presented
+            window.orderOut(nil)
+            view.holdAnnotationLanding(replacement, on: page)
+            view.forgetScreenAnnotation(annotation)
+            page.removeAnnotation(annotation)
+            page.addAnnotation(replacement)
+            view.previewAnnotationMove(nil)
+            view.previewDrawing(annotation, as: nil)
+            view.annotationsChanged(on: page)
+            view.releaseAnnotationLandingAfterPresentation(replacement)
+            view.shouldAntiAlias.toggle()
+            try await waitForReaderState("the committed FreeText frame to be prepared while hidden") {
+                surface.hasPendingFrame
+            }
+            precondition(surface.presented == previous && preview.pages.contains {
+                $0.annotations.contains(where: { $0 === replacement })
+            }, "The FreeText landing must remain until the committed frame displays")
+            window.makeKeyAndOrderFront(nil)
+            try await waitForReaderState("the committed FreeText frame to display and release its preview") {
+                window.displayIfNeeded()
+                CATransaction.flush()
+                return surface.presented > previous && preview.superview == nil
+            }
+            annotation = replacement
+        }
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try document.serialized().write(to: url, options: .atomic)
+        let reopened = try expect(PDFDocument(url: url))
+        let reopenedPage = try expect(reopened.page(at: 0))
+        let reopenedNote = try expect(reopenedPage.annotations.first)
+        precondition(reopenedPage.annotations.count == 1 && reopenedNote.shouldDisplay &&
+                     reopenedNote.bounds == annotation.bounds && reopenedNote.contents == mark.contents)
+        let frames = Mutex((yellow: Set<Int>(), displayed: Set<Int>()))
+        surface.observe = { sample in
+            guard case let .display(id, time, _, _) = sample, time > 0 else { return }
+            frames.withLock { _ = $0.displayed.insert(id) }
+        }
+        surface.frameProbe = { id, frame, _, texture, command in
+            guard !frame.isPreview else { return }
+            let width = texture.width, height = texture.height
+            let stride = ((width * 4 + 255) / 256) * 256
+            guard let readback = texture.device.makeBuffer(length: stride * height, options: .storageModeShared),
+                  let blit = command.makeBlitCommandEncoder() else { return }
+            blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: .init(),
+                      sourceSize: .init(width: width, height: height, depth: 1), to: readback,
+                      destinationOffset: 0, destinationBytesPerRow: stride, destinationBytesPerImage: stride * height)
+            blit.endEncoding()
+            // The command buffer owns the GPU write. The callback only reads after completion.
+            nonisolated(unsafe) let completedReadback = readback
+            command.addCompletedHandler { result in
+                guard result.status == .completed else { return }
+                let bytes = completedReadback.contents().assumingMemoryBound(to: UInt8.self)
+                let hasYellow = (0..<height).contains { y in
+                    (0..<width).contains { x in
+                        let i = y * stride + 4 * x
+                        return bytes[i + 2] > bytes[i] && bytes[i + 1] > bytes[i]
+                    }
+                }
+                if hasYellow { frames.withLock { _ = $0.yellow.insert(id) } }
+            }
+        }
+        defer {
+            surface.observe = nil
+            surface.frameProbe = nil
+        }
+        view.document = reopened
+        try await waitForAnnotationInWindow(reopenedPage, in: view, milestone: "the saved FreeText window frame")
+        try await waitForReaderState("the presented drawable to contain the saved FreeText background") {
+            frames.withLock { !$0.yellow.isDisjoint(with: $0.displayed) }
+        }
+        precondition(preview.superview == nil)
+        print("FreeText drag and edit previews survived occlusion until Metal presented the committed page; saved annotation reopened")
+    }
+
+    @MainActor
     private static func checkPDFAnnotationReopen() async throws {
-        _ = NSApplication.shared
+        let application = NSApplication.shared
+        application.setActivationPolicy(.regular)
+        application.activate()
         let source = PDFDocument()
         for index in 0..<5 { source.insert(PDFPage(), at: index) }
         let data = try expect(source.dataRepresentation())
         let view = ReaderPDFNavigationView(frame: CGRect(x: 0, y: 0, width: 480, height: 600))
-        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        window.level = .statusBar
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.contentView = view
+        window.center()
+        window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
         defer { window.close() }
+        try await checkPDFAnnotationLandingInWindow(view, window: window)
         for iteration in 0..<20 {
             weak var releasedDocument: PDFDocument?
             do {
@@ -8338,9 +8489,8 @@ struct ReaderLibraryTests {
                 precondition(page.annotations.map(\.contents) == ["批注 \(iteration)"])
                 view.document = reopened
                 view.go(toReaderPage: page)
-                try await waitForReaderState("the reopened FreeText page for opening \(iteration + 1)") {
-                    view.isReadingPageVisible(page)
-                }
+                try await waitForAnnotationInWindow(page, in: view,
+                                                    milestone: "the reopened FreeText window frame for opening \(iteration + 1)")
 
                 let renderer = try PDFMetalDocument(data: saved)
                 let pixels = try await renderer.pageRaster(page: 3, width: 240)

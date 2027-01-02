@@ -4,21 +4,15 @@ import MetalKit
 /// frame selection and gestures. Never consume the native reader's input.
 @_spi(Reader) @MainActor open class MVGMetalHost: MTKView {
     private var refreshLink: CADisplayLink?
+    private var refreshWatchdog: Task<Void, Never>?
     public final var awaitingRefresh: Bool { refreshLink != nil }
     open var hasPendingFrame: Bool { false }
 
     private final class Refresh: NSObject {
         weak var owner: MVGMetalHost?
         @MainActor @objc func tick(_ link: CADisplayLink) {
-            guard let owner, owner.hasPendingFrame, owner.window != nil else {
-                link.invalidate()
-                owner?.refreshLink = nil
-                return
-            }
-            guard owner.canPresent else { return }
-            link.invalidate()
-            owner.refreshLink = nil
-            owner.requestDisplay()
+            guard let owner else { link.invalidate(); return }
+            owner.resumeRefreshIfVisible()
         }
     }
 
@@ -86,6 +80,20 @@ import MetalKit
     public final func cancelRefresh() {
         refreshLink?.invalidate()
         refreshLink = nil
+        refreshWatchdog?.cancel()
+        refreshWatchdog = nil
+    }
+
+    private func resumeRefreshIfVisible(allowOrderedWindow: Bool = false) {
+        guard hasPendingFrame, window != nil else { cancelRefresh(); return }
+        #if os(macOS)
+        let orderedIn = allowOrderedWindow && window?.isVisible == true && window?.isMiniaturized == false
+        guard canPresent || orderedIn else { return }
+        #else
+        guard canPresent else { return }
+        #endif
+        cancelRefresh()
+        requestDisplay()
     }
 
     public final func acquire(_ frame: some MVGTextureFrame, using compositor: MVGMetalCompositor,
@@ -106,6 +114,18 @@ import MetalKit
         #endif
         refreshLink = link
         link.add(to: .main, forMode: .common)
+        #if os(macOS)
+        // A view display link can stop ticking after a skipped drawable
+        // or while the window is occluded. Re-arm display once it is visible.
+        refreshWatchdog = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(100)) }
+                catch { return }
+                guard let self else { return }
+                self.resumeRefreshIfVisible(allowOrderedWindow: true)
+            }
+        }
+        #endif
     }
 
     public final func requestDisplay() {

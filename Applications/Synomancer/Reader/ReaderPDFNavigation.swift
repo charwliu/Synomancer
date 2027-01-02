@@ -738,7 +738,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     }
 
     func releaseAnnotationLandingAfterPresentation(_ annotation: PDFAnnotation) {
-        finishAfterAnnotationPresentation { [weak self, weak annotation] in
+        guard let page = annotation.page else { return }
+        finishAfterAnnotationPresentation(on: page) { [weak self, weak annotation] in
             guard let self, let annotation else { return }
             #if os(macOS)
             guard annotationLanding?.annotation === annotation else { return }

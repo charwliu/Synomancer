@@ -96,6 +96,9 @@ for module in SwiftText SwiftTextPDF SwiftTextEBook SwiftTextMarkdown; do
 done
 xcrun swiftc -swift-version 6 -module-cache-path "$build_dir/ModuleCache" -emit-library -static -emit-module -module-name KernStrideSpeechText \
     "../kernstride/swift/speech/Sources/KernStrideSpeechText/QwenSpeechText.swift" -o "$module_dir/libKernStrideSpeechText.a"
+if [[ "${1:-}" == "--pdf-annotation-extras" ]]; then
+    reader_files+=(-D READER_LIBRARY_WINDOW_HOST)
+fi
 xcrun swiftc "${ebook_flags[@]}" -j 4 -swift-version 6 -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache" -I "$module_dir" "$module_dir/libKernStrideSpeechText.a" \
     "$legacy_fixture/ReaderWebResources.swift" \
     Tests/ReaderLibraryTests.swift Tests/ReaderLANTests.swift Tests/ReaderCloudAssetJournalTests.swift Tests/ReaderPageCurlMeshTests.swift \

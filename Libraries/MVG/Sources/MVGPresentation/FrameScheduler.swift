@@ -66,9 +66,39 @@ import QuartzCore
         return .displayed(presentedTime)
     }
 
-    /// GPU success alone is not presentation. Deliver errors even if the
-    /// drawable never calls back. Retire on the main actor before retrying.
-    public static func submit(_ buffer: any MTLCommandBuffer, drawable: any CAMetalDrawable,
+    #if !targetEnvironment(simulator)
+    @MainActor
+    private final class Presentation {
+        private var completion: (@MainActor @Sendable (Double?, Double) -> Void)?
+        private var watchdog: Task<Void, Never>?
+
+        init(_ completion: @escaping @MainActor @Sendable (Double?, Double) -> Void) {
+            self.completion = completion
+        }
+
+        func gpuCompleted(failed: Bool) {
+            if failed { finish(nil, callback: 0); return }
+            guard completion != nil else { return }
+            watchdog = Task {
+                do { try await Task.sleep(for: .milliseconds(500)) }
+                catch { return }
+                finish(nil, callback: 0)
+            }
+        }
+
+        func finish(_ time: Double?, callback: Double) {
+            let deliver = completion
+            completion = nil
+            watchdog?.cancel()
+            watchdog = nil
+            deliver?(time, callback)
+        }
+    }
+    #endif
+
+    /// Retire a missing drawable callback as a retry. Only the drawable can
+    /// confirm that a completed GPU command reached the display.
+    @MainActor public static func submit(_ buffer: any MTLCommandBuffer, drawable: any CAMetalDrawable,
                               measure: Bool = false,
                               completion: @escaping @MainActor @Sendable (Double?, Double) -> Void) {
         #if targetEnvironment(simulator)
@@ -77,14 +107,15 @@ import QuartzCore
             Task { @MainActor in completion(completed, 0) }
         }
         #else
+        let presentation = Presentation(completion)
         buffer.addCompletedHandler { command in
-            guard command.status == .error else { return }
-            Task { @MainActor in completion(nil, 0) }
+            let failed = command.status != .completed
+            Task { @MainActor in presentation.gpuCompleted(failed: failed) }
         }
         drawable.addPresentedHandler { item in
             let time = item.presentedTime
             let callback = measure ? CACurrentMediaTime() : 0
-            Task { @MainActor in completion(time, callback) }
+            Task { @MainActor in presentation.finish(time, callback: callback) }
         }
         #endif
         buffer.present(drawable)

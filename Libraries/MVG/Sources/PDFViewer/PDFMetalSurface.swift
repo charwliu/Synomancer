@@ -79,21 +79,24 @@ final class PDFMetalSurface: MVGMetalHost {
     var changed: (() -> Void)?
     private(set) var presented = 0
     private(set) var lastPresentationTime = 0.0
-    private var afterFinalPresentation: (() -> Void)?
+    private var finalGeneration: Int?
+    private var afterFinalPresentation: (page: Int, completion: () -> Void)?
     var submitted: Int { submissions.submitted }
 
-    func finishAfterNextPresentation(_ completion: @escaping () -> Void) {
-        guard window != nil, !requested.isEmpty, work != nil || pending != nil || submissions.busy else {
-            completion()
-            return
-        }
-        afterFinalPresentation = completion
+    func finishAfterPresentation(of page: Int, _ completion: @escaping () -> Void) {
+        afterFinalPresentation = (page, completion)
+        finishPresentationIfReady()
     }
 
-    private func finishPresentation() {
-        let completion = afterFinalPresentation
+    func cancelAnnotationPresentation() {
         afterFinalPresentation = nil
-        completion?()
+    }
+
+    private func finishPresentationIfReady() {
+        guard finalGeneration == generation, deferredViewport == nil, let waiting = afterFinalPresentation,
+              requested.contains(where: { $0.number == waiting.page }) else { return }
+        afterFinalPresentation = nil
+        waiting.completion()
     }
 
     override func windowChanged(attached: Bool) {
@@ -106,7 +109,7 @@ final class PDFMetalSurface: MVGMetalHost {
             }
         } else {
             pageWindow.trimCache()
-            finishPresentation()
+            finalGeneration = nil
         }
     }
 
@@ -135,7 +138,6 @@ final class PDFMetalSurface: MVGMetalHost {
             isHidden = true
             active = []
         }
-        finishPresentation()
     }
 
     func update(document: PDFDocumentRef, base: PDFPage.ScreenRevision, pages: [ScreenPage], size: CGSize,
@@ -317,7 +319,6 @@ final class PDFMetalSurface: MVGMetalHost {
         compositedFrame = nil
         active = []
         changed?()
-        finishPresentation()
     }
 
     private struct LinkLabelKey: Hashable {
@@ -377,8 +378,10 @@ final class PDFMetalSurface: MVGMetalHost {
     }
 
     private func retry(_ frame: ScreenFrame) {
-        guard retries < 8 else { fallback(); return }
-        retries += 1
+        if canPresent {
+            guard retries < 8 else { fallback(); return }
+            retries += 1
+        }
         pending = frame
         retryWhenVisible()
     }
@@ -393,6 +396,9 @@ final class PDFMetalSurface: MVGMetalHost {
               submissions.allows(generation: generation, preview: frame.isPreview,
                                  stream: continuing, drawableCount: (layer as? CAMetalLayer)?.maximumDrawableCount ?? 2,
                                  motionTime: coversMotion(frame) ? CACurrentMediaTime() : nil) else { return }
+        #if os(macOS)
+        guard window?.isVisible == true else { retryWhenVisible(); return }
+        #endif
         let drawTime = observe == nil ? 0 : CACurrentMediaTime()
         let links = frame.linkRegions(overlays: linkOverlays)
             .filter { $0.rect.intersects(CGRect(origin: .zero, size: frame.size)) }
@@ -453,7 +459,10 @@ final class PDFMetalSurface: MVGMetalHost {
                 if self.generation == token, presentation.quality == .final {
                     self.lastPresentationTime = stamp
                     self.presented += 1
-                    self.finishPresentation()
+                    if !self.requested.isEmpty, frame.coversVisible(self.requested) {
+                        self.finalGeneration = token
+                        self.finishPresentationIfReady()
+                    }
                 }
             }
             #if os(macOS)

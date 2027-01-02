@@ -341,6 +341,7 @@ private final class PDFScroller: UIScrollView {
             draftLinkRegions.removeAll()
             selectedLinkRegion = movedLink
             if movedLink == nil { linkRegionSelection = .none }
+            metalSurface?.cancelAnnotationPresentation()
             metalSurface?.reset(for: document?.documentRef, keepingDrawable: movedLink != nil)
             screenRevisions.removeAll()
             clearMetalHighlight()
@@ -1495,9 +1496,9 @@ private final class PDFScroller: UIScrollView {
     }
     #endif
 
-    @_spi(PDFRendering) public func finishAfterAnnotationPresentation(_ completion: @escaping () -> Void) {
-        if let metalSurface { metalSurface.finishAfterNextPresentation(completion) }
-        else { completion() }
+    @_spi(PDFRendering) public func finishAfterAnnotationPresentation(on page: PDFPage, _ completion: @escaping () -> Void) {
+        guard let document, page.document === document else { return }
+        metalSurface?.finishAfterPresentation(of: document.index(for: page) + 1, completion)
     }
 
     open func annotationsChanged(on page: PDFPage) {
