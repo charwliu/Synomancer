@@ -53,9 +53,10 @@ final class PageFont {
     private(set) var type3: Type3Font?
     private(set) var simpleNames: SimpleGlyphNames?
     private var mappedOnly = false
+    private var substituteCIDs: [Int: String]?
     var instance: SIMD2<UInt64> {
         guard let source else { return .zero }
-        return byteCount == 0 ? source.face.instance : source.fonts.scope
+        return byteCount == 0 || substituteCIDs != nil ? source.face.instance : source.fonts.scope
     }
 
     func decodedCharacter(_ code: Int) -> String? {
@@ -84,6 +85,19 @@ final class PageFont {
     ]
 
     private(set) var hasNamedOutlines = false
+
+    private static func chineseSubstitutes(for face: ReadingFace) -> [String] {
+        let family = face.postScriptName.split(separator: ",", maxSplits: 1).first?.lowercased()
+        switch family {
+        case "宋体", "simsun", "nsimsun":
+            return face.bold ? ["SimSun-Bold", "STSongti-SC-Bold", "NotoSerifCJKsc-Bold", "STSong"]
+                : ["SimSun", "STSongti-SC-Regular", "NotoSerifCJKsc-Regular", "STSong"]
+        case "黑体", "simhei":
+            return face.bold ? ["SimHei-Bold", "STHeitiSC-Medium", "PingFangSC-Semibold", "NotoSansCJKsc-Bold"]
+                : ["SimHei", "STHeitiSC-Light", "PingFangSC-Regular", "NotoSansCJKsc-Regular"]
+        default: return []
+        }
+    }
 
     init(_ root: ResourceDict, page: ResourcePage, metricsOnly: Bool = false) throws {
         let subtype = name(root, "Subtype")
@@ -137,7 +151,11 @@ final class PageFont {
             case nil: standardEncoding = true
             default: throw PDFUnsupported("Type1 encoding")
             }
-            let candidates = standard && base == "ZapfDingbats" ? [base, "ZapfDingbatsITC"] : [base]
+            var candidates = [base]
+            if standard && base == "ZapfDingbats" { candidates.append("ZapfDingbatsITC") }
+            if subtype == "TrueType", base.lowercased() == "timesnewroman" {
+                candidates.append("TimesNewRomanPSMT")
+            }
             let local = try HBSystemFonts.pdfFonts(postScriptNames: candidates)
             let matched = try require(candidates.compactMap { local.pdfFace(postScriptName: $0) }.first, "base font")
             if var table = symbolText, let overrides = simpleNames?.differences, !overrides.isEmpty {
@@ -300,6 +318,24 @@ final class PageFont {
                 capHeight: nil, xHeight: nil)
         }
         let mappingCost = (cidEncoding?.mappingCost ?? 0) + (verticalMetrics?.cost ?? 0)
+        let hasEmbeddedFont = has(descriptor, "FontFile") || has(descriptor, "FontFile2") || has(descriptor, "FontFile3")
+        if !metricsOnly, !hasEmbeddedFont, name(font, "Subtype") == "CIDFontType2", cidCollection == "GB1" {
+            let candidates = Self.chineseSubstitutes(for: readingFace)
+            if !candidates.isEmpty {
+                let local = try HBSystemFonts.pdfFonts(postScriptNames: candidates)
+                if let face = candidates.lazy.compactMap({ local.pdfFace(postScriptName: $0) }).first {
+                    // The replacement's glyph IDs are unrelated to the original font.
+                    // Resolve the Adobe CIDs through Unicode and use the PDF's W/DW advances.
+                    substituteCIDs = try PredefinedCMap.unicode("GB1")
+                    source = (local, face)
+                    darkened = nil
+                    darkFace = nil
+                    byteCount = mappingCost
+                    metrics = try local.face(face).metrics
+                    return
+                }
+            }
+        }
         let classic = mappedType1 && !compact && !metricsOnly && !has(root, "Encoding")
             ? stream(descriptor, "FontFile").flatMap { try? ClassicType1($0) } : nil
         if (mappedType1 && !compact && classic == nil) || (subtype == "TrueType" && metricsOnly) {
@@ -316,7 +352,7 @@ final class PageFont {
         if !simple, let kind = name(font, "Subtype"), kind == "CIDFontType0" || kind == "CIDFontType2",
            stream(root, "ToUnicode") != nil || cidCollection != nil ||
            name(root, "ToUnicode").flatMap(UnicodeMap.collection(for:)) != nil,
-           metricsOnly || (!has(descriptor, "FontFile") && !has(descriptor, "FontFile2") && !has(descriptor, "FontFile3")),
+           metricsOnly || !hasEmbeddedFont,
            !has(font, "CIDToGIDMap") || name(font, "CIDToGIDMap") == "Identity" || stream(font, "CIDToGIDMap") != nil {
             source = nil
             darkened = nil
@@ -493,7 +529,24 @@ final class PageFont {
         if let indexedCount, index >= indexedCount { throw PDFUnsupported("CFF glyph index") }
         let (fonts, face) = try require(self.source, "missing glyph outlines")
         let glyph: GlyphID
-        if let gid = builtInGlyphs[code], simpleNames?[code] == nil {
+        if let substituteCIDs {
+            let scalar: Unicode.Scalar?
+            if code == 0 {
+                scalar = nil
+            } else if let text = substituteCIDs[code], text.unicodeScalars.count == 1,
+                      let mapped = text.unicodeScalars.first {
+                // GBK's single-byte space maps to U+2002. System fonts may
+                // omit that glyph, but the PDF already supplies its advance.
+                scalar = mapped.properties.isWhitespace ? " " : mapped
+            } else {
+                throw PDFUnsupported("unmapped substitute CID")
+            }
+            do {
+                glyph = try fonts.embeddedGlyph(face, scalar: scalar, index: 0)
+            } catch {
+                throw PDFUnsupported("missing substitute glyph U+\(String(scalar?.value ?? 0, radix: 16))")
+            }
+        } else if let gid = builtInGlyphs[code], simpleNames?[code] == nil {
             glyph = try fonts.embeddedGlyph(face, scalar: nil, index: gid)
         } else if hasNamedOutlines, let simpleNames {
             let label = simpleNames[code] ?? (expertEncoding ? CFFExpert.names[code]

@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 package enum PDFObjectError: Error { case invalid, unsupported, limit, protectedDocument }
@@ -53,7 +54,7 @@ struct PDFScanner {
         return String(decoding: bytes[start..<cursor], as: UTF8.self)
     }
 
-    mutating func value(depth: Int = 0) throws -> PDFValue {
+    mutating func value(depth: Int = 0, legacyFontName: Bool = false) throws -> PDFValue {
         skipWhitespace()
         remaining -= 1
         guard remaining >= 0, depth < 64, cursor < bytes.count else { throw PDFObjectError.invalid }
@@ -66,7 +67,7 @@ struct PDFScanner {
                 if consume(62, 62) { break }
                 let key = try name()
                 guard values[key] == nil else { throw PDFObjectError.invalid }
-                values[key] = try value(depth: depth + 1)
+                values[key] = try value(depth: depth + 1, legacyFontName: key == "BaseFont" || key == "FontName")
             }
             kind = .dictionary(values)
         } else if consume(91) {
@@ -78,7 +79,7 @@ struct PDFScanner {
             }
             kind = .array(values)
         } else if bytes[cursor] == 47 {
-            kind = .name(try name())
+            kind = .name(try name(legacyFontName: legacyFontName))
         } else if consume(40) {
             var level = 1
             while level > 0, cursor < bytes.count {
@@ -138,7 +139,17 @@ struct PDFScanner {
         return generation
     }
 
-    private mutating func name() throws -> String {
+    private static let gbk = String.Encoding(rawValue:
+        CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GBK_95.rawValue)))
+
+    private static func decodeName(_ bytes: some Collection<UInt8>, legacyFontName: Bool) throws -> String {
+        if let text = String(bytes: bytes, encoding: .utf8) { return text }
+        // Some older PDF producers wrote the Windows font name in code page 936.
+        if legacyFontName, let text = String(bytes: bytes, encoding: gbk) { return text }
+        throw PDFObjectError.invalid
+    }
+
+    private mutating func name(legacyFontName: Bool = false) throws -> String {
         guard consume(47) else { throw PDFObjectError.invalid }
         let start = cursor
         var escaped = false
@@ -149,8 +160,7 @@ struct PDFScanner {
         }
         guard cursor > start, cursor - start <= 1024 else { throw PDFObjectError.invalid }
         if !escaped {
-            guard let text = String(bytes: bytes[start..<cursor], encoding: .utf8) else { throw PDFObjectError.invalid }
-            return text
+            return try Self.decodeName(bytes[start..<cursor], legacyFontName: legacyFontName)
         }
         var key = [UInt8]()
         var i = start
@@ -166,8 +176,7 @@ struct PDFScanner {
                 i += 1
             }
         }
-        guard let text = String(bytes: key, encoding: .utf8) else { throw PDFObjectError.invalid }
-        return text
+        return try Self.decodeName(key, legacyFontName: legacyFontName)
     }
 
     private mutating func skipWhitespace() {

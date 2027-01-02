@@ -325,8 +325,16 @@ extension Interpreter {
         let fields = try require(resourceDictionary(stream), "ICC profile dictionary")
         let bytes = try decoded(stream)
         profileBytes += bytes.count
-        guard profiles.count < 64, profileBytes <= 16 << 20,
-              let space = RasterProfile(iccData: bytes, channels: try integer(fields, "N")) else {
+        guard profiles.count < 64, profileBytes <= 16 << 20 else {
+            throw PDFUnsupported("ICC color space")
+        }
+        let channels = try integer(fields, "N")
+        let space: RasterProfile
+        if let embedded = RasterProfile(iccData: bytes, channels: channels) {
+            space = embedded
+        } else if channels == 3, name(fields, "Alternate") == "DeviceRGB" {
+            space = .deviceRGB
+        } else {
             throw PDFUnsupported("ICC color space")
         }
         let count = space.numberOfComponents

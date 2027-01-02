@@ -28,11 +28,13 @@ import Foundation
 
     deinit { if let handle { gc_profile_close(handle) } }
 
-    private init() {
-        numberOfComponents = 4
+    private init(components: Int) {
+        numberOfComponents = components
         calibration = nil
         handle = nil
     }
+
+    public static let deviceRGB = RasterProfile(components: 3)
 
     public static let deviceCMYK: RasterProfile = {
         #if os(macOS)
@@ -40,7 +42,7 @@ import Foundation
         if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
            let profile = RasterProfile(iccData: data, channels: 4) { return profile }
         #endif
-        return RasterProfile()
+        return RasterProfile(components: 4)
     }()
 
     public init?(white: [Double], black: [Double], gamma: [Double], matrix: [Double] = []) {
@@ -77,7 +79,10 @@ import Foundation
             guard rgb.allSatisfy(\.isFinite) else { throw GraphicsValueError.outOfRange }
             return rgb.map { min(1, max(0, $0 <= 0.0031308 ? 12.92 * $0 : 1.055 * pow($0, 1 / 2.4) - 0.055)) }
         }
-        if handle == nil { return values.prefix(3).map { (1 - $0) * (1 - values[3]) } }
+        if handle == nil {
+            if numberOfComponents == 3 { return values }
+            return values.prefix(3).map { (1 - $0) * (1 - values[3]) }
+        }
         return try rgba(Data(values.map { UInt8(($0 * 255).rounded()) }), intent: intent)
             .prefix(3).map { Double($0) / 255 }
     }
