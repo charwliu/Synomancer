@@ -204,8 +204,8 @@ public struct EBookMathLayout {
             case let .limits(content, below, above):
                 return scripts(layout(content, em: em), lower: below.map { layout($0, em: smaller) },
                                upper: above.map { layout($0, em: smaller) }, em: em, centered: true)
-            case .matrix(let rows):
-                return matrix(rows.map { $0.map { layout($0, em: em) } }, em: em)
+            case .matrix(let rows, let styles):
+                return matrix(rows.map { $0.map { layout($0, em: em) } }, styles: styles, em: em)
             }
         }
 
@@ -372,13 +372,30 @@ public struct EBookMathLayout {
          * @param em 当前字号。
          * @return 排版完成的矩阵盒子。
          */
-        private func matrix(_ rows: [[Box]], em: Double) -> Box {
-            let count = rows.map(\.count).max() ?? 0
-            var widths = [Double](repeating: 0, count: count)
-            for row in rows {
-                for (column, box) in row.enumerated() { widths[column] = max(widths[column], box.width) }
+        private func matrix(_ rows: [[Box]], styles: [[EBookMathExpression.CellStyle]], em: Double) -> Box {
+            let cells = rows.enumerated().map { row, boxes in
+                var column = 0
+                return boxes.enumerated().map { index, box in
+                    let style = styles.indices.contains(row) && styles[row].indices.contains(index)
+                        ? styles[row][index] : EBookMathExpression.CellStyle()
+                    let columns = column..<(column + style.columnSpan)
+                    column = columns.upperBound
+                    return (box: box, columns: columns, alignment: style.alignment)
+                }
             }
+            let count = cells.compactMap { $0.last?.columns.upperBound }.max() ?? 0
             let columnGap = em * 0.6
+            var widths = [Double](repeating: 0, count: count)
+            for cell in cells.joined() where cell.columns.count == 1 {
+                let column = cell.columns.lowerBound
+                widths[column] = max(widths[column], cell.box.width)
+            }
+            // Grow the trailing track for spanning text so it cannot displace earlier alignment points.
+            for cell in cells.joined() where cell.columns.count > 1 {
+                let space = widths[cell.columns].reduce(0, +) + columnGap * Double(cell.columns.count - 1)
+                widths[cell.columns.upperBound - 1] += max(0, cell.box.width - space)
+            }
+            let starts = widths.reduce(into: [0.0]) { $0.append($0.last! + $1 + columnGap) }
             let rowGap = em * 0.31
             let rowMetrics = rows.map { ($0.map(\.ascent).max() ?? 0, $0.map(\.descent).max() ?? 0) }
             let height = rowMetrics.reduce(0) { $0 + $1.0 + $1.1 } + rowGap * Double(max(0, rows.count - 1))
@@ -386,11 +403,16 @@ public struct EBookMathLayout {
             let ascent = height / 2 + em * 0.23
             var top = -ascent
             var drawing: [Drawing] = []
-            for (row, metrics) in zip(rows, rowMetrics) {
-                var x: Double = 0
-                for (column, box) in row.enumerated() {
-                    drawing.append(box.placed(x: x + (widths[column] - box.width) / 2, baseline: top + metrics.0))
-                    x += widths[column] + columnGap
+            for (row, metrics) in zip(cells, rowMetrics) {
+                for cell in row {
+                    let start = starts[cell.columns.lowerBound]
+                    let slack = starts[cell.columns.upperBound] - start - columnGap - cell.box.width
+                    let offset: Double = switch cell.alignment {
+                    case .left: 0
+                    case .center: slack / 2
+                    case .right: slack
+                    }
+                    drawing.append(cell.box.placed(x: start + offset, baseline: top + metrics.0))
                 }
                 top += metrics.0 + metrics.1 + rowGap
             }

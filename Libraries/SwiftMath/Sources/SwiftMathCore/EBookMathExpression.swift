@@ -34,6 +34,20 @@ public indirect enum EBookMathExpression: Sendable {
         case display
     }
 
+    public struct CellStyle: Sendable {
+        public enum Alignment: String, Sendable {
+            case left, center, right
+        }
+
+        public let alignment: Alignment
+        public let columnSpan: Int
+
+        public init(alignment: Alignment = .center, columnSpan: Int = 1) {
+            self.alignment = alignment
+            self.columnSpan = min(64, max(1, columnSpan))
+        }
+    }
+
     /// @brief 叶子词元节点，包含文本与排版样式（对应 `mi`/`mn`/`mo`/`mtext`/`ms`）。
     case token(String, TokenStyle)
     /// @brief 顺序水平排列的子表达式组合（对应 `math`/`mrow`/`mstyle`/`mtd` 等）。
@@ -51,7 +65,7 @@ public indirect enum EBookMathExpression: Sendable {
     /// @brief 上下限节点，包含基项及可选下方/上方标注（对应 `munder`/`mover`/`munderover`）。
     case limits(Self, below: Self?, above: Self?)
     /// @brief 二维矩阵或对齐表节点（对应 `mtable`/`mtr`/`mtd`）。
-    case matrix([[Self]])
+    case matrix([[Self]], cellStyles: [[CellStyle]] = [])
     /// @brief 显式水平空白间距节点，单位为 `em`（对应 `mspace`）。
     case space(Double)
 
@@ -71,7 +85,7 @@ public indirect enum EBookMathExpression: Sendable {
         case let .fenced(content, open, close): return open + content.linearText + close
         case let .script(base, sub, sup), let .limits(base, sub, sup):
             return base.linearText + (sub.map { "_(\($0.linearText))" } ?? "") + (sup.map { "^(\($0.linearText))" } ?? "")
-        case .matrix(let rows):
+        case .matrix(let rows, _):
             return "[" + rows.map { "[" + $0.map(\.linearText).joined(separator: ", ") + "]" }.joined(separator: "; ") + "]"
         case .space: return " "
         }

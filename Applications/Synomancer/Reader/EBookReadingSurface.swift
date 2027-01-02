@@ -186,7 +186,7 @@ struct EBookReadingSurface: View {
             var sheet = Sheet(layout: chapter, index: index, selection: session.fixed ? markup.selection : nil,
                 highlights: chapter.pageHighlights(markup.highlights, onPage: index),
                 ruby: chapter === layout ? session.rubySearchMatch : nil, offset: offset, origin: origin)
-            if mode == .paged {
+            if mode != .fixed {
                 sheet.linkState.visited = visitedLinks
                 if let pointer = linkPointer, pointer.address == pageAddress(in: chapter, index: index) {
                     sheet.linkState.hoveredPath = pointer.path
@@ -1048,8 +1048,8 @@ struct EBookReadingSurface: View {
             }
         }
         #if os(macOS)
-        if !session.fixed && !continuous {
-            page.spineDragActive = { session.draggingSpineSelection }
+        if !session.fixed {
+            if !continuous { page.spineDragActive = { session.draggingSpineSelection } }
             page.onLinkPointer = { path, active in
                 guard path != nil || linkPointer?.address == address else { return }
                 let next = path.map { LinkPointer(address: address, path: $0, active: active) }
@@ -1066,6 +1066,8 @@ struct EBookReadingSurface: View {
             session.tap(hit, on: layout, point: point)
         }
         page.onGraphicalLink = { link, point in
+            visitedLinks.insert(link)
+            linkPointer = nil
             if continuous { session.interactWithContinuousPage(layout, index: index) }
             session.tapLink(link, on: layout, point: point)
         }

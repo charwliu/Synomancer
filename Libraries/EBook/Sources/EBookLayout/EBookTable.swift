@@ -1190,7 +1190,15 @@ public struct EBookTableLayout {
         })
         let widest = try tokens.map { try measure($0.prefix(48)) }.max() ?? 0
         let natural = try sample.split(separator: "\n").map { try measure($0) }.max() ?? 0
-        let minimum = max(minimumTrack, min(220, widest + padding))
+        // A shaped attachment cannot wrap, so the text sampling limits must not shrink its column.
+        var widestAttachment: Double = 0
+        text.enumerateAttribute(.ebookAttachmentMetrics, in: NSRange(range)) { value, _, _ in
+            if let attachment = value as? AttachmentMetrics {
+                widestAttachment = max(widestAttachment, attachment.advance)
+            }
+        }
+        let attachmentWidth = widestAttachment > 0 ? ceil(widestAttachment + padding) : 0
+        let minimum = max(minimumTrack, min(220, widest + padding), attachmentWidth)
         return CellMeasure(minimum: minimum, preferred: max(minimum, min(260, natural + padding)))
     }
 

@@ -639,7 +639,7 @@ private extension EBookMathExpression {
         case let .fenced(value, open, close): return .group([.atom(open), value.translationFormula, .atom(close)])
         case let .script(base, sub, sup): return .script(base.translationFormula, sub?.translationFormula, sup?.translationFormula)
         case let .limits(base, sub, sup): return .limits(base.translationFormula, sub?.translationFormula, sup?.translationFormula)
-        case .matrix(let rows): return .matrix(rows.map { $0.map(\.translationFormula) })
+        case .matrix(let rows, _): return .matrix(rows.map { $0.map(\.translationFormula) })
         }
     }
 }

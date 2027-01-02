@@ -3641,21 +3641,22 @@ public final class EBookLayout {
         let interactive = css.interacting(state)
         let roots = Set(links.map(\.path))
         var result = [EBookHBText.LinkPaint]()
-        var parents = [[Int]: (String?, Bool)]()
+        var parents = [[Int]: (color: String?, underline: Bool?, visited: Bool)]()
         for element in chapter.elements where element.range.overlaps(visible) {
             let parent = parents[Array(element.path.dropLast())]
             guard roots.contains(element.path) || parent != nil else { continue }
             let values = interactive.declarations(for: element)
-            let color = values["color"].flatMap { EBookCSSColor.resolve($0) == nil ? nil : $0 } ?? parent?.0
-            var underline = parent?.1 ?? true
+            let color = values["color"].flatMap { EBookCSSColor.resolve($0) == nil ? nil : $0 } ?? parent?.color
+            var underline = parent?.underline
             if let decoration = values["text-decoration-line"] ?? values["text-decoration"] {
                 underline = EBookCSS.words(in: decoration.lowercased()[...]).contains("underline")
             } else if element.name == "u" || element.name == "ins" {
                 underline = true
             }
-            parents[element.path] = (color, underline)
+            let visited = parent?.visited ?? (element.link.map(state.visited.contains) == true)
+            parents[element.path] = (color, underline, visited)
             let theme = configuration.appearance.theme
-            let ink = (theme == .dark ? nil : EBookCSSColor.resolve(color)) ?? EBookTypography.linkColor(theme)
+            let ink = (theme == .dark ? nil : EBookCSSColor.resolve(color)) ?? EBookTypography.linkColor(theme, visited: visited)
             let range = element.range.clamped(to: visible)
             let start = text.layoutOffset(forSource: range.lowerBound, affinity: .before)
             let end = text.layoutOffset(forSource: range.upperBound, affinity: .before)

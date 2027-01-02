@@ -4995,6 +4995,28 @@ final class LayoutTests: XCTestCase {
         }
     }
 
+    func testReflowTableReservesFullWidthForBoxedFormula() throws {
+        let book = try LayoutBook(["""
+        <table border="1"><tr><td style="padding: 12px">
+        <p><math xmlns="http://www.w3.org/1998/Math/MathML">
+          <mi>S</mi><mo>=</mo><mfenced open="{" close="}" separators=""><mrow>
+            <mfenced><mrow><mo>−</mo><mn>1</mn><mo>−</mo><mn>2</mn><mi>a</mi><mo>+</mo><mn>3</mn><mi>b</mi></mrow>
+              <mrow><mn>4</mn><mo>+</mo><mi>a</mi><mo>−</mo><mn>2</mn><mi>b</mi></mrow><mi>a</mi><mi>b</mi>
+            </mfenced><mo>|</mo><mi>a</mi><mo>∈</mo><mi>ℂ</mi><mo>,</mo><mi>b</mi><mo>∈</mo><mi>ℂ</mi>
+          </mrow></mfenced>
+        </math></p>
+        </td></tr></table>
+        """])
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+            configuration: .init(viewport: .init(width: 620, height: 580),
+                                 appearance: .init(columns: .single)))
+        let table = try XCTUnwrap(layout.pages.first?.inlineTables.first)
+        let cell = try XCTUnwrap(table.fragment.cells.first)
+        let line = try XCTUnwrap(cell.lines.first)
+        XCTAssertGreaterThan(line.bounds.width, 260)
+        XCTAssertGreaterThanOrEqual(cell.rect.maxX - line.bounds.maxX, 11.99)
+    }
+
     func testReflowTableCellPadding() throws {
         let book = try LayoutBook(["""
         <style>td {padding: 3px 11px 5px 17px} .flush {padding:0}</style>
@@ -5685,6 +5707,38 @@ final class LayoutTests: XCTestCase {
 }
 
 extension LayoutTests {
+    @MainActor
+    func testDefaultLinkDistinguishesVisitedWithoutUnderline() throws {
+        let book = try LayoutBook(["""
+            <p><a id="dest" href="next.xhtml">Next chapter</a></p>
+            """])
+        let chapter = try book.chapter(at: 0)
+        let anchor = try XCTUnwrap(chapter.element(withFragment: "dest"))
+        let layout = try EBookLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: .init(width: 600, height: 500), appearance: .init(columns: .single)))
+        var page = EBookNativePage(layout: layout, index: 0)
+        func linkRed() throws -> Double {
+            let frame = try XCTUnwrap(EBookTextPageSnapshot(page))
+            let commands = try XCTUnwrap(frame.surface.artwork.hbAtlas).commands
+            XCTAssertFalse(commands.contains {
+                if case .fillPath(_, let path) = $0 { return path.count == 5 }
+                return false
+            })
+            return try XCTUnwrap(commands.compactMap {
+                if case .text(_, let color) = $0 { return color.components.x }
+                return nil
+            }.first)
+        }
+        let unvisited = try linkRed()
+        page.linkState.hoveredPath = anchor.path
+        XCTAssertEqual(try linkRed(), unvisited)
+        page.linkState.visited.insert(try XCTUnwrap(anchor.link))
+        let visited = try linkRed()
+        XCTAssertGreaterThan(visited, unvisited)
+        page.linkState.hoveredPath = nil
+        XCTAssertEqual(try linkRed(), visited)
+    }
+
     func testDisplayUnitPreflightAndPlacement() throws {
         let book = try LayoutBook(["<p>Native page</p>"])
         let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),

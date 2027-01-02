@@ -90,15 +90,26 @@ extension EBookMathExpression {
                 return try read(presentation, depth: depth + 1)
             case "mtable":
                 var rows: [[EBookMathExpression]] = []
+                var styles: [[CellStyle]] = []
                 guard !children.isEmpty else { return nil }
+                let tableAlignments = alignments(node)
                 for child in children {
                     try Task.checkCancellation()
                     guard child.name.lowercased() == "mtr", !child.children.isEmpty,
                           child.children.allSatisfy({ $0.name.lowercased() == "mtd" }),
                           let row = try parseChildren(child.children, depth: depth + 1) else { return nil }
                     rows.append(row)
+                    let rowAlignments = alignments(child)
+                    var column = 0
+                    styles.append(child.children.map { cell in
+                        let alignment = alignments(cell).first ?? rowAlignments.element(for: column)
+                            ?? tableAlignments.element(for: column) ?? .center
+                        let style = CellStyle(alignment: alignment, columnSpan: Int(cell.attributes["columnspan"] ?? "") ?? 1)
+                        column += style.columnSpan
+                        return style
+                    })
                 }
-                return .matrix(rows)
+                return .matrix(rows, cellStyles: styles)
             default: break
             }
             guard let contents = try parseChildren(children, depth: depth) else { return nil }
@@ -131,6 +142,11 @@ extension EBookMathExpression {
             }
         }
 
+        private func alignments(_ node: EBookMarkup.Node) -> [CellStyle.Alignment] {
+            (node.attributes["columnalign"] ?? "").split(whereSeparator: \.isWhitespace)
+                .compactMap { CellStyle.Alignment(rawValue: String($0)) }
+        }
+
         /**
          * @brief 按顺序解析一组子节点，任一子节点解析失败则整体返回 `nil`。
          *
@@ -147,5 +163,11 @@ extension EBookMathExpression {
             }
             return result
         }
+    }
+}
+
+private extension Array where Element == EBookMathExpression.CellStyle.Alignment {
+    func element(for column: Int) -> Element? {
+        indices.contains(column) ? self[column] : last
     }
 }

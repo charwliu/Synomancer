@@ -352,7 +352,7 @@ extension EBookHBText {
     struct LinkPaint {
         let range: Range<Int>
         let ink: SRGBA
-        let underline: Bool
+        let underline: Bool?
     }
 
     /// Use the same positioned outlines for direct drawing and portable page snapshots.
@@ -439,8 +439,8 @@ extension EBookHBText {
             let paint = paints.last { $0.range.contains(first.range.bounds.lowerBound) }
             let horizontal = first.style.font.orientation == .horizontal
             func underline(_ fragment: HBFragment, _ paint: LinkPaint?) -> Rect2D? {
-                guard let paint else { return fragment.underlineBounds }
-                guard paint.underline else { return nil }
+                guard let override = paint?.underline else { return fragment.underlineBounds }
+                guard override else { return nil }
                 if let rect = fragment.underlineBounds { return rect }
                 guard horizontal else { return nil }
                 let em = fragment.style.font.size

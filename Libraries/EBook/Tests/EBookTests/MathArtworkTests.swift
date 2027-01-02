@@ -5,6 +5,34 @@ import PublicationCore
 @testable import EBookLayout
 
 final class MathArtworkTests: XCTestCase {
+    func testMathMLAlignsEquationsAcrossSpanningRows() throws {
+        let source = """
+            <mtable columnalign="center left">
+              <mtr><mtd columnalign="right"><mi>x</mi></mtd><mtd><mo>=</mo><mn>1</mn></mtd></mtr>
+              <mtr><mtd columnalign="left" columnspan="2"><mtext>Subtract the second equation from the first equation.</mtext></mtd></mtr>
+              <mtr columnalign="right left">
+                <mtd><mn>21</mn><mi>x</mi><mo>+</mo><mi>y</mi></mtd><mtd><mo>=</mo><mo>−</mo><mn>24</mn></mtd>
+              </mtr>
+            </mtable>
+            """
+        let expression = try XCTUnwrap(EBookMathExpression.parse(EBookMarkup.read(Data(source.utf8))))
+        let ink = try SRGBA(0, 0, 0, 1)
+        let math = EBookMathLayout(expression, family: "Times", size: 22, ink: ink, display: true)
+        let origins = math.drawing.compactMap { item -> Point2D? in
+            if case let .group(_, origin) = item { return origin }
+            return nil
+        }
+        XCTAssertEqual(origins.count, 5)
+        let firstEqual = try XCTUnwrap(origins.dropFirst().first?.x)
+        let lastEqual = try XCTUnwrap(origins.last?.x)
+        let shortOperand = EBookMathLayout(.token("x", .identifier), family: "Times", size: 22, ink: ink, display: false)
+        XCTAssertEqual(firstEqual, lastEqual, accuracy: 0.01)
+        XCTAssertEqual(firstEqual - origins[0].x - shortOperand.width, 22 * 0.6, accuracy: 0.01)
+        XCTAssertGreaterThan(origins[0].x, origins[3].x)
+        XCTAssertEqual(origins[2].x, 0, accuracy: 0.01)
+        XCTAssertLessThan(firstEqual, math.width / 2)
+    }
+
     func testNestedMathMLFencesStretchAroundFractions() throws {
         let source = """
             <math xmlns="http://www.w3.org/1998/Math/MathML">

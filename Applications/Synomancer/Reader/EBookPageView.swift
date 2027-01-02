@@ -589,7 +589,7 @@ private struct EBookPlatformPage: NSViewRepresentable {
             super.updateTrackingAreas()
             if let linkTracking { removeTrackingArea(linkTracking) }
             let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow,
-                .mouseEnteredAndExited, .mouseMoved, .enabledDuringMouseDrag], owner: self, userInfo: nil)
+                .mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .enabledDuringMouseDrag], owner: self, userInfo: nil)
             addTrackingArea(area)
             linkTracking = area
         }
@@ -600,6 +600,9 @@ private struct EBookPlatformPage: NSViewRepresentable {
             let path = !leaving && bounds.contains(point) ? page.sourceCharacter(at: point).flatMap {
                 page.layout.chapter.links(overlapping: $0).last?.path
             } : nil
+            if !leaving || currentLink != nil {
+                (path == nil ? NSCursor.arrow : NSCursor.pointingHand).set()
+            }
             if pressing { pressedLink = path }
             guard path != currentLink || pressing || pressedLink != nil else { return }
             currentLink = path
@@ -609,6 +612,10 @@ private struct EBookPlatformPage: NSViewRepresentable {
         override func mouseMoved(with event: NSEvent) { trackLink(event) }
         override func mouseEntered(with event: NSEvent) { trackLink(event) }
         override func mouseExited(with event: NSEvent) { trackLink(event, leaving: true) }
+        override func cursorUpdate(with event: NSEvent) {
+            if page?.onLinkPointer != nil { trackLink(event) }
+            else { super.cursorUpdate(with: event) }
+        }
 
         override func mouseDown(with event: NSEvent) {
             if acceptsFirstResponder, let window, window.firstResponder !== self {
@@ -637,6 +644,7 @@ private struct EBookPlatformPage: NSViewRepresentable {
             if page?.spineDragActive?() == true {
                 cancelLookup()
                 if pressedLink != nil || currentLink != nil { page?.onLinkPointer?(nil, false) }
+                if currentLink != nil { NSCursor.arrow.set() }
                 pressedLink = nil
                 currentLink = nil
                 anchor = nil

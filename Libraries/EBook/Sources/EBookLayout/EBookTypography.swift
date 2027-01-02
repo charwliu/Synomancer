@@ -1793,7 +1793,6 @@ public struct EBookTypography {
             // A link starts with the reader ink unless the author styles it.
             if !style.link { style.color = nil }
             style.link = true
-            style.underline = true
         }
         style.language = element.language ?? inherited.language
         switch element.attributes["dir"]?.lowercased() {
@@ -2220,7 +2219,12 @@ public struct EBookTypography {
      * @param theme 阅读外观主题。
      * @return 对应的 `RGBColor` 链接颜色。
      */
-    static func linkColor(_ theme: LayoutAppearance.Theme) -> RGBColor {
-        theme == .dark ? RGBColor(red: 0.55, green: 0.76, blue: 1, alpha: 1) : RGBColor(red: 0.05, green: 0.30, blue: 0.68, alpha: 1)
+    static func linkColor(_ theme: LayoutAppearance.Theme, visited: Bool = false) -> RGBColor {
+        switch (theme == .dark, visited) {
+        case (false, false): RGBColor(red: 0.05, green: 0.30, blue: 0.68, alpha: 1)
+        case (false, true): RGBColor(red: 0.42, green: 0.20, blue: 0.63, alpha: 1)
+        case (true, false): RGBColor(red: 0.55, green: 0.76, blue: 1, alpha: 1)
+        case (true, true): RGBColor(red: 0.77, green: 0.65, blue: 1, alpha: 1)
+        }
     }
 }
