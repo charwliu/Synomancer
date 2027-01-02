@@ -23,7 +23,9 @@ struct Chat: View, Sendable {
     @State private var translationTitle: String?
     #endif
     @State private var bookQuestionError: String?
+    @State private var bookSelectionError: String?
     @State private var confirmedBookSend: UUID?
+    @State private var bookQuote: String?
     #endif
     @State private var languageModelStore: LanguageModelStore
     @State private var conversationStore: ConversationStore
@@ -35,12 +37,12 @@ struct Chat: View, Sendable {
     @State private var promptSession = UUID()
     
     private let detailOnly: Bool
-    private let readBookContext: (@MainActor @Sendable () throws -> ReaderChatContext)?
+    private let readBookContext: (@MainActor @Sendable (ReaderChatContext.Scope) throws -> ReaderChatContext)?
     private let bookDetails: ReaderAISource?
 
     init(languageModelStore: LanguageModelStore, conversationStore: ConversationStore,
          appStore: AppStore, detailOnly: Bool = false,
-         readBookContext: (@MainActor @Sendable () throws -> ReaderChatContext)? = nil,
+         readBookContext: (@MainActor @Sendable (ReaderChatContext.Scope) throws -> ReaderChatContext)? = nil,
          bookDetails: ReaderAISource? = nil) {
         _languageModelStore = State(initialValue: languageModelStore)
         _conversationStore = State(initialValue: conversationStore)
@@ -89,6 +91,17 @@ struct Chat: View, Sendable {
     }
 
     #if os(macOS) || os(visionOS)
+    private var bookScope: ReaderChatContext.Scope { bookQuote.map(ReaderChatContext.Scope.quote) ?? .current }
+
+    @MainActor
+    private func useBookSelection() {
+        do {
+            bookQuote = try readBookContext?(.selection).selection
+        } catch {
+            bookSelectionError = error.localizedDescription
+        }
+    }
+
     @MainActor
     private func submitMessage(prompt: String, model: LanguageModelSD, image: Image?, trimmingMessageId: String?) -> Bool {
         guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
@@ -99,20 +112,21 @@ struct Chat: View, Sendable {
                 guard conversationStore.conversationState != .loading, translationIntent == nil else { return false }
                 translationTitle = intent.title
                 if intent.currentBook {
-                    let source = try readBookContext?().source ?? bookDetails
+                    let source = try readBookContext?(bookScope).source ?? bookDetails
                     if source?.noteMarkdown == nil { translationTitle = source?.title }
                 }
                 translationIntent = intent
                 return false
             }
             #endif
-            guard let context = try readBookContext?() ?? bookDetails.map(ReaderChatContext.init(bookDetails:)) else {
+            guard let context = try readBookContext?(bookScope) ?? bookDetails.map(ReaderChatContext.init(bookDetails:)) else {
                 sendMessage(prompt: prompt, model: model, image: image, trimmingMessageId: trimmingMessageId)
                 return true
             }
             if model.provider == .kernstride {
                 sendBookQuestion(prompt, context: context, model: model, image: image,
                                  trimmingMessageId: trimmingMessageId)
+                bookQuote = nil
                 return true
             }
             guard let external = try ReaderAIExternalModel(model: model) else {
@@ -121,6 +135,7 @@ struct Chat: View, Sendable {
             }
             sendBookQuestion(prompt, context: context, model: model, image: image,
                              trimmingMessageId: trimmingMessageId, endpoint: external.endpoint)
+            bookQuote = nil
             return true
         } catch {
             bookQuestionError = error.localizedDescription
@@ -139,6 +154,9 @@ struct Chat: View, Sendable {
     #endif
     
     func onConversationTap(_ conversation: ConversationSD) {
+        #if os(macOS) || os(visionOS)
+        bookQuote = nil
+        #endif
         Task {
             do {
                 try await conversationStore.selectConversation(conversation)
@@ -168,6 +186,9 @@ struct Chat: View, Sendable {
     }
     
     func newConversation() {
+        #if os(macOS) || os(visionOS)
+        bookQuote = nil
+        #endif
         promptSession = UUID()
         conversationStore.stopGenerate()
         DispatchQueue.main.async {
@@ -288,7 +309,9 @@ struct Chat: View, Sendable {
                 detailOnly: detailOnly,
                 onRenameConversation: conversationStore.rename,
                 confirmedSend: confirmedBookSend,
-                attachesBookContext: readBookContext != nil
+                attachesBookContext: readBookContext != nil,
+                bookQuote: $bookQuote,
+                onUseBookSelection: readBookContext == nil ? nil : useBookSelection
             )
             #if os(macOS)
             .onChange(of: translationRequest?.wrappedValue, initial: true) { _, book in
@@ -306,7 +329,10 @@ struct Chat: View, Sendable {
                             try conversationStore.translationConversation(expected: intent.conversation, newID: intent.id,
                                                                           model: languageModelStore.selectedModel)
                         }, submitted: {
-                            if requestedBook == nil { confirmedBookSend = UUID() }
+                            if requestedBook == nil {
+                                bookQuote = nil
+                                confirmedBookSend = UUID()
+                            }
                         }), onClose: {
                             translationIntent = nil
                             requestedBook = nil
@@ -324,6 +350,13 @@ struct Chat: View, Sendable {
                 Button("OK", role: .cancel) { bookQuestionError = nil }
             } message: {
                 if let bookQuestionError { Text(bookQuestionError) }
+            }
+            .alert("Use Selection", isPresented: Binding(
+                get: { bookSelectionError != nil }, set: { if !$0 { bookSelectionError = nil } }
+            )) {
+                Button("OK", role: .cancel) { bookSelectionError = nil }
+            } message: {
+                if let bookSelectionError { Text(bookSelectionError) }
             }
 #else
             if detailOnly {

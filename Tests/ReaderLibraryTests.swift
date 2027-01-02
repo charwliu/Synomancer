@@ -159,7 +159,7 @@ struct ReaderLibraryTests {
             return
         }
         if CommandLine.arguments.dropFirst().first == "--reader-chat-context" {
-            checkReaderChatContext()
+            try checkReaderChatContext()
             return
         }
         if CommandLine.arguments.dropFirst().first == "--direct-open" {
@@ -17564,7 +17564,7 @@ struct ReaderLibraryTests {
         checkMarkdownFormatting()
         try checkAIAnswerSource()
         checkAIQuestionBoundaries()
-        checkReaderChatContext()
+        try checkReaderChatContext()
         checkAIAnswerCitations()
         try checkAINoteProvenance()
         try await checkAIBookSummary()
@@ -18162,6 +18162,9 @@ struct ReaderLibraryTests {
         let prepared = try await ReaderAIBookSummary.prepare(source)
         precondition(reads == [0, 1, 2, 3, 4] && prepared.hasText && !prepared.isComplete)
         precondition(prepared.ranges(.complete) == "1, 4–5" && prepared.ranges(.partial) == "2" && prepared.ranges(.missing) == "3")
+        precondition(prepared.readableUnits == [0, 1, 3, 4])
+        let preview = try await prepared.reviewedPassages(in: 1).map(\.text)
+        precondition(preview == (1...2).map { passage(page: 1, paragraph: $0).text })
 
         do {
             _ = try await ReaderAIBookSummary.summarize(prepared, allowingPartial: false, question: "Summary",
@@ -18186,11 +18189,16 @@ struct ReaderLibraryTests {
         }
         precondition(reads == [0, 1, 3, 4] && updates == [1, 2, 3, 4, 5])
         precondition(requests.count == 5 && requests.filter { $0.contains("paragraph 1 says") }.count == 3)
+        precondition(preview.allSatisfy { requests[0].contains($0) })
         precondition(result.answer.markdown.contains("1, 4–5") && result.answer.markdown.contains("[[S8]]"))
         let latest = result.citations.verifiedReferences
         precondition(latest.map(\.number) == [8] && latest.first?.target == passage(page: 4, paragraph: 2).citation)
         precondition(result.citations.isValid(for: result.answer.markdown))
         changedText = true
+        do {
+            _ = try await prepared.reviewedPassages(in: 0)
+            preconditionFailure("Previewed changed text under the previously checked coverage")
+        } catch ReaderAIBookSummary.Failure.sourceChanged {}
         do {
             _ = try await ReaderAIBookSummary.summarize(prepared, allowingPartial: true, question: "Summary",
                                                        progress: { _, _ in }, generate: { _, _ in
@@ -18488,7 +18496,7 @@ struct ReaderLibraryTests {
         print("Reader AI questions froze disclosed passages and history, and classified PDF access before sending")
     }
 
-    private static func checkReaderChatContext() {
+    private static func checkReaderChatContext() throws {
         let book = ReaderAISource(title: "第一册", author: "Test Author", format: "PDF")
         let page = ReaderAICurrentText(label: "Page 8", isPartial: true, passage: .init(text: "本页正文：列车停靠。"))
         let context = ReaderChatContext(source: book, currentText: page, selection: "  列车停靠。\n")!
@@ -18506,6 +18514,20 @@ struct ReaderLibraryTests {
         let noSelection = ReaderChatContext(source: epub, currentText: section, selection: "\n ")!
         precondition(noSelection.prompt(for: "Q").hasSuffix("Current text · 第一章:\n本节正文"))
         precondition(!noSelection.prompt(for: "Q").contains("列车停靠。"))
+
+        for source in [book, epub] {
+            let attached = try ReaderChatContext(source: source, scope: .selection, currentText: nil, selection: "  已选正文\n")
+            let quote = try ReaderChatContext(source: source, scope: .quote(attached.selection!),
+                                              currentText: section, selection: "新的选区")
+            precondition(quote.prompt(for: "Q").hasSuffix("Selected text:\n已选正文"))
+            precondition(quote.currentText == nil)
+            let current = try ReaderChatContext(source: source, scope: .current, currentText: section, selection: "已移除的引用")
+            precondition(current.selection == nil && !current.prompt(for: "Q").contains("已移除的引用"))
+        }
+        do {
+            _ = try ReaderChatContext(source: book, scope: .selection, currentText: page, selection: " ")
+            preconditionFailure("Used the current page as the selected quote")
+        } catch ReaderChatContextError.noSelection {}
 
         let longSelection = String(repeating: "👩‍💻", count: ReaderAICurrentText.maximumCharacters)
         let selectionOnly = ReaderChatContext(source: epub, currentText: nil, selection: longSelection + "超出范围")!

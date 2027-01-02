@@ -178,6 +178,37 @@ struct ChatComposer<Attachment: View, Tools: View>: View {
     }
 }
 
+struct ChatQuotePreview: View {
+    let text: String
+    let remove: () -> Void
+
+    var body: some View {
+        HStack {
+            Label(text, systemImage: "quote.opening").font(.caption).lineLimit(2)
+            Spacer()
+            Button("Remove Selected Text", systemImage: "xmark", action: remove)
+                .labelStyle(.iconOnly)
+        }
+    }
+}
+
+struct ChatQuoteMenu<Actions: View>: View {
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        Menu(content: actions) {
+            Label("Question Scope", systemImage: "text.quote")
+                .labelStyle(.iconOnly)
+                .foregroundStyle(.tint)
+        }
+        #if os(macOS)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        #endif
+    }
+}
+
 struct ChatModelMenu<Model: Identifiable>: View {
     let models: [Model]
     let title: (Model) -> String

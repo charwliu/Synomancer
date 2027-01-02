@@ -591,6 +591,7 @@ struct EBookReadingSurface: View {
     #endif
     #if os(iOS)
     @GestureState private var handleGestureActive = false
+    @State private var holdingPadSelection = false
     @State private var grabbedHandle: EBookSpineSelection.Edge?
     @State private var handleDragOffset = CGSize.zero
     @State private var padMenuTarget: PadMenuTarget?
@@ -619,6 +620,7 @@ struct EBookReadingSurface: View {
     }
 
     private var usesPadTextSelection: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var holdsViewportForPadSelection: Bool { usesPadTextSelection && (holdingPadSelection || grabbedHandle != nil) }
     private var readingTheme: ReaderWebAppearance.Theme { session.layout?.configuration.appearance.theme ?? .light }
     #endif
 
@@ -815,6 +817,7 @@ struct EBookReadingSurface: View {
         .onChange(of: session.presentation) { _, _ in padMenuTarget = nil }
         .onChange(of: acceptsArrows) { _, active in
             if !active {
+                holdingPadSelection = false
                 padMenuTarget = nil
                 savingPadPencilHighlight = false
                 padPencilColor = nil
@@ -1162,6 +1165,7 @@ struct EBookReadingSurface: View {
                 return true
             }
             page.onPadSelectionEnd = { cancelled, fromPencil in
+                holdingPadSelection = false
                 guard grabbedHandle == nil else { return }
                 if trackingDrag { finishDrag(cancelled: cancelled) }
                 else if cancelled { session.dismissSelection() }
@@ -1689,6 +1693,7 @@ struct EBookReadingSurface: View {
     }
 
     private func beginPadSelectionPreview(fromPencil: Bool) {
+        holdingPadSelection = true
         if fromPencil, !session.readOnly {
             if padPencilColor == nil { padPencilColor = session.lastHighlightColor }
         } else {
@@ -2300,6 +2305,9 @@ struct EBookReadingSurface: View {
                 .scrollTargetLayout()
             }
         }
+        #if os(iOS)
+        .scrollDisabled(holdsViewportForPadSelection)
+        #endif
         .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight)
         .scrollPosition($scroll, anchor: edge)
         .onScrollGeometryChange(for: ContinuousGeometry.self) { geometry in
@@ -2653,6 +2661,9 @@ struct EBookReadingSurface: View {
         return ScrollView(axes) {
             fixedPageCanvas(layout, spread: spread, canvas: canvas, placements: placements)
         }
+        #if os(iOS)
+        .scrollDisabled(holdsViewportForPadSelection)
+        #endif
         .scrollPosition($pan)
         .onChange(of: session.presentation, initial: true) { _, _ in
             clearFixedPan()

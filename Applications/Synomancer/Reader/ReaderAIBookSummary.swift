@@ -42,12 +42,23 @@ enum ReaderAIBookSummary {
     }
 
     struct Prepared {
+        let id = UUID()
         let source: Source
         let coverage: [Coverage]
-        let hasText: Bool
+        let readableUnits: [Int]
         fileprivate let fingerprints: [SHA256.Digest]
 
+        var hasText: Bool { !readableUnits.isEmpty }
         var isComplete: Bool { coverage.allSatisfy { $0 == .complete } }
+
+        @MainActor func reviewedPassages(in index: Int) async throws -> [ReaderAITextPassage] {
+            let contents = try await source.read(index)
+            try Task.checkCancellation()
+            guard contents.coverage == coverage[index], ReaderAIBookSummary.fingerprint(contents) == fingerprints[index] else {
+                throw Failure.sourceChanged
+            }
+            return contents.passages
+        }
 
         func ranges(_ status: Coverage) -> String {
             var spans: [ClosedRange<Int>] = []
@@ -129,18 +140,18 @@ enum ReaderAIBookSummary {
     @MainActor static func prepare(_ source: Source, progress: (Int, Int) -> Void = { _, _ in }) async throws -> Prepared {
         var coverage: [Coverage] = []
         var fingerprints: [SHA256.Digest] = []
-        var hasText = false
+        var readableUnits: [Int] = []
         for index in source.units.indices {
             try Task.checkCancellation()
             let contents = try await source.read(index)
             try Task.checkCancellation()
             coverage.append(contents.coverage)
             fingerprints.append(fingerprint(contents))
-            hasText = hasText || !contents.passages.isEmpty
+            if contents.coverage != .missing && !contents.passages.isEmpty { readableUnits.append(index) }
             progress(index + 1, source.units.count)
         }
         try Task.checkCancellation()
-        return Prepared(source: source, coverage: coverage, hasText: hasText, fingerprints: fingerprints)
+        return Prepared(source: source, coverage: coverage, readableUnits: readableUnits, fingerprints: fingerprints)
     }
 
     @MainActor static func summarize(_ prepared: Prepared, allowingPartial: Bool, question: String,
@@ -172,12 +183,7 @@ enum ReaderAIBookSummary {
                 abstracts.removeAll()
             }
             if prepared.coverage[index] != .missing {
-                let contents = try await source.read(index)
-                try Task.checkCancellation()
-                guard contents.coverage == prepared.coverage[index], fingerprint(contents) == prepared.fingerprints[index] else {
-                    throw Failure.sourceChanged
-                }
-                for passage in contents.passages {
+                for passage in try await prepared.reviewedPassages(in: index) {
                     let unit = source.units[index].label
                     let label = if let citation = passage.citation?.label, citation != unit { unit + " · " + citation } else { unit }
                     batch[nextNumber] = (passage, label)

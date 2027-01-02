@@ -18504,6 +18504,18 @@
         }
       }
     },
+    "Text to Send" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "待发送正文" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "待傳送正文" } }
+      }
+    },
+    "Text to Summarize" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "待总结正文" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "待摘要正文" } }
+      }
+    },
     "Text Tool" : {
       "localizations" : {
         "zh-Hans" : {

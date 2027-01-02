@@ -17,7 +17,7 @@ import SwiftData
 
 struct ApplicationEntry: View {
     var chatDetailOnly = false
-    var readBookContext: (@MainActor @Sendable () throws -> ReaderChatContext)? = nil
+    var readBookContext: (@MainActor @Sendable (ReaderChatContext.Scope) throws -> ReaderChatContext)? = nil
     var bookDetails: ReaderAISource? = nil
     @AppStorage("colorScheme") private var colorScheme: AppColorScheme = .system
     @AppStorage(AutomaticResponseSpeech.enabledKey) private var automaticReadAloud = false

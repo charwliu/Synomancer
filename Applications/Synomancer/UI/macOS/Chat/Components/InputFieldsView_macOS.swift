@@ -20,6 +20,7 @@ struct InputFieldsView: View {
     @Binding var editMessage: MessageSD?
     var confirmedSend: UUID? = nil
     var attachesBookContext = false
+    var onUseBookSelection: (@MainActor () -> Void)?
     var modelsList: [LanguageModelSD]? = nil
     var onSelectModel: @MainActor (LanguageModelSD?) -> Void = { _ in }
     @State var isRecording = false
@@ -119,6 +120,12 @@ struct InputFieldsView: View {
     @ViewBuilder
     private var composerTools: some View {
         ChatAddImageButton(enabled: selectedModel?.supportsImages == true, add: updateSelectedImage)
+        if let onUseBookSelection {
+            ChatQuoteMenu {
+                Button("Use Selection", systemImage: "text.quote", action: onUseBookSelection)
+            }
+            .disabled(conversationState == .loading)
+        }
         Spacer(minLength: 4)
         if let modelsList {
             ModelSelectorView(modelsList: modelsList, selectedModel: selectedModel,

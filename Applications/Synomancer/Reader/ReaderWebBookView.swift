@@ -175,14 +175,11 @@ struct ReaderReflowBookView: View {
     }
 
     #if os(macOS)
-    private func readChatContext() throws -> ReaderChatContext {
+    private func readChatContext(_ scope: ReaderChatContext.Scope) throws -> ReaderChatContext {
         guard isTabActive else { throw ReaderChatContextError.noReadableText }
         let source = ReaderAISource(title: book.title, author: book.author, format: book.format.rawValue.uppercased())
-        guard let context = ReaderChatContext(source: source, currentText: session.aiCurrentText(),
-                                              selection: session.aiSelectedText()) else {
-            throw ReaderChatContextError.noReadableText
-        }
-        return context
+        return try ReaderChatContext(source: source, scope: scope, currentText: session.aiCurrentText(),
+                                     selection: session.aiSelectedText())
     }
     #endif
 

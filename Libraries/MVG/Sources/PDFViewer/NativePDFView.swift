@@ -159,6 +159,9 @@ private final class PDFScroller: UIScrollView {
     private let surface = PageSurface(frame: .zero)
     private let selectionSurface = SelectionSurface(frame: .zero)
     private let postSurface = PageSurface(frame: .zero)
+    #if !os(macOS)
+    private lazy var textSelectionPress = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
+    #endif
     private var selectionUpdateQueued = false
     private static let selectionResources = Result {
         try ResourceTable(scope: .zero, images: [], fonts: nil, maxImageBytes: 0)
@@ -518,7 +521,8 @@ private final class PDFScroller: UIScrollView {
         tap.require(toFail: double)
         canvas.addGestureRecognizer(tap)
         canvas.addGestureRecognizer(double)
-        canvas.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(held(_:))))
+        canvas.addGestureRecognizer(textSelectionPress)
+        prioritizeTextSelection(over: scroll.panGestureRecognizer)
         #endif
     }
 
@@ -1445,6 +1449,10 @@ private final class PDFScroller: UIScrollView {
         if actionable, canActivate(target), let action = target.action { perform(action) }
     }
     #else
+    @_spi(PDFRendering) public func prioritizeTextSelection(over gesture: UIGestureRecognizer) {
+        gesture.require(toFail: textSelectionPress)
+    }
+
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
         activate(at: gesture.location(in: self), clicks: gesture.numberOfTapsRequired)
         selectionAnchor = nil

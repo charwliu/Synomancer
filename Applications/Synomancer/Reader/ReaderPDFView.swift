@@ -5023,18 +5023,15 @@ struct ReaderPDFView: View {
     }
 
     #if os(macOS)
-    private func readChatContext() throws -> ReaderChatContext {
+    private func readChatContext(_ scope: ReaderChatContext.Scope) throws -> ReaderChatContext {
         guard isTabActive, let document, !locked else { throw ReaderChatContextError.noReadableText }
         guard canExtractText else { throw ReaderChatContextError.restrictedPDF }
         guard !document.isEncrypted else { throw ReaderChatContextError.encryptedPDF }
-        let selection = pdfView.selectedOCRText?.extractedText
-            ?? pdfView.selectedReaderWord.map { ReaderPDFTranslation.segmentedText([$0]) }
-            ?? pdfView.currentSelection.map(ReaderPDFTranslation.text(for:))
         let source = ReaderAISource(title: book.title, author: book.author, format: "PDF")
-        guard let context = ReaderChatContext(source: source, currentText: aiCurrentText(), selection: selection) else {
-            throw ReaderChatContextError.noReadableText
-        }
-        return context
+        return try ReaderChatContext(source: source, scope: scope, currentText: aiCurrentText(),
+                                     selection: pdfView.selectedOCRText?.extractedText
+                                        ?? pdfView.selectedReaderWord.map { ReaderPDFTranslation.segmentedText([$0]) }
+                                        ?? pdfView.currentSelection.map(ReaderPDFTranslation.text(for:)))
     }
     #endif
 
@@ -15899,6 +15896,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         view.addGestureRecognizer(context.coordinator.pan)
         view.addGestureRecognizer(context.coordinator.wordPress)
         view.addGestureRecognizer(context.coordinator.ocrHandlePan)
+        view.prioritizeTextSelection(over: context.coordinator.pan)
         return controller
     }
 

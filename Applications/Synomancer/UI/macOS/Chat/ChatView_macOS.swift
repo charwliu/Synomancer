@@ -47,6 +47,8 @@ struct ChatView: View {
     var onRenameConversation: @MainActor (ConversationSD, String) throws -> Void = { _, _ in }
     var confirmedSend: UUID?
     var attachesBookContext = false
+    @Binding var bookQuote: String?
+    var onUseBookSelection: (@MainActor () -> Void)?
     
     @State private var message = ""
     @State private var editMessage: MessageSD?
@@ -375,6 +377,10 @@ struct ChatView: View {
                 }
                 #endif
                 if !reachable { UnreachableAPIView() }
+                if let bookQuote {
+                    ChatQuotePreview(text: bookQuote) { self.bookQuote = nil }
+                        .padding(.horizontal)
+                }
                 InputFieldsView(
                     message: $message,
                     conversationState: conversationState,
@@ -384,6 +390,7 @@ struct ChatView: View {
                     editMessage: $editMessage,
                     confirmedSend: confirmedSend,
                     attachesBookContext: attachesBookContext,
+                    onUseBookSelection: onUseBookSelection,
                     modelsList: detailOnly ? modelsList : nil,
                     onSelectModel: onSelectModel
                 )
@@ -412,7 +419,8 @@ struct ChatView: View {
         onConversationDelete: {_ in},
         onDeleteDailyConversations: {_ in},
         userInitials: "AM",
-        copyChat: {_ in}
+        copyChat: {_ in},
+        bookQuote: .constant(nil)
     )
 }
 #endif

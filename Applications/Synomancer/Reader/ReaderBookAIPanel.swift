@@ -16,6 +16,7 @@ private struct ReaderAISummaryPreview: View {
     @State private var allowingPartial = false
     @State private var refreshTask: Task<Void, Never>?
     @State private var error: String?
+    @State private var previewError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -35,20 +36,35 @@ private struct ReaderAISummaryPreview: View {
                     coverage("Unavailable", .missing)
                     if !prepared.isComplete {
                         Toggle("Summarize the available text", isOn: $allowingPartial)
+                    }
+                    if !prepared.isComplete || previewError != nil {
                         Button("Check Coverage Again") { checkCoverage() }
                             .disabled(refreshTask != nil)
                     }
                     if refreshTask != nil { ProgressView("Checking text") }
-                    if !prepared.hasText {
+                    if prepared.hasText {
+                        Divider()
+                        Group {
+                            if case .external = destination {
+                                Text("Text to Send")
+                            } else {
+                                Text("Text to Summarize")
+                            }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        ReaderAISummaryTextPreview(prepared: prepared) { previewError = $0.localizedDescription }
+                            .id(prepared.id)
+                    } else {
                         Text(ReaderAIBookSummary.Failure.noReadableText.localizedDescription)
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
+                    if let previewError { Text(previewError).font(.caption).foregroundStyle(.secondary) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
             }
-            .frame(minHeight: 180, idealHeight: 360)
+            .frame(minHeight: 180, idealHeight: 540)
             Divider()
             HStack {
                 Spacer()
@@ -58,11 +74,11 @@ private struct ReaderAISummaryPreview: View {
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!prepared.hasText || (!prepared.isComplete && !allowingPartial) || refreshTask != nil)
+                .disabled(!prepared.hasText || (!prepared.isComplete && !allowingPartial) || refreshTask != nil || previewError != nil)
             }
             .padding(16)
         }
-        .frame(idealWidth: 490)
+        .frame(idealWidth: 560)
         .onDisappear { refreshTask?.cancel() }
     }
 
@@ -83,8 +99,80 @@ private struct ReaderAISummaryPreview: View {
                 try Task.checkCancellation()
                 prepared = refreshed
                 allowingPartial = false
+                previewError = nil
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+    }
+}
+
+private struct ReaderAISummaryTextPreview: View {
+    let prepared: ReaderAIBookSummary.Prepared
+    let onFailure: (Error) -> Void
+
+    @State private var position = 0
+    @State private var loaded: (index: Int, passages: [ReaderAITextPassage])?
+    @State private var failedUnit: Int?
+
+    var body: some View {
+        let units = prepared.readableUnits
+        let index = units[position]
+        let label = prepared.source.units[index].label
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Button { position -= 1 } label: {
+                    Image(systemName: "chevron.left")
+                }
+                .accessibilityLabel(prepared.source.kind == .pages ? Text("Previous Page") : Text("Previous Chapter"))
+                .disabled(position == 0)
+
+                Picker(prepared.source.kind.label, selection: $position) {
+                    ForEach(units.indices, id: \.self) { position in
+                        Text(prepared.source.units[units[position]].label).tag(position)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .lineLimit(1)
+
+                Button { position += 1 } label: {
+                    Image(systemName: "chevron.right")
+                }
+                .accessibilityLabel(prepared.source.kind == .pages ? Text("Next Page") : Text("Next Chapter"))
+                .disabled(position == units.count - 1)
+            }
+
+            if let loaded, loaded.index == index {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(loaded.passages.indices, id: \.self) { offset in
+                        let passage = loaded.passages[offset]
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let citation = passage.citation?.label, citation != label {
+                                Text(citation).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Text(verbatim: passage.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            } else if failedUnit != index {
+                ProgressView("Loading…")
+            }
+        }
+        .task(id: index) {
+            do {
+                let passages = try await prepared.reviewedPassages(in: index)
+                try Task.checkCancellation()
+                loaded = (index, passages)
+            } catch {
+                guard !Task.isCancelled else { return }
+                failedUnit = index
+                onFailure(error)
             }
         }
     }
@@ -1057,12 +1145,7 @@ private struct ReaderSourceAIChat: View {
             }
             if !padReader, readSummarySource != nil { summaryAction }
             if let excerpt = conversation.excerpt {
-                HStack {
-                    Label(excerpt, systemImage: "quote.opening").font(.caption).lineLimit(2)
-                    Spacer()
-                    Button("Remove Selected Text", systemImage: "xmark") { conversation.selectedPassage = nil }
-                        .labelStyle(.iconOnly)
-                }
+                ChatQuotePreview(text: excerpt) { conversation.selectedPassage = nil }
             } else {
                 if !padReader, readBookPassages != nil { scopePicker }
                 if let scope = conversation.requestScope {
@@ -1129,12 +1212,10 @@ private struct ReaderSourceAIChat: View {
             }
         }
         if padReader {
-            Menu {
+            ChatQuoteMenu {
                 selectionAction
                 if readSummarySource != nil { summaryAction }
                 if readBookPassages != nil, conversation.excerpt == nil { scopePicker }
-            } label: {
-                Label("Question Scope", systemImage: "text.quote").labelStyle(.iconOnly)
             }
         } else {
             selectionAction
