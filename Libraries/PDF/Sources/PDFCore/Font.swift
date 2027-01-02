@@ -153,8 +153,14 @@ final class PageFont {
             }
             var candidates = [base]
             if standard && base == "ZapfDingbats" { candidates.append("ZapfDingbatsITC") }
-            if subtype == "TrueType", base.lowercased() == "timesnewroman" {
-                candidates.append("TimesNewRomanPSMT")
+            if subtype == "TrueType" {
+                switch base.lowercased() {
+                case "timesnewroman": candidates.append("TimesNewRomanPSMT")
+                case "timesnewroman,bold": candidates.append("TimesNewRomanPS-BoldMT")
+                case "timesnewroman,italic": candidates.append("TimesNewRomanPS-ItalicMT")
+                case "timesnewroman,bolditalic": candidates.append("TimesNewRomanPS-BoldItalicMT")
+                default: break
+                }
             }
             let local = try HBSystemFonts.pdfFonts(postScriptNames: candidates)
             let matched = try require(candidates.compactMap { local.pdfFace(postScriptName: $0) }.first, "base font")

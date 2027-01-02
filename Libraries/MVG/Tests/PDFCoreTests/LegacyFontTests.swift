@@ -49,6 +49,30 @@ final class LegacyFontTests: XCTestCase {
         XCTAssertEqual(actual, expected)
     }
 
+    @MainActor func testLegacyTimesNewRomanStylesRender() async throws {
+        func pixels(_ names: [String]) async throws -> Data {
+            let fonts = names.map { name in
+                """
+                << /Type /Font /Subtype /TrueType /BaseFont /\(name) /Encoding /WinAnsiEncoding
+                /FirstChar 65 /LastChar 65 /Widths [722] /FontDescriptor << /FontName /\(name) >> >>
+                """
+            }
+            let pdf = fixture("""
+                BT /Bold 13 Tf 1 0 0 1 15 58 Tm (A) Tj
+                /Italic 13 Tf 1 0 0 1 15 42 Tm (A) Tj
+                /BoldItalic 13 Tf 1 0 0 1 15 26 Tm (A) Tj ET
+                """, annotation: "/Resources << /Font << /Bold 10 0 R /Italic 11 0 R /BoldItalic 12 0 R >> >>",
+                extraObjects: fonts)
+            let image = try await PDFMetalDocument(data: pdf).pageImage(page: 1, width: 160)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+
+        let expected = try await pixels(["TimesNewRomanPS-BoldMT", "TimesNewRomanPS-ItalicMT", "TimesNewRomanPS-BoldItalicMT"])
+        XCTAssertTrue(expected.contains { $0 < 64 })
+        let legacy = try await pixels(["TimesNewRoman,Bold", "TimesNewRoman,Italic", "TimesNewRoman,BoldItalic"])
+        XCTAssertEqual(legacy, expected)
+    }
+
     @MainActor func testInvalidLegacyICCUsesItsDeclaredRGBAlternate() async throws {
         let rectangle = "18 18 30 26 re f"
         let profile = """
