@@ -5,18 +5,43 @@ extension EnvironmentValues {
     @Entry var readerBookAI: ReaderBookAIWorkspace? = nil
 }
 
-private struct ReaderAISummaryPreview: View {
+struct ReaderAISummaryPreview: View {
     @State var prepared: ReaderAIBookSummary.Prepared
     let modelName: String
-    let destination: ReaderBookAIConversation.Destination
+    let endpoint: URL?
     let refresh: @MainActor () async throws -> ReaderAIBookSummary.Prepared
-    let submit: (ReaderAIBookSummary.Prepared, Bool) -> Void
+    let submit: (ReaderAIBookSummary.Prepared, Bool, ReaderAIBookSummary.Mode) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    #if os(macOS)
+    @Environment(\.dismissReaderSummary) private var dismissReaderSummary
+    #endif
     @State private var allowingPartial = false
+    @State private var mode: ReaderAIBookSummary.Mode
     @State private var refreshTask: Task<Void, Never>?
     @State private var error: String?
     @State private var previewError: String?
+
+    init(prepared: ReaderAIBookSummary.Prepared, modelName: String, endpoint: URL?,
+         refresh: @escaping @MainActor () async throws -> ReaderAIBookSummary.Prepared,
+         submit: @escaping (ReaderAIBookSummary.Prepared, Bool, ReaderAIBookSummary.Mode) -> Void) {
+        self.prepared = prepared
+        self.modelName = modelName
+        self.endpoint = endpoint
+        self.refresh = refresh
+        self.submit = submit
+        _mode = State(initialValue: ReaderAIBookSummary.supportsLocalModes(local: endpoint == nil) ? .whole : .full)
+    }
+
+    private func close() {
+        #if os(macOS)
+        if let dismissReaderSummary {
+            dismissReaderSummary()
+            return
+        }
+        #endif
+        dismiss()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -25,15 +50,29 @@ private struct ReaderAISummaryPreview: View {
                     Text("Summarize Book").font(.headline)
                     Text(prepared.source.title).textSelection(.enabled)
                     Text(modelName).font(.subheadline)
-                    if case .external(let model) = destination {
-                        Text(model.endpoint.absoluteString).font(.caption).textSelection(.enabled)
-                        Text("The covered text will be sent to this address in batches.")
+                    if let endpoint {
+                        Text(endpoint.absoluteString).font(.caption).textSelection(.enabled)
+                        Text("Text will be sent to this address in chapter order. Long chapters are split into smaller requests.")
+                    }
+                    if ReaderAIBookSummary.supportsLocalModes(local: endpoint == nil) {
+                        Picker("Summary Mode", selection: $mode) {
+                            Text("Whole Book (512K)").tag(ReaderAIBookSummary.Mode.whole)
+                            Text("Batched Summary").tag(ReaderAIBookSummary.Mode.full)
+                            if !prepared.quickSections.isEmpty { Text("Quick Summary").tag(ReaderAIBookSummary.Mode.quick) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(maxWidth: 520, alignment: .leading)
+                        .onChange(of: mode) { previewError = nil }
                     }
                     Divider()
                     Text(prepared.source.kind.label).font(.subheadline.weight(.semibold))
                     coverage("Read in full", .complete)
                     coverage("Read in part", .partial)
                     coverage("Unavailable", .missing)
+                    if prepared.coverage.contains(.contents) { coverage("Contents omitted", .contents) }
+                    if prepared.coverage.contains(.frontMatter) { coverage("Copyright pages omitted", .frontMatter) }
+                    if prepared.coverage.contains(.backMatter) { coverage("References and index omitted", .backMatter) }
                     if !prepared.isComplete {
                         Toggle("Summarize the available text", isOn: $allowingPartial)
                     }
@@ -44,16 +83,26 @@ private struct ReaderAISummaryPreview: View {
                     if refreshTask != nil { ProgressView("Checking text") }
                     if prepared.hasText {
                         Divider()
-                        Group {
-                            if case .external = destination {
-                                Text("Text to Send")
-                            } else {
-                                Text("Text to Summarize")
+                        if mode == .quick {
+                            Text("Quick Summary uses up to three selected passages per section with the local model.")
+                                .font(.subheadline)
+                            ReaderAIQuickSummaryPreview(prepared: prepared).id(prepared.id)
+                        } else {
+                            if mode == .whole {
+                                Text("Whole Book uses all readable text in one local request. The 512K context includes the response budget.")
+                                    .font(.subheadline)
                             }
+                            Group {
+                                if endpoint != nil {
+                                    Text("Text to Send")
+                                } else {
+                                    Text("Text to Summarize")
+                                }
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            ReaderAISummaryTextPreview(prepared: prepared) { previewError = $0.localizedDescription }
+                                .id(prepared.id)
                         }
-                        .font(.subheadline.weight(.semibold))
-                        ReaderAISummaryTextPreview(prepared: prepared) { previewError = $0.localizedDescription }
-                            .id(prepared.id)
                     } else {
                         Text(ReaderAIBookSummary.Failure.noReadableText.localizedDescription)
                             .font(.caption).foregroundStyle(.secondary)
@@ -61,24 +110,30 @@ private struct ReaderAISummaryPreview: View {
                     if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
                     if let previewError { Text(previewError).font(.caption).foregroundStyle(.secondary) }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
+                .frame(maxWidth: 960, alignment: .leading)
+                .padding(24)
+                .frame(maxWidth: .infinity)
             }
-            .frame(minHeight: 180, idealHeight: 540)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
             HStack {
                 Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }
-                Button("Summarize") {
-                    submit(prepared, allowingPartial)
-                    dismiss()
+                Button("Cancel", role: .cancel, action: close)
+                    .keyboardShortcut(.cancelAction)
+                Button(mode == .quick ? LocalizedStringKey("Run Quick Summary") : LocalizedStringKey("Summarize")) {
+                    submit(prepared, allowingPartial, mode)
+                    close()
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!prepared.hasText || (!prepared.isComplete && !allowingPartial) || refreshTask != nil || previewError != nil)
             }
-            .padding(16)
+            .frame(maxWidth: 960)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity)
         }
-        .frame(idealWidth: 560)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.background)
         .onDisappear { refreshTask?.cancel() }
     }
 
@@ -98,6 +153,7 @@ private struct ReaderAISummaryPreview: View {
                 let refreshed = try await refresh()
                 try Task.checkCancellation()
                 prepared = refreshed
+                if mode == .quick, refreshed.quickSections.isEmpty { mode = .whole }
                 allowingPartial = false
                 previewError = nil
             } catch {
@@ -107,18 +163,126 @@ private struct ReaderAISummaryPreview: View {
     }
 }
 
+private struct ReaderAIQuickSummaryPreview: View {
+    let prepared: ReaderAIBookSummary.Prepared
+    @State private var section = 0
+
+    var body: some View {
+        let sections = prepared.quickSections
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Selected source passages", selection: $section) {
+                ForEach(sections.indices, id: \.self) { index in
+                    Text(sections[index].label).tag(index)
+                }
+            }
+            .pickerStyle(.menu)
+            if sections.indices.contains(section) {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(Array(sections[section].excerpts.enumerated()), id: \.offset) { _, excerpt in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(prepared.source.units[excerpt.unit].label).font(.caption).foregroundStyle(.secondary)
+                            Text(verbatim: excerpt.text).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+}
+
+extension View {
+    @MainActor func readerSummaryPreview<Item: Identifiable>(item: Binding<Item?>,
+                                                              preview: @escaping (Item) -> ReaderAISummaryPreview) -> some View {
+        #if os(macOS)
+        modifier(ReaderSummaryPresenter(item: item, preview: preview))
+        #else
+        fullScreenCover(item: item, content: preview)
+        #endif
+    }
+}
+
+#if os(macOS)
+extension EnvironmentValues {
+    @Entry var readerSummaryHost: ReaderSummaryHost? = nil
+    @Entry var dismissReaderSummary: (() -> Void)? = nil
+}
+
+@MainActor @Observable
+final class ReaderSummaryHost {
+    struct Presentation: Identifiable {
+        let id: UUID
+        let preview: ReaderAISummaryPreview
+        let close: () -> Void
+    }
+
+    var presentation: Presentation?
+}
+
+struct ReaderSummaryHostView: ViewModifier {
+    @State private var host = ReaderSummaryHost()
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.readerSummaryHost, host)
+            .disabled(host.presentation != nil)
+            .accessibilityHidden(host.presentation != nil)
+            .overlay {
+                if let presentation = host.presentation {
+                    presentation.preview
+                        .environment(\.dismissReaderSummary, presentation.close)
+                        .id(presentation.id)
+                }
+            }
+    }
+}
+
+private struct ReaderSummaryPresenter<Item: Identifiable>: ViewModifier {
+    @Binding var item: Item?
+    let preview: (Item) -> ReaderAISummaryPreview
+    @Environment(\.readerSummaryHost) private var host
+    @State private var presenterID = UUID()
+
+    func body(content: Content) -> some View {
+        if let host {
+            content
+                .onChange(of: item?.id, initial: true) {
+                    if let item {
+                        let selection = $item
+                        host.presentation = .init(id: presenterID, preview: preview(item), close: { [weak host] in
+                            host?.presentation = nil
+                            selection.wrappedValue = nil
+                        })
+                    } else if host.presentation?.id == presenterID {
+                        host.presentation = nil
+                    }
+                }
+                .onDisappear {
+                    if host.presentation?.id == presenterID { host.presentation = nil }
+                }
+        } else {
+            content.sheet(item: $item) { item in
+                preview(item).frame(minWidth: 600, minHeight: 520)
+            }
+        }
+    }
+}
+#endif
+
 private struct ReaderAISummaryTextPreview: View {
     let prepared: ReaderAIBookSummary.Prepared
     let onFailure: (Error) -> Void
 
     @State private var position = 0
-    @State private var loaded: (index: Int, passages: [ReaderAITextPassage])?
+    @State private var loaded: (index: Int, passages: [String])?
     @State private var failedUnit: Int?
 
     var body: some View {
         let units = prepared.readableUnits
         let index = units[position]
-        let label = prepared.source.units[index].label
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Button { position -= 1 } label: {
@@ -146,14 +310,8 @@ private struct ReaderAISummaryTextPreview: View {
             if let loaded, loaded.index == index {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(loaded.passages.indices, id: \.self) { offset in
-                        let passage = loaded.passages[offset]
-                        VStack(alignment: .leading, spacing: 4) {
-                            if let citation = passage.citation?.label, citation != label {
-                                Text(citation).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Text(verbatim: passage.text)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                        Text(verbatim: loaded.passages[offset])
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .textSelection(.enabled)
@@ -166,7 +324,7 @@ private struct ReaderAISummaryTextPreview: View {
         }
         .task(id: index) {
             do {
-                let passages = try await prepared.reviewedPassages(in: index)
+                let passages = try await prepared.reviewedText(in: index)
                 try Task.checkCancellation()
                 loaded = (index, passages)
             } catch {
@@ -263,6 +421,11 @@ final class ReaderBookAIConversation {
     enum Destination {
         case local(modelID: String)
         case external(ReaderAIExternalModel)
+
+        var endpoint: URL? {
+            if case .external(let model) = self { return model.endpoint }
+            return nil
+        }
     }
 
     private let id = UUID()
@@ -282,7 +445,7 @@ final class ReaderBookAIConversation {
     private(set) var pendingTurn: ReaderAIRecordedTurn?
     private(set) var clearing = false
     private(set) var requestScope: ReaderAICurrentText.Scope?
-    private(set) var summaryProgress: (completed: Int, total: Int)?
+    private(set) var summaryProgress: (completed: Int, total: Int, mode: ReaderAIBookSummary.Mode)?
     private var startingBranch = false
     private var refreshID = UUID()
     private var requestID: UUID?
@@ -419,21 +582,35 @@ final class ReaderBookAIConversation {
     }
 
     @discardableResult
-    func summarize(_ submission: SummarySubmission, to destination: Destination, allowingPartial: Bool) -> Task<Void, Never>? {
+    func summarize(_ submission: SummarySubmission, to destination: Destination, allowingPartial: Bool,
+                   mode: ReaderAIBookSummary.Mode) -> Task<Void, Never>? {
+        guard !mode.usesLocalModel || ReaderAIBookSummary.supportsLocalModes(local: destination.endpoint == nil) else {
+            feedback = ReaderAIBookSummary.Failure.summaryRequiresLocalModel.localizedDescription
+            return nil
+        }
         let prepared = submission.prepared
-        let question = String(appLocalized: "Summarize This Book")
-        let scope = ReaderAICurrentText.Scope(label: String(appLocalized: "Book Summary"), isPartial: !prepared.isComplete)
-        let task = run(submission.context, to: destination, scope: scope, consumesDraft: false) { generate in
+        let question = mode.question
+        let scope = ReaderAICurrentText.Scope(label: mode == .quick ? String(appLocalized: "Quick Summary") : String(appLocalized: "Book Summary"),
+                                              isPartial: !prepared.isComplete)
+        let task = run(submission.context, to: destination, scope: scope, consumesDraft: false,
+                       frameReasoning: mode != .quick, contextCapacity: mode.contextCapacity) { generate in
             let result = try await ReaderAIBookSummary.summarize(prepared, allowingPartial: allowingPartial, question: question,
-                progress: { completed, total in self.summaryProgress = (completed, total) }, generate: generate)
+                mode: mode, progress: { completed, total in self.summaryProgress = (completed, total, mode) }, generate: generate)
             return Response(answer: result.answer, citations: result.citations)
         }
-        if task != nil { summaryProgress = (0, prepared.source.units.count) }
+        if task != nil {
+            let total = switch mode {
+            case .whole: prepared.readableUnits.count
+            case .full: prepared.source.units.count
+            case .quick: prepared.quickSections.count
+            }
+            summaryProgress = (0, total, mode)
+        }
         return task
     }
 
     private func run(_ context: RequestContext, to destination: Destination, scope: ReaderAICurrentText.Scope?,
-                     consumesDraft: Bool, image: Data? = nil,
+                     consumesDraft: Bool, image: Data? = nil, frameReasoning: Bool = true, contextCapacity: Int? = nil,
                      operation: @escaping @MainActor (ReaderAIBookSummary.Generate) async throws -> Response?) -> Task<Void, Never>? {
         guard context.owner == id, canSend, context.generation == history?.generation,
               context.parentID == selectedTurnID else { return nil }
@@ -463,6 +640,8 @@ final class ReaderBookAIConversation {
                     case .local(let modelID):
                         result = try await ChatGenerationService.generate(modelID: modelID, provider: .kernstride, messages: messages,
                                                                           maxLocalTokens: limit, reuseLocalPromptCache: !self.isPrivate,
+                                                                          frameReasoning: frameReasoning,
+                                                                          localContextCapacity: contextCapacity,
                                                                           onUpdate: { _, _ in })
                     case .external(let model):
                         result = try await model.generate(messages: messages)
@@ -819,20 +998,21 @@ private struct ReaderSourceAIChat: View {
                 try await request.save(confirmation, operation, request.revisionID)
             }
         }
-        .sheet(item: $summaryPreview) { preview in
+        .readerSummaryPreview(item: $summaryPreview) { preview in
             ReaderAISummaryPreview(
-                prepared: preview.submission.prepared, modelName: preview.modelName, destination: preview.destination,
+                prepared: preview.submission.prepared, modelName: preview.modelName, endpoint: preview.destination.endpoint,
                 refresh: {
                     guard let readSummarySource else { throw ReaderAIBookSummary.Failure.sourceChanged }
                     let source = try await readSummarySource()
                     guard source.fingerprint == preview.submission.prepared.source.fingerprint else {
                         throw ReaderAIBookSummary.Failure.sourceChanged
                     }
-                    return try await ReaderAIBookSummary.prepare(source)
+                    let includeQuick = ReaderAIBookSummary.supportsLocalModes(local: preview.destination.endpoint == nil)
+                    return try await ReaderAIBookSummary.prepare(source, includeQuick: includeQuick)
                 },
-                submit: { prepared, partial in
+                submit: { prepared, partial, mode in
                     let submission = ReaderBookAIConversation.SummarySubmission(context: preview.submission.context, prepared: prepared)
-                    conversation.summarize(submission, to: preview.destination, allowingPartial: partial)
+                    conversation.summarize(submission, to: preview.destination, allowingPartial: partial, mode: mode)
                 }
             )
         }
@@ -1065,7 +1245,8 @@ private struct ReaderSourceAIChat: View {
             }
             do {
                 let source = try await readSummarySource()
-                let prepared = try await ReaderAIBookSummary.prepare(source) { completed, total in
+                let includeQuick = ReaderAIBookSummary.supportsLocalModes(local: destination.endpoint == nil)
+                let prepared = try await ReaderAIBookSummary.prepare(source, includeQuick: includeQuick) { completed, total in
                     preparingCoverage = (completed, total)
                 }
                 try Task.checkCancellation()
@@ -1173,9 +1354,14 @@ private struct ReaderSourceAIChat: View {
                     Text("Checking text (\(progress.completed) of \(progress.total))").font(.caption)
                 }
             } else if let progress = conversation.summaryProgress {
-                ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total))) {
-                    if progress.completed == progress.total { Text("Combining summaries").font(.caption) }
-                    else { Text("Summarizing (\(progress.completed) of \(progress.total))").font(.caption) }
+                if progress.mode == .whole, progress.completed == progress.total {
+                    ProgressView("Generating the whole-book summary")
+                } else {
+                    ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total))) {
+                        if progress.completed == progress.total { Text("Combining summaries").font(.caption) }
+                        else if progress.mode == .whole { Text("Checking text (\(progress.completed) of \(progress.total))").font(.caption) }
+                        else { Text("Summarizing (\(progress.completed) of \(progress.total))").font(.caption) }
+                    }
                 }
             }
             if !conversation.isPrivate, conversation.history == nil {
@@ -1233,10 +1419,7 @@ private struct ReaderSourceAIChat: View {
     }
 
     private var scopePicker: some View {
-        Picker("Question Scope", selection: $searchesBook) {
-            Text("Current Page or Section").tag(false)
-            Text("Search This Book").tag(true)
-        }
+        ChatBookScopePicker(searchesBook: $searchesBook)
         .disabled(conversation.running || sourcePreparation != nil)
     }
 

@@ -154,6 +154,14 @@ struct ReaderReflowBookView: View {
     private var aiPanel: some View {
         #if os(macOS)
         ApplicationEntry(chatDetailOnly: true, readBookContext: readChatContext)
+            .environment(\.readerChatActions, ReaderChatActions(
+                readBookPassages: aiBookPassages,
+                readSummarySource: aiSummarySource,
+                openCitation: { target in
+                    guard isTabActive else { return false }
+                    return await session.openAICitation(target)
+                }
+            ))
         #else
         var panel = ReaderBookAIPanel(book: book, revisionID: edition?.id, readSelection: {
             guard isTabActive else { return nil }
@@ -166,12 +174,14 @@ struct ReaderReflowBookView: View {
             return await session.openAICitation(target)
         })
         panel.readBookPassages = { question in try await aiBookPassages(for: question) }
-        panel.readSummarySource = {
-            guard isTabActive, let source = session.aiSummarySource() else { throw ReaderAIBookSummary.Failure.noReadableText }
-            return source
-        }
+        panel.readSummarySource = aiSummarySource
         return panel
         #endif
+    }
+
+    private func aiSummarySource() async throws -> ReaderAIBookSummary.Source {
+        guard isTabActive, let source = session.aiSummarySource() else { throw ReaderAIBookSummary.Failure.noReadableText }
+        return source
     }
 
     #if os(macOS)

@@ -4996,8 +4996,14 @@ struct ReaderPDFView: View {
 
     private var aiPanel: some View {
         #if os(macOS)
-        ApplicationEntry(chatDetailOnly: true, readBookContext: readChatContext)
+        let canShareText = canExtractText && document?.isEncrypted == false
+        return ApplicationEntry(chatDetailOnly: true, readBookContext: readChatContext)
             .environment(\.closeReaderChat, CloseReaderChatAction(isPresented: $showsAI))
+            .environment(\.readerChatActions, canShareText ? ReaderChatActions(
+                readBookPassages: aiBookPassages,
+                readSummarySource: aiSummarySource,
+                openCitation: { target in openAICitation(target) }
+            ) : nil)
         #else
         var panel = ReaderBookAIPanel(book: book, revisionID: revision?.id,
                           pdfAccess: ReaderAIPDFAccess(isEncrypted: document?.isEncrypted, isLocked: locked,
@@ -5067,31 +5073,67 @@ struct ReaderPDFView: View {
         guard self.document === document, fingerprint == documentFingerprint,
               ids.count == document.pageCount else { throw ReaderAIBookSummary.Failure.sourceChanged }
         var headings: [Int: String] = [:]
+        var outlineHeadings: [Int: [String]] = [:]
         if let root = document.outlineRoot {
-            for index in 0..<root.numberOfChildren {
-                guard let item = root.child(at: index), let title = item.label,
-                      let page = item.destination?.page, page.document === document else { continue }
-                let position = document.index(for: page)
-                if ids.indices.contains(position), headings[position] == nil { headings[position] = title }
+            var pending = (0..<root.numberOfChildren).reversed().compactMap { index in
+                root.child(at: index).map { (item: $0, level: 0, startsGroup: true) }
+            }
+            var visited: Set<ObjectIdentifier> = []
+            while let (item, level, startsGroup) = pending.popLast() {
+                guard visited.insert(ObjectIdentifier(item)).inserted else { continue }
+                if let title = item.label, let page = item.destination?.page, page.document === document {
+                    let position = document.index(for: page)
+                    if ids.indices.contains(position) {
+                        outlineHeadings[position, default: []].append((level == 0 ? "# " : "## ") + title)
+                        if startsGroup, headings[position] == nil || level > 0 { headings[position] = title }
+                    }
+                }
+                let childrenStartChapters = startsGroup && item.label.map(ReaderAIBookSummary.startsBookPart) == true
+                for index in (0..<item.numberOfChildren).reversed() {
+                    if let child = item.child(at: index) { pending.append((child, level + 1, childrenStartChapters)) }
+                }
             }
         }
         var group = 0
         var heading: String?
+        let authoredLabels = pdfPageLabels(in: document)
+        let rotations = ids.indices.map { document.page(at: $0)?.rotation ?? 0 }
+        let sourceHeadings = outlineHeadings
         let units = ids.indices.map { index in
             if let title = headings[index] {
                 group = index + 1
                 heading = title
             }
             let label = heading.map { String(appLocalized: "\($0) · Page \(index + 1)") } ?? String(appLocalized: "Page \(index + 1)")
-            return ReaderAIBookSummary.Unit(label: label, group: headings.isEmpty ? index / 8 : group)
+            let pageLabels = Set([String(index + 1), authoredLabels[index]].compactMap { $0 })
+            let links = index < max(12, ids.count / 4) ? (document.page(at: index)?.annotations ?? []).lazy.filter { annotation in
+                guard annotation.type == "Link" else { return false }
+                let destination = annotation.destination ?? (annotation.action as? PDFActionGoTo)?.destination
+                return destination?.page?.document === document
+            }.count : 0
+            return ReaderAIBookSummary.Unit(label: label, group: headings.isEmpty ? index / 8 : group,
+                pageLabels: pageLabels, heading: sourceHeadings[index]?.first, contentsLinkCount: links)
         }
         return .init(title: book.title, fingerprint: fingerprint, kind: .pages, units: units) { index in
             let id = ids[index]
-            let lines = cache[id] ?? []
+            let lines: [ReaderPDFRecognizedLine]
+            if cache[id]?.isEmpty == false {
+                let neighbors = Array(max(0, index - 2)...min(ids.count - 1, index + 2))
+                let located = Dictionary(uniqueKeysWithValues: neighbors.map { neighbor in
+                    (neighbor, ReaderPDFTranslation.recognitionLines(cache[ids[neighbor]] ?? [], page: neighbor, rotation: rotations[neighbor]))
+                })
+                let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+                let margins = ReaderPDFTranslation.repeatedMargins(on: neighbors,
+                    page: { ReaderPDFTranslation.displayed(unit, rotation: rotations[$0]) },
+                    lines: { located[$0] ?? [] }, pageLabel: { authoredLabels[$0] })
+                lines = (located[index] ?? []).filter { !ReaderPDFTranslation.isRunningMatter($0, margins: margins) }.compactMap(\.recognition)
+            } else {
+                lines = []
+            }
             if let searchPages {
                 do {
                     return try await searchPages.summaryContents(on: index, fingerprint: fingerprint, pageIDs: ids,
-                                                                 recognized: lines, completedOCR: completed.contains(id))
+                        recognized: lines, completedOCR: completed.contains(id), headings: sourceHeadings[index] ?? [])
                 } catch ReaderFailure.missingBook {
                     return .missing
                 }

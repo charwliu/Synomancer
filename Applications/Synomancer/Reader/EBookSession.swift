@@ -4215,26 +4215,79 @@ final class EBookSession: ReaderReflowSession {
         guard ready, let book, let package, ReaderCloudMerge.isFingerprint(revision) else { return nil }
         let revision = revision
         let lease = readingLease
-        let labels = package.spine.enumerated().map { index, item in
+        let headings = package.spine.map { item in
             contentsEntries.first { $0.target?.path == item.resource.reference?.path }?.item.label
-                ?? String(appLocalized: "Section \(index + 1)")
         }
-        let units = labels.enumerated().map { ReaderAIBookSummary.Unit(label: $0.element, group: $0.offset) }
+        let units = headings.enumerated().map { index, heading in
+            ReaderAIBookSummary.Unit(label: heading ?? String(appLocalized: "Section \(index + 1)"), group: index,
+                                     heading: heading.map { "# " + $0 })
+        }
         return .init(title: book.title, fingerprint: revision, kind: .sections, units: units) { index in
+            if package.spine[index].resource.properties.contains("nav") { return .contents }
             let chapter: EBookChapter
             do { chapter = try await Self.readChapter(index, package, lease: lease) }
             catch is CancellationError { throw CancellationError() }
             catch { return .missing }
             let text = chapter.text.string as NSString
             let ranges = ReaderAIBookSummary.partitions(in: text, paragraphEnds: chapter.text.paragraphs.map(\.upperBound))
-            let body = ranges.filter { !text.substring(with: NSRange($0)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            let passages = body.compactMap {
-                ReaderAICurrentText.reflow(in: chapter, within: $0, at: $0.lowerBound,
+            let elements = chapter.elements.filter { !$0.range.isEmpty }
+            func semantics(_ element: EBookChapter.Element) -> Set<String> {
+                let attributes = element.attributes
+                let values = [attributes["{http://www.idpf.org/2007/ops}type"], attributes["epub:type"], attributes["role"]]
+                return Set(values.compactMap { $0 }.flatMap { $0.split(whereSeparator: \.isWhitespace).map(String.init) })
+            }
+            let backMatter: Set<String> = ["bibliography", "doc-bibliography", "index", "doc-index"]
+            let omittedTypes: Set<String> = ["toc", "doc-toc", "page-list", "doc-pagelist", "pagebreak", "doc-pagebreak",
+                                             "copyright-page", "banner", "contentinfo"]
+            let omitted = elements.filter { !semantics($0).isDisjoint(with: omittedTypes.union(backMatter)) }
+            let excluded = omitted.map(\.range).sorted { $0.lowerBound < $1.lowerBound }
+            let body = ranges.flatMap { range -> [Range<Int>] in
+                var cursor = range.lowerBound
+                var pieces: [Range<Int>] = []
+                for omission in excluded where omission.overlaps(range) {
+                    if cursor < omission.lowerBound { pieces.append(cursor..<omission.lowerBound) }
+                    cursor = max(cursor, omission.upperBound)
+                }
+                if cursor < range.upperBound { pieces.append(cursor..<range.upperBound) }
+                return pieces
+            }.filter { !text.substring(with: NSRange($0)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            if body.isEmpty, !excluded.isEmpty {
+                if omitted.contains(where: { semantics($0).contains("copyright-page") }) {
+                    return .init(coverage: .frontMatter, passages: [])
+                }
+                if omitted.contains(where: { !semantics($0).isDisjoint(with: backMatter) }) {
+                    return .init(coverage: .backMatter, passages: [])
+                }
+                return .contents
+            }
+            let structural = elements.compactMap { element -> (range: Range<Int>, prefix: String)? in
+                let tags = semantics(element)
+                if ["h1", "h2", "h3", "h4", "h5", "h6"].contains(element.name) {
+                    return (element.range, element.name == "h1" ? "# " : "## ")
+                }
+                if !tags.isDisjoint(with: ["footnote", "doc-footnote", "endnote", "doc-endnote"]) {
+                    return (element.range, "> ")
+                }
+                return nil
+            }
+            var formatted: [String] = []
+            let passages = body.compactMap { range -> ReaderAITextPassage? in
+                guard let passage = ReaderAICurrentText.reflow(in: chapter, within: range, at: range.lowerBound,
                                             revision: revision, spineID: package.spine[index].resource.id,
-                                            sectionCount: package.spine.count, label: labels[index])?.passage
+                                            sectionCount: package.spine.count, label: units[index].label)?.passage else { return nil }
+                var lines = passage.text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+                for element in structural where range.lowerBound <= element.range.lowerBound && element.range.lowerBound < range.upperBound {
+                    guard let first = chapter.extractedText(in: element.range)?.split(whereSeparator: \.isNewline).first else { continue }
+                    let expected = first.trimmingCharacters(in: .whitespaces)
+                    if let index = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == expected }) {
+                        lines[index] = element.prefix + lines[index]
+                    }
+                }
+                formatted.append(lines.joined(separator: "\n"))
+                return passage
             }
             guard !passages.isEmpty else { return .missing }
-            return .init(coverage: passages.count == body.count ? .complete : .partial, passages: passages)
+            return .init(coverage: passages.count == body.count ? .complete : .partial, passages: passages, formattedPassages: formatted)
         }
     }
 

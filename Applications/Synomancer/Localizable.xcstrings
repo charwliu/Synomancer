@@ -1,12 +1,162 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Batched Summary" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分段总结"
+          }
+        }
+      }
+    },
+    "Full Summary" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "完整总结"
+          }
+        }
+      }
+    },
+    "Generating the whole-book summary" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在生成单次全书摘要"
+          }
+        }
+      }
+    },
+    "No passages with verifiable locations are available for a quick summary." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有带可核验位置的原文段落可供快速总结。"
+          }
+        }
+      }
+    },
+    "Quick summaries require a local model on Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快速总结需要在 Mac 上使用本机模型。"
+          }
+        }
+      }
+    },
+    "Quick Summary uses up to three selected passages per section with the local model." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快速总结使用本机模型，每节最多选取三段原文。"
+          }
+        }
+      }
+    },
+    "Quick summary · %lld sections, %lld selected passages." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快速总结 · %1$lld 节，选取 %2$lld 段原文。"
+          }
+        }
+      }
+    },
+    "Quick Summary" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快速总结"
+          }
+        }
+      }
+    },
+    "Quickly Summarize This Book" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快速总结本书"
+          }
+        }
+      }
+    },
+    "Run Quick Summary" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开始快速总结"
+          }
+        }
+      }
+    },
     "Search Files" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜索文件"
+          }
+        }
+      }
+    },
+    "Selected source passages" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "入选原文"
+          }
+        }
+      }
+    },
+    "Summarize This Book in One Pass" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "单次总结本书"
+          }
+        }
+      }
+    },
+    "Summarizing sections (%lld of %lld)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在分章总结（%1$lld / %2$lld）"
+          }
+        }
+      }
+    },
+    "Summary Mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "总结模式"
+          }
+        }
+      }
+    },
+    "This summary mode requires a local model on Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这种总结模式需要在 Mac 上使用本机模型。"
           }
         }
       }
@@ -577,6 +727,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "网站密码"
+          }
+        }
+      }
+    },
+    "Whole Book (512K)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "单次全书（512K）"
+          }
+        }
+      }
+    },
+    "Whole Book uses all readable text in one local request. The 512K context includes the response budget." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "单次全书将全部可读正文放在一次本机请求中。512K 上下文包含输出预算。"
           }
         }
       }
@@ -4613,6 +4783,24 @@
             "value" : "内容选择"
           }
         }
+      }
+    },
+    "Contents omitted" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已跳过目录" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "已略過目錄" } }
+      }
+    },
+    "Copyright pages omitted" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已跳过版权页" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "已略過版權頁" } }
+      }
+    },
+    "References and index omitted" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已省略文末参考文献和索引" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "已省略文末參考文獻和索引" } }
       }
     },
     "Contents" : {
@@ -18662,12 +18850,12 @@
         }
       }
     },
-    "The covered text will be sent to this address in batches." : {
+    "Text will be sent to this address in chapter order. Long chapters are split into smaller requests." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "覆盖的文本将分批发送到此地址。"
+            "value" : "正文将按章节顺序发送到此地址，长章节会拆成多个小批次。"
           }
         }
       }

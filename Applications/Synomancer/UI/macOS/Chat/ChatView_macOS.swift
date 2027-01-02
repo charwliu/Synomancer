@@ -49,6 +49,9 @@ struct ChatView: View {
     var attachesBookContext = false
     @Binding var bookQuote: String?
     var onUseBookSelection: (@MainActor () -> Void)?
+    var bookSearchScope: Binding<Bool>? = nil
+    var onSummarizeBook: (@MainActor () -> Void)?
+    var preparingBookRequest = false
     
     @State private var message = ""
     @State private var editMessage: MessageSD?
@@ -380,6 +383,7 @@ struct ChatView: View {
                 if let bookQuote {
                     ChatQuotePreview(text: bookQuote) { self.bookQuote = nil }
                         .padding(.horizontal)
+                        .disabled(preparingBookRequest)
                 }
                 InputFieldsView(
                     message: $message,
@@ -391,6 +395,9 @@ struct ChatView: View {
                     confirmedSend: confirmedSend,
                     attachesBookContext: attachesBookContext,
                     onUseBookSelection: onUseBookSelection,
+                    bookSearchScope: bookQuote == nil ? bookSearchScope : nil,
+                    onSummarizeBook: onSummarizeBook,
+                    preparingBookRequest: preparingBookRequest,
                     modelsList: detailOnly ? modelsList : nil,
                     onSelectModel: onSelectModel
                 )

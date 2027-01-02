@@ -344,11 +344,12 @@ actor ReaderPDFSearchPages {
     }
 
     func summaryContents(on index: Int, fingerprint: String, pageIDs: [String],
-                         recognized: [ReaderPDFRecognizedLine], completedOCR: Bool) throws -> ReaderAIBookSummary.Contents {
+                         recognized: [ReaderPDFRecognizedLine], completedOCR: Bool,
+                         headings: [String] = []) throws -> ReaderAIBookSummary.Contents {
         defer { withExtendedLifetime(readingLease) {} }
         try Task.checkCancellation()
         let source = try citationSource(fingerprint: fingerprint, pageIDs: pageIDs)
-        return try source.summaryContents(at: index, recognized: recognized, completedOCR: completedOCR)
+        return try source.summaryContents(at: index, recognized: recognized, completedOCR: completedOCR, headings: headings)
     }
 
     func bookPassages(_ hits: [ReaderSearchHit], recognized: [Int: [ReaderAIPDFOCRPassage]],

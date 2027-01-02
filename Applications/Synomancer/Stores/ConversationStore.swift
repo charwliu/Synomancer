@@ -12,6 +12,11 @@ import SwiftUI
 
 @Observable @MainActor
 final class ConversationStore {
+    enum ReaderRequest {
+        case question(ReaderAIQuestion)
+        case summary(ReaderAIBookSummary.Prepared, allowingPartial: Bool, mode: ReaderAIBookSummary.Mode = .full)
+    }
+
     static let shared = ConversationStore(swiftDataService: SwiftDataService.shared)
     
     private var swiftDataService: SwiftDataService
@@ -166,7 +171,8 @@ final class ConversationStore {
     @MainActor
     func sendPrompt(userPrompt: String, model: LanguageModelSD, image: Image? = nil, systemPrompt: String = "",
                     trimmingMessageId: String? = nil, requestPrompt: String? = nil,
-                    requestInstructions: String? = nil, expectedGenerationEndpoint: URL? = nil) {
+                    requestInstructions: String? = nil, expectedGenerationEndpoint: URL? = nil,
+                    readerRequest: ReaderRequest? = nil) {
         guard !userPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         stopGenerate()
         let conversation = selectedConversation ?? ConversationSD(name: userPrompt)
@@ -185,11 +191,13 @@ final class ConversationStore {
         let user = MessageSD(content: userPrompt, role: "user", image: image?.render()?.compressImageData())
         user.conversation = conversation
         if !conversation.messages.contains(where: { $0.id == user.id }) { conversation.messages.append(user) }
+        let readerQuestion: ReaderAIQuestion? = if case .question(let question) = readerRequest { question } else { nil }
+        let userRequest = readerQuestion?.messages.last?.content ?? requestPrompt
         var history = conversation.messages.sorted { $0.createdAt < $1.createdAt }.map { message in
-            LocalChatMessage(role: message.role, content: message.id == user.id ? requestPrompt ?? message.content : message.content,
+            LocalChatMessage(role: message.role, content: message.id == user.id ? userRequest ?? message.content : message.content,
                              image: message.image)
         }
-        if let requestInstructions {
+        if let requestInstructions = readerQuestion?.messages.first?.content ?? requestInstructions {
             if history.first?.role == "system" {
                 history[0] = LocalChatMessage(role: "system", content: history[0].content + "\n\n" + requestInstructions)
             } else {
@@ -220,38 +228,72 @@ final class ConversationStore {
                 messages = try swiftDataService.fetchMessages(conversation.id)
                 selectedConversation = conversation
                 conversations = try swiftDataService.fetchConversations()
-                let result = try await ChatGenerationService.generate(modelID: modelID, provider: provider, messages: requestHistory,
-                    preferences: preferences, openAIServiceID: openAIServiceID,
-                    expectedGenerationEndpoint: expectedGenerationEndpoint, maxLocalTokens: LocalChatOutputLimit.load(in: preferences),
-                    onProgress: { [self] label, fraction in
-                        Task { @MainActor in
-                            guard self.requestID == request, self.receivedTokens == 0 else { return }
-                            self.loadingProgress = (label, fraction)
-                        }
-                    }, onMTP: { [self] status in
-                        Task { @MainActor in
+                let result: LocalChatResult
+                if case .summary(let prepared, let allowingPartial, let mode) = readerRequest {
+                    guard !mode.usesLocalModel || ReaderAIBookSummary.supportsLocalModes(local: provider == .kernstride) else {
+                        throw ReaderAIBookSummary.Failure.summaryRequiresLocalModel
+                    }
+                    let summary = try await ReaderAIBookSummary.summarize(prepared, allowingPartial: allowingPartial, question: userPrompt,
+                        mode: mode, progress: { completed, total in
                             guard self.requestID == request else { return }
-                            self.activeMessage?.mtpStatus = status
-                        }
-                    }) { [self] text, count in
-                    Task { @MainActor in
-                        guard self.requestID == request, count > self.receivedTokens else { return }
-                        self.loadingProgress = nil
-                        self.receivedTokens = count
-                        self.activeMessage?.content = text
-                        if provider == .kernstride {
-                            let now = ContinuousClock.now
-                            if let first = self.firstTokenUpdate {
-                                let elapsed = first.duration(to: now).components
-                                let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-                                if seconds >= 0.25 {
-                                    self.activeMessage?.liveTokensPerSecond = Double(count - self.firstTokenCount) / seconds
+                            let label: String
+                            if mode == .whole {
+                                label = completed == total ? String(appLocalized: "Generating the whole-book summary")
+                                    : String(appLocalized: "Checking text (\(completed) of \(total))")
+                            } else if completed == total { label = String(appLocalized: "Combining summaries") }
+                            else if mode == .quick { label = String(appLocalized: "Summarizing sections (\(completed) of \(total))") }
+                            else { label = String(appLocalized: "Summarizing (\(completed) of \(total))") }
+                            self.loadingProgress = (label, completed == total ? nil : Double(completed) / Double(max(total, 1)))
+                        }, generate: { input, limit in
+                            try Task.checkCancellation()
+                            let batch = input.map { LocalChatMessage(role: $0.role, content: $0.content) }
+                            let output = try await ChatGenerationService.generate(modelID: modelID, provider: provider, messages: batch,
+                                preferences: self.preferences, openAIServiceID: openAIServiceID, expectedGenerationEndpoint: expectedGenerationEndpoint,
+                                maxLocalTokens: limit, frameReasoning: mode != .quick,
+                                localContextCapacity: mode.contextCapacity, onUpdate: { _, _ in })
+                            if output.finishReason == "length" { throw ReaderAIBookSummary.Failure.incompleteOutput }
+                            return output.text
+                        })
+                    assistant.readerCitationData = try JSONEncoder().encode(summary.citations)
+                    result = LocalChatResult(text: summary.answer.markdown, tokensPerSecond: 0)
+                } else {
+                    result = try await ChatGenerationService.generate(modelID: modelID, provider: provider, messages: requestHistory,
+                        preferences: preferences, openAIServiceID: openAIServiceID,
+                        expectedGenerationEndpoint: expectedGenerationEndpoint, maxLocalTokens: LocalChatOutputLimit.load(in: preferences),
+                        onProgress: { [self] label, fraction in
+                            Task { @MainActor in
+                                guard self.requestID == request, self.receivedTokens == 0 else { return }
+                                self.loadingProgress = (label, fraction)
+                            }
+                        }, onMTP: { [self] status in
+                            Task { @MainActor in
+                                guard self.requestID == request else { return }
+                                self.activeMessage?.mtpStatus = status
+                            }
+                        }) { [self] text, count in
+                        Task { @MainActor in
+                            guard self.requestID == request, count > self.receivedTokens else { return }
+                            self.loadingProgress = nil
+                            self.receivedTokens = count
+                            self.activeMessage?.content = text
+                            if provider == .kernstride {
+                                let now = ContinuousClock.now
+                                if let first = self.firstTokenUpdate {
+                                    let elapsed = first.duration(to: now).components
+                                    let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+                                    if seconds >= 0.25 {
+                                        self.activeMessage?.liveTokensPerSecond = Double(count - self.firstTokenCount) / seconds
+                                    }
+                                } else {
+                                    self.firstTokenUpdate = now
+                                    self.firstTokenCount = count
                                 }
-                            } else {
-                                self.firstTokenUpdate = now
-                                self.firstTokenCount = count
                             }
                         }
+                    }
+                    if let readerQuestion, let answer = ReaderAIAnswer(completedMessage: result.text, question: userPrompt) {
+                        let review = ReaderAICitationReview(document: answer.document, passages: readerQuestion.citationPassages)
+                        assistant.readerCitationData = try JSONEncoder().encode(review)
                     }
                 }
                 try Task.checkCancellation()
@@ -259,7 +301,8 @@ final class ConversationStore {
                 loadingProgress = nil
                 assistant.content = result.text
                 assistant.liveTokensPerSecond = nil
-                if provider == .kernstride {
+                let isBookSummary = if case .summary = readerRequest { true } else { false }
+                if provider == .kernstride && !isBookSummary {
                     assistant.mtpStatus = result.mtpStatus
                     if result.tokensPerSecond.isFinite, result.tokensPerSecond > 0 {
                         assistant.tokensPerSecond = result.tokensPerSecond

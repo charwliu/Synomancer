@@ -211,6 +211,7 @@ struct ReaderBookView: View {
         }
         .environment(\.readerBookToolbar, bookToolbar)
         #if os(macOS)
+        .modifier(ReaderSummaryHostView())
         .onChange(of: outgoingReading, initial: true) {
             outgoingActivity.update(outgoingReading, writer: positionWriter)
         }

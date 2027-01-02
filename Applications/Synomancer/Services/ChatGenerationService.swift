@@ -16,7 +16,8 @@ enum ChatGenerationService {
                                    preferences: UserDefaults = .standard, openAIServiceID: String? = nil,
                                    expectedGenerationEndpoint: URL? = nil,
                                    readOpenAIKey: (String) throws -> String = { try ChatSecrets.read($0) }, temperature: Float? = nil,
-                                   maxLocalTokens: Int = 2048, reuseLocalPromptCache: Bool = true,
+                                   maxLocalTokens: Int = 2048, reuseLocalPromptCache: Bool = true, frameReasoning: Bool = true,
+                                   localContextCapacity: Int? = nil,
                                    onProgress: @escaping @Sendable (String, Double?) -> Void = { _, _ in },
                                    onMTP: @escaping @Sendable (String) -> Void = { _ in },
                                    onUpdate: @escaping @Sendable (String, Int) -> Void) async throws -> LocalChatResult {
@@ -26,8 +27,9 @@ enum ChatGenerationService {
             return try await LocalChatService.shared.generate(modelID: modelID, messages: messages, cache: cache,
                 temperature: temperature ?? LocalChatPreferences.temperature(in: preferences),
                 maxTokens: maxLocalTokens,
-                useMTP: LocalChatPreferences.mtpEnabled(in: preferences), frameReasoning: true,
-                reusePromptCache: reuseLocalPromptCache, onProgress: onProgress, onMTP: onMTP, onUpdate: onUpdate)
+                useMTP: LocalChatPreferences.mtpEnabled(in: preferences), frameReasoning: frameReasoning,
+                reusePromptCache: reuseLocalPromptCache, contextCapacity: localContextCapacity,
+                onProgress: onProgress, onMTP: onMTP, onUpdate: onUpdate)
         case .openai:
             let configuration = try OpenAIConfiguration.load(serviceID: openAIServiceID, in: preferences,
                                                               expectedGenerationEndpoint: expectedGenerationEndpoint, readKey: readOpenAIKey)

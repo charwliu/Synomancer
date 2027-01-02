@@ -11,12 +11,15 @@ import SwiftUI
 
 struct ChatMessageView: View {
     @Environment(\.colorScheme) var colorScheme
+    @Environment(\.readerChatActions) private var readerActions
     @StateObject private var speechSynthesizer = SpeechSynthesizer.shared
     var message: MessageSD
     var showLoader: Bool = false
     var userInitials: String
     @Binding var editMessage: MessageSD?
     @State private var mouseHover = false
+    @State private var citationRequest: Task<Void, Never>?
+    @State private var citationUnavailable = false
     
     @ViewBuilder
     private func generationMetrics(_ speed: Double?) -> some View {
@@ -72,6 +75,11 @@ struct ChatMessageView: View {
 #if os(macOS)
                         .textSelection(.enabled)
 #endif
+                    if message.done, let data = message.readerCitationData,
+                       let review = try? JSONDecoder().decode(ReaderAICitationReview.self, from: data),
+                       review.isValid(for: message.displayContent) {
+                        readerCitations(review)
+                    }
                     
                     if let uiImage = image {
                         uiImage
@@ -138,6 +146,40 @@ struct ChatMessageView: View {
             }
         }
 #endif
+        .onDisappear { citationRequest?.cancel() }
+        .alert("Open the cited version to find this source. The text could not be verified in this view.",
+               isPresented: $citationUnavailable) {
+            Button("OK", role: .cancel) { }
+        }
+    }
+
+    @ViewBuilder
+    private func readerCitations(_ review: ReaderAICitationReview) -> some View {
+        ForEach(review.verifiedReferences) { reference in
+            let label = "S\(reference.number) · \(reference.target.label)"
+            if let readerActions {
+                Button {
+                    citationRequest = Task {
+                        defer { citationRequest = nil }
+                        let opened = await readerActions.openCitation(reference.target)
+                        if !Task.isCancelled { citationUnavailable = !opened }
+                    }
+                } label: {
+                    Label(label, systemImage: "text.quote")
+                }
+                .buttonStyle(.borderless)
+                .disabled(citationRequest != nil)
+            } else {
+                Label(label, systemImage: "text.quote")
+            }
+        }
+        if review.hasMismatchedQuote {
+            Text("A quotation does not match the source.").font(.caption).foregroundStyle(.secondary)
+        }
+        if review.hasUnsupportedText {
+            Text(review.verifiedReferences.isEmpty ? "No source citation was verified." : "Some answer text has no verified source citation.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 

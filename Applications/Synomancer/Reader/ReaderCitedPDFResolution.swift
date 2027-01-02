@@ -250,21 +250,101 @@ struct ReaderCitedPDFSource {
         return .init(label: label, isPartial: prefix.endIndex != page.text.endIndex, passage: passage)
     }
 
+    private func summaryParagraphs(on page: PDFReadingPage, geometry: PageGeometry) throws -> [[ReaderPDFTranslation.Line]]? {
+        let number = page.number
+        let neighbors = Array(max(1, number - 2)...min(ids.count, number + 2))
+        var linesByPage: [Int: [ReaderPDFTranslation.Line]] = [:]
+        var frames: [Int: CGRect] = [:]
+        for neighbor in neighbors {
+            try Task.checkCancellation()
+            let candidates = neighbor == number ? page : try? reader.text(neighbor)
+            let bounds = neighbor == number ? geometry : try? reader.geometry(neighbor)
+            guard let candidates, let bounds, let lines = try? candidates.lines(geometry: bounds) else { continue }
+            frames[neighbor] = CGRect(origin: .zero, size: bounds.size)
+            linesByPage[neighbor] = lines.map {
+                .init(text: $0.text, page: neighbor, bounds: $0.bounds.applying(bounds.userToPage), sourceRange: $0.range)
+            }
+        }
+        try Task.checkCancellation()
+        guard let lines = linesByPage[number], !lines.isEmpty else { return nil }
+        let margins = ReaderPDFTranslation.repeatedMargins(on: neighbors, page: { frames[$0] }, lines: { linesByPage[$0] ?? [] })
+        return ReaderPDFTranslation.readingParagraphs(lines.filter { !ReaderPDFTranslation.isRunningMatter($0, margins: margins) })
+    }
+
+    private func summaryPackets(_ paragraphs: [[ReaderPDFTranslation.Line]], on page: PDFReadingPage, headings: [String])
+        throws -> (passages: [ReaderAITextPassage], formatted: [String], complete: Bool) {
+        var passages: [ReaderAITextPassage] = []
+        var formatted: [String] = []
+        var ranges: [Range<Int>] = []
+        var text = ""
+        var followsHeading = false
+        var complete = true
+        let source = page.text as NSString
+
+        func finish() throws {
+            guard !ranges.isEmpty else { return }
+            defer {
+                ranges.removeAll(keepingCapacity: true)
+                text = ""
+                followsHeading = false
+            }
+            let original = ranges.map { source.substring(with: NSRange($0)) }.joined(separator: "\n")
+            let entry = ReaderAIPDFPageRanges(pageID: ids[page.number - 1], ranges: ranges)
+            let target = ReaderAICitationTarget(label: String(appLocalized: "Page \(page.number)"),
+                anchor: .pdf(fingerprint: fingerprint, pages: [entry]), text: original)
+            do {
+                guard try resolve(target).text == original else { complete = false; return }
+                passages.append(.init(text: original, citation: target))
+                formatted.append(text)
+            } catch is CancellationError { throw CancellationError() }
+            catch { complete = false }
+        }
+
+        for paragraph in paragraphs {
+            for (index, line) in paragraph.enumerated() {
+                try Task.checkCancellation()
+                guard let range = line.sourceRange, !range.isEmpty, range.lowerBound >= 0, range.upperBound <= source.length else {
+                    complete = false
+                    continue
+                }
+                // Citations store ascending offsets. A jump between interleaved columns starts a new packet.
+                if let last = ranges.last, last.upperBound > range.lowerBound || ranges.count == 128
+                    || text.utf16.count + line.text.utf16.count + 2 > ReaderAIBookSummary.passageUnits {
+                    try finish()
+                }
+                ranges.append(range)
+                let heading = ReaderAIBookSummary.markdownHeading(for: line.text, matching: headings)
+                if text.isEmpty { text = heading ?? line.text }
+                else if index == 0 || heading != nil || followsHeading { text += "\n\n" + (heading ?? line.text) }
+                else { ReaderTranslationText.append(line.text, to: &text) }
+                followsHeading = heading != nil
+            }
+        }
+        try finish()
+        return (passages, formatted, complete)
+    }
+
     func summaryContents(at index: Int, recognized: [ReaderPDFRecognizedLine],
-                         completedOCR: Bool) throws -> ReaderAIBookSummary.Contents {
+                         completedOCR: Bool, headings: [String] = []) throws -> ReaderAIBookSummary.Contents {
         try Task.checkCancellation()
         guard ids.indices.contains(index), !reader.isEncrypted, reader.allowsCopying else { return .missing }
         let geometry = try reader.geometry(index + 1)
         var passages = [ReaderAITextPassage]()
+        var formatted = [String]()
         var nativeComplete = true
         do {
             let page = try reader.text(index + 1)
-            let raw = page.text as NSString
-            for range in ReaderAIBookSummary.partitions(in: raw) {
-                try Task.checkCancellation()
-                if raw.substring(with: NSRange(range)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
-                if let passage = try nativePassage(on: page, range: range) { passages.append(passage) }
-                else { nativeComplete = false }
+            if let paragraphs = try summaryParagraphs(on: page, geometry: geometry) {
+                (passages, formatted, nativeComplete) = try summaryPackets(paragraphs, on: page, headings: headings)
+            } else {
+                let raw = page.text as NSString
+                for range in ReaderAIBookSummary.partitions(in: raw) {
+                    try Task.checkCancellation()
+                    if raw.substring(with: NSRange(range)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+                    if let passage = try nativePassage(on: page, range: range) { passages.append(passage) }
+                    else { nativeComplete = false }
+                }
+                formatted = passages.map(\.text)
             }
         } catch is PDFUnsupported {
             // OCR can still be useful but cannot establish complete native coverage.
@@ -279,8 +359,9 @@ struct ReaderCitedPDFSource {
         let complete = nativeComplete && ((completedOCR && ocrPassages.count == ocr.count)
                                        || (!passages.isEmpty && ocr.isEmpty))
         passages += ocrPassages
-        if complete { return .init(coverage: .complete, passages: passages) }
-        return passages.isEmpty ? .missing : .init(coverage: .partial, passages: passages)
+        formatted += ocrPassages.map(\.text)
+        if complete { return .init(coverage: .complete, passages: passages, formattedPassages: formatted) }
+        return passages.isEmpty ? .missing : .init(coverage: .partial, passages: passages, formattedPassages: formatted)
     }
 
     func resolve(_ target: ReaderAICitationTarget) throws -> Passage {

@@ -18215,7 +18215,201 @@ struct ReaderLibraryTests {
             })
             preconditionFailure("A changed summary source was accepted")
         } catch ReaderAIBookSummary.Failure.sourceChanged {}
+        let cleanupSource = ReaderAIBookSummary.Source(title: "Book cleanup fixture", fingerprint: fingerprint, kind: .pages, units: [
+            .init(label: "Page 3", group: 0, pageLabels: ["3"]),
+            .init(label: "Page 4", group: 0, pageLabels: ["4"]),
+            .init(label: "Navigation", group: 1)
+        ]) { index in
+            switch index {
+            case 0: .init(coverage: .complete, passages: [.init(text: "目录\n第一章……3\n第二章……4\n3")],
+                          formattedPassages: ["目录\n第一章……3 第二章……4"])
+            case 1: .init(coverage: .complete, passages: [.init(text: "4\n第一段正文\n2027\n第二段正文\n第 4 页")])
+            default: .contents
+            }
+        }
+        let cleaned = try await ReaderAIBookSummary.prepare(cleanupSource)
+        precondition(cleaned.isComplete && cleaned.readableUnits == [1] && cleaned.ranges(.contents) == "1, 3")
+        let displayed = try await cleaned.reviewedText(in: 1)
+        precondition(displayed == ["第一段正文\n2027\n第二段正文"])
+        _ = try await ReaderAIBookSummary.summarize(cleaned, allowingPartial: false, question: "Summary", progress: { _, _ in }) { input, _ in
+            precondition(input[1].content == "Summary\n\n[[S1]]\n" + displayed[0])
+            return "Synthetic summary."
+        }
+        let linkedPages = ["目录\n第一章          1", "第二章 . . . 4\n第三章          8", "正文第一段", "详见各章节链接。"]
+        let linkedContents = ReaderAIBookSummary.Source(title: "Linked contents fixture", fingerprint: fingerprint, kind: .pages,
+            units: linkedPages.indices.map { .init(label: "Page \($0 + 1)", group: 0, contentsLinkCount: $0 == 2 ? 0 : 6) }) { index in
+            .init(coverage: .complete, passages: [.init(text: linkedPages[index])])
+        }
+        let linked = try await ReaderAIBookSummary.prepare(linkedContents)
+        precondition(linked.ranges(.contents) == "1–2" && linked.readableUnits == [2, 3])
+        let structuredText = [
+            "Copyright © 2027\nAll rights reserved\nISBN 123-456",
+            "First Chapter\n\nA first paragraph.\n※※※\n\nA second paragraph.",
+            "## A subsection\n\nKeep this paragraph.",
+            "A conclusion.",
+            "附录 H 来源与章节对应\nA bibliography entry.",
+            "A continuation of the bibliography.",
+            "# Appendix\n\nKeep the appendix."
+        ]
+        let structured = ReaderAIBookSummary.Source(title: "Structured fixture", fingerprint: fingerprint, kind: .sections,
+            units: structuredText.indices.map { .init(label: "Section \($0 + 1)", group: $0, heading: $0 == 1 ? "# First Chapter" : nil) }) { index in
+            .init(coverage: .complete, passages: [.init(text: structuredText[index])])
+        }
+        let preparedStructure = try await ReaderAIBookSummary.prepare(structured)
+        precondition(preparedStructure.isComplete && preparedStructure.readableUnits == [1, 2, 3, 6])
+        precondition(preparedStructure.ranges(.frontMatter) == "1" && preparedStructure.ranges(.backMatter) == "5–6")
+        let chapter = try await preparedStructure.reviewedText(in: 1)
+        precondition(chapter == ["# First Chapter\n\nA first paragraph.\n\nA second paragraph."])
+        precondition(ReaderAIBookSummary.startsBookPart("第二篇 K 线、分型、笔与线段"))
+        precondition(ReaderAIBookSummary.startsBookPart("Part IV: Patterns"))
+        precondition(!ReaderAIBookSummary.startsBookPart("2.1 级别来自走势的递归结构"))
+        let longParts = ["甲", "乙", "丙", "丁"].map { String(repeating: $0, count: 1_200) }
+        let longChapters = ReaderAIBookSummary.Source(title: "Long chapters", fingerprint: fingerprint, kind: .pages,
+            units: longParts.indices.map { .init(label: "Page \($0 + 1)", group: $0 == 3 ? 1 : 0) }) { index in
+            .init(coverage: .complete, passages: [.init(text: longParts[index])])
+        }
+        let preparedLongChapters = try await ReaderAIBookSummary.prepare(longChapters)
+        var attemptedParts: [[Int]] = []
+        var successfulParts: [Int] = []
+        var timedOutDuringCombine = false
+        var retryLimits: [Int] = []
+        _ = try await ReaderAIBookSummary.summarize(preparedLongChapters, allowingPartial: false, question: "Summary",
+                                                     progress: { _, _ in }) { input, limit in
+            let body = input[1].content
+            let parts = longParts.indices.filter { body.contains(longParts[$0]) }
+            if !parts.isEmpty {
+                attemptedParts.append(parts)
+                if parts == [0, 1] { throw URLError(.timedOut) }
+                if parts == [1] {
+                    retryLimits.append(limit)
+                    if retryLimits.count == 1 { throw ReaderAIBookSummary.Failure.incompleteOutput }
+                    precondition(input[0].content.contains("at most 900 characters"))
+                }
+                successfulParts += parts
+                return "Test section summary."
+            }
+            if !timedOutDuringCombine {
+                timedOutDuringCombine = true
+                throw URLError(.timedOut)
+            }
+            return "Combined test summary."
+        }
+        precondition(attemptedParts == [[0, 1], [0], [1], [1], [2], [3]] && successfulParts == [0, 1, 2, 3])
+        precondition(timedOutDuringCombine && retryLimits == [1_536, 16_384])
+
+        let quickIDs = ReaderPDFAnchor.originalPages(count: 12)
+        let quickUnits = quickIDs.indices.map { index in
+            ReaderAIBookSummary.Unit(label: "Page \(index + 1)", group: index / 6,
+                                     heading: index == 6 ? "# Ranking signals" : nil)
+        }
+        let quickPassages = quickIDs.indices.map { index in
+            let text = index.isMultiple(of: 2) ? "General explanation for page \(index + 1)."
+                : "The key principle on page \(index + 1) defines a measurable condition and gives the conclusion."
+            let offsets = ReaderAIPDFPageRanges(pageID: quickIDs[index], ranges: [0..<text.utf16.count])
+            let citation = ReaderAICitationTarget(label: quickUnits[index].label,
+                anchor: .pdf(fingerprint: fingerprint, pages: [offsets]), text: text)
+            return ReaderAITextPassage(text: text, citation: citation)
+        }
+        var quickReads: [Int] = []
+        var movedLocation = false
+        let quickSource = ReaderAIBookSummary.Source(title: "Quick fixture", fingerprint: fingerprint, kind: .pages, units: quickUnits) { index in
+            quickReads.append(index)
+            if movedLocation && index == 1 {
+                return .init(coverage: .complete, passages: [.init(text: quickPassages[index].text, citation: quickPassages[3].citation)])
+            }
+            return .init(coverage: .complete, passages: [quickPassages[index]])
+        }
+        let quick = try await ReaderAIBookSummary.prepare(quickSource, includeQuick: true)
+        precondition(quickReads == Array(0..<12))
+        let selected = quick.quickSections.map { $0.excerpts.map(\.unit) }
+        precondition(selected == [[1, 3, 5], [7, 9, 11]])
+        quickReads.removeAll()
+        var quickRequests: [String] = []
+        var quickProgress: [Int] = []
+        let quickResult = try await ReaderAIBookSummary.summarize(quick, allowingPartial: false, question: "Quick summary", mode: .quick,
+            progress: { completed, total in precondition(total == 2); quickProgress.append(completed) }) { input, _ in
+                let body = input[1].content
+                quickRequests.append(body)
+                switch quickRequests.count {
+                case 1: return "The first chapter presents a principle. [[S1]]"
+                case 2: return "The second chapter presents another principle. [[S4]]"
+                default: return "Both chapters present principles. [[S1]] [[S4]]"
+                }
+            }
+        precondition(quickReads == selected.flatMap { $0 } && quickProgress == [1, 2] && quickRequests.count == 3)
+        for (index, section) in quick.quickSections.enumerated() {
+            precondition(section.excerpts.allSatisfy { quickRequests[index].contains($0.text) })
+        }
+        precondition(quickRequests.allSatisfy { !$0.contains("General explanation") })
+        precondition(!quickRequests[0].contains("\n\nPage 1\n"))
+        precondition(quickRequests[1].contains("\n\n# Ranking signals\n") && !quickRequests[1].contains("\n\nPage 7\n"))
+        precondition(quickResult.citations.verifiedReferences.map(\.target) == [quickPassages[1].citation!, quickPassages[7].citation!])
+        precondition(quickResult.citations.isValid(for: quickResult.answer.markdown))
+        let unmarked = try await ReaderAIBookSummary.summarize(quick, allowingPartial: false, question: "Quick summary", mode: .quick,
+            progress: { _, _ in }, generate: { _, _ in "A summary without source markers." })
+        precondition(unmarked.citations.verifiedReferences.map(\.target) == [quickPassages[1].citation!, quickPassages[7].citation!])
+        precondition(unmarked.citations.hasUnsupportedText && unmarked.citations.isValid(for: unmarked.answer.markdown))
+        var wholeRequests = 0
+        var wholeProgress: [Int] = []
+        let whole = try await ReaderAIBookSummary.summarize(quick, allowingPartial: false, question: "单次总结本书", mode: .whole,
+            progress: { completed, total in precondition(total == 12); wholeProgress.append(completed) }) { input, budget in
+                wholeRequests += 1
+                let body = input[1].content
+                precondition(budget == 16_384 && body.hasPrefix("<book>\n# Quick fixture"))
+                precondition(quickPassages.allSatisfy { body.contains($0.text) })
+                precondition(body.contains("\n\n# Ranking signals\n") && !body.contains("\n\n## Page "))
+                precondition(body.contains("</book>\n\n请基于以上完整书籍内容") && body.contains("局限性与未解问题"))
+                return "Two chapter claims are supported by their passages. [[S1]] [[S12]]"
+            }
+        precondition(wholeRequests == 1 && wholeProgress == Array(1...12))
+        precondition(whole.citations.verifiedReferences.map(\.target) == [quickPassages[0].citation!, quickPassages[11].citation!])
+        precondition(whole.citations.isValid(for: whole.answer.markdown))
+        movedLocation = true
+        do {
+            _ = try await ReaderAIBookSummary.summarize(quick, allowingPartial: false, question: "Quick summary", mode: .quick,
+                progress: { _, _ in }, generate: { _, _ in preconditionFailure("Dispatched a stale preview location") })
+            preconditionFailure("Accepted a stale preview location")
+        } catch ReaderAIBookSummary.Failure.sourceChanged {}
+        try await checkPDFSummaryLayout()
         print("Reader AI book summary covered ordered batches, retained original numbered citations, and required exact available coverage")
+    }
+
+    @MainActor
+    private static func checkPDFSummaryLayout() async throws {
+        let bytes = NSMutableData()
+        let consumer = try expect(CGDataConsumer(data: bytes))
+        var box = CGRect(x: 0, y: 0, width: 600, height: 400)
+        let context = try expect(CGContext(consumer: consumer, mediaBox: &box, nil))
+        let font = CTFontCreateWithName("Helvetica" as CFString, 13, nil)
+        func draw(_ text: String, x: CGFloat, y: CGFloat) {
+            context.textPosition = CGPoint(x: x, y: y)
+            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font])), context)
+        }
+        for page in 1...2 {
+            context.beginPDFPage(nil)
+            draw("Running header", x: 55, y: 380)
+            draw("Chapter heading", x: 55, y: 330)
+            draw("Left column begins here", x: 55, y: 285)
+            draw("Right column begins here", x: 355, y: 285)
+            draw("left column continues.", x: 55, y: 268)
+            draw("right column continues.", x: 355, y: 268)
+            draw(String(page), x: 300, y: 15)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        let data = bytes as Data
+        let fingerprint = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let pdf = try ReaderCitedPDFSource(data: data, fingerprint: fingerprint, pages: nil)
+        let source = ReaderAIBookSummary.Source(title: "Two-column fixture", fingerprint: fingerprint, kind: .pages,
+            units: (1...2).map { .init(label: "Page \($0)", group: 0, pageLabels: [String($0)], heading: "# Chapter heading") }) { index in
+            try pdf.summaryContents(at: index, recognized: [], completedOCR: false)
+        }
+        let prepared = try await ReaderAIBookSummary.prepare(source)
+        let page = try await prepared.reviewedText(in: 0).joined(separator: "\n\n")
+        let left = try expect(page.range(of: "left column continues."))
+        let right = try expect(page.range(of: "Right column begins here"))
+        precondition(left.upperBound < right.lowerBound && !page.contains("Running header"))
+        precondition(page.hasPrefix("# Chapter heading"))
     }
 
     private static func makeAINoteProvenanceFixture() -> (ReaderAINoteDraft, String, ReaderAICitationTarget) {

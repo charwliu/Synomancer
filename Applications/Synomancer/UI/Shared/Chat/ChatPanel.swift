@@ -209,6 +209,17 @@ struct ChatQuoteMenu<Actions: View>: View {
     }
 }
 
+struct ChatBookScopePicker: View {
+    @Binding var searchesBook: Bool
+
+    var body: some View {
+        Picker("Question Scope", selection: $searchesBook) {
+            Text("Current Page or Section").tag(false)
+            Text("Search This Book").tag(true)
+        }
+    }
+}
+
 struct ChatModelMenu<Model: Identifiable>: View {
     let models: [Model]
     let title: (Model) -> String

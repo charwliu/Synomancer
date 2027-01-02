@@ -117,7 +117,7 @@ final class KernStrideChat {
     }
 
     func generate(model: LocalChatModel, messages: [LocalChatMessage], temperature: Float, topP: Float,
-                  maxTokens: Int, stop: [String], mtp: Bool, reasoning: Bool, reuse: Bool,
+                  maxTokens: Int, stop: [String], mtp: Bool, reasoning: Bool, reuse: Bool, contextCapacity: Int?,
                   onMTP: @escaping @Sendable (String) -> Void,
                   update: @escaping @Sendable (String, Int) -> Void) throws -> LocalChatResult {
         let folder = try KernStride.temporaryDirectory()
@@ -135,8 +135,9 @@ final class KernStrideChat {
             hasWeights: FileManager.default.isReadableFile(
                 atPath: model.directory.appendingPathComponent("mtp-bf16.safetensors").path))
         let draft = fallback == nil
-        let body: [String: Any] = ["path": model.directory.path, "messages": history, "limit": maxTokens,
+        var body: [String: Any] = ["path": model.directory.path, "messages": history, "limit": maxTokens,
             "temperature": temperature, "topP": topP, "mtp": draft, "reasoning": reasoning, "reuse": reuse]
+        if let contextCapacity { body["contextCapacity"] = contextCapacity }
         let input = String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self)
         var stats = [Int64](repeating: 0, count: 6)
         var error = [CChar](repeating: 0, count: 2048)

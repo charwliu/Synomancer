@@ -8,6 +8,16 @@
 
 import SwiftUI
 
+struct ReaderChatActions {
+    let readBookPassages: @MainActor (String) async throws -> [ReaderAITextPassage]
+    let readSummarySource: @MainActor () async throws -> ReaderAIBookSummary.Source
+    let openCitation: @MainActor (ReaderAICitationTarget) async -> Bool
+}
+
+extension EnvironmentValues {
+    @Entry var readerChatActions: ReaderChatActions? = nil
+}
+
 #if os(macOS)
 extension EnvironmentValues {
     @Entry var translationRequest: Binding<ReaderBook?>? = nil
@@ -16,6 +26,20 @@ extension EnvironmentValues {
 
 struct Chat: View, Sendable {
     #if os(macOS) || os(visionOS)
+    private struct BookChatPosition: Equatable {
+        let conversation: UUID?
+        let lastMessage: UUID?
+    }
+
+    private struct BookSummaryReview: Identifiable {
+        let id = UUID()
+        let prepared: ReaderAIBookSummary.Prepared
+        let model: LanguageModelSD
+        let endpoint: URL?
+        let position: BookChatPosition
+    }
+
+    @Environment(\.readerChatActions) private var readerActions
     #if os(macOS)
     @Environment(\.translationRequest) private var translationRequest
     @State private var requestedBook: ReaderBook?
@@ -26,6 +50,10 @@ struct Chat: View, Sendable {
     @State private var bookSelectionError: String?
     @State private var confirmedBookSend: UUID?
     @State private var bookQuote: String?
+    @State private var searchesBook = false
+    @State private var bookPreparation: Task<Void, Never>?
+    @State private var bookProgress: (label: String, fraction: Double?)?
+    @State private var bookSummaryReview: BookSummaryReview?
     #endif
     @State private var languageModelStore: LanguageModelStore
     @State private var conversationStore: ConversationStore
@@ -93,6 +121,18 @@ struct Chat: View, Sendable {
     #if os(macOS) || os(visionOS)
     private var bookScope: ReaderChatContext.Scope { bookQuote.map(ReaderChatContext.Scope.quote) ?? .current }
 
+    private var bookChatPosition: BookChatPosition {
+        BookChatPosition(conversation: conversationStore.selectedConversation?.id, lastMessage: conversationStore.messages.last?.id)
+    }
+
+    private func bookEndpoint(for model: LanguageModelSD) throws -> URL? {
+        if model.provider == .kernstride { return nil }
+        guard let external = try ReaderAIExternalModel(model: model) else {
+            throw OpenAIError.message(String(appLocalized: "This model is unavailable. Choose another model."))
+        }
+        return external.endpoint
+    }
+
     @MainActor
     private func useBookSelection() {
         do {
@@ -104,7 +144,7 @@ struct Chat: View, Sendable {
 
     @MainActor
     private func submitMessage(prompt: String, model: LanguageModelSD, image: Image?, trimmingMessageId: String?) -> Bool {
-        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard bookPreparation == nil, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         do {
             #if os(macOS)
             if image == nil, trimmingMessageId == nil,
@@ -119,6 +159,26 @@ struct Chat: View, Sendable {
                 return false
             }
             #endif
+            if searchesBook, bookQuote == nil, let readerActions, let readBookContext {
+                let source = try readBookContext(.details).source
+                let endpoint = try bookEndpoint(for: model)
+                let position = bookChatPosition
+                prepareBookRequest(label: String(appLocalized: "Finding passages")) {
+                    let passages = try await readerActions.readBookPassages(prompt)
+                    try Task.checkCancellation()
+                    guard bookChatPosition == position, conversationStore.conversationState != .loading else { return }
+                    _ = try readBookContext(.details)
+                    guard let question = ReaderAIQuestion(source: source, question: prompt, selection: nil,
+                                                          history: [], bookPassages: passages) else {
+                        throw ReaderAIBookSearch.Failure.noMatches
+                    }
+                    conversationStore.sendPrompt(userPrompt: question.question, model: model, image: image,
+                        systemPrompt: systemPrompt, trimmingMessageId: trimmingMessageId,
+                        expectedGenerationEndpoint: endpoint, readerRequest: .question(question))
+                    confirmedBookSend = UUID()
+                }
+                return false
+            }
             guard let context = try readBookContext?(bookScope) ?? bookDetails.map(ReaderChatContext.init(bookDetails:)) else {
                 sendMessage(prompt: prompt, model: model, image: image, trimmingMessageId: trimmingMessageId)
                 return true
@@ -151,10 +211,65 @@ struct Chat: View, Sendable {
             requestInstructions: ReaderChatContext.instructions, expectedGenerationEndpoint: endpoint)
     }
 
+    private func prepareBookRequest(label: String, operation: @escaping @MainActor () async throws -> Void) {
+        bookProgress = (label, nil)
+        bookPreparation = Task {
+            defer {
+                bookPreparation = nil
+                bookProgress = nil
+            }
+            do { try await operation() }
+            catch is CancellationError { }
+            catch { if !Task.isCancelled { bookQuestionError = error.localizedDescription } }
+        }
+    }
+
+    private func prepareBookSummary() {
+        guard let readerActions, let readBookContext, let model = languageModelStore.selectedModel,
+              bookPreparation == nil, conversationStore.conversationState != .loading else { return }
+        do {
+            _ = try readBookContext(.details)
+            let endpoint = try bookEndpoint(for: model)
+            let position = bookChatPosition
+            prepareBookRequest(label: String(appLocalized: "Checking text")) {
+                let source = try await readerActions.readSummarySource()
+                let includeQuick = ReaderAIBookSummary.supportsLocalModes(local: model.provider == .kernstride)
+                let prepared = try await ReaderAIBookSummary.prepare(source, includeQuick: includeQuick) { completed, total in
+                    bookProgress = (String(appLocalized: "Checking text (\(completed) of \(total))"), Double(completed) / Double(max(total, 1)))
+                }
+                try Task.checkCancellation()
+                guard bookChatPosition == position, conversationStore.conversationState != .loading else { return }
+                bookSummaryReview = BookSummaryReview(prepared: prepared, model: model, endpoint: endpoint, position: position)
+            }
+        } catch {
+            bookQuestionError = error.localizedDescription
+        }
+    }
+
+    private func bookSummarySheet(_ review: BookSummaryReview) -> ReaderAISummaryPreview {
+        ReaderAISummaryPreview(prepared: review.prepared, modelName: review.model.displayName, endpoint: review.endpoint,
+            refresh: {
+                guard let readerActions else { throw ReaderAIBookSummary.Failure.sourceChanged }
+                _ = try readBookContext?(.details)
+                let source = try await readerActions.readSummarySource()
+                guard source.fingerprint == review.prepared.source.fingerprint else { throw ReaderAIBookSummary.Failure.sourceChanged }
+                let includeQuick = ReaderAIBookSummary.supportsLocalModes(local: review.model.provider == .kernstride)
+                return try await ReaderAIBookSummary.prepare(source, includeQuick: includeQuick)
+            }, submit: { prepared, allowingPartial, mode in
+                guard bookChatPosition == review.position, conversationStore.conversationState != .loading else { return }
+                do {
+                    _ = try readBookContext?(.details)
+                    conversationStore.sendPrompt(userPrompt: mode.question, model: review.model, expectedGenerationEndpoint: review.endpoint,
+                        readerRequest: .summary(prepared, allowingPartial: allowingPartial, mode: mode))
+                } catch { bookQuestionError = error.localizedDescription }
+            })
+    }
+
     #endif
     
     func onConversationTap(_ conversation: ConversationSD) {
         #if os(macOS) || os(visionOS)
+        bookPreparation?.cancel()
         bookQuote = nil
         #endif
         Task {
@@ -187,6 +302,7 @@ struct Chat: View, Sendable {
     
     func newConversation() {
         #if os(macOS) || os(visionOS)
+        bookPreparation?.cancel()
         bookQuote = nil
         #endif
         promptSession = UUID()
@@ -284,6 +400,13 @@ struct Chat: View, Sendable {
     }
     #endif
 
+    private var loadingProgress: (label: String, fraction: Double?)? {
+        #if os(macOS) || os(visionOS)
+        if let bookProgress { return bookProgress }
+        #endif
+        return conversationStore.loadingProgress
+    }
+
     var body: some View {
         Group {
 #if os(macOS) || os(visionOS)
@@ -297,7 +420,10 @@ struct Chat: View, Sendable {
                 onSendMessageTap: submitMessage,
                 onConversationTap:onConversationTap,
                 conversationState: conversationStore.conversationState,
-                onStopGenerateTap: onStopGenerateTap,
+                onStopGenerateTap: {
+                    if let bookPreparation { bookPreparation.cancel() }
+                    else { onStopGenerateTap() }
+                },
                 reachable: appStore.isReachable,
                 modelSupportsImages: languageModelStore.supportsImages,
                 selectedModel: languageModelStore.selectedModel,
@@ -311,8 +437,13 @@ struct Chat: View, Sendable {
                 confirmedSend: confirmedBookSend,
                 attachesBookContext: readBookContext != nil,
                 bookQuote: $bookQuote,
-                onUseBookSelection: readBookContext == nil ? nil : useBookSelection
+                onUseBookSelection: readBookContext == nil ? nil : useBookSelection,
+                bookSearchScope: readerActions == nil ? nil : $searchesBook,
+                onSummarizeBook: readerActions == nil ? nil : prepareBookSummary,
+                preparingBookRequest: bookPreparation != nil
             )
+            .readerSummaryPreview(item: $bookSummaryReview, preview: bookSummarySheet)
+            .onDisappear { bookPreparation?.cancel() }
             #if os(macOS)
             .onChange(of: translationRequest?.wrappedValue, initial: true) { _, book in
                 guard let book else { return }
@@ -376,7 +507,7 @@ struct Chat: View, Sendable {
         }
         .environment(\.promptSession, promptSession)
         .safeAreaInset(edge: .bottom) {
-            if let progress = conversationStore.loadingProgress {
+            if let progress = loadingProgress {
                 HStack(spacing: 10) {
                     if let fraction = progress.fraction {
                         ProgressView(value: fraction).frame(width: 120)

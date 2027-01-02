@@ -15,7 +15,7 @@ struct ReaderAISource: Sendable {
 /// A snapshot for the standard Chat composer. Source passages are supplied only to this request.
 struct ReaderChatContext {
     enum Scope: Sendable {
-        case current, selection, quote(String)
+        case details, current, selection, quote(String)
     }
 
     let source: ReaderAISource
@@ -46,6 +46,8 @@ struct ReaderChatContext {
          selection: @autoclosure () -> String?) throws {
         let context: Self?
         switch scope {
+        case .details:
+            context = Self(bookDetails: source)
         case .current:
             context = Self(source: source, currentText: currentText(), selection: nil)
         case .selection:

@@ -107,7 +107,7 @@ actor LocalChatService {
 
     func generate(modelID: String, messages: [LocalChatMessage], cache: SpeechCacheAccess.Configuration,
                   temperature: Float = Float(LocalChatPreferences.defaultTemperature), maxTokens: Int = 2048, topP: Float = 1, stop: [String] = [], useMTP: Bool = LocalChatPreferences.defaultMTP, frameReasoning: Bool = false, reusePromptCache: Bool = true,
-                  backgroundResearch: Bool = false,
+                  backgroundResearch: Bool = false, contextCapacity: Int? = nil,
                   onProgress: @escaping @Sendable (String, Double?) -> Void = { _, _ in },
                   onMTP: @escaping @Sendable (String) -> Void = { _ in },
                   onUpdate: @escaping @Sendable (String, Int) -> Void) async throws -> LocalChatResult {
@@ -137,7 +137,8 @@ actor LocalChatService {
         let current = try engine ?? KernStrideChat()
         engine = current
         return try current.generate(model: model, messages: messages, temperature: temperature, topP: topP,
-            maxTokens: maxTokens, stop: stop, mtp: useMTP, reasoning: frameReasoning, reuse: reusePromptCache, onMTP: onMTP, update: onUpdate)
+            maxTokens: maxTokens, stop: stop, mtp: useMTP, reasoning: frameReasoning, reuse: reusePromptCache,
+            contextCapacity: contextCapacity, onMTP: onMTP, update: onUpdate)
     }
 
     // Hold a possible stop-sequence suffix until it is disambiguated by the

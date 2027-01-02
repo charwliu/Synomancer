@@ -21,6 +21,9 @@ struct InputFieldsView: View {
     var confirmedSend: UUID? = nil
     var attachesBookContext = false
     var onUseBookSelection: (@MainActor () -> Void)?
+    var bookSearchScope: Binding<Bool>? = nil
+    var onSummarizeBook: (@MainActor () -> Void)?
+    var preparingBookRequest = false
     var modelsList: [LanguageModelSD]? = nil
     var onSelectModel: @MainActor (LanguageModelSD?) -> Void = { _ in }
     @State var isRecording = false
@@ -62,8 +65,8 @@ struct InputFieldsView: View {
 #endif
     
     var body: some View {
-        ChatComposer(text: $message, prompt: attachesBookContext ? "Ask about this page or section" : "Message",
-                     focus: $isFocusedInput, inputDisabled: fileDropActive, onReturn: submitFromKeyboard,
+        ChatComposer(text: $message, prompt: prompt,
+                     focus: $isFocusedInput, inputDisabled: fileDropActive || preparingBookRequest, onReturn: submitFromKeyboard,
                      action: primaryAction) {
             if let image = selectedImage {
                 RemovableImage(image: image, onClick: { selectedImage = nil }, height: 70)
@@ -105,11 +108,16 @@ struct InputFieldsView: View {
             return
         }
         #endif
-        if conversationState != .loading { sendMessage() }
+        if conversationState != .loading && !preparingBookRequest { sendMessage() }
+    }
+
+    private var prompt: LocalizedStringKey {
+        if bookSearchScope?.wrappedValue == true { return "Search This Book" }
+        return attachesBookContext ? "Ask about this page or section" : "Message"
     }
 
     private var primaryAction: ChatComposerAction {
-        if conversationState == .loading {
+        if conversationState == .loading || preparingBookRequest {
             return .init(title: "Stop Generating", systemImage: "stop.fill", perform: onStopGenerateTap)
         }
         return .init(title: "Send Message", systemImage: "arrow.up",
@@ -122,9 +130,17 @@ struct InputFieldsView: View {
         ChatAddImageButton(enabled: selectedModel?.supportsImages == true, add: updateSelectedImage)
         if let onUseBookSelection {
             ChatQuoteMenu {
+                if let bookSearchScope {
+                    ChatBookScopePicker(searchesBook: bookSearchScope)
+                    Divider()
+                }
+                if let onSummarizeBook {
+                    Button("Summarize Book", systemImage: "book", action: onSummarizeBook)
+                        .disabled(selectedModel == nil)
+                }
                 Button("Use Selection", systemImage: "text.quote", action: onUseBookSelection)
             }
-            .disabled(conversationState == .loading)
+            .disabled(conversationState == .loading || preparingBookRequest)
         }
         Spacer(minLength: 4)
         if let modelsList {
