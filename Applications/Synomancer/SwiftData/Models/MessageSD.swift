@@ -22,6 +22,8 @@ final class MessageSD: Identifiable {
     var completionTokens: Int? = nil
     var mtpStatus: String? = nil
     var readerCitationData: Data? = nil
+    var cachedPromptTokens: Int? = nil
+    var compactedBookTurns: Int? = nil
     @Transient var liveTokensPerSecond: Double? = nil
     var createdAt: Date = Date.now
     @Attribute(.externalStorage) var image: Data?

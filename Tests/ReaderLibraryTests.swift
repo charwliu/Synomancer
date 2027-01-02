@@ -18438,6 +18438,26 @@ struct ReaderLibraryTests {
         precondition(wholeRequests == 1 && wholeProgress == Array(1...12))
         precondition(whole.citations.verifiedReferences.map(\.target) == [quickPassages[0].citation!, quickPassages[11].citation!])
         precondition(whole.citations.isValid(for: whole.answer.markdown))
+        let turns = (1...6).map {
+            ReaderAIBookSummary.LocalContext.Exchange(question: "Question \($0)", answer: "Answer \($0)")
+        }
+        let evidence = try expect(whole.wholeBookEvidence)
+        let prefix = UUID()
+        var local = ReaderAIBookSummary.LocalContext(fingerprint: fingerprint, modelID: "Qwen fixture",
+            evidence: evidence, turn: UUID(), prefix: prefix, exchanges: turns, recap: "Previous recap [[S12]]")
+        let compacted = try await local.compact { messages in
+            let input = messages[1].content
+            precondition(input.contains("Previous recap [[S12]]"))
+            precondition(turns.prefix(3).allSatisfy { input.contains($0.answer) })
+            precondition(turns.suffix(3).allSatisfy { !input.contains($0.answer) })
+            return "Updated recap [[S1]] [[S12]]"
+        }
+        precondition(compacted == 3 && local.exchanges == Array(turns.suffix(3)))
+        let restored = try JSONDecoder().decode(ReaderAIBookSummary.LocalContext.self, from: JSONEncoder().encode(local))
+        precondition(restored.prefix == prefix && restored.evidence == evidence)
+        let replay = restored.replay(asking: "A new follow-up")
+        precondition(replay.first?.content.contains("Updated recap [[S1]] [[S12]]") == true)
+        precondition(replay.dropFirst().dropLast().map(\.content) == turns.suffix(3).flatMap { [$0.question!, $0.answer] })
         movedLocation = true
         do {
             _ = try await ReaderAIBookSummary.summarize(quick, allowingPartial: false, question: "Quick summary", mode: .quick,

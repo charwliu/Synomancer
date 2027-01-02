@@ -11,6 +11,7 @@ import SwiftUI
 struct ReaderChatActions {
     let readBookPassages: @MainActor (String) async throws -> [ReaderAITextPassage]
     let readSummarySource: @MainActor () async throws -> ReaderAIBookSummary.Source
+    let fingerprint: @MainActor () -> String?
     let openCitation: @MainActor (ReaderAICitationTarget) async -> Bool
 }
 
@@ -159,6 +160,20 @@ struct Chat: View, Sendable {
                 return false
             }
             #endif
+            if image == nil, trimmingMessageId == nil,
+               let context = conversationStore.localBookContext() {
+                if readBookContext != nil, readerActions?.fingerprint() != context.fingerprint {
+                    throw ReaderAIBookSummary.Failure.sourceChanged
+                }
+                guard model.provider == .kernstride, model.requestModelID == context.modelID else {
+                    throw ReaderAIBookSummary.Failure.followUpModelChanged
+                }
+                let selectedText = bookQuote.map { "Selected text from the book:\n" + $0 }
+                conversationStore.sendPrompt(userPrompt: prompt, model: model, requestPrompt: selectedText,
+                                             readerRequest: .followUp(context))
+                bookQuote = nil
+                return true
+            }
             if searchesBook, bookQuote == nil, let readerActions, let readBookContext {
                 let source = try readBookContext(.details).source
                 let endpoint = try bookEndpoint(for: model)

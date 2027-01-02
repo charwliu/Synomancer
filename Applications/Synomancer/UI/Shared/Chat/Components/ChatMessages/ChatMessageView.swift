@@ -80,6 +80,16 @@ struct ChatMessageView: View {
                        review.isValid(for: message.displayContent) {
                         readerCitations(review)
                     }
+                    if let cached = message.cachedPromptTokens, cached > 0 {
+                        Text("Prefill cache · \(cached) tokens")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let compacted = message.compactedBookTurns, compacted > 0 {
+                        Text("Compacted \(compacted) earlier book turns")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     
                     if let uiImage = image {
                         uiImage

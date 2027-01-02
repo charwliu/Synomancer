@@ -17,7 +17,7 @@ enum ChatGenerationService {
                                    expectedGenerationEndpoint: URL? = nil,
                                    readOpenAIKey: (String) throws -> String = { try ChatSecrets.read($0) }, temperature: Float? = nil,
                                    maxLocalTokens: Int = 2048, reuseLocalPromptCache: Bool = true, frameReasoning: Bool = true,
-                                   localContextCapacity: Int? = nil,
+                                   localContextCapacity: Int? = nil, bookTurn: LocalBookTurn? = nil,
                                    onProgress: @escaping @Sendable (String, Double?) -> Void = { _, _ in },
                                    onMTP: @escaping @Sendable (String) -> Void = { _ in },
                                    onUpdate: @escaping @Sendable (String, Int) -> Void) async throws -> LocalChatResult {
@@ -28,7 +28,7 @@ enum ChatGenerationService {
                 temperature: temperature ?? LocalChatPreferences.temperature(in: preferences),
                 maxTokens: maxLocalTokens,
                 useMTP: LocalChatPreferences.mtpEnabled(in: preferences), frameReasoning: frameReasoning,
-                reusePromptCache: reuseLocalPromptCache, contextCapacity: localContextCapacity,
+                reusePromptCache: reuseLocalPromptCache, contextCapacity: localContextCapacity, bookTurn: bookTurn,
                 onProgress: onProgress, onMTP: onMTP, onUpdate: onUpdate)
         case .openai:
             let configuration = try OpenAIConfiguration.load(serviceID: openAIServiceID, in: preferences,

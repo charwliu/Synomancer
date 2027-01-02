@@ -135,7 +135,7 @@ struct ReaderAICitationTarget: Codable, Equatable, Sendable {
     }
 }
 
-struct ReaderAITextPassage: Equatable, Sendable {
+struct ReaderAITextPassage: Codable, Equatable, Sendable {
     let text: String
     var citation: ReaderAICitationTarget? = nil
 }

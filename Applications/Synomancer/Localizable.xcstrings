@@ -1,6 +1,56 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Compacting earlier book conversation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在压缩较早的问答"
+          }
+        }
+      }
+    },
+    "Compacted %lld earlier book turns" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已压缩 %lld 轮较早的对话"
+          }
+        }
+      }
+    },
+    "Choose the original local model to continue this book summary." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请切回原来的本机模型，继续这本书的对话。"
+          }
+        }
+      }
+    },
+    "The saved book context is unavailable. Run the whole-book summary again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "整书上下文已不可用，请重新运行整书总结。"
+          }
+        }
+      }
+    },
+    "Prefill cache · %lld tokens" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预填充缓存 · %lld 个 token"
+          }
+        }
+      }
+    },
     "Batched Summary" : {
       "localizations" : {
         "zh-Hans" : {

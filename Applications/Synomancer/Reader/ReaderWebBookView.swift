@@ -157,6 +157,7 @@ struct ReaderReflowBookView: View {
             .environment(\.readerChatActions, ReaderChatActions(
                 readBookPassages: aiBookPassages,
                 readSummarySource: aiSummarySource,
+                fingerprint: { isTabActive ? edition?.file.fingerprint ?? book.id : nil },
                 openCitation: { target in
                     guard isTabActive else { return false }
                     return await session.openAICitation(target)

@@ -118,6 +118,7 @@ final class KernStrideChat {
 
     func generate(model: LocalChatModel, messages: [LocalChatMessage], temperature: Float, topP: Float,
                   maxTokens: Int, stop: [String], mtp: Bool, reasoning: Bool, reuse: Bool, contextCapacity: Int?,
+                  bookTurn: LocalBookTurn?,
                   onMTP: @escaping @Sendable (String) -> Void,
                   update: @escaping @Sendable (String, Int) -> Void) throws -> LocalChatResult {
         let folder = try KernStride.temporaryDirectory()
@@ -138,6 +139,14 @@ final class KernStrideChat {
         var body: [String: Any] = ["path": model.directory.path, "messages": history, "limit": maxTokens,
             "temperature": temperature, "topP": topP, "mtp": draft, "reasoning": reasoning, "reuse": reuse]
         if let contextCapacity { body["contextCapacity"] = contextCapacity }
+        if let bookTurn {
+            body["saveBookTurn"] = bookTurn.output.path
+            if let previous = bookTurn.previous { body["resumeBookTurn"] = previous.path }
+            if let prefix = bookTurn.prefixOutput { body["saveBookPrefix"] = prefix.path }
+            if let prefix = bookTurn.resumePrefix { body["resumeBookPrefix"] = prefix.path }
+            if let legacy = bookTurn.legacyTurn { body["legacyBookTurn"] = legacy.path }
+            if let limit = bookTurn.tokenLimit { body["bookTokenLimit"] = limit }
+        }
         let input = String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self)
         var stats = [Int64](repeating: 0, count: 6)
         var error = [CChar](repeating: 0, count: 2048)
@@ -153,6 +162,9 @@ final class KernStrideChat {
             }, buffer.baseAddress, &error, 2048)
         }
         try Task.checkCancellation()
+        if status == 2, bookTurn?.tokenLimit != nil {
+            throw LocalBookCompactionRequired(promptTokens: Int(stats[0]))
+        }
         guard status == 0 else { throw KernStrideError(error.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }) }
         let first = stream.first ?? Date()
         let seconds = Date().timeIntervalSince(first)

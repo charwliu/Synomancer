@@ -5250,6 +5250,7 @@ struct ReaderPDFView: View {
             .environment(\.readerChatActions, canShareText ? ReaderChatActions(
                 readBookPassages: aiBookPassages,
                 readSummarySource: aiSummarySource,
+                fingerprint: { isTabActive && canShareText ? documentFingerprint : nil },
                 openCitation: { target in openAICitation(target) }
             ) : nil)
         #else

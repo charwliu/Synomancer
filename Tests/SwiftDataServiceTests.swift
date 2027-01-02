@@ -41,6 +41,8 @@ struct SwiftDataServiceTests {
                 precondition(replies.count == 4 && replies.allSatisfy { $0.content == "saved reply" })
                 precondition(replies.allSatisfy { $0.mtpStatus == nil })
                 precondition(replies.allSatisfy { $0.readerCitationData == nil })
+                precondition(replies.allSatisfy { $0.cachedPromptTokens == nil })
+                precondition(replies.allSatisfy { $0.compactedBookTurns == nil })
                 try context.save()
                 print("PASS: providers and conversations survive a separate process without reading legacy enum")
             }
@@ -71,6 +73,8 @@ struct SwiftDataServiceTests {
         later.content = "updated"
         later.mtpStatus = "MTP · 已生效 · 接受 2/4"
         later.readerCitationData = Data([1, 2, 3])
+        later.cachedPromptTokens = 89_337
+        later.compactedBookTurns = 4
         try service.updateMessage(later)
         let freshContext = ModelContext(container)
         let savedMessages = try freshContext.fetch(FetchDescriptor<MessageSD>())
@@ -79,6 +83,8 @@ struct SwiftDataServiceTests {
         expect(savedMessages.first { $0.role == "assistant" }?.mtpStatus == "MTP · 已生效 · 接受 2/4", "saved MTP status")
         expect(savedMessages.first { $0.role == "user" }?.mtpStatus == nil, "no invented MTP status")
         expect(savedMessages.first { $0.role == "assistant" }?.readerCitationData == Data([1, 2, 3]), "saved reader citations")
+        expect(savedMessages.first { $0.role == "assistant" }?.cachedPromptTokens == 89_337, "saved reader cache hit count")
+        expect(savedMessages.first { $0.role == "assistant" }?.compactedBookTurns == 4, "saved reader compaction count")
 
         let first = CompletionInstructionSD(name: "first", keyboardCharacterStr: "f", instruction: "one", order: 0)
         let second = CompletionInstructionSD(name: "second", keyboardCharacterStr: "s", instruction: "two", order: 1)

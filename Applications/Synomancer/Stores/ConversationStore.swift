@@ -15,6 +15,7 @@ final class ConversationStore {
     enum ReaderRequest {
         case question(ReaderAIQuestion)
         case summary(ReaderAIBookSummary.Prepared, allowingPartial: Bool, mode: ReaderAIBookSummary.Mode = .full)
+        case followUp(ReaderAIBookSummary.LocalContext)
     }
 
     static let shared = ConversationStore(swiftDataService: SwiftDataService.shared)
@@ -51,11 +52,14 @@ final class ConversationStore {
         stopGenerate()
         Task { [weak self] in
             guard let self else { return }
+            let ids = (try? swiftDataService.fetchConversations().map(\.id)) ?? []
             DispatchQueue.main.async { [weak self] in
                 self?.messages = []
                 self?.selectedConversation = nil
             }
-            try? swiftDataService.deleteConversations()
+            if (try? swiftDataService.deleteConversations()) != nil {
+                ids.forEach(ReaderAIBookSummary.LocalContext.discard)
+            }
             try? swiftDataService.deleteMessages()
             try? await loadConversations()
         }
@@ -67,7 +71,9 @@ final class ConversationStore {
         let isSelected = selectedConversation.map { day.start <= $0.updatedAt && $0.updatedAt < day.end } ?? false
         if isSelected { stopGenerate() }
         do {
+            let ids = conversations.filter { day.start <= $0.updatedAt && $0.updatedAt < day.end }.map(\.id)
             try swiftDataService.deleteConversations(updatedIn: day)
+            ids.forEach(ReaderAIBookSummary.LocalContext.discard)
             if isSelected {
                 selectedConversation = nil
                 messages = []
@@ -144,6 +150,7 @@ final class ConversationStore {
         let isSelected = selectedConversation?.id == conversation.id
         if isSelected { stopGenerate() }
         try swiftDataService.deleteConversation(conversation)
+        ReaderAIBookSummary.LocalContext.discard(conversation.id)
         if isSelected {
             selectedConversation = nil
             messages = []
@@ -168,6 +175,32 @@ final class ConversationStore {
         conversationState = .completed
     }
 
+    func localBookContext() -> ReaderAIBookSummary.LocalContext? {
+        guard let conversation = selectedConversation,
+              let directory = try? ReaderAIBookSummary.LocalContext.directory(for: conversation.id),
+              let context = ReaderAIBookSummary.LocalContext.load(from: directory),
+              messages.last(where: { $0.role == "assistant" && $0.done && !$0.error && !$0.content.isEmpty })?.id == context.turn
+        else { return nil }
+        return context
+    }
+
+    private func legacyBookExchanges(through turn: UUID) throws -> [ReaderAIBookSummary.LocalContext.Exchange] {
+        guard let end = messages.firstIndex(where: { $0.id == turn }),
+              let start = messages[...end].lastIndex(where: {
+                  $0.role == "user" && [ReaderAIBookSummary.Mode.whole.question, "Summarize This Book in One Pass", "单次总结本书"].contains($0.content)
+              }) else { throw ReaderAIBookSummary.Failure.followUpUnavailable }
+        var question: String?
+        var exchanges: [ReaderAIBookSummary.LocalContext.Exchange] = []
+        for message in messages[(start + 1)...end] {
+            if message.role == "user" {
+                question = message.content
+            } else if message.role == "assistant", message.done, !message.error, !message.content.isEmpty {
+                exchanges.append(.init(question: question, answer: message.displayContent))
+            }
+        }
+        return exchanges
+    }
+
     @MainActor
     func sendPrompt(userPrompt: String, model: LanguageModelSD, image: Image? = nil, systemPrompt: String = "",
                     trimmingMessageId: String? = nil, requestPrompt: String? = nil,
@@ -175,7 +208,8 @@ final class ConversationStore {
                     readerRequest: ReaderRequest? = nil) {
         guard !userPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         stopGenerate()
-        let conversation = selectedConversation ?? ConversationSD(name: userPrompt)
+        let title = if case .summary(let prepared, _, .whole) = readerRequest { prepared.source.title } else { userPrompt }
+        let conversation = selectedConversation ?? ConversationSD(name: title)
         let isNew = selectedConversation == nil
         conversation.updatedAt = .now
         conversation.model = model
@@ -218,6 +252,12 @@ final class ConversationStore {
         firstTokenCount = 0
         conversationState = .loading
         generation = Task {
+            var pendingBookSnapshot: URL?
+            var pendingBookPrefix: URL?
+            defer {
+                if let pendingBookSnapshot { try? FileManager.default.removeItem(at: pendingBookSnapshot) }
+                if let pendingBookPrefix { try? FileManager.default.removeItem(at: pendingBookPrefix) }
+            }
             do {
                 if isNew { try swiftDataService.createConversation(conversation) }
                 try swiftDataService.updateConversation(conversation)
@@ -228,6 +268,34 @@ final class ConversationStore {
                 messages = try swiftDataService.fetchMessages(conversation.id)
                 selectedConversation = conversation
                 conversations = try swiftDataService.fetchConversations()
+                let priorBookContext: ReaderAIBookSummary.LocalContext?
+                let usesWholeBookSession: Bool
+                switch readerRequest {
+                case .summary(_, _, .whole):
+                    priorBookContext = nil
+                    usesWholeBookSession = true
+                case .followUp(let context):
+                    priorBookContext = context
+                    usesWholeBookSession = true
+                default:
+                    priorBookContext = nil
+                    usesWholeBookSession = false
+                }
+                let bookDirectory = usesWholeBookSession ? try ReaderAIBookSummary.LocalContext.directory(for: conversation.id) : nil
+                if let bookDirectory {
+                    try FileManager.default.createDirectory(at: bookDirectory, withIntermediateDirectories: true,
+                        attributes: [.posixPermissions: 0o700])
+                    pendingBookSnapshot = ReaderAIBookSummary.LocalContext.snapshot(assistant.id, in: bookDirectory)
+                    if priorBookContext == nil {
+                        pendingBookPrefix = ReaderAIBookSummary.LocalContext.prefixSnapshot(assistant.id, in: bookDirectory)
+                    }
+                }
+                let bookTurn = pendingBookSnapshot.map { output in
+                    LocalBookTurn(output: output, previous: priorBookContext.flatMap { context in
+                        bookDirectory.map { ReaderAIBookSummary.LocalContext.snapshot(context.turn, in: $0) }
+                    }, prefixOutput: pendingBookPrefix)
+                }
+                var nextBookContext: ReaderAIBookSummary.LocalContext?
                 let result: LocalChatResult
                 if case .summary(let prepared, let allowingPartial, let mode) = readerRequest {
                     guard !mode.usesLocalModel || ReaderAIBookSummary.supportsLocalModes(local: provider == .kernstride) else {
@@ -250,50 +318,117 @@ final class ConversationStore {
                             let output = try await ChatGenerationService.generate(modelID: modelID, provider: provider, messages: batch,
                                 preferences: self.preferences, openAIServiceID: openAIServiceID, expectedGenerationEndpoint: expectedGenerationEndpoint,
                                 maxLocalTokens: limit, frameReasoning: mode != .quick,
-                                localContextCapacity: mode.contextCapacity, onUpdate: { _, _ in })
+                                localContextCapacity: mode.contextCapacity, bookTurn: bookTurn, onUpdate: { _, _ in })
                             if output.finishReason == "length" { throw ReaderAIBookSummary.Failure.incompleteOutput }
                             return output.text
                         })
                     assistant.readerCitationData = try JSONEncoder().encode(summary.citations)
+                    if let evidence = summary.wholeBookEvidence {
+                        nextBookContext = .init(fingerprint: prepared.source.fingerprint, modelID: modelID,
+                                                evidence: evidence, turn: assistant.id, prefix: assistant.id,
+                                                exchanges: [.init(answer: summary.answer.markdown)])
+                    }
                     result = LocalChatResult(text: summary.answer.markdown, tokensPerSecond: 0)
                 } else {
-                    result = try await ChatGenerationService.generate(modelID: modelID, provider: provider, messages: requestHistory,
-                        preferences: preferences, openAIServiceID: openAIServiceID,
-                        expectedGenerationEndpoint: expectedGenerationEndpoint, maxLocalTokens: LocalChatOutputLimit.load(in: preferences),
-                        onProgress: { [self] label, fraction in
+                    @MainActor func generateReply(_ input: [LocalChatMessage], turn: LocalBookTurn?) async throws -> LocalChatResult {
+                        try await ChatGenerationService.generate(modelID: modelID, provider: provider, messages: input,
+                            preferences: self.preferences, openAIServiceID: openAIServiceID,
+                            expectedGenerationEndpoint: expectedGenerationEndpoint, maxLocalTokens: LocalChatOutputLimit.load(in: self.preferences),
+                            localContextCapacity: priorBookContext == nil ? nil : ReaderAIBookSummary.Mode.whole.contextCapacity,
+                            bookTurn: turn,
+                            onProgress: { [self] label, fraction in
+                                Task { @MainActor in
+                                    guard self.requestID == request, self.receivedTokens == 0 else { return }
+                                    self.loadingProgress = (label, fraction)
+                                }
+                            }, onMTP: { [self] status in
+                                Task { @MainActor in
+                                    guard self.requestID == request else { return }
+                                    self.activeMessage?.mtpStatus = status
+                                }
+                            }) { [self] text, count in
                             Task { @MainActor in
-                                guard self.requestID == request, self.receivedTokens == 0 else { return }
-                                self.loadingProgress = (label, fraction)
-                            }
-                        }, onMTP: { [self] status in
-                            Task { @MainActor in
-                                guard self.requestID == request else { return }
-                                self.activeMessage?.mtpStatus = status
-                            }
-                        }) { [self] text, count in
-                        Task { @MainActor in
-                            guard self.requestID == request, count > self.receivedTokens else { return }
-                            self.loadingProgress = nil
-                            self.receivedTokens = count
-                            self.activeMessage?.content = text
-                            if provider == .kernstride {
-                                let now = ContinuousClock.now
-                                if let first = self.firstTokenUpdate {
-                                    let elapsed = first.duration(to: now).components
-                                    let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-                                    if seconds >= 0.25 {
-                                        self.activeMessage?.liveTokensPerSecond = Double(count - self.firstTokenCount) / seconds
+                                guard self.requestID == request, count > self.receivedTokens else { return }
+                                self.loadingProgress = nil
+                                self.receivedTokens = count
+                                self.activeMessage?.content = text
+                                if provider == .kernstride {
+                                    let now = ContinuousClock.now
+                                    if let first = self.firstTokenUpdate {
+                                        let elapsed = first.duration(to: now).components
+                                        let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+                                        if seconds >= 0.25 {
+                                            self.activeMessage?.liveTokensPerSecond = Double(count - self.firstTokenCount) / seconds
+                                        }
+                                    } else {
+                                        self.firstTokenUpdate = now
+                                        self.firstTokenCount = count
                                     }
-                                } else {
-                                    self.firstTokenUpdate = now
-                                    self.firstTokenCount = count
                                 }
                             }
                         }
                     }
-                    if let readerQuestion, let answer = ReaderAIAnswer(completedMessage: result.text, question: userPrompt) {
-                        let review = ReaderAICitationReview(document: answer.document, passages: readerQuestion.citationPassages)
-                        assistant.readerCitationData = try JSONEncoder().encode(review)
+                    if var context = priorBookContext, var turn = bookTurn, let bookDirectory {
+                        guard provider == .kernstride, modelID == context.modelID else {
+                            throw ReaderAIBookSummary.Failure.followUpModelChanged
+                        }
+                        guard let previous = turn.previous, FileManager.default.fileExists(atPath: previous.path) else {
+                            throw ReaderAIBookSummary.Failure.followUpUnavailable
+                        }
+                        if context.exchanges == nil {
+                            context.exchanges = try legacyBookExchanges(through: context.turn)
+                        }
+                        let question = requestPrompt.map { userPrompt + "\n\n" + $0 } ?? userPrompt
+                        turn.tokenLimit = ReaderAIBookSummary.LocalContext.compactionThreshold(in: preferences)
+                        do {
+                            result = try await generateReply([.init(role: "user", content: context.followUp(question))], turn: turn)
+                        } catch is LocalBookCompactionRequired {
+                            loadingProgress = (String(appLocalized: "Compacting earlier book conversation"), nil)
+                            let folded = try await context.compact { input in
+                                let recap = try await ChatGenerationService.generate(modelID: modelID, provider: .kernstride,
+                                    messages: input.map { .init(role: $0.role, content: $0.content) },
+                                    preferences: self.preferences, maxLocalTokens: 1_536, frameReasoning: false,
+                                    localContextCapacity: ReaderAIBookSummary.Mode.whole.contextCapacity, onUpdate: { _, _ in })
+                                guard recap.finishReason != "length" else { throw ReaderAIBookSummary.Failure.incompleteOutput }
+                                return recap.text
+                            }
+                            turn.tokenLimit = nil
+                            turn.previous = nil
+                            if let prefix = context.prefix.map({ ReaderAIBookSummary.LocalContext.prefixSnapshot($0, in: bookDirectory) }),
+                               FileManager.default.fileExists(atPath: prefix.path) {
+                                turn.resumePrefix = prefix
+                            } else {
+                                // Older snapshots contain the original input tokens but no independent
+                                // book state. KernStride creates that checkpoint once when needed.
+                                let prefix = ReaderAIBookSummary.LocalContext.prefixSnapshot(assistant.id, in: bookDirectory)
+                                pendingBookPrefix = prefix
+                                turn.prefixOutput = prefix
+                                turn.legacyTurn = previous
+                                context.prefix = assistant.id
+                            }
+                            result = try await generateReply(context.replay(asking: question).map {
+                                .init(role: $0.role, content: $0.content)
+                            }, turn: turn)
+                            assistant.compactedBookTurns = folded
+                        }
+                        if let answer = ReaderAIAnswer(completedMessage: result.text, question: userPrompt) {
+                            let review = ReaderAICitationReview(document: answer.document, numberedPassages: context.evidence)
+                            assistant.readerCitationData = try JSONEncoder().encode(review)
+                        }
+                        assistant.cachedPromptTokens = result.cachedPromptTokens
+                        let answerText = AssistantMessageContent(result.text).answerMarkdown
+                        guard !answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            throw ReaderAIBookSummary.Failure.incompleteOutput
+                        }
+                        context.exchanges?.append(.init(question: question, answer: answerText))
+                        context.turn = assistant.id
+                        nextBookContext = context
+                    } else {
+                        result = try await generateReply(requestHistory, turn: nil)
+                        if let readerQuestion, let answer = ReaderAIAnswer(completedMessage: result.text, question: userPrompt) {
+                            let review = ReaderAICitationReview(document: answer.document, passages: readerQuestion.citationPassages)
+                            assistant.readerCitationData = try JSONEncoder().encode(review)
+                        }
                     }
                 }
                 try Task.checkCancellation()
@@ -312,6 +447,18 @@ final class ConversationStore {
                 assistant.done = true
                 assistant.error = false
                 try swiftDataService.updateMessage(assistant)
+                if let bookDirectory, let nextBookContext {
+                    let previous = ReaderAIBookSummary.LocalContext.load(from: bookDirectory)
+                    try nextBookContext.save(in: bookDirectory)
+                    pendingBookSnapshot = nil
+                    pendingBookPrefix = nil
+                    if let previous {
+                        try? FileManager.default.removeItem(at: ReaderAIBookSummary.LocalContext.snapshot(previous.turn, in: bookDirectory))
+                        if let prefix = previous.prefix, prefix != nextBookContext.prefix {
+                            try? FileManager.default.removeItem(at: ReaderAIBookSummary.LocalContext.prefixSnapshot(prefix, in: bookDirectory))
+                        }
+                    }
+                }
                 requestID = nil
                 activeMessage = nil
                 generation = nil
