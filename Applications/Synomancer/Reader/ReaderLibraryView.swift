@@ -536,7 +536,6 @@ struct ReaderLibraryView: View {
     @State private var bookFolderLocations = [ReaderBookFolder.Location]()
     @State private var primaryBookFolder = (configured: false, synced: false)
     @State private var bookFoldersExpanded = true
-    @State private var syncedFoldersExpanded = true
     @State private var newTabShelves: [UUID: Shelf] = [:]
     @State private var libraryCompactColumn: NavigationSplitViewColumn = .detail
     @SceneStorage("reader.library.sidebar.expanded") private var libraryExpanded = true
@@ -1629,6 +1628,10 @@ struct ReaderLibraryView: View {
         }
     }
 
+    private var iCloudDriveBooks: ReaderBookFolder.Location? {
+        bookFolderLocations.first(where: \.isICloudDriveBooks)
+    }
+
     @ViewBuilder
     private var libraryRows: some View {
 #if os(iOS)
@@ -1640,20 +1643,29 @@ struct ReaderLibraryView: View {
         shelf("All Books", icon: "books.vertical", tag: .all)
         DisclosureGroup(isExpanded: $bookFoldersExpanded) {
             shelf("主目录", icon: "folder", tag: .bookFolder(nil))
-            if primaryBookFolder.synced {
-                DisclosureGroup(isExpanded: $syncedFoldersExpanded) {
-                    shelf("书籍", icon: "books.vertical", tag: .syncFolder(.books))
-                    shelf("收件箱", icon: "tray", tag: .syncFolder(.inbox))
-                } label: {
-                    ReaderSidebarDisclosureLabel(title: "同步目录", icon: "icloud", isExpanded: $syncedFoldersExpanded)
-                }
-            } else if primaryBookFolder.configured {
+            if primaryBookFolder.configured && !primaryBookFolder.synced {
                 shelf("本机书库", icon: "books.vertical", tag: .bookFolder(""))
+                #if os(iOS)
+                if !ReaderLibrary.usesFixedIPadWorkDirectory {
+                    shelf("收件箱", icon: "tray", tag: .syncFolder(.inbox))
+                }
+                #endif
             }
-            ForEach(bookFolderLocations.filter { !$0.id.isEmpty }) { location in
+            ForEach(bookFolderLocations.filter { !$0.id.isEmpty && !$0.isICloudDriveBooks }) { location in
                 shelf(.bookFolder(location.id)) {
                     Label { Text(verbatim: location.displayName) } icon: { Image(systemName: "folder") }
                 }
+            }
+            if primaryBookFolder.synced {
+                shelf("Synomancer In Cloud", icon: "icloud", tag: .syncFolder(.books))
+                #if os(iOS)
+                if !ReaderLibrary.usesFixedIPadWorkDirectory {
+                    shelf("收件箱", icon: "tray", tag: .syncFolder(.inbox))
+                }
+                #endif
+            }
+            if let iCloudDriveBooks {
+                shelf("Books in iCloud", icon: "books.vertical", tag: .bookFolder(iCloudDriveBooks.id))
             }
         } label: {
             ReaderSidebarDisclosureLabel(title: "书籍目录", icon: "folder", isExpanded: $bookFoldersExpanded)
@@ -1708,7 +1720,42 @@ struct ReaderLibraryView: View {
         }
         #else
         if filter == .myFiles {
-            NavigationStack { MyFilesView() }
+            NavigationStack {
+                MyFilesView(iCloudDriveBooksID: iCloudDriveBooks?.id)
+                    .navigationDestination(for: MyFilesDestination.self) { destination in
+                        switch destination {
+                        case .bookInbox:
+                            let localInbox = primaryBookFolder.configured && !primaryBookFolder.synced ? "" : ReaderBookFolder.localInbox
+                            MyFilesBookLocation(title: "Inbox", bookAction: "Receive Books", directory: {
+                                guard let root = try ReaderLibrary.fixedIPadWorkDirectory() else {
+                                    throw ReaderBookFolder.Failure.unavailable
+                                }
+                                return try ReaderLibrary.prepareSiblingInbox(in: root)
+                            }) {
+                                folderShelf(location: localInbox, scope: .inbox,
+                                            opensIndependently: false, showsInspector: false)
+                                    .navigationTitle(Text(verbatim: "Inbox"))
+                                    .navigationBarTitleDisplayMode(.inline)
+                                    .toolbar {
+                                        ToolbarItem(placement: .primaryAction) {
+                                            Button("Import Books", systemImage: "square.and.arrow.down", action: importBooksCommand)
+                                        }
+                                    }
+                            }
+                        case .iCloudDriveBooks(let id):
+                            if let iCloudDriveBooks, iCloudDriveBooks.id == id, let directory = iCloudDriveBooks.url {
+                                MyFilesBookLocation(title: iCloudDriveBooks.displayName, bookAction: "Open Book Shelf", directory: { directory }) {
+                                    folderShelf(location: id, scope: .all, opensIndependently: true, showsInspector: false)
+                                        .navigationTitle("Books in iCloud")
+                                        .navigationBarTitleDisplayMode(.inline)
+                                }
+                            } else {
+                                ContentUnavailableView("Books in iCloud", systemImage: "books.vertical",
+                                                       description: Text("Add iCloud Drive → Books in Book Sources."))
+                            }
+                        }
+                    }
+            }
         } else if filter == .knowledge {
             catalogShelf
                 .navigationTitle(shelfTitle)
@@ -1754,34 +1801,42 @@ struct ReaderLibraryView: View {
             .id(account)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } else if let shelf = filter?.bookFolderSelection {
-            if let library = snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision {
-                ReaderBookFolderView(library: library, location: shelf.location, scope: shelf.scope,
-                                     categories: bookFolderLocations, thumbnails: thumbnails,
-                                     snapshot: snapshot,
-                                     query: query, formatFilter: formatFilter,
-                                     opensIndependently: filter?.opensFolderBooksIndependently == true,
-                                     showsInspector: showsLibraryInspector, inspection: $inspectedFolderEntry,
-                                     inspectionRequest: folderInspectionRequest,
-                                     openSettings: openAppSettings, openDirect: { book in
-                    guard account == cloud.libraryRevision else { return }
-                    if usesReadingWindows {
-                        route(.original(book, account: account), for: book.book)
-                    } else {
-                        readingTabs.open(book)
-                        controls.show()
-                    }
-                    ReaderRecentBooks.shared.record(book)
-                }) { book in
-                    guard account == cloud.libraryRevision else { return }
-                    open(book)
-                    perform {}
-                }
-                .id("\(account)/\(shelf.location ?? "workspace")/\(shelf.scope.rawValue)")
-            } else {
-                ProgressView()
-            }
+            folderShelf(location: shelf.location, scope: shelf.scope,
+                        opensIndependently: filter?.opensFolderBooksIndependently == true, showsInspector: showsLibraryInspector)
         } else {
             booksView
+        }
+    }
+
+    @ViewBuilder
+    private func folderShelf(location: String?, scope: ReaderBookFolder.ListingScope,
+                             opensIndependently: Bool, showsInspector: Bool) -> some View {
+        if let library = snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision {
+            let inbox = scope == .inbox
+            let title = scope == .books ? shelfTitle : iCloudDriveBooks.flatMap { $0.id == location ? $0.displayName : nil }
+            ReaderBookFolderView(library: library, location: location, scope: scope, title: title,
+                                 categories: bookFolderLocations, thumbnails: thumbnails, snapshot: snapshot,
+                                 query: inbox ? "" : query, formatFilter: inbox ? "" : formatFilter,
+                                 opensIndependently: opensIndependently,
+                                 showsInspector: showsInspector, inspection: inbox ? .constant(nil) : $inspectedFolderEntry,
+                                 inspectionRequest: inbox ? nil : folderInspectionRequest,
+                                 openSettings: openAppSettings, openDirect: { book in
+                guard account == cloud.libraryRevision else { return }
+                if usesReadingWindows {
+                    route(.original(book, account: account), for: book.book)
+                } else {
+                    readingTabs.open(book)
+                    controls.show()
+                }
+                ReaderRecentBooks.shared.record(book)
+            }) { book in
+                guard account == cloud.libraryRevision else { return }
+                open(book)
+                perform {}
+            }
+            .id("\(account)/\(location ?? "workspace")/\(scope.rawValue)")
+        } else {
+            ProgressView()
         }
     }
 
@@ -2924,8 +2979,10 @@ struct ReaderLibraryView: View {
         case .myFiles: String(appLocalized: "My Files")
         case .bookFolder(nil): String(appLocalized: "主目录")
         case .bookFolder(""): String(appLocalized: "本机书库")
-        case .bookFolder: String(appLocalized: "书籍目录")
-        case .syncFolder(.books): String(appLocalized: "书籍")
+        case .bookFolder(let id):
+            if let iCloudDriveBooks, id == iCloudDriveBooks.id { iCloudDriveBooks.displayName }
+            else { String(appLocalized: "书籍目录") }
+        case .syncFolder(.books): String(appLocalized: "Synomancer In Cloud")
         case .syncFolder(.inbox): String(appLocalized: "收件箱")
         case .syncFolder: String(appLocalized: "同步目录")
         case .knowledge: String(appLocalized: "知识库")
@@ -3408,7 +3465,7 @@ struct ReaderLibraryView: View {
         snapshotLibrary = library
         if let primary {
             primaryBookFolder = primary
-            if case .syncFolder = filter, !primary.synced {
+            if case .syncFolder(.books) = filter, !primary.synced {
                 filter = .bookFolder(nil)
             } else if case .bookFolder("") = filter, primary.synced {
                 filter = .syncFolder(.books)

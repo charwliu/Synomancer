@@ -697,7 +697,7 @@ final class ReaderBookList {
 
         var bookFolderSelection: (location: String?, scope: ReaderBookFolder.ListingScope)? {
             switch self {
-            case .bookFolder(let location): (location, .all)
+            case .bookFolder(let location): (location, location == "" ? .books : .all)
             case .syncFolder(let scope): ("", scope)
             default: nil
             }

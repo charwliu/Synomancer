@@ -226,14 +226,15 @@ struct ReaderCloudSettingsView: View {
                 LabeledContent("原书库目录", value: oldBookLocation.userVisiblePath + (readOnlyShelf ? "（只读）" : ""))
                     .font(.caption).textSelection(.enabled)
             }
-            if usesICloudBookDirectory {
-                Text("The work folder contains the main Books folder, Notes and Translations. Synced books and Inbox use Synomancer’s iCloud Drive folder.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if ReaderLibrary.usesFixedIPadWorkDirectory {
-                Text("书籍、待登记文件、笔记和翻译分别存放在 Books、Inbox、Notes 和 Translations。")
+            if ReaderLibrary.usesFixedIPadWorkDirectory {
+                Text("待收书籍在「我的文件 → Inbox」。本机工作目录存放 Books、Notes 和 Translations。")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
-                Text("新书收进 Inbox，和 Books 同级。普通笔记和翻译稿分别使用 Notes 和 Translations。切换时保留原文件。")
+                Text("本机工作目录存放 Books、Notes 和 Translations。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if usesICloudBookDirectory {
+                Text("Synomancer In Cloud uses iCloud Drive → Synomancer → Books.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if !ReaderLibrary.usesFixedIPadWorkDirectory {

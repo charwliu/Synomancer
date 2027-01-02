@@ -641,7 +641,7 @@ final class ReaderDatabase {
     }
 
     func bookFolderBookmark(_ location: String = "") throws -> Data? {
-        if location == ReaderBookFolder.home { return try workDirectoryBookmark() }
+        if location == ReaderBookFolder.home || location == ReaderBookFolder.localInbox { return try workDirectoryBookmark() }
         if !location.isEmpty { return try categoryLocations().first { $0.id == location }?.bookmark }
         return try withStatement("SELECT bookmark FROM reader_book_folder WHERE id = 1") {
             switch sqlite3_step($0) {

@@ -4,9 +4,14 @@ import Darwin
 enum ReaderBookFolder {
     // Reserved local reference. Resolve against this installation's work directory.
     static let home = "4D9E3245-03CE-4C2B-8BC1-B842F138609C"
+    static let localInbox = "A8D64627-892B-4044-96F2-9133C7FD123F"
     static let homeBooks = "Books"
     // Providers may omit or coalesce notifications. A change is only a prompt to revalidate.
     static let changed = Notification.Name("ReaderAuthorizedBookFolderChanged")
+
+    static func isInboxLocation(_ location: String) -> Bool {
+        location.isEmpty || location == localInbox
+    }
 
     final class Presenter: NSObject, NSFilePresenter, @unchecked Sendable {
         let presentedItemURL: URL?
@@ -80,8 +85,12 @@ enum ReaderBookFolder {
         var writable = true
         var isExternalSource = false
         var siblingInbox: URL?
+        var isICloudDriveBooks: Bool {
+            isExternalSource && url.flatMap(ReaderBookFolder.drivePath) == ReaderBookFolder.homeBooks
+        }
         var displayName: String {
-            if id.isEmpty { return String(appLocalized: "Inbox") }
+            if ReaderBookFolder.isInboxLocation(id) { return String(appLocalized: "Inbox") }
+            if isICloudDriveBooks { return String(appLocalized: "Books in iCloud") }
             guard isExternalSource else { return name }
             // A second source with the same name gets a numeric suffix at import.
             if let raw = url?.lastPathComponent, raw.hasSuffix(".localized"), name.hasPrefix(raw + " "),
@@ -90,7 +99,11 @@ enum ReaderBookFolder {
             }
             return name.userVisibleFolderName(at: url)
         }
-        var destination: URL? { id.isEmpty ? siblingInbox ?? url?.appending(path: "Inbox") : url }
+        var destination: URL? {
+            if ReaderBookFolder.isInboxLocation(id) { return siblingInbox ?? url?.appending(path: "Inbox") }
+            if id == ReaderBookFolder.home { return url?.appending(path: ReaderBookFolder.homeBooks) }
+            return url
+        }
     }
 
     // Legacy keys are relative paths. A leading slash reserves a namespace per
@@ -121,6 +134,7 @@ enum ReaderBookFolder {
             let source: ReaderImportSource
             let inPlace: Location?
             let version: Version?
+            var inboxEntry: Entry?
             var existing: Entry?
             var registeredURL: URL?
             var defaultCategory = ""
@@ -313,7 +327,7 @@ enum ReaderBookFolder {
         // Directory browsing can publish names before inspecting individual files.
         var needsInspection = false
         var expectedFingerprint: String?
-        var inInbox: Bool { location.isEmpty && relativePath.hasPrefix("Inbox/") }
+        var inInbox: Bool { ReaderBookFolder.isInboxLocation(location) && relativePath.hasPrefix("Inbox/") }
 
         var id: String { relativePath }
         var filename: String { (relativePath as NSString).lastPathComponent }

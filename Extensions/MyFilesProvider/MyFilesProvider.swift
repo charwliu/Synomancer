@@ -25,6 +25,9 @@ private final class ProviderItem: NSObject, NSFileProviderItem {
 
     var capabilities: NSFileProviderItemCapabilities {
         guard let entry else { return [.allowsContentEnumerating, .allowsAddingSubItems] }
+        if MyFilesBookInbox.contains(entry.id) {
+            return entry.isFolder ? [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems] : [.allowsReading]
+        }
         let common: NSFileProviderItemCapabilities = [.allowsReading, .allowsRenaming, .allowsReparenting, .allowsDeleting]
         return entry.isFolder
             ? common.union([.allowsContentEnumerating, .allowsAddingSubItems])
@@ -45,6 +48,7 @@ private final class ProviderItem: NSObject, NSFileProviderItem {
 }
 
 private final class ProviderEnumerator: NSObject, NSFileProviderEnumerator {
+    private static let anchorVersion = "2"
     let container: NSFileProviderItemIdentifier
     let store: MyFilesStore
 
@@ -58,12 +62,21 @@ private final class ProviderEnumerator: NSObject, NSFileProviderEnumerator {
     func enumerateItems(for observer: any NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
         do {
             let state = try store.snapshot()
-            if container != .rootContainer && container != .workingSet {
-                guard try state.entry(container.rawValue).isFolder else { throw NSFileProviderError(.noSuchItem) }
+            let items: [MyFilesEntry]
+            switch container {
+            case .rootContainer:
+                items = state.entries.values.filter { $0.parent == container.rawValue } + [MyFilesBookInbox.root(in: state)]
+            case .workingSet:
+                items = Array(state.entries.values) + [MyFilesBookInbox.root(in: state)] + (try MyFilesBookInbox.descendants())
+            default:
+                if MyFilesBookInbox.contains(container.rawValue) {
+                    items = try MyFilesBookInbox.children(of: container.rawValue)
+                } else {
+                    guard try state.entry(container.rawValue).isFolder else { throw NSFileProviderError(.noSuchItem) }
+                    items = state.entries.values.filter { $0.parent == container.rawValue }
+                }
             }
-            observer.didEnumerate(state.entries.values.filter {
-                container == .workingSet || $0.parent == container.rawValue
-            }.map { ProviderItem($0) })
+            observer.didEnumerate(items.map { ProviderItem($0) })
             observer.finishEnumerating(upTo: nil)
         } catch {
             observer.finishEnumeratingWithError(error)
@@ -71,14 +84,20 @@ private final class ProviderEnumerator: NSObject, NSFileProviderEnumerator {
     }
 
     func currentSyncAnchor(completionHandler: @escaping (NSFileProviderSyncAnchor?) -> Void) {
-        completionHandler((try? store.snapshot()).map { anchor($0.revision) })
+        do { completionHandler(try anchor(store.snapshot().revision)) }
+        catch { completionHandler(nil) }
     }
 
     func enumerateChanges(for observer: any NSFileProviderChangeObserver, from syncAnchor: NSFileProviderSyncAnchor) {
         do {
             let state = try store.snapshot()
-            guard let revision = Int(String(decoding: syncAnchor.rawValue, as: UTF8.self)),
-                  (0...state.revision).contains(revision) else {
+            let parts = String(decoding: syncAnchor.rawValue, as: UTF8.self)
+                .split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            let inboxVersion = try currentInboxVersion()
+            let currentAnchor = parts.count == 3 && parts.first == Self.anchorVersion
+            guard currentAnchor || (1...2).contains(parts.count),
+                  let revision = Int(parts[currentAnchor ? 1 : 0]), (0...state.revision).contains(revision),
+                  parts.count == 1 || parts.last == inboxVersion else {
                 throw NSFileProviderError(.syncAnchorExpired)
             }
             guard container == .workingSet || revision == state.revision else {
@@ -86,19 +105,36 @@ private final class ProviderEnumerator: NSObject, NSFileProviderEnumerator {
                 throw NSFileProviderError(.syncAnchorExpired)
             }
             if container == .workingSet {
-                observer.didUpdate(state.entries.values.filter { $0.revision > revision }.map { ProviderItem($0) })
+                var changes = state.entries.values.filter {
+                    $0.revision > revision || (!currentAnchor && $0.creationRequest == "synomancer-welcome-guide")
+                }
+                if !currentAnchor || revision < state.revision { changes.append(MyFilesBookInbox.root(in: state)) }
+                if !currentAnchor { changes.append(contentsOf: try MyFilesBookInbox.descendants()) }
+                observer.didUpdate(changes.map { ProviderItem($0) })
                 observer.didDeleteItems(withIdentifiers: state.deleted.compactMap { id, deletedAt in
                     deletedAt > revision ? NSFileProviderItemIdentifier(id) : nil
                 })
             }
-            observer.finishEnumeratingChanges(upTo: anchor(state.revision), moreComing: false)
+            observer.finishEnumeratingChanges(upTo: anchor(state.revision, inboxVersion: inboxVersion), moreComing: false)
         } catch {
             observer.finishEnumeratingWithError(error)
         }
     }
 
-    private func anchor(_ revision: Int) -> NSFileProviderSyncAnchor {
-        NSFileProviderSyncAnchor(Data(String(revision).utf8))
+    private func currentInboxVersion() throws -> String {
+        if container == .workingSet { return try MyFilesBookInbox.version(of: MyFilesBookInbox.descendants()) }
+        if MyFilesBookInbox.contains(container.rawValue) {
+            return try MyFilesBookInbox.version(of: MyFilesBookInbox.children(of: container.rawValue))
+        }
+        return ""
+    }
+
+    private func anchor(_ revision: Int, inboxVersion: String) -> NSFileProviderSyncAnchor {
+        NSFileProviderSyncAnchor(Data("\(Self.anchorVersion)|\(revision)|\(inboxVersion)".utf8))
+    }
+
+    private func anchor(_ revision: Int) throws -> NSFileProviderSyncAnchor {
+        try anchor(revision, inboxVersion: currentInboxVersion())
     }
 }
 
@@ -117,9 +153,14 @@ final class MyFilesProvider: NSObject, NSFileProviderReplicatedExtension {
     func item(for identifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest,
               completionHandler: @escaping (NSFileProviderItem?, Error?) -> Void) -> Progress {
         do {
-            let item = identifier == .rootContainer
-                ? ProviderItem()
-                : ProviderItem(try MyFilesStore().snapshot().entry(identifier.rawValue))
+            let item: ProviderItem
+            if identifier == .rootContainer {
+                item = ProviderItem()
+            } else {
+                let state = try MyFilesStore().snapshot()
+                item = try ProviderItem(MyFilesBookInbox.contains(identifier.rawValue)
+                    ? MyFilesBookInbox.item(identifier.rawValue, state: state) : state.entry(identifier.rawValue))
+            }
             completionHandler(item, nil)
         } catch { completionHandler(nil, error) }
         return Progress(totalUnitCount: 0)
@@ -131,7 +172,10 @@ final class MyFilesProvider: NSObject, NSFileProviderReplicatedExtension {
         do {
             guard let manager = NSFileProviderManager(for: domain) else { throw NSFileProviderError(.providerNotFound) }
             let url = try manager.temporaryDirectoryURL().appending(path: UUID().uuidString)
-            let entry = try MyFilesStore().copyContents(identifier.rawValue, to: url)
+            let store = try MyFilesStore()
+            let entry = try MyFilesBookInbox.contains(identifier.rawValue)
+                ? MyFilesBookInbox.copyContents(identifier.rawValue, to: url)
+                : store.copyContents(identifier.rawValue, to: url)
             completionHandler(url, ProviderItem(entry), nil)
         } catch { completionHandler(nil, nil, error) }
         return Progress(totalUnitCount: 0)
@@ -141,10 +185,14 @@ final class MyFilesProvider: NSObject, NSFileProviderReplicatedExtension {
                     options: NSFileProviderCreateItemOptions, request: NSFileProviderRequest,
                     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
         do {
-            let entry = try MyFilesStore().put(parent: template.parentItemIdentifier.rawValue,
-                                               name: template.filename, folder: template.contentType == .folder,
-                                               contents: contents, reuseFolder: options.contains(.mayAlreadyExist),
-                                               creationRequest: template.itemIdentifier.rawValue)
+            let parent = template.parentItemIdentifier.rawValue
+            let folder = template.contentType == .folder
+            let mayAlreadyExist = options.contains(.mayAlreadyExist)
+            let entry = try MyFilesBookInbox.contains(parent)
+                ? MyFilesBookInbox.create(parent: parent, name: template.filename, isFolder: folder, contents: contents,
+                                          mayAlreadyExist: mayAlreadyExist)
+                : MyFilesStore().put(parent: parent, name: template.filename, folder: folder, contents: contents,
+                                     reuseFolder: mayAlreadyExist, creationRequest: template.itemIdentifier.rawValue)
             completionHandler(ProviderItem(entry), [], false, nil)
         } catch MyFilesStore.Conflict.name(let existing) {
             completionHandler(nil, [], false, NSError.fileProviderErrorForCollision(with: ProviderItem(existing)))
@@ -157,6 +205,8 @@ final class MyFilesProvider: NSObject, NSFileProviderReplicatedExtension {
                     request: NSFileProviderRequest,
                     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
         do {
+            guard !MyFilesBookInbox.contains(item.itemIdentifier.rawValue),
+                  !MyFilesBookInbox.contains(item.parentItemIdentifier.rawValue) else { throw CocoaError(.fileWriteNoPermission) }
             let store = try MyFilesStore()
             let old = try store.snapshot().entry(item.itemIdentifier.rawValue)
             if changedFields.contains(.contents), contents == nil { throw CocoaError(.fileReadNoSuchFile) }
@@ -178,6 +228,7 @@ final class MyFilesProvider: NSObject, NSFileProviderReplicatedExtension {
                     options: NSFileProviderDeleteItemOptions, request: NSFileProviderRequest,
                     completionHandler: @escaping (Error?) -> Void) -> Progress {
         do {
+            guard !MyFilesBookInbox.contains(identifier.rawValue) else { throw CocoaError(.fileWriteNoPermission) }
             try MyFilesStore().delete(identifier.rawValue, expectedRevision: try ProviderItem.revision(baseVersion))
             completionHandler(nil)
         } catch MyFilesStore.Conflict.revision(let current) {

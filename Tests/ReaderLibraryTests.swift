@@ -1297,18 +1297,24 @@ struct ReaderLibraryTests {
         let scanned = listing?.entries.first.flatMap { listing?.url(for: $0) }
         precondition(scanned == initialFile)
         let plan = try await reopened.previewImports([ReaderImportSource(initialFile)])
-        let registered = plan?.items.first?.inPlace?.destination?.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-        precondition(registered == inboxComponents)
+        precondition(plan?.items.first?.inPlace == nil && plan?.items.first?.inboxEntry?.inInbox == true)
+        let homeDestination = plan?.locations.first { $0.id == ReaderBookFolder.home }?.destination
+        precondition(homeDestination?.resolvingSymlinksInPath().standardizedFileURL.pathComponents ==
+                     books.resolvingSymlinksInPath().standardizedFileURL.pathComponents)
         let languageSettings = AppInterfaceLanguageSettings.shared
         let originalLanguage = languageSettings.language
         await languageSettings.select(originalLanguage == .english ? .simplifiedChinese : .english)
         let locationsAfterSwitch = try await reopened.importLocations()
         await languageSettings.select(originalLanguage)
-        precondition(plan?.locations == locationsAfterSwitch, "Switching languages invalidated an open import preview")
+        let plannedCategories = plan?.locations.filter {
+            !ReaderBookFolder.isInboxLocation($0.id) && $0.id != ReaderBookFolder.home && $0.id != ReaderBookFolder.Plan.localOnly
+        }
+        precondition(plannedCategories == locationsAfterSwitch.filter { !$0.id.isEmpty },
+                     "Switching languages changed the linked import locations")
         let saved = try Data(contentsOf: migrated)
         let expected = try Data(contentsOf: original)
         precondition(saved == expected)
-        print("PASS sibling Inbox publication, existing book references, folder listing and in-place import")
+        print("PASS sibling Inbox publication, existing book references, folder listing and local Books import destination")
 
         let source = root.appending(path: "External Books", directoryHint: .isDirectory)
         try manager.createDirectory(at: source, withIntermediateDirectories: true)
@@ -1441,6 +1447,91 @@ struct ReaderLibraryTests {
         precondition(!inboxBooks.contains { $0.filename == "Synced Book.pdf" })
         precondition(inboxBooks.contains { $0.filename == managedOriginal.lastPathComponent })
         precondition(!shelfBooks.contains { $0.filename == managedOriginal.lastPathComponent })
+
+        let driveBooks = root.appending(path: "Library/Mobile Documents/com~apple~CloudDocs/Books", directoryHint: .isDirectory)
+        try manager.createDirectory(at: driveBooks, withIntermediateDirectories: true)
+        let driveBook = driveBooks.appending(path: "Cloud Drive Book.pdf")
+        try makePDF(driveBook, pages: 1)
+        try await reopened.authorizeBookSource(driveBooks)
+        let driveSource = try expect(await reopened.bookFolderLocations().first(where: \.isICloudDriveBooks))
+        let driveListing = try expect(await reopened.bookFolderListing(location: driveSource.id, browsing: .all))
+        precondition(driveSource.name == "Books" && driveSource.displayName == "Books in iCloud")
+        precondition(driveListing.root?.resolvingSymlinksInPath() == driveBooks.resolvingSymlinksInPath())
+        precondition(driveListing.entries.map(\.filename) == [driveBook.lastPathComponent])
+        precondition(!shelfBooks.contains { $0.filename == driveBook.lastPathComponent })
+        print("PASS Books in iCloud uses the authorized iCloud Drive folder separately from Synomancer In Cloud")
+
+        let intake = managedInbox.appending(path: "Receive from Inbox.pdf")
+        try makePDF(intake, pages: 21)
+        let intakeListing = try expect(await reopened.bookFolderListing())
+        let intakeEntry = try expect(intakeListing.entries.first { $0.filename == intake.lastPathComponent })
+        let intakePreview = try await reopened.previewBookRegistration(intakeEntry, home: nil)
+        guard case .registered(let received) = try await reopened.registerFolderBook(
+            intakeEntry, home: nil, locally: false, preview: intakePreview
+        ) else { preconditionFailure("An unregistered Inbox book was not received") }
+        let localBooks = newWorkDirectory.appending(path: "Books", directoryHint: .isDirectory)
+        let receivedURL = try await reopened.originalForReading(received)
+        precondition(receivedURL.resolvingSymlinksInPath() ==
+                     localBooks.appending(path: intake.lastPathComponent).resolvingSymlinksInPath())
+        precondition(!manager.fileExists(atPath: intake.path))
+        precondition(!manager.fileExists(atPath: syncedBooks.appending(path: intake.lastPathComponent).path))
+
+        let registeredInboxFile = managedInbox.appending(path: "Receive and Open.pdf")
+        try makePDF(registeredInboxFile, pages: 22)
+        let registeredListing = try expect(await reopened.bookFolderListing())
+        let registeredEntry = try expect(registeredListing.entries.first { $0.filename == registeredInboxFile.lastPathComponent })
+        let registeredBook = try await reopened.openBookFolderEntry(registeredEntry)
+        _ = try await reopened.savePosition(.init(pageIndex: 2), for: registeredBook.id, reachedEnd: false)
+        let collision = localBooks.appending(path: registeredInboxFile.lastPathComponent)
+        try makePDF(collision, pages: 23)
+        let collisionBytes = try Data(contentsOf: collision)
+        let intakePlan = try expect(await reopened.previewImports([ReaderImportSource(registeredInboxFile)]))
+        let item = try expect(intakePlan.items.first)
+        precondition(item.inboxEntry?.inInbox == true && item.defaultCategory == ReaderBookFolder.home)
+        precondition(intakePlan.locations.first { $0.id == ReaderBookFolder.home }?.destination?.resolvingSymlinksInPath() ==
+                     localBooks.resolvingSymlinksInPath())
+        let sameBook = try await reopened.confirmImport(intakePlan, item: item, category: "")
+        let receivedAndOpenedURL = try await reopened.originalForReading(sameBook)
+        let position = try await reopened.readingState(for: sameBook.id)?.book.location?.pageIndex
+        let preservedCollision = try Data(contentsOf: collision)
+        precondition(sameBook.generation == registeredBook.generation && position == 2)
+        precondition(receivedAndOpenedURL.deletingLastPathComponent().resolvingSymlinksInPath() ==
+                     localBooks.resolvingSymlinksInPath())
+        precondition(receivedAndOpenedURL.lastPathComponent != collision.lastPathComponent && preservedCollision == collisionBytes)
+        precondition(!manager.fileExists(atPath: registeredInboxFile.path))
+        precondition(!manager.fileExists(atPath: syncedBooks.appending(path: receivedAndOpenedURL.lastPathComponent).path))
+        print("PASS Inbox registration and Import and Open move originals to local Books, keeping identity and reading progress")
+
+        let localInbox = try ReaderLibrary.prepareSiblingInbox(in: newWorkDirectory)
+        let localIncoming = localInbox.appending(path: "My Files Inbox.pdf")
+        try makePDF(localIncoming, pages: 24)
+        let myFiles = try expect(await reopened.bookFolderListing(location: ReaderBookFolder.localInbox, browsing: .inbox))
+        let myFilesEntry = try expect(myFiles.entries.first { $0.filename == localIncoming.lastPathComponent })
+        precondition(myFilesEntry.inInbox && myFilesEntry.location == ReaderBookFolder.localInbox)
+        precondition(!myFiles.entries.contains { $0.filename == managedOriginal.lastPathComponent })
+        let localPlan = try expect(await reopened.previewImports([ReaderImportSource(localIncoming)]))
+        let localItem = try expect(localPlan.items.first)
+        precondition(localItem.inboxEntry?.location == ReaderBookFolder.localInbox &&
+                     localItem.defaultCategory == ReaderBookFolder.home)
+        let localBook = try await reopened.confirmImport(localPlan, item: localItem, category: ReaderBookFolder.home)
+        let localBookFile = try await reopened.originalForReading(localBook)
+        let legacyCloudFile = try await reopened.originalForReading(sharedBook)
+        precondition(localBookFile.resolvingSymlinksInPath() ==
+                     localBooks.appending(path: localIncoming.lastPathComponent).resolvingSymlinksInPath())
+        precondition(!manager.fileExists(atPath: localIncoming.path) && legacyCloudFile == managedOriginal)
+        #if os(macOS)
+        let workspaceImport = newWorkDirectory.appending(path: "New Workspace Book.pdf")
+        try makePDF(workspaceImport, pages: 25)
+        let workspacePlan = try expect(await reopened.previewImports([ReaderImportSource(workspaceImport)]))
+        let workspaceItem = try expect(workspacePlan.items.first)
+        precondition(workspaceItem.defaultCategory == ReaderBookFolder.home &&
+                     !workspacePlan.locations.contains { ReaderBookFolder.isInboxLocation($0.id) })
+        let workspaceBook = try await reopened.confirmImport(workspacePlan, item: workspaceItem, category: workspaceItem.defaultCategory)
+        let workspaceBookFile = try await reopened.originalForReading(workspaceBook)
+        precondition(workspaceBookFile.resolvingSymlinksInPath() ==
+                     localBooks.appending(path: workspaceImport.lastPathComponent).resolvingSymlinksInPath())
+        #endif
+        print("PASS My Files Inbox resolves locally, the cloud book keeps its old path, and Mac imports go to main Books")
 
         let fixedDirectory = root.appending(path: "App Documents", directoryHint: .isDirectory)
         try manager.createDirectory(at: fixedDirectory, withIntermediateDirectories: true)
@@ -9684,8 +9775,12 @@ struct ReaderLibraryTests {
         precondition(snapshot.books.isEmpty)
         let syncPlan = try expect(await library.previewImports([source]))
         let syncItem = try expect(syncPlan.items.first)
-        let synced = try await library.confirmImport(syncPlan, item: syncItem, category: "")
+        precondition(!syncPlan.locations.contains { ReaderBookFolder.isInboxLocation($0.id) })
+        let synced = try await library.confirmImport(syncPlan, item: syncItem, category: ReaderBookFolder.home)
         precondition(synced.id == book.id)
+        let sharedOriginal = try await library.originalForReading(synced)
+        precondition(sharedOriginal.deletingLastPathComponent().resolvingSymlinksInPath() ==
+                     home.appending(path: "Books").resolvingSymlinksInPath())
         let shared = try await library.pendingCloudChanges()
         precondition(shared.contains { $0.kind == .book && $0.id == book.id })
         precondition(shared.contains { $0.kind == .pdfMark && $0.id == mark.id })
@@ -45279,7 +45374,9 @@ struct ReaderLibraryTests {
         let plan = try await active.previewImports([ReaderImportSource(nestedBook), ReaderImportSource(copy)])!
         let artID = plan.locations.first { $0.name == "Arts" }!.id
         let scienceID = plan.locations.first { $0.name == "Science" }!.id
-        precondition(plan.locations.contains { $0.id.isEmpty })
+        let legacyImportLocations = try await active.importLocations()
+        let legacyInbox = try expect(legacyImportLocations.first { $0.id.isEmpty })
+        precondition(!plan.locations.contains { $0.id.isEmpty })
         #if os(macOS)
         precondition(plan.items[0].inPlace == nil && plan.items[0].defaultCategory == ReaderBookFolder.Plan.localOnly)
         let inPlaceCategory = scienceID
@@ -45389,7 +45486,7 @@ struct ReaderLibraryTests {
         _ = try await active.confirmImport(repeatPlan, item: repeatItem, category: artID, moveExisting: true)
         precondition(!manager.fileExists(atPath: nestedBook.path) && manager.fileExists(atPath: duplicateURL.path))
         let relocated = try await active.bookFolderListing(location: artID)!.entries.first { $0.fingerprint == inPlace.id }!
-        try await active.moveInboxBook(relocated, to: plan.locations.first { $0.id.isEmpty }!)
+        try await active.moveInboxBook(relocated, to: legacyInbox)
         let restoredPath = try await active.originalForReading(inPlace)
         let inboxCopy = inbox.appending(path: restoredPath.lastPathComponent)
         let actualIdentity = try ReaderBookFolder.FileIdentity(restoredPath)
@@ -45402,7 +45499,7 @@ struct ReaderLibraryTests {
             try manager.copyItem(at: actualTarget, to: file)
             stagedFiles.append(file)
             if i == 2 { continue }
-            _ = try ReaderBookFolder.Publication(folder: plan.locations.first { $0.id.isEmpty }!.url!.standardizedFileURL.path, prefix: "Inbox/",
+            _ = try ReaderBookFolder.Publication(folder: legacyInbox.url!.standardizedFileURL.path, prefix: "Inbox/",
                 name: name, identity: .init(file), fingerprint: a.id, bytes: a.bytes)
                 .save(in: local.appending(path: "PublicationReceipts"))
             if i == 1 { try Data(contentsOf: file).write(to: file, options: .atomic) }

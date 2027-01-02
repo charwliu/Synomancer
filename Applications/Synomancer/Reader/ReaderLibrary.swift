@@ -1426,6 +1426,16 @@ actor ReaderLibrary {
     }
 
     func importBook(from source: ReaderImportSource) async throws -> ReaderBook {
+        var locations = try importLocations()
+        if let inbox = try? localBookInboxLocation() { locations.insert(inbox, at: 0) }
+        if let inbox = try inboxImportEntry(for: source.url, in: locations) {
+            guard let home = try homeBookImportLocation() else { throw ReaderBookFolder.Failure.unavailable }
+            do { return try await receiveInboxBook(inbox, to: home) }
+            catch let duplicate as ExistingRegistration {
+                guard duplicate.book.removedAt == nil else { throw ReaderFailure.missingBook }
+                return duplicate.book
+            }
+        }
         let localOnly = customRoot == nil && defaultsToLocalBook(source.url)
         if !localOnly, customRoot == nil, try importLocations().isEmpty {
             throw ReaderFailure.storage("请先在书库设置中选择可写的本机书籍目录。")
@@ -1444,19 +1454,41 @@ actor ReaderLibrary {
         #endif
     }
 
-    private func importPlanLocations() throws -> [ReaderBookFolder.Location] {
-        let locations = try importLocations()
+    private func importPlanLocations(useMyFilesInbox: Bool) throws -> [ReaderBookFolder.Location] {
+        let linked = try importLocations()
+        var locations = linked.filter { !$0.id.isEmpty }
+        if let home = try? homeBookImportLocation() { locations.insert(home, at: 0) }
         #if os(macOS)
         let local = ReaderBookFolder.Location(id: ReaderBookFolder.Plan.localOnly, name: String(appLocalized: "仅在此 Mac"),
                                              bookmark: Data(), url: try root().appending(path: "Books"))
         return [local] + locations
         #else
+        let inbox = useMyFilesInbox ? try? localBookInboxLocation() : linked.first { $0.id.isEmpty }
+        if let inbox { locations.insert(inbox, at: 0) }
         return locations
         #endif
     }
 
     func importLocations() throws -> [ReaderBookFolder.Location] {
         try bookFolderLocations().filter(\.writable)
+    }
+
+    func homeBookImportLocation() throws -> ReaderBookFolder.Location? {
+        guard let folder = try linkedBookFolder(ReaderBookFolder.home) else { return nil }
+        return .init(id: folder.location, name: String(appLocalized: "主目录"),
+                     bookmark: folder.bookmark, url: folder.access.url)
+    }
+
+    private func localBookInboxLocation() throws -> ReaderBookFolder.Location? {
+        guard let folder = try linkedBookFolder(ReaderBookFolder.localInbox), let inbox = folder.siblingInbox else { return nil }
+        // When the old primary bookshelf already used this local Inbox, keep
+        // its file keys so existing books and pending moves stay associated.
+        if try store().inboxEnabled(), let previous = try linkedBookFolder(""),
+           previous.siblingInbox?.resolvingSymlinksInPath() == inbox.resolvingSymlinksInPath() {
+            return .init(id: previous.location, name: "Inbox", bookmark: previous.bookmark,
+                         url: previous.access.url, siblingInbox: inbox)
+        }
+        return .init(id: folder.location, name: "Inbox", bookmark: folder.bookmark, url: folder.access.url, siblingInbox: inbox)
     }
 
     func primaryBookFolderConfiguration() throws -> (configured: Bool, synced: Bool) {
@@ -1532,7 +1564,7 @@ actor ReaderLibrary {
         }
         if let bookmark = try database.bookFolderBookmark(), let primary = try? ReaderMarkdownWorkspace.resolve(bookmark),
            ReaderBookFolder.conflictsWithInbox(
-            folder, primary: primary, siblingInbox: try bookWorkspace().map { $0.appending(path: Self.inboxName(in: $0)) }
+            folder, primary: primary, siblingInbox: try bookWorkspace().map(Self.siblingInboxURL(in:))
         ) {
             throw ReaderFailure.storage(String(appLocalized: "此目录已用作分类存储位置。"))
         }
@@ -1565,24 +1597,39 @@ actor ReaderLibrary {
     private func containingLocation(_ url: URL, in locations: [ReaderBookFolder.Location]) throws -> ReaderBookFolder.Location? {
         for location in locations.sorted(by: { ($0.url?.pathComponents.count ?? 0) > ($1.url?.pathComponents.count ?? 0) }) {
             guard let root = location.url else { continue }
-            if try ReaderBookFolder.relativePath(of: url, in: root, siblingInbox: location.siblingInbox) != nil { return location }
+            if let path = try ReaderBookFolder.relativePath(of: url, in: root, siblingInbox: location.siblingInbox),
+               location.id != ReaderBookFolder.localInbox || path.hasPrefix("Inbox/") { return location }
         }
         return nil
     }
 
     func previewImports(_ sources: [ReaderImportSource]) async throws -> ReaderBookFolder.Plan? {
+        let useMyFilesInbox = await Self.usesFixedIPadWorkDirectory
         let partition = partitionRevision
-        let locations = try importPlanLocations()
+        let locations = try importPlanLocations(useMyFilesInbox: useMyFilesInbox)
         guard !locations.isEmpty else { return nil }
         let database = try store()
         let owners = try database.bookFolderOwners()
+        var linkedLocations = try importLocations()
+        if let inbox = try? localBookInboxLocation() { linkedLocations.insert(inbox, at: 0) }
+        let defaultDestination = locations.first { ReaderBookFolder.isInboxLocation($0.id) } ??
+            locations.first { $0.id == ReaderBookFolder.home } ??
+            locations.first { $0.id == ReaderBookFolder.Plan.localOnly }
         var items = [ReaderBookFolder.Plan.Item]()
         for source in sources {
             try Task.checkCancellation()
+            let inbox = try inboxImportEntry(for: source.url, in: linkedLocations)
             let localOnly = defaultsToLocalBook(source.url)
-            let place = localOnly ? nil : try? containingLocation(source.url, in: locations.filter { $0.id != ReaderBookFolder.Plan.localOnly })
+            let place = localOnly || inbox != nil ? nil : try? containingLocation(source.url, in: linkedLocations)
             var item = ReaderBookFolder.Plan.Item(source: source, inPlace: place, version: .init(source.url))
-            if localOnly { item.defaultCategory = ReaderBookFolder.Plan.localOnly }
+            if let inbox {
+                item.inboxEntry = inbox
+                item.defaultCategory = ReaderBookFolder.home
+            } else if localOnly {
+                item.defaultCategory = ReaderBookFolder.Plan.localOnly
+            } else if let defaultDestination {
+                item.defaultCategory = defaultDestination.id
+            }
             if !owners.isEmpty, !ReaderBookFolder.placeholder(source.url),
                let id = try? await source.coordinatedRead({ url, check in
                    try Self.hashBookFile(url, checkCancellation: check).0
@@ -1600,8 +1647,21 @@ actor ReaderLibrary {
             items.append(item)
         }
         try Task.checkCancellation()
-        guard partition == partitionRevision, try importPlanLocations() == locations else { throw ReaderBookFolder.Failure.unavailable }
+        guard partition == partitionRevision, try importPlanLocations(useMyFilesInbox: useMyFilesInbox) == locations else {
+            throw ReaderBookFolder.Failure.unavailable
+        }
         return .init(partition: partition, locations: locations, items: items)
+    }
+
+    private func inboxImportEntry(for source: URL, in locations: [ReaderBookFolder.Location]) throws -> ReaderBookFolder.Entry? {
+        guard let format = ReaderFormat(rawValue: source.pathExtension.lowercased()) else { return nil }
+        for location in locations where ReaderBookFolder.isInboxLocation(location.id) {
+            guard let root = location.url,
+                  let path = try ReaderBookFolder.relativePath(of: source, in: root, siblingInbox: location.siblingInbox),
+                  path.hasPrefix("Inbox/") else { continue }
+            return .init(relativePath: path, format: format, bookmark: location.bookmark, location: location.id)
+        }
+        return nil
     }
 
     func confirmImport(_ plan: ReaderBookFolder.Plan, item: ReaderBookFolder.Plan.Item,
@@ -1610,6 +1670,16 @@ actor ReaderLibrary {
         guard let item = plan.items.first(where: { $0.id == item.id }) else { throw ReaderBookFolder.Failure.unavailable }
         if let version = item.version, ReaderBookFolder.Plan.Item.Version(item.source.url) != version {
             throw ReaderBookFolder.Failure.fileChanged
+        }
+        if let inbox = item.inboxEntry {
+            guard let home = plan.locations.first(where: { $0.id == ReaderBookFolder.home }) else {
+                throw ReaderBookFolder.Failure.unavailable
+            }
+            do { return try await receiveInboxBook(inbox, to: home) }
+            catch let duplicate as ExistingRegistration {
+                guard duplicate.book.removedAt == nil else { throw ReaderFailure.missingBook }
+                return duplicate.book
+            }
         }
         if let entry = item.existing {
             guard let id = entry.fingerprint,
@@ -1631,6 +1701,9 @@ actor ReaderLibrary {
               target.url != nil else { throw ReaderBookFolder.Failure.unavailable }
         do {
             if target.id == ReaderBookFolder.Plan.localOnly { return try await importManagedBook(from: item.source, localOnly: true) }
+            if target.id == ReaderBookFolder.home {
+                return try await importManagedBook(from: item.source, approved: target, explicitDestination: true)
+            }
             return try await importManagedBook(from: item.source, approved: target, inPlace: item.inPlace != nil,
                                                explicitDestination: item.defaultCategory == ReaderBookFolder.Plan.localOnly)
         }
@@ -1641,10 +1714,12 @@ actor ReaderLibrary {
                                    inPlace: Bool = false, localOnly: Bool = false,
                                    explicitDestination: Bool = false) async throws -> ReaderBook {
         let destinationPartition = partitionRevision
-        let locations = localOnly ? [] : try importLocations()
+        var locations = localOnly ? [] : try importLocations()
+        if approved?.id == ReaderBookFolder.localInbox, let inbox = try? localBookInboxLocation() { locations.insert(inbox, at: 0) }
         let existing = try containingLocation(source.url, in: locations)
         if let approved {
-            guard locations.contains(approved), explicitDestination || ((existing != nil) == inPlace && (existing == nil || existing == approved))
+            let available = try approved.id == ReaderBookFolder.home ? homeBookImportLocation() == approved : locations.contains(approved)
+            guard available, explicitDestination || ((existing != nil) == inPlace && (existing == nil || existing == approved))
             else { throw ReaderBookFolder.Failure.unavailable }
         }
         if let existing, !explicitDestination || existing == approved, let root = existing.url,
@@ -1657,8 +1732,8 @@ actor ReaderLibrary {
                                                           promoteLocalBook: approved != nil) else { throw ReaderFailure.missingBook }
             return book
         }
-        let folder = locations.isEmpty ? nil : try linkedBookFolder(approved?.id ?? "")
-        if !locations.isEmpty && (folder == nil || (approved == nil && !locations.contains { $0.id.isEmpty })) {
+        let folder = approved == nil && locations.isEmpty ? nil : try linkedBookFolder(approved?.id ?? "")
+        if (approved != nil || !locations.isEmpty) && (folder == nil || (approved == nil && !locations.contains { $0.id.isEmpty })) {
             throw ReaderBookFolder.Failure.unavailable
         }
         let directory = try root().appending(path: "Books", directoryHint: .isDirectory)
@@ -1774,9 +1849,8 @@ actor ReaderLibrary {
                                         location: previous.location)
             } else {
                 let (id, name) = try database.beginInboxImport(fingerprint, filename: filename)
-                let relative = try publishInbox(file, in: inbox.access.url, useInbox: inbox.location.isEmpty, siblingInbox: inbox.siblingInbox,
-                                                     name: name, format: format, fingerprint: fingerprint,
-                                                     size: size, operation: id) { path in
+                let relative = try publishBook(file, to: inbox, name: name, format: format,
+                                               fingerprint: fingerprint, size: size, operation: id) { path in
                     let key = ReaderBookFolder.Reference(inbox.location, path).key
                     try database.planInboxTarget(key, fingerprint: fingerprint, operation: id)
                 }
@@ -6235,11 +6309,14 @@ actor ReaderLibrary {
         let access = ReaderImportSource(directory)
         defer { withExtendedLifetime(access) {} }
         var repaired = false
-        for name in ["Notes", "Translations", Self.inboxName(in: target)] {
+        for name in ["Notes", "Translations"] {
             let existed = FileManager.default.fileExists(atPath: target.appending(path: name).path)
             _ = try Self.workSubdirectory(name, in: target)
             if !existed { repaired = true }
         }
+        let hadInbox = FileManager.default.fileExists(atPath: try Self.siblingInboxURL(in: target).path)
+        _ = try Self.prepareSiblingInbox(in: target)
+        repaired = repaired || !hadInbox
         return changed || repaired
     }
 
@@ -6420,7 +6497,79 @@ actor ReaderLibrary {
         return "Inbox"
     }
 
+    private static func siblingInboxURL(in root: URL) throws -> URL {
+        #if os(iOS)
+        if MyFilesBookInbox.usesProvider(for: root) { return try MyFilesBookInbox.directory() }
+        #endif
+        return root.appending(path: inboxName(in: root), directoryHint: .isDirectory)
+    }
+
     static func prepareSiblingInbox(in root: URL) throws -> URL {
+        #if os(iOS)
+        if MyFilesBookInbox.usesProvider(for: root) {
+            return try prepareProviderInbox(in: root)
+        }
+        #endif
+        return try prepareWorkspaceInbox(in: root)
+    }
+
+    #if os(iOS)
+    private static func prepareProviderInbox(in root: URL) throws -> URL {
+        let manager = FileManager.default
+        let destination = try MyFilesBookInbox.directory()
+        let previousName = inboxName(in: root)
+        let previous = root.appending(path: previousName, directoryHint: .isDirectory)
+        let old = root.appending(path: "Books/Inbox", directoryHint: .isDirectory)
+        func hasDirectory(_ url: URL) -> Bool {
+            guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
+            return values.isDirectory == true && values.isSymbolicLink != true
+        }
+        let hasLegacyInbox = manager.fileExists(atPath: previous.path) || manager.fileExists(atPath: old.path)
+        if !hasLegacyInbox {
+            if !hasDirectory(destination) { try manager.createDirectory(at: destination, withIntermediateDirectories: true) }
+            guard hasDirectory(destination) else { throw ReaderBookFolder.Failure.unavailable }
+            return destination
+        }
+
+        _ = try prepareWorkspaceInbox(in: root)
+        var error: NSError?
+        var result: Result<Void, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: root, options: .forMerging,
+                                       writingItemAt: destination.deletingLastPathComponent(), options: .forMerging,
+                                       error: &error) { workspace, shared in
+            result = Result {
+                let source = try ReaderBookFolder.file(previousName, in: workspace)
+                guard hasDirectory(source) else {
+                    if hasDirectory(destination), !manager.fileExists(atPath: source.path) { return }
+                    throw ReaderBookFolder.Failure.unavailable
+                }
+                let final = shared.appending(path: destination.lastPathComponent, directoryHint: .isDirectory)
+                if manager.fileExists(atPath: final.path) {
+                    guard hasDirectory(final) else { throw ReaderBookFolder.Failure.unavailable }
+                    try copyWorkItem(source, to: final, coordinateFiles: false)
+                } else {
+                    let stage = shared.appending(path: ".Inbox-migration-\(UUID().uuidString)", directoryHint: .isDirectory)
+                    defer { try? manager.removeItem(at: stage) }
+                    try copyWorkItem(source, to: stage, coordinateFiles: false)
+                    try manager.moveItem(at: stage, to: final)
+                }
+                // Retain a recovery copy outside the active intake path.
+                if rmdir(source.path) != 0 {
+                    guard errno == ENOTEMPTY || errno == EEXIST else {
+                        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                    }
+                    try manager.moveItem(at: source, to: workspace.appending(path: ".Inbox-before-provider-\(UUID().uuidString)"))
+                }
+            }
+        }
+        if let error { throw error }
+        guard let result else { throw ReaderBookFolder.Failure.unavailable }
+        try result.get()
+        return destination
+    }
+    #endif
+
+    private static func prepareWorkspaceInbox(in root: URL) throws -> URL {
         let name = inboxName(in: root)
         let inbox = try ReaderBookFolder.file(name, in: root)
         let old = try ReaderBookFolder.file("Books/Inbox", in: root)
@@ -6550,7 +6699,9 @@ actor ReaderLibrary {
     func recoverPublications() throws -> Int {
         let directory = try publicationRecords()
         guard FileManager.default.fileExists(atPath: directory.path) else { return 0 }
-        let locations = try importLocations()
+        var locations = try importLocations()
+        if let home = try? homeBookImportLocation() { locations.append(home) }
+        if let inbox = try? localBookInboxLocation(), inbox.id == ReaderBookFolder.localInbox { locations.insert(inbox, at: 0) }
         var remaining = 0
         for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             where url.pathExtension == "json" && UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil {
@@ -6558,9 +6709,13 @@ actor ReaderLibrary {
             do {
                 try ReaderBookFolder.validateFile(url)
                 let record = try JSONDecoder().decode(ReaderBookFolder.Publication.self, from: Data(contentsOf: url))
-                guard let location = locations.first(where: { $0.url?.standardizedFileURL.path == record.folder && $0.writable }),
+                guard let location = locations.first(where: {
+                    let directory = $0.id == ReaderBookFolder.home ? $0.destination : $0.url
+                    return directory?.standardizedFileURL.path == record.folder && $0.writable
+                }),
                       let folder = try linkedBookFolder(location.id), folder.bookmark == location.bookmark,
-                      try record.recover(in: folder.access.url, siblingInbox: folder.siblingInbox, verify: {
+                      let directory = location.id == ReaderBookFolder.home ? location.destination : folder.access.url,
+                      try record.recover(in: directory, siblingInbox: folder.siblingInbox, verify: {
                           try Self.hashBookStream($0, copyingTo: nil, checkCancellation: { try Task.checkCancellation() })
                       }) else { remaining += 1; continue }
                 try FileManager.default.removeItem(at: url)
@@ -6568,6 +6723,19 @@ actor ReaderLibrary {
             catch { remaining += 1 }
         }
         return remaining
+    }
+
+    private func publishBook(_ file: URL, to folder: FolderAccess, name: String, format: ReaderFormat,
+                             fingerprint: String, size: Int64, operation: UUID,
+                             plan: (String) throws -> Void) throws -> String {
+        let home = folder.location == ReaderBookFolder.home
+        let directory = home ? try Self.workSubdirectory(ReaderBookFolder.homeBooks, in: folder.access.url) : folder.access.url
+        let prefix = home ? ReaderBookFolder.homeBooks + "/" : ""
+        let path = try publishInbox(file, in: directory, useInbox: ReaderBookFolder.isInboxLocation(folder.location), siblingInbox: folder.siblingInbox,
+                                    name: name, format: format, fingerprint: fingerprint, size: size, operation: operation) {
+            try plan(prefix + $0)
+        }
+        return prefix + path
     }
 
     private func publishInbox(_ file: URL, in folder: URL, useInbox: Bool, revisions: Bool = false, siblingInbox: URL? = nil, name: String, format: ReaderFormat,
@@ -8081,13 +8249,43 @@ actor ReaderLibrary {
         }
     }
 
+    private func receiveInboxBook(_ entry: ReaderBookFolder.Entry, expected: String? = nil,
+                                  to home: ReaderBookFolder.Location) async throws -> ReaderBook {
+        let partition = partitionRevision
+        guard entry.inInbox, try homeBookImportLocation() == home,
+              let folder = try linkedBookFolder(entry.location), folder.bookmark == entry.bookmark else {
+            throw ReaderBookFolder.Failure.unavailable
+        }
+        let file = try folder.file(entry.relativePath)
+        let identity = try ReaderBookFolder.FileIdentity(file)
+        let book: ReaderBook
+        if let owner = try linkedOwner(for: entry) {
+            book = owner
+        } else {
+            guard let registered = try await openBookFolderEntry(entry, expected: expected, automaticHomeRegistration: false,
+                                                                 uniqueRegistration: true) else { throw ReaderFailure.missingBook }
+            book = registered
+        }
+        try Task.checkCancellation()
+        guard partition == partitionRevision, expected == nil || book.id == expected else {
+            throw ReaderBookFolder.Failure.fileChanged
+        }
+        var registered = entry
+        registered.registered = true
+        registered.fingerprint = book.id
+        registered.identity = identity
+        try await moveInboxBook(registered, to: home)
+        return book
+    }
+
     func moveInboxBook(_ entry: ReaderBookFolder.Entry, to category: ReaderBookFolder.Location) async throws {
         let partition = partitionRevision
         let database = try store()
         let sourceKey = ReaderBookFolder.Reference(entry.location, entry.relativePath).key
         guard entry.registered, let fingerprint = entry.fingerprint, try database.inboxEnabled(),
-              entry.location != category.id || (entry.location.isEmpty && !entry.inInbox),
-              try importLocations().contains(category), category.writable,
+              entry.location != category.id || (ReaderBookFolder.isInboxLocation(entry.location) && !entry.inInbox),
+              category.writable,
+              try canMoveBook(to: category),
               let folder = try linkedBookFolder(entry.location), folder.bookmark == entry.bookmark,
               let target = try linkedBookFolder(category.id), target.bookmark == category.bookmark,
               target.access.url == category.url,
@@ -8097,6 +8295,7 @@ actor ReaderLibrary {
             throw ReaderBookFolder.Failure.unavailable
         }
         let source = try folder.file(entry.relativePath)
+        let contents = try pdfWriteback(book)?.output ?? ReaderFileIdentity(book)
         let operation = UUID()
         let stage = try root().appending(path: "Books/.\(operation).move")
         defer { try? FileManager.default.removeItem(at: stage) }
@@ -8104,7 +8303,7 @@ actor ReaderLibrary {
         let identity = try await input.coordinatedRead { url, check in
             let identity = try ReaderBookFolder.FileIdentity(url)
             guard identity == entry.identity,
-                  try Self.copyAndHash(source: url, destination: stage, checkCancellation: check) == (fingerprint, book.bytes)
+                  try Self.copyAndHash(source: url, destination: stage, checkCancellation: check) == (contents.fingerprint, contents.bytes)
             else { throw ReaderBookFolder.Failure.fileChanged }
             return identity
         }
@@ -8121,9 +8320,8 @@ actor ReaderLibrary {
                   category: category.id, target: leaf,
                   sourceGrant: Data(SHA256.hash(data: folder.bookmark)), targetGrant: Data(SHA256.hash(data: target.bookmark)))
         }
-        let leaf = try publishInbox(stage, in: target.access.url, useInbox: category.id.isEmpty, siblingInbox: target.siblingInbox, name: entry.filename,
-                                         format: book.format, fingerprint: fingerprint, size: book.bytes,
-                                         operation: operation) { leaf in
+        let leaf = try publishBook(stage, to: target, name: entry.filename, format: book.format,
+                                   fingerprint: contents.fingerprint, size: contents.bytes, operation: operation) { leaf in
             try database.transaction {
                 if let pending = try database.pendingMoves().first(where: { $0.scope.bookID == fingerprint }),
                    pending.operation != operation { throw ReaderBookFolder.Failure.unavailable }
@@ -8138,6 +8336,14 @@ actor ReaderLibrary {
         try completeMove(intent(leaf), database: database)
     }
 
+    private func canMoveBook(to category: ReaderBookFolder.Location) throws -> Bool {
+        switch category.id {
+        case ReaderBookFolder.home: try homeBookImportLocation() == category
+        case ReaderBookFolder.localInbox: try localBookInboxLocation() == category
+        default: try importLocations().contains(category)
+        }
+    }
+
     private func completeMove(_ move: ReaderBookFolder.Move, database: ReaderDatabase) throws {
         try Task.checkCancellation()
         let ref = try ReaderBookFolder.Reference(key: move.source)
@@ -8145,11 +8351,13 @@ actor ReaderLibrary {
         guard let folder = try linkedBookFolder(ref.location), let category = try linkedBookFolder(move.category),
               legacy || (move.sourceGrant == Data(SHA256.hash(data: folder.bookmark)) &&
                          move.targetGrant == Data(SHA256.hash(data: category.bookmark))),
-              !move.category.isEmpty || move.target.hasPrefix("Inbox/"),
+              !ReaderBookFolder.isInboxLocation(move.category) || move.target.hasPrefix("Inbox/"),
+              move.category != ReaderBookFolder.home || move.target.hasPrefix(ReaderBookFolder.homeBooks + "/"),
               let book = try database.read(.book, id: move.scope.bookID, as: ReaderBook.self),
               book.generation == move.scope, book.removedAt == nil else { throw ReaderBookFolder.Failure.unavailable }
         let source = try folder.file(ref.path)
         let target = try category.file(move.target)
+        let contents = try pdfWriteback(book)?.output ?? ReaderFileIdentity(book)
         let key = ReaderBookFolder.Reference(move.category, move.target).key
         func currentPath() throws -> String {
             guard try database.inboxEnabled(), try database.bookFolderBookmark(ref.location) == folder.bookmark,
@@ -8165,7 +8373,7 @@ actor ReaderLibrary {
         var info = stat()
         if lstat(source.path, &info) != 0 && errno == ENOENT {
             try ReaderBookFolder.validateFile(target)
-            guard try Self.hashBookFile(target) == (book.id, book.bytes) else { throw ReaderBookFolder.Failure.fileChanged }
+            guard try Self.hashBookFile(target) == (contents.fingerprint, contents.bytes) else { throw ReaderBookFolder.Failure.fileChanged }
             try database.transaction {
                 guard try currentPath() == key else { throw ReaderBookFolder.Failure.fileUnavailable }
                 try database.finishMove(move)
@@ -8176,8 +8384,8 @@ actor ReaderLibrary {
             let targetIdentity = try ReaderBookFolder.FileIdentity(target)
             guard targetIdentity.device != move.identity.device || targetIdentity.inode != move.identity.inode,
                   try ReaderBookFolder.FileIdentity(source) == move.identity,
-                  try Self.hashBookFile(target) == (book.id, book.bytes),
-                  try Self.hashBookFile(source) == (book.id, book.bytes) else {
+                  try Self.hashBookFile(target) == (contents.fingerprint, contents.bytes),
+                  try Self.hashBookFile(source) == (contents.fingerprint, contents.bytes) else {
                 throw ReaderBookFolder.Failure.fileChanged
             }
             try Task.checkCancellation()
@@ -8337,6 +8545,9 @@ actor ReaderLibrary {
             if let home {
                 book = try await registerHomeBook(path: entry.relativePath, root: home, digest: preview.identity.fingerprint,
                                                   automatic: false, uniqueRegistration: true)
+            } else if entry.inInbox {
+                guard let destination = try homeBookImportLocation() else { throw ReaderBookFolder.Failure.unavailable }
+                book = try await receiveInboxBook(entry, expected: preview.identity.fingerprint, to: destination)
             } else {
                 book = try await openBookFolderEntry(entry, expected: preview.identity.fingerprint, automaticHomeRegistration: false,
                                                      registerLocally: locally, uniqueRegistration: true)
@@ -8648,7 +8859,8 @@ actor ReaderLibrary {
     }
 
     private func folderRegistration(_ location: String, database: ReaderDatabase) throws -> (Bool, [String: String]) {
-        let writable = try location.isEmpty ? database.inboxEnabled() : database.categoryLocations().contains { $0.id == location && $0.writable }
+        let writable = try ReaderBookFolder.isInboxLocation(location)
+            ? database.inboxEnabled() : database.categoryLocations().contains { $0.id == location && $0.writable }
         return (writable, writable ? try database.inboxPaths(pending: false) : [:])
     }
 
@@ -8861,6 +9073,64 @@ actor ReaderLibrary {
         }
     }
 
+#if os(iOS)
+    func moveOrTrashMyFiles(_ items: [MyFilesDiskEntry], destination: ReaderImportSource?) async throws {
+        let partition = partitionRevision
+        let urlOf: (URL) -> URL = { $0.resolvingSymlinksInPath().standardizedFileURL }
+        let selected = Dictionary(uniqueKeysWithValues: items.map { (urlOf($0.id), $0) })
+        let database = try store()
+        let owners = try database.bookFolderOwners()
+        var pending = Set(try database.inboxPaths(pending: true).keys)
+        for move in try database.pendingMoves() {
+            pending.insert(move.source)
+            pending.insert(ReaderBookFolder.Reference(move.category, move.target).key)
+        }
+        let references = try Set(owners.keys).union(pending).map(ReaderBookFolder.Reference.init(key:))
+        var linked: [URL: ReaderBookFolder.Entry] = [:]
+        for (location, entries) in Dictionary(grouping: references, by: \.location) {
+            guard let folder = try? linkedBookFolder(location) else { continue }
+            for entry in entries {
+                guard let url = try? folder.file(entry.path),
+                      let item = selected[urlOf(url)] else { continue }
+                guard !pending.contains(entry.key), destination != nil, let scope = owners[entry.key],
+                      let book = try database.read(.book, id: scope.bookID, as: ReaderBook.self),
+                      book.generation == scope, book.removedAt == nil else {
+                    throw ReaderFailure.storage(String(appLocalized: "Move or delete registered books from the library."))
+                }
+                guard let stamp = item.stamp, try FileStamp(url) == stamp else { throw ReaderBookFolder.Failure.fileChanged }
+                linked[item.id] = .init(relativePath: entry.path, format: book.format, bookmark: folder.bookmark,
+                                        location: location, registered: true, fingerprint: book.id, identity: stamp.identity)
+            }
+        }
+        let target: ReaderBookFolder.Location?
+        if !linked.isEmpty, let destination {
+            let available = try bookFolderLocations() + [homeBookImportLocation()].compactMap { $0 }
+            target = available.first { $0.writable && $0.destination.map(urlOf) == urlOf(destination.url) }
+            guard target != nil else {
+                throw ReaderFailure.storage(String(appLocalized: "Move or delete registered books from the library."))
+            }
+        } else {
+            target = nil
+        }
+        defer { withExtendedLifetime(destination) {} }
+        for item in items {
+            try Task.checkCancellation()
+            guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+            if let target, let entry = linked[item.id] {
+                if item.id.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL == target.destination.map(urlOf) {
+                    continue
+                }
+                try await moveInboxBook(entry, to: target)
+            } else if let destination {
+                try MyFilesDiskOperations.move(item, to: destination.url)
+            } else {
+                try MyFilesDiskOperations.trash(item)
+            }
+        }
+        NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+    }
+#endif
+
     // The browser may still show a stale "unregistered" row after an external edit.
     // Resolve its current owner before allowing an implicit import to claim the path.
     func linkedOwner(for entry: ReaderBookFolder.Entry, inHomeFolder: Bool = false) throws -> ReaderBook? {
@@ -8939,15 +9209,19 @@ actor ReaderLibrary {
         }
         guard let url = try? ReaderMarkdownWorkspace.resolve(bookmark) else { throw ReaderBookFolder.Failure.unavailable }
         // A bookmark can follow a category moved into the primary Inbox after setup.
-        if !location.isEmpty, location != ReaderBookFolder.home, let primary = try store().bookFolderBookmark(),
+        if !ReaderBookFolder.isInboxLocation(location), location != ReaderBookFolder.home, let primary = try store().bookFolderBookmark(),
            let root = try? ReaderMarkdownWorkspace.resolve(primary),
-           ReaderBookFolder.conflictsWithInbox(url, primary: root, siblingInbox: try bookWorkspace().map { $0.appending(path: Self.inboxName(in: $0)) }) {
+           ReaderBookFolder.conflictsWithInbox(url, primary: root, siblingInbox: try bookWorkspace().map(Self.siblingInboxURL(in:))) {
             bookFolders[location] = nil
             throw ReaderBookFolder.Failure.unavailable
         }
         if let cached = bookFolders[location], cached.bookmark == bookmark, cached.access.url == url { return cached }
         let workspace = location.isEmpty ? try bookWorkspace().map(ReaderImportSource.init) : nil
-        let inbox = try workspace.map { try Self.prepareSiblingInbox(in: $0.url) }
+        let inbox: URL? = if location == ReaderBookFolder.localInbox {
+            try Self.prepareSiblingInbox(in: url)
+        } else {
+            try workspace.map { try Self.prepareSiblingInbox(in: $0.url) }
+        }
         let folder = FolderAccess(bookmark: bookmark, access: ReaderImportSource(url, folderAccess: workspace),
                                   location: location, siblingInbox: inbox)
         bookFolders[location] = folder

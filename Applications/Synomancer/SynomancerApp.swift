@@ -21,6 +21,10 @@ enum SynomancerLauncher {
         AppInterfaceLanguageSettings.shared.language.applyPlatformLanguage()
         #if os(macOS)
         NSWindow.allowsAutomaticWindowTabbing = false
+        #elseif os(iOS)
+        if ReaderLibrary.usesFixedIPadWorkDirectory {
+            MyFilesBookInbox.configure(for: .documentsDirectory)
+        }
         #endif
         SynomancerApp.main()
     }

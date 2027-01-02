@@ -19,6 +19,7 @@ struct ReaderBookFolderView: View {
     let library: ReaderLibrary
     let location: String?
     let scope: ReaderBookFolder.ListingScope
+    let title: String?
     let categories: [ReaderBookFolder.Location]
     let thumbnails: Bool
     let snapshot: ReaderLibrarySnapshot
@@ -51,6 +52,7 @@ struct ReaderBookFolderView: View {
 
     @State private var stopping: ReaderBookFolder.MoveIssue?
     @State private var moveRequest: MoveRequest?
+    @State private var inboxDestination: ReaderBookFolder.Location?
     @State private var listingRevision = UUID()
     @State private var refreshTrigger = UUID()
     @State private var loading = true
@@ -58,7 +60,6 @@ struct ReaderBookFolderView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var readOnlyShelf = false
     @State private var renewingShelf = false
-    @State private var inboxOnly = false
     @State private var selection = Set<String>()
     @State private var work: Task<Void, Never>?
     @State private var opening: String?
@@ -68,7 +69,7 @@ struct ReaderBookFolderView: View {
     @State private var registrationResponse: CheckedContinuation<RegistrationChoice, Never>?
 
     private var entries: [ReaderBookFolder.Entry] {
-        let filter = inboxOnly ? ReaderBookFolder.ListingScope.inbox : scope
+        let filter = scope
         guard let listing else { return [] }
         if filter == .all, query.isEmpty, formatFilter.isEmpty { return listing.entries }
         return listing.entries.filter {
@@ -80,9 +81,10 @@ struct ReaderBookFolderView: View {
     var body: some View {
         Group {
             if let listing {
+                let heading = title ?? (scope == .inbox ? "Inbox" : listing.displayName)
                 VStack(spacing: 0) {
                     HStack {
-                        Label(scope == .inbox ? String(appLocalized: "收件箱") : listing.displayName, systemImage: "folder")
+                        Label(heading, systemImage: "folder")
                             .font(.headline)
                             .lineLimit(1)
                         Spacer()
@@ -105,7 +107,6 @@ struct ReaderBookFolderView: View {
                     .disabled(work != nil)
                     if listing.writable {
                         HStack {
-                            if location == "", scope == .all { Toggle("只看 Inbox", isOn: $inboxOnly) }
                             Spacer()
                             Button("登记所选（\(selection.count)）") {
                                 register(entries.filter { selection.contains($0.id) && !$0.registered }, in: listing)
@@ -223,7 +224,6 @@ struct ReaderBookFolderView: View {
             selection.removeAll()
             clearHiddenInspection()
         }
-        .onChange(of: inboxOnly) { clearHiddenInspection() }
         .onChange(of: inspectionRequest) {
             guard showsInspector, let inspectionRequest, inspection?.entry.id == inspectionRequest.entryID,
                   let listing, let entry = entries.first(where: { $0.id == inspectionRequest.entryID }) else { return }
@@ -396,7 +396,9 @@ struct ReaderBookFolderView: View {
 
     @ViewBuilder
     private func entryMenu(_ entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) -> some View {
-        let targets = listing.writable && entry.registered && entry.expectedFingerprint == entry.fingerprint ? categories.filter {
+        let destinations = categories.filter { !$0.id.isEmpty }
+        let available = entry.inInbox ? [inboxDestination].compactMap { $0 } + destinations : destinations
+        let targets = listing.writable && entry.registered && entry.expectedFingerprint == entry.fingerprint ? available.filter {
             $0.writable && (entry.location != $0.id || (entry.location.isEmpty && !entry.inInbox))
         } : []
         if opensIndependently {
@@ -630,6 +632,8 @@ struct ReaderBookFolderView: View {
         let updated: ReaderBookFolder.Listing?
         do {
             readOnlyShelf = location == "" ? try await library.hasReadOnlyShelf() : false
+            inboxDestination = location == "" || location == ReaderBookFolder.localInbox
+                ? try? await library.homeBookImportLocation() : nil
             if let location { updated = try await library.bookFolderListing(location: location, browsing: scope) }
             else { updated = try await library.localBookWorkspaceListing() }
         }
@@ -648,7 +652,6 @@ struct ReaderBookFolderView: View {
             return
         }
         selection.removeAll()
-        if updated?.writable != true { inboxOnly = false }
         listingRevision = UUID()
         listing = updated
         clearHiddenInspection()
@@ -769,6 +772,7 @@ struct ReaderImportPreview: View {
     @State private var overrides = [UUID: String]()
 
     private func destination(_ item: ReaderBookFolder.Plan.Item) -> ReaderBookFolder.Location? {
+        if item.inboxEntry != nil { return plan.locations.first { $0.id == ReaderBookFolder.home } }
         let id = category(for: item)
         if let entry = item.existing {
             if !moving.contains(item.id) { return plan.locations.first { $0.id == entry.location } }
@@ -779,7 +783,8 @@ struct ReaderImportPreview: View {
     }
 
     private func category(for item: ReaderBookFolder.Plan.Item) -> String {
-        overrides[item.id] ?? (batch == "default" ? item.defaultCategory : batch)
+        if item.inboxEntry != nil { return ReaderBookFolder.home }
+        return overrides[item.id] ?? (batch == "default" ? item.defaultCategory : batch)
     }
 
     @ViewBuilder private var choices: some View {
@@ -792,18 +797,20 @@ struct ReaderImportPreview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("确认收书").font(.title2.bold())
-            if plan.items.count > 1 {
+            if plan.items.count > 1, plan.items.contains(where: { $0.inboxEntry == nil }) {
                 Picker("默认分类", selection: $batch) {
                     Text("按来源选择").tag("default")
                     choices
                 }
             }
-            Text("默认保留来源文件。重复书籍复用已登记的原件，同名异版自动改名。")
-                .font(.caption).foregroundStyle(.secondary)
+            if plan.items.contains(where: { $0.inboxEntry == nil }) {
+                Text("默认保留来源文件。重复书籍复用已登记的原件，同名异版自动改名。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             List(plan.items) { item in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: item.source.url.lastPathComponent).font(.headline)
-                    if let actual = item.registeredURL {
+                    if item.inboxEntry == nil, let actual = item.registeredURL {
                         Text("已登记原件").foregroundStyle(.secondary)
                         Text(verbatim: actual.userVisiblePath).font(.caption).textSelection(.enabled)
                         Toggle("移动已登记原件，核验成功后移除旧文件", isOn: Binding(
@@ -811,7 +818,15 @@ struct ReaderImportPreview: View {
                             set: { if $0 { moving.insert(item.id) } else { moving.remove(item.id) } }
                         ))
                     }
-                    if item.existing != nil && !moving.contains(item.id) {
+                    if item.inboxEntry != nil {
+                        if let path = destination(item)?.destination?.userVisiblePath {
+                            Text("核验后移到主目录。重复书籍复用已登记的原件。")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text(verbatim: path).font(.caption).textSelection(.enabled)
+                        } else {
+                            Text("请在设置中选择工作目录。").foregroundStyle(.orange)
+                        }
+                    } else if item.existing != nil && !moving.contains(item.id) {
                         Text("复用原件，保留当前位置").foregroundStyle(.secondary)
                     } else if item.inPlace != nil && item.existing == nil {
                         Text("原地登记").foregroundStyle(.secondary)
